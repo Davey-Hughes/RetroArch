@@ -33,6 +33,7 @@ static jmethodID vfs_saf_open_saf_file_method;
 static jmethodID vfs_saf_remove_saf_file_method;
 static jmethodID vfs_saf_rename_saf_file_method;
 static jmethodID vfs_saf_stat_saf_method;
+static jmethodID vfs_saf_mtime_saf_method;
 static jmethodID vfs_saf_mkdir_saf_method;
 static jclass vfs_saf_saf_directory_class;
 static jmethodID vfs_saf_saf_directory_init_method;
@@ -118,6 +119,9 @@ bool retro_vfs_init_saf(JNIEnv *(*get_jni_env)(void), jobject activity_object)
    if ((*env)->ExceptionOccurred(env)) goto error;
 
    vfs_saf_stat_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "statSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;Z)J");
+   if ((*env)->ExceptionOccurred(env)) goto error;
+
+   vfs_saf_mtime_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "mtimeSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)J");
    if ((*env)->ExceptionOccurred(env)) goto error;
 
    vfs_saf_mkdir_saf_method = (*env)->GetStaticMethodID(env, vfs_saf_vfs_implementation_saf_class, "mkdirSaf", "(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)I");
@@ -623,7 +627,7 @@ error:
    return -1;
 }
 
-int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
+int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size, int64_t *mtime)
 {
    JNIEnv *env;
    jstring tree_object;
@@ -653,6 +657,16 @@ int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size)
    /* Size << 1 | is-directory, or INT64_MIN if it could not be queried */
    packed = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_stat_saf_method, vfs_saf_content_resolver_object, tree_object, path_object, size != NULL);
    if ((*env)->ExceptionOccurred(env)) goto error;
+
+   if (mtime != NULL && packed != (jlong)INT64_MIN)
+   {
+      /* milliseconds; Long.MIN_VALUE when unknown, and under 1 s is
+       * unknown too */
+      jlong ms = (*env)->CallStaticLongMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_mtime_saf_method, vfs_saf_content_resolver_object, tree_object, path_object);
+      if ((*env)->ExceptionOccurred(env)) goto error;
+      if (ms >= 1000)
+         *mtime = (int64_t)(ms / 1000);
+   }
 
    (*env)->PopLocalFrame(env, NULL);
 
