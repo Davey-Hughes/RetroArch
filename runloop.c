@@ -8133,7 +8133,8 @@ static bool display_menu_libretro(
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
       runloop_st->in_core_frame = true;
-      core_run();
+      if (core_run())
+         runloop_st->core_frames++;
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
@@ -10853,6 +10854,8 @@ int runloop_iterate(void)
          frame_advanced = core_run();
    }
    runloop_st->in_core_frame = false;
+   if (frame_advanced)
+      runloop_st->core_frames++;
 
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
