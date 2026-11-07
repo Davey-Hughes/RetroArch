@@ -220,6 +220,8 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    filestream_delete(local_path);
    snprintf(manifest, sizeof(manifest), "%s/manifest.local", directory);
    filestream_delete(manifest);
+   snprintf(manifest, sizeof(manifest), "%s/manifest.local.roots", directory);
+   filestream_delete(manifest);
 }
 
 /* The transfer the sync waits for lands at the third check. */
