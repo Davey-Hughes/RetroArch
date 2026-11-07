@@ -9628,10 +9628,6 @@ bool config_load_override(void *data)
    /* Re-load the configuration with any overrides
     * that might have been found */
 
-   /* Toggle has_save_path to false so it resets */
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
-
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = true;
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
@@ -9653,10 +9649,6 @@ bool config_load_override(void *data)
       runloop_msg_queue_push(msg, _len, 2, 100, false, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    }
-
-   /* Reset save paths. */
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
    a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
    if (a && *a)
@@ -9685,10 +9677,6 @@ bool config_load_override_file(const char *config_path)
    /* Re-load the configuration with any overrides
     * that might have been found */
 
-   /* Toggle has_save_path to false so it resets */
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
-
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = true;
    loaded                   = config_load_file(path_get(RARCH_PATH_CONFIG),
@@ -9708,10 +9696,6 @@ bool config_load_override_file(const char *config_path)
       runloop_msg_queue_push(msg, _len, 2, 100, false, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    }
-
-   /* Reset save paths. */
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
    a = path_get(RARCH_PATH_CONFIG_OVERRIDE);
    if (a && *a)
@@ -9741,10 +9725,6 @@ bool config_unload_override(void)
 
    runloop_st->flags &= ~RUNLOOP_FLAG_OVERRIDES_ACTIVE;
    path_clear(RARCH_PATH_CONFIG_OVERRIDE);
-
-   /* Toggle has_save_path to false so it resets */
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
 #ifdef HAVE_VIDEO_WINDOWS
    config_hdr_displays_held = true;
@@ -9784,10 +9764,6 @@ bool config_unload_override(void)
       config_load_remap(settings->paths.directory_input_remapping, &runloop_st->system);
 
    RARCH_LOG("[Override] Configuration overrides unloaded, original configuration restored.\n");
-
-   /* Reset save paths */
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
-   retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
 
    /* each port's deadzones, from the settings put back */
    input_driver_deadzones_refresh();
