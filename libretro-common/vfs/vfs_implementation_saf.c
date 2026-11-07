@@ -764,6 +764,7 @@ libretro_vfs_implementation_saf_dir *retro_vfs_opendir_saf(const char *tree, con
    dirstream->batch_count   = 0;
    dirstream->batch_pos     = 0;
    dirstream->exhausted     = false;
+   dirstream->error         = false;
    dirstream->dirent_name   = NULL;
    dirstream->dirent_is_dir = false;
    (*env)->PopLocalFrame(env, NULL);
@@ -803,6 +804,7 @@ static bool saf_batch_fill(JNIEnv *env,
          (*env)->ExceptionDescribe(env);
          (*env)->ExceptionClear(env);
       }
+      dirstream->error = true;
       return false;
    }
 
@@ -810,8 +812,12 @@ static bool saf_batch_fill(JNIEnv *env,
          dirstream->directory_object,
          vfs_saf_saf_directory_readdir_batch_method,
          (jint)RETRO_VFS_SAF_DIRENT_BATCH);
+   /* null: the folder could not be listed, which is not an empty one */
    if ((*env)->ExceptionCheck(env) || !batch)
+   {
+      dirstream->error = true;
       goto done;
+   }
 
    if ((length = (*env)->GetArrayLength(env, batch)) <= 0)
    {
@@ -823,14 +829,20 @@ static bool saf_batch_fill(JNIEnv *env,
    {
       char *arena = (char *)realloc(dirstream->arena, (size_t)length);
       if (!arena)
+      {
+         dirstream->error = true;
          goto done;
+      }
       dirstream->arena      = arena;
       dirstream->arena_size = (size_t)length;
    }
 
    (*env)->GetByteArrayRegion(env, batch, 0, length, (jbyte *)dirstream->arena);
    if ((*env)->ExceptionCheck(env))
+   {
+      dirstream->error = true;
       goto done;
+   }
 
    /* Per entry: a directory flag, the name, its terminator */
    for (  p = dirstream->arena, end = p + length;
@@ -850,6 +862,13 @@ static bool saf_batch_fill(JNIEnv *env,
    if (dirstream->batch_count < RETRO_VFS_SAF_DIRENT_BATCH)
       dirstream->exhausted = true;
 
+   /* An entry not read ends the listing in an error, not short */
+   if (p < end)
+   {
+      dirstream->error     = true;
+      dirstream->exhausted = true;
+   }
+
    ok = (dirstream->batch_count > 0);
 
 done:
@@ -866,11 +885,11 @@ bool retro_vfs_readdir_saf(libretro_vfs_implementation_saf_dir *dirstream)
 {
    JNIEnv *env;
 
-   if (vfs_saf_get_jni_env == NULL)
+   if (vfs_saf_get_jni_env == NULL || (env = vfs_saf_get_jni_env()) == NULL)
+   {
+      dirstream->error = true;
       return false;
-   env = vfs_saf_get_jni_env();
-   if (env == NULL)
-      return false;
+   }
 
    if (dirstream->batch_pos >= dirstream->batch_count)
    {
