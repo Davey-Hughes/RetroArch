@@ -69,6 +69,11 @@ void path_init_savefile_rtc_console(unsigned console,
 bool event_load_save_files_console(unsigned console,
       bool is_sram_load_disabled);
 
+/* autosave_deinit() before an autosave_init(): it starts unwritten each
+ * slot whose worker's last write was not memory and, from off after the
+ * load's own start, every slot. */
+void autosave_deinit_carry(void);
+
 RETRO_END_DECLS
 
 #endif
