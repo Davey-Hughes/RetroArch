@@ -1425,7 +1425,7 @@ static void start(void *ram, size_t len, bool compress)
 static void stop(void)
 {
    joining_all         = true;
-   autosave_free_chain(slots[0]);
+   autosave_free_chain(slots[0], NULL);
    joining_all         = false;
    slots[0]            = NULL;
    autosave_state.list = NULL;
