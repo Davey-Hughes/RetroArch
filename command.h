@@ -496,9 +496,6 @@ void command_event_set_savestate_auto_index(
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);
 
-void command_event_set_savestate_garbage_collect(const char *path,
-      int slot, unsigned max_keep, bool show_hidden_files);
-
 int command_event_get_next_savestate_auto_index(
       settings_t *settings);
 
@@ -1506,6 +1503,9 @@ bool command_event_disk_control_append_image(const char *path);
 bool command_event_reinit(const int flags);
 
 bool command_event_main_state(unsigned cmd);
+
+/* content_ram_state_to_file(), under the state limit as a slot save */
+bool command_event_ram_state_to_file(const char *path);
 
 /* True, with the waiting notice, while the content's saves wait
  * (save_load_hold): no state, replay or netplay host may start then. */
