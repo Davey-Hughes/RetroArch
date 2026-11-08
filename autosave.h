@@ -35,6 +35,11 @@ bool autosave_init(bool compress_files, unsigned autosave_interval);
 
 void autosave_deinit(void);
 
+/* autosave_deinit() before an autosave_init(): it starts unwritten each
+ * slot whose worker's last write was not memory and, from off after the
+ * load's own start, every slot. */
+void autosave_deinit_carry(void);
+
 RETRO_END_DECLS
 
 #endif
