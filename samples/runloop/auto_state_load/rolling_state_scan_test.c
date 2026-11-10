@@ -32,6 +32,7 @@ runloop_state_t *runloop_state_get_ptr(void) { return &runloop; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 bool content_state_file_in_use(const char *path) { (void)path; return false; }
 unsigned content_save_writes(void) { return 0; }
 unsigned content_state_fetches(void) { return 0; }
