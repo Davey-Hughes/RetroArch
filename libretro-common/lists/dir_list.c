@@ -734,6 +734,13 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       }
    }
 
+   /* Read only part-way: a file missing from the list may be there */
+   if (retro_dirent_error(entry))
+   {
+      retro_closedir(entry);
+      return -1;
+   }
+
    retro_closedir(entry);
 
    return 0;
@@ -984,6 +991,11 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          /* Level exhausted: close, pop, and perform the parent's
           * pending post-order append of the directory itself (the
           * code after the recursive call in dir_list_read_ctx). */
+         /* A root read only part-way fails, as dir_list_read_ctx()
+          * fails it; a child's error is ignored there too. */
+         if (iter->depth == 1 && retro_dirent_error(entry))
+            goto fail;
+
          retro_closedir(entry);
          iter->depth--;
 
