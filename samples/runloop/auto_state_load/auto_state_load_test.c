@@ -298,6 +298,7 @@ struct string_list *dir_list_new(const char *dir, const char *ext,
 { (void)dir; (void)ext; (void)include_dirs; (void)include_hidden;
   (void)include_compressed; (void)recursive; return NULL; }
 void string_list_free(struct string_list *list) { (void)list; }
+void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 
 char *dir_get_ptr(enum rarch_dir_type type)
 {
