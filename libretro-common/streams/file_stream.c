@@ -2709,8 +2709,19 @@ static char *filestream_aside_name(const char *path)
    return NULL;
 }
 
-int filestream_finish_atomic_temp(const char *path, const char *temp_path,
-      bool ok)
+/* A synced write's rename is on the disk too when it returns
+ * (MOVEFILE_WRITE_THROUGH on Windows). */
+static int filestream_rename_atomic(const char *old_path,
+      const char *new_path, bool sync)
+{
+   if (sync && !filestream_rename_cb)
+      return retro_vfs_file_rename_synced_impl(old_path, new_path);
+   return filestream_rename(old_path, new_path);
+}
+
+/* @temp_path is @path's temporary file, as its writer named it */
+static int filestream_finish_atomic_internal(const char *path,
+      const char *temp_path, bool ok, bool sync)
 {
    if (!path || !*path || !temp_path || !*temp_path)
       return -1;
@@ -2721,7 +2732,7 @@ int filestream_finish_atomic_temp(const char *path, const char *temp_path,
       return -1;
    }
 
-   if (filestream_rename(temp_path, path) == 0)
+   if (filestream_rename_atomic(temp_path, path, sync) == 0)
       return 0;
 
    /* The built-in rename replaces the destination on every platform,
@@ -2756,7 +2767,7 @@ int filestream_finish_atomic_temp(const char *path, const char *temp_path,
 }
 
 static int filestream_finish_atomic_suffix_internal(const char *path,
-      const char *suffix, bool ok)
+      const char *suffix, bool ok, bool sync)
 {
    int   ret;
    char *temp_path;
@@ -2764,9 +2775,15 @@ static int filestream_finish_atomic_suffix_internal(const char *path,
    if (     !path || !*path
          || !(temp_path = filestream_atomic_temp_path_suffix(path, suffix)))
       return -1;
-   ret = filestream_finish_atomic_temp(path, temp_path, ok);
+   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync);
    free(temp_path);
    return ret;
+}
+
+int filestream_finish_atomic_temp(const char *path, const char *temp_path,
+      bool ok)
+{
+   return filestream_finish_atomic_internal(path, temp_path, ok, false);
 }
 
 static int filestream_finish_atomic_synced_internal(const char *path,
@@ -2790,7 +2807,8 @@ static int filestream_finish_atomic_synced_internal(const char *path,
          ok = false;
    }
 
-   if ((ret = filestream_finish_atomic_temp(path, temp_path, ok)) == 0)
+   if ((ret = filestream_finish_atomic_internal(path, temp_path, ok,
+               true)) == 0)
       filestream_sync_parent(path);
    free(temp_path);
    return ret;
@@ -2798,7 +2816,7 @@ static int filestream_finish_atomic_synced_internal(const char *path,
 
 int filestream_finish_atomic(const char *path, bool ok)
 {
-   return filestream_finish_atomic_suffix_internal(path, ".tmp", ok);
+   return filestream_finish_atomic_suffix_internal(path, ".tmp", ok, false);
 }
 
 int filestream_finish_atomic_synced(const char *path, bool ok)
@@ -2813,7 +2831,7 @@ int filestream_finish_atomic_suffix(const char *path, const char *suffix,
       return -1;
    return sync
       ? filestream_finish_atomic_synced_internal(path, suffix, ok)
-      : filestream_finish_atomic_suffix_internal(path, suffix, ok);
+      : filestream_finish_atomic_suffix_internal(path, suffix, ok, false);
 }
 
 static bool filestream_write_file_atomic_internal(const char *path,
@@ -2840,7 +2858,7 @@ static bool filestream_write_file_atomic_internal(const char *path,
    /* A buffered write reports a full disk at close, not at write */
    if (filestream_close(file) != 0)
       ok = false;
-   ret = filestream_finish_atomic_temp(path, temp_path, ok);
+   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync);
 
    /* Written but not renamed into place */
    if (ret == 1)
