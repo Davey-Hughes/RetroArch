@@ -492,7 +492,8 @@ bool command_event_load_auto_state(void);
 void command_event_set_savestate_auto_index(
       settings_t *settings);
 
-/* Scan without changing the selected slot, e.g. for a playlist preview. */
+/* Scan without changing the selected slot, e.g. for a playlist preview:
+ * UINT_MAX when the folder could not be listed. */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);
 

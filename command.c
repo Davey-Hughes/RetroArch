@@ -7273,8 +7273,9 @@ static bool command_slot_index(const char *suffix, bool zero_suffix,
  * 0..@savestate_max_keep range.  With @savestate_max_keep 0, the
  * index found is the highest slot present.  @written, the state about
  * to be written in slot @curr_state_slot, is left out and never
- * picked; @s names the state to prune once it is. */
-static void command_scan_states(
+ * picked; @s names the state to prune once it is.  False when the
+ * folder could not be listed. */
+static bool command_scan_states(
       const char *name_savestate, size_t name_len,
       bool zero_suffix, bool show_hidden_files,
       unsigned savestate_max_keep,
@@ -7294,12 +7295,13 @@ static void command_scan_states(
    unsigned gap_idx       = 0;
    unsigned del_idx       = UINT_MAX;
    unsigned i;
+   bool read_error;
    struct RDIR *dir;
    size_t cnt             = 0;
    size_t cnt_in_range    = 0;
 
    if (!name_savestate || !name_len)
-      return;
+      return false;
    state_base = name_savestate + name_len;
    while (     state_base > name_savestate
          && state_base[-1] != '/' && state_base[-1] != '\\')
@@ -7309,11 +7311,11 @@ static void command_scan_states(
       written = path_basename(written);
    fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
    if (!(dir = retro_opendir_include_hidden(state_dir, show_hidden_files)))
-      return;
+      return false;
    if (retro_dirent_error(dir))
    {
       retro_closedir(dir);
-      return;
+      return false;
    }
 
    if (savestate_max_keep)
@@ -7324,7 +7326,7 @@ static void command_scan_states(
       else if (!(bits = (uint32_t*)malloc(words * sizeof(*bits))))
       {
          retro_closedir(dir);
-         return;
+         return false;
       }
       memset(bits, 0, words * sizeof(*bits));
    }
@@ -7350,7 +7352,15 @@ static void command_scan_states(
             bits[idx >> 5] |= (uint32_t)1 << (idx & 31);
       }
    }
+   /* A read that failed part-way is not the end of the folder */
+   read_error = retro_dirent_error(dir);
    retro_closedir(dir);
+   if (read_error)
+   {
+      if (bits != bits_local)
+         free(bits);
+      return false;
+   }
 
    if (!savestate_max_keep || !cnt_in_range)
       loa_idx = cnt ? max_idx : MIN(savestate_max_keep, INT_MAX);
@@ -7417,6 +7427,7 @@ static void command_scan_states(
          }
       }
    }
+   return true;
 }
 
 /**
@@ -7447,17 +7458,19 @@ int command_event_get_next_savestate_auto_index(settings_t *settings)
  * Determines most recent savestate slot in case of content load.
  *
  * @param settings The usual RetroArch settings ptr.
- * @return \c The most recent savestate slot.
+ * @return \c The most recent savestate slot, UINT_MAX when the folder
+ * could not be listed.
  */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path)
 {
    unsigned max_idx          = 0;
-   if (state_path)
-      command_scan_states(state_path, strlen(state_path), false,
+   if (     state_path
+         && !command_scan_states(state_path, strlen(state_path), false,
             settings->bools.show_hidden_files,
             settings->uints.savestate_max_keep, settings->ints.state_slot,
-            NULL, &max_idx, NULL, 0);
+            NULL, &max_idx, NULL, 0))
+      return UINT_MAX;
    return max_idx;
 }
 
@@ -7469,6 +7482,13 @@ void command_event_set_savestate_auto_index(settings_t *settings)
       int prev_slot          = settings->ints.state_slot;
       unsigned max_idx       = command_event_get_savestate_auto_index(
             settings, runloop_state_get_ptr()->name.savestate);
+      /* Unlisted: from slot 0, the next save may overwrite a missed state */
+      if (max_idx == UINT_MAX)
+      {
+         RARCH_WARN("[State] Could not list the state folder: "
+               "slot #%d kept.\n", prev_slot);
+         return;
+      }
       configuration_set_int(settings, settings->ints.state_slot, max_idx);
       RARCH_LOG("[State] %s: #%d (slot reset %d -> %u from on-disk scan, "
             "max_keep %u). If the previous slot was higher, earlier saves "
@@ -7520,12 +7540,12 @@ static struct savestate_victim *command_event_savestate_victim(
             calloc(1, sizeof(*victim))))
       return NULL;
    /* The state name is @written up to its slot suffix */
-   command_scan_states(written,
-         ext + STRLEN_CONST("state") - written, false,
-         settings->bools.show_hidden_files,
-         settings->uints.savestate_max_keep, (int)slot, written,
-         NULL, victim->path, sizeof(victim->path));
-   if (     !*victim->path
+   if (     !command_scan_states(written,
+            ext + STRLEN_CONST("state") - written, false,
+            settings->bools.show_hidden_files,
+            settings->uints.savestate_max_keep, (int)slot, written,
+            NULL, victim->path, sizeof(victim->path))
+         || !*victim->path
          || (victim->size = path_get_size(victim->path)) < 0)
    {
       free(victim);
@@ -7687,6 +7707,7 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
    unsigned slot, idx;
    unsigned min_idx = UINT_MAX;
    size_t cnt       = 0;
+   bool read_error;
    struct RDIR *dir;
 
    if (!path || !*path || !max_keep)
@@ -7727,9 +7748,12 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
       if (idx != slot && idx < min_idx)
          min_idx = idx;
    }
+   /* A read that failed part-way may have missed a lower slot */
+   read_error = retro_dirent_error(dir);
    retro_closedir(dir);
 
-   if (cnt <= max_keep || min_idx == UINT_MAX || name_len >= sizeof(victim))
+   if (     read_error || cnt <= max_keep || min_idx == UINT_MAX
+         || name_len >= sizeof(victim))
       return;
    memcpy(victim, path, name_len);
    snprintf(victim + name_len, sizeof(victim) - name_len, "%u", min_idx);
