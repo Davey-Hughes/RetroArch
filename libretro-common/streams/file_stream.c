@@ -2834,19 +2834,34 @@ int filestream_finish_atomic_suffix(const char *path, const char *suffix,
       : filestream_finish_atomic_suffix_internal(path, suffix, ok, false);
 }
 
+bool filestream_atomic_in_place(const char *path)
+{
+   return string_starts_with_size(path, "smb://", STRLEN_CONST("smb://"))
+      ||  string_starts_with_size(path, "nfs://", STRLEN_CONST("nfs://"));
+}
+
 static bool filestream_write_file_atomic_internal(const char *path,
       const void *data, int64_t size, bool sync)
 {
    int    ret;
    bool   ok;
+   bool   in_place;
    RFILE *file;
-   char  *temp_path;
+   char  *temp_path = NULL;
 
-   if (!path || !*path || !(temp_path = filestream_atomic_temp_path(path)))
+   if (!path || !*path)
       return false;
-   if (!(file = filestream_open(temp_path,
-               RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+   if ((in_place = filestream_atomic_in_place(path)))
+      file = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   else
+   {
+      if (!(temp_path = filestream_atomic_temp_path(path)))
+         return false;
+      file = filestream_open(temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   }
+   if (!file)
    {
       free(temp_path);
       return false;
@@ -2858,6 +2873,8 @@ static bool filestream_write_file_atomic_internal(const char *path,
    /* A buffered write reports a full disk at close, not at write */
    if (filestream_close(file) != 0)
       ok = false;
+   if (in_place)
+      return ok;
    ret = filestream_finish_atomic_internal(path, temp_path, ok, sync);
 
    /* Written but not renamed into place */
