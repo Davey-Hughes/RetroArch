@@ -713,6 +713,30 @@ static void backup_retention_not_loaded(void)
    CHECK(holds(ROOT "/notloaded/backups/Game - 2026-11-03 14-00-00 - 0001-kqmz - Snes9x - not-loaded.srm", "s0"));
 }
 
+/* previous-session keeps the newest 10 copies */
+static void backup_retention_previous_session(void)
+{
+   unsigned k;
+   char text[8];
+   struct save_backup_name name;
+   char dir[] = ROOT "/prevsession/backups";
+   save_backups_set_roots(ROOT "/prevsession", NULL, NULL, NULL, NULL,
+         NULL, "Snes9x");
+   for (k = 0; k < 12; k++)
+   {
+      set_time(15, 0, (int)k);
+      snprintf(text, sizeof(text), "p%u", k);
+      CHECK(save_backups_copy_to(dir, ROOT "/prevsession/Game.state.auto",
+            NULL, SAVE_BACKUP_PREVIOUS_SESSION, text, strlen(text), false)
+            == SAVE_BACKUP_MADE);
+   }
+   CHECK(count_files(dir) == 10);
+   CHECK(!path_is_valid(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-01 - 0002-kqmz - Snes9x - previous-session.state.auto"));
+   CHECK(holds(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", "p2"));
+   CHECK(save_backups_parse("Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", &name)
+         && name.reason == SAVE_BACKUP_PREVIOUS_SESSION);
+}
+
 /* A not-loaded automatic state held beside itself while a task copies
  * it: the held names, naming the copy, its retention, and the temps of
  * copies that never finished. */
@@ -1785,6 +1809,32 @@ static void backup_no_room_recovery_dir(void)
          true, NULL) == SAVE_BACKUP_NO_FILE);
 }
 
+/* A copy that fails in a recovery folder leaves no folder behind; a
+ * recovery folder that can't be made gives way to the next root's. */
+static void backup_no_room_recovery_fallbacks(void)
+{
+   static char dir[512], path[PATH_MAX_LENGTH];
+   static char s[PATH_MAX_LENGTH], t[256], u[256];
+   set_time(23, 30, 0);
+   roots();
+   CHECK(deep_dir(dir, sizeof(dir), "noroom3", SAVE_BACKUPS_PATH_MAX - 29));
+   fill_pathname_join(path, dir, "Game.srm", sizeof(path));
+   recovery_folder(t, sizeof(t), path);
+   snprintf(u, sizeof(u), ROOT "/appdata/recovery/%s", path_basename(t));
+   write_fails = true;
+   CHECK(save_backups_copy_image(path, SAVE_BACKUP_CUT, "f", 1, false, NULL)
+         == SAVE_BACKUP_FAILED);
+   write_fails = false;
+   CHECK(!path_is_valid(t) && !path_is_valid(u));
+
+   put(ROOT "/rfile/recovery", "file");
+   save_backups_set_roots(ROOT "/saves", ROOT "/states", ROOT "/roms",
+         ROOT "/system", ROOT "/rfile", ROOT "/appdata", "Snes9x");
+   CHECK(save_backups_recovery_dir(s, sizeof(s), path, NULL,
+         SAVE_BACKUP_NOT_LOADED));
+   CHECK(same_path(s, u));
+}
+
 /* Two saves of one name, both too deep for a copy name beside them,
  * each past retention: one's copies never prune the other's. */
 static void backup_no_room_own_folder(void)
@@ -2398,6 +2448,7 @@ int main(void)
    skip_other_device();
    backup_retention();
    backup_retention_not_loaded();
+   backup_retention_previous_session();
    backup_held();
    backup_retention_cut();
    backup_retention_long();
@@ -2422,6 +2473,7 @@ int main(void)
    backup_no_room();
    backup_no_room_recovery_dir();
    backup_no_room_own_folder();
+   backup_no_room_recovery_fallbacks();
    backup_moved();
    backup_dir_units();
 #endif
