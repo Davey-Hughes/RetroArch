@@ -325,7 +325,7 @@ static void vanished_next_sync(void)
 #endif
 }
 
-static void lane(bool threaded, bool deletion, bool owned, bool destructive)
+static void lane(bool threaded, bool deletion, bool owned)
 {
    retro_task_t *task = task_init();
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
@@ -363,7 +363,6 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    st->current_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->updated_server_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
    st->updated_local_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
-   st->destructive = destructive;
    st->dirlist = string_list_new();
    attr.i = 0;
    string_list_append(st->dirlist, "saves", attr);
@@ -519,7 +518,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    CHECK(!path_is_valid(fetching_path));
    snprintf(backup_dir, sizeof(backup_dir), "%s/backups/cloud-sync/saves", directory);
    backups = dir_list_new(backup_dir, NULL, false, false, true, true);
-   if (!destructive && (!expect_old || vanish))
+   if (!expect_old || vanish)
    {
       CHECK(backups && backups->size == (hold_mode == 5 ? 2u : 1u));
       if (backups && backups->size)
@@ -1022,14 +1021,10 @@ int main(void)
    for (t = 0; t < 2; t++)
    {
       wait_lane(t != 0);
-      lane(t != 0, false, false, true);
-      lane(t != 0, false, true, true);
-      lane(t != 0, true, true, true);
-      lane(t != 0, true, false, true);
-      lane(t != 0, false, false, false);
-      lane(t != 0, false, true, false);
-      lane(t != 0, true, true, false);
-      lane(t != 0, true, false, false);
+      lane(t != 0, false, false);
+      lane(t != 0, false, true);
+      lane(t != 0, true, true);
+      lane(t != 0, true, false);
    }
    /* across drives the move is a copy, then the delete */
    for (m = 1; m <= 5; m++)
@@ -1037,8 +1032,8 @@ int main(void)
       retro_atomic_store_relaxed_int(&refuse_move, m);
       for (t = 0; t < 2; t++)
       {
-         lane(t != 0, false, false, false);
-         lane(t != 0, true, false, false);
+         lane(t != 0, false, false);
+         lane(t != 0, true, false);
       }
    }
    retro_atomic_store_relaxed_int(&refuse_move, 0);
@@ -1048,8 +1043,8 @@ int main(void)
    vanish = true;
    for (t = 0; t < 2; t++)
    {
-      lane(t != 0, false, false, false);
-      lane(t != 0, true, false, false);
+      lane(t != 0, false, false);
+      lane(t != 0, true, false);
    }
    vanish = false;
    retro_atomic_store_relaxed_int(&refuse_move, 0);
@@ -1065,8 +1060,8 @@ int main(void)
          for (t = 0; t < 2; t++)
          {
             if (hold_mode != 5)
-               lane(t != 0, false, false, false);
-            lane(t != 0, true, false, false);
+               lane(t != 0, false, false);
+            lane(t != 0, true, false);
          }
       hold_mode = 0;
       state_writing = false;
