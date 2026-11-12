@@ -1118,6 +1118,8 @@ def lane_archive_member_old_folder(args, n):
     that folder has its save and the new one has none."""
     r = Run(args.run_dir, 'archive_member_old_folder-%d' % n)
     failures = []
+    # No loose game.bin: it would keep the folder by itself
+    r.content.unlink()
     pack = r.dir / 'pack.zip'
     with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
         z.writestr('Disks/game.bin', bytes(16))
@@ -1131,6 +1133,66 @@ def lane_archive_member_old_folder(args, n):
     check(failures, rc == 0, 'retroarch exit %s' % rc)
     check(failures, old.read_bytes() == pattern(32),
           'save not written to %s' % old)
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
+def lane_archive_member_same_name(args, n):
+    """Members of one archive with one name in different folders
+    keep their folders, each with its own save: beside the archive and
+    sorted by content."""
+    r = Run(args.run_dir, 'archive_member_same_name-%d' % n)
+    failures = []
+    r.content.unlink()
+    pack = r.dir / 'pack.zip'
+    with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('USA/game.bin', bytes(16))
+        z.writestr('JPN/game.bin', bytes(16))
+    usa = r.dir / 'USA' / 'game.srm'
+    jpn = r.saves / 'JPN' / 'game.srm'
+    for member, key, seed, srm in (
+            ('USA', 'savefiles_in_content_dir', 32, usa),
+            ('JPN', 'sort_savefiles_by_content_enable', 33, jpn)):
+        cfg = r.config(**{key: 'true'})
+        r.content = '%s#%s/game.bin' % (pack, member)
+        r.start(args, cfg, 60,
+                r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=seed))
+        rc = r.wait(60)
+        check(failures, rc == 0, '%s: retroarch exit %s' % (member, rc))
+        check(failures, srm.is_file() and srm.read_bytes() == pattern(seed),
+              'save not written to %s' % srm)
+    check(failures, not (r.dir / 'game.srm').exists(), 'one save for both')
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
+def lane_archive_member_same_name_7z(args, n):
+    """archive_member_same_name through a 7z's listing, with no
+    other file of the name beside it."""
+    r = Run(args.run_dir, 'archive_member_same_name_7z-%d' % n)
+    tool = next(filter(None, map(shutil.which, ('7z', '7zz', '7za', '7zr'))),
+                None)
+    if not tool:
+        return r, ['no 7z tool on the PATH']
+    failures = []
+    r.content.unlink()
+    src = r.dir / 'src'
+    for member in ('USA', 'JPN'):
+        (src / member).mkdir(parents=True)
+        (src / member / 'game.bin').write_bytes(bytes(16))
+    pack = r.dir / 'pack.7z'
+    subprocess.run([tool, 'a', '-bd', str(pack), 'USA', 'JPN'], cwd=src,
+                   check=True, stdout=subprocess.DEVNULL)
+    r.content = '%s#USA/game.bin' % pack
+    cfg = r.config(sort_savefiles_by_content_enable='true')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_TOUCH_FRAME=5, SAVE_E2E_SEED=34))
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    srm = r.saves / 'USA' / 'game.srm'
+    check(failures, srm.is_file() and srm.read_bytes() == pattern(34),
+          'save not written to %s' % srm)
     new = r.saves / r.dir.name
     check(failures, not new.exists(), 'made %s' % new)
     return r, failures
@@ -1552,9 +1614,77 @@ def lane_content_switch_auto_save(args, n):
     return r, failures
 
 
+def lane_symlink_save_kept(args, n):
+    """A .srm and a .state1 that are links to files in another folder:
+    an autosave, a state save and the close write the files they point
+    to, and the links stay."""
+    r = Run(args.run_dir, 'symlink_save_kept-%d' % n)
+    port = free_port()
+    shared = r.dir / 'shared'
+    shared.mkdir()
+    srm, state = shared / 'real.srm', shared / 'real.state1'
+    srm.write_bytes(pattern(91))
+    state.write_bytes(b'OLD STATE')
+    link_state = r.dir / 'states' / 'game.state1'
+    os.symlink(srm, r.srm)
+    os.symlink(state, link_state)
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                   savestate_file_compression='false',
+                   savestate_thumbnail_enable='false',
+                   sort_savestates_enable='false',
+                   sort_savestates_by_content_enable='false')
+    env = r.env(SAVE_E2E_TOUCHES='30:92,1000:93', SAVE_E2E_FRAME_MS=10)
+    r.start(args, cfg, 1000000000, env)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    failures = []
+
+    def holds(path, data, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline and r.proc.poll() is None:
+            if path.exists() and data in path.read_bytes():
+                return True
+            time.sleep(0.05)
+        return path.exists() and data in path.read_bytes()
+
+    def send(cmd):
+        sock.sendto(cmd, ('127.0.0.1', port))
+
+    check(failures, r.wait_for(r.dir / 'touched-92'), 'no first touch')
+    check(failures, holds(srm, pattern(92)), 'the autosave missed the target')
+    check(failures, r.srm.is_symlink(), 'the autosave replaced the .srm link')
+    send(b'STATE_SLOT_PLUS')
+    time.sleep(0.3)
+    send(b'SAVE_STATE')
+    check(failures, holds(state, pattern(92)),
+          'the state save missed the target')
+    check(failures, link_state.is_symlink(),
+          'the state save replaced the .state1 link')
+    check(failures, r.wait_for(r.dir / 'touched-93'), 'no second touch')
+    send(b'QUIT')
+    rc = r.wait(60)
+    sock.close()
+    log = log_text(r)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, r.srm.is_symlink() and link_state.is_symlink(),
+          'a link was replaced at the close')
+    check(failures, srm.read_bytes() == pattern(93),
+          'the close did not write the target')
+    for d in (r.saves, r.dir / 'states', shared):
+        check(failures, not [p for p in d.iterdir()
+                             if p.name.endswith('.tmp')],
+              'a temp was left in %s' % d.name)
+    rec = r.dir / 'config' / 'recovery'
+    check(failures, not rec.is_dir() or not any(rec.rglob('*')),
+          'a recovery file was made')
+    check(failures, 'Unsaved progress' not in log
+          and "Couldn't" not in log, 'a failure notice')
+    return r, failures
+
+
 LANES = {
     'auto_load_ignored': lane_auto_load_ignored,
     'auto_state_same': lane_auto_state_same,
+    'symlink_save_kept': lane_symlink_save_kept,
     'content_switch_auto_save': lane_content_switch_auto_save,
     'autosave_full_disk': lane_autosave_full_disk,
     'autosave_kill_mid_write': lane_autosave_kill_mid_write,
@@ -1580,6 +1710,8 @@ LANES = {
     'relative_config_no_folder': lane_relative_config_no_folder,
     'relative_default_config': lane_relative_default_config,
     'archive_member_old_folder': lane_archive_member_old_folder,
+    'archive_member_same_name': lane_archive_member_same_name,
+    'archive_member_same_name_7z': lane_archive_member_same_name_7z,
     'quit_after_held_state': lane_quit_after_held_state,
     'unload_after_held_state': lane_unload_after_held_state,
     'load_after_held_state': lane_load_after_held_state,
@@ -1598,11 +1730,12 @@ HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
+               'symlink_save_kept',
                'no_rewrite_at_launch', 'unreadable_backed_up',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
-               'folder_off_unchanged',
-               'relative_default_config'} | set(HELD_LANES)
+               'folder_off_unchanged', 'relative_default_config',
+               'archive_member_same_name_7z'} | set(HELD_LANES)
 
 
 def main():
