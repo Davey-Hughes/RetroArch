@@ -6,7 +6,8 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c 
            $(ROOT)/libretro-common/rthreads/retro_eventcount.c \
            $(ROOT)/libretro-common/encodings/encoding_crc32.c \
            $(ROOT)/libretro-common/features/features_cpu.c \
-           $(ROOT)/libretro-common/time/rtime.c
+           $(ROOT)/libretro-common/time/rtime.c \
+           $(ROOT)/libretro-common/compat/compat_strl.c
 
 # autosave_io_test: real files through file_stream, rzip and a test VFS.
 IO_TARGET := autosave_io_test
@@ -98,6 +99,6 @@ clean:
 	      $(DEFAULT_TARGET) $(DEFAULT_TARGET).exe \
 	      $(DEFAULT_NOTHREADS_TARGET) $(DEFAULT_NOTHREADS_TARGET).exe
 	rm -f game.srm game.srm.tmp game.srm.auto.tmp
-	rm -rf backups blk cfg
+	rm -rf backups blk cfg nr
 
 .PHONY: all check clean
