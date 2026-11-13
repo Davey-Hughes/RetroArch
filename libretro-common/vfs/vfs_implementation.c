@@ -2687,6 +2687,9 @@ static int retro_vfs_file_rename_flags(const char *old_path,
          return ret;
       }
 #endif
+#if !defined(_WIN32) || defined(_XBOX)
+   (void)write_through;
+#endif
 
 #if defined(_WIN32) && !defined(_XBOX)
    /* Win32 (no Xbox) */
