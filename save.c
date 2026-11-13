@@ -73,11 +73,9 @@ static void content_mark_sized(unsigned slot,
 enum save_file_flags
 {
    SAVE_FILE_LOADED_NONBLANK    = (1 << 0),
-   SAVE_FILE_BLANKED_SEEN       = (1 << 1),
    SAVE_FILE_BACKUP_FAILED      = (1 << 2),
    SAVE_FILE_BACKUP_NOTICED     = (1 << 3),
    SAVE_FILE_UNREADABLE_NOTICED = (1 << 4),
-   SAVE_FILE_CUT_SEEN           = (1 << 5),
    SAVE_FILE_WRITE_FAILED       = (1 << 6),
    SAVE_FILE_WRITE_NOTICED      = (1 << 7),
    SAVE_FILE_RECOVERY_NOTICED   = (1 << 8),
@@ -161,6 +159,26 @@ static void save_file_owe_bits(struct save_file *f, int bits)
 {
    if (f && bits)
       retro_atomic_fetch_or_int(&f->owed, bits);
+}
+
+/* In owed above the reasons: raised in the step that owes its copy, so
+ * a payer that finds one raised finds that copy owed or made. */
+#define SAVE_FILE_OWED_BLANKED_SEEN (1 << 29)
+#define SAVE_FILE_OWED_CUT_SEEN     (1 << 30)
+#define SAVE_FILE_OWED_REASONS      ((1 << SAVE_BACKUP_REASON_LAST) - 1)
+
+/* Owes @reason's copy unless @seen is raised. */
+static void save_file_owe_once(struct save_file *f,
+      enum save_backup_reason reason, int seen)
+{
+   int owed;
+   do
+   {
+      owed = retro_atomic_load_acquire_int(&f->owed);
+      if (owed & seen)
+         return;
+   } while (!retro_atomic_cas_int(&f->owed, owed,
+            owed | seen | (1 << reason)));
 }
 
 /* @path's size and mtime in one word, so either thread reads or keeps
@@ -256,17 +274,15 @@ static bool save_file_pay(struct save_file *f, const char *path,
       return true;
    if (     save_image_blank(data, len)
          && (retro_atomic_load_acquire_int(&f->flags)
-            & SAVE_FILE_LOADED_NONBLANK)
-         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BLANKED_SEEN)
-            & SAVE_FILE_BLANKED_SEEN))
-      save_file_owe(f, SAVE_BACKUP_BLANKED);
+            & SAVE_FILE_LOADED_NONBLANK))
+      save_file_owe_once(f, SAVE_BACKUP_BLANKED,
+            SAVE_FILE_OWED_BLANKED_SEEN);
    /* Shorter than the save as loaded: an old core's partial load, a
     * shrink or an erase. */
-   if (     len < (size_t)retro_atomic_load_acquire_size(&f->loaded)
-         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CUT_SEEN)
-            & SAVE_FILE_CUT_SEEN))
-      save_file_owe(f, SAVE_BACKUP_CUT);
-   if (!(owed = retro_atomic_load_acquire_int(&f->owed)))
+   if (len < (size_t)retro_atomic_load_acquire_size(&f->loaded))
+      save_file_owe_once(f, SAVE_BACKUP_CUT, SAVE_FILE_OWED_CUT_SEEN);
+   if (!(owed = retro_atomic_load_acquire_int(&f->owed)
+            & SAVE_FILE_OWED_REASONS))
       return true;
    if (!copy)
       return false;
