@@ -304,9 +304,11 @@ static unsigned worker_save_opens;
 /* The worker stops in its stat of the save (1), in opening its
  * temporary (2), after renaming it (3), after its first open of
  * CLOSE_TEMP (4) or a later one (5), or after its first open of the
- * save itself for writing (6) or a later one (7), or just before it
- * owes the first save its cut (8) or blanked (9) copy, until
- * stall_mode changes; the main thread never stops. */
+ * save itself for writing (6) or a later one (7), just before it
+ * owes the first save its cut (8) or blanked (9) copy, before it
+ * opens the save to read it (10), or just before it claims the first
+ * save's cut copy (11), until stall_mode changes; the main thread never
+ * stops. */
 static retro_atomic_int_t stall_mode;
 static retro_atomic_int_t stalled;
 
@@ -327,7 +329,9 @@ static void stall_owing(retro_atomic_int_t *p, int bits)
 {
    int mode = retro_atomic_load_acquire_int(&stall_mode);
    if (     (     (mode == 8 && (bits & (1 << SAVE_BACKUP_CUT)))
-               || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED))))
+               || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED)))
+               || (mode == 11 && (bits
+                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_OWED_PAYING)))))
          && p == stall_owed)
       stall_here(mode);
 }
@@ -359,6 +363,9 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && string_is_equal(path_basename(path), WORKER_TEMP))
       stall_here(2);
+   if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && string_is_equal(path_basename(path), SAVE))
+      stall_here(10);
 #endif
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && string_is_equal(path_basename(path), WORKER_TEMP))
@@ -3443,6 +3450,57 @@ static void lane_owed_by_both(void)
    owed_by_both(9, SAVE_BACKUP_BLANKED, BIG);
 }
 
+/* The worker about to claim the cut copy (11) or making it (10) when a
+ * write on the main thread finds it owed: the old save is copied once,
+ * and the main thread's memory lands after it. */
+static void cut_paid_once(int mode)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   fill(disk, BIG, 41);
+   put(SAVE, disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = 2048;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "cut paid once: no load");
+   use_test_vfs(true);
+   main_thread = sthread_get_current_thread_id();
+   stall_owed  = &save_file_get(0)->owed;
+   start(ram, 2048, false);
+   fill(ram, 2048, 42);
+   stall(mode);
+   autosave_check();
+   CHECK(wait_stalled(), "cut paid once: the worker did not stop");
+   fill(ram, 2048, 43);
+   event_save_files(true, false, true, true, NULL);
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   stop();
+   stall_owed = NULL;
+   CHECK(copies("backups", SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+         && holds(newest, disk, BIG),
+         "cut paid once: not one copy, of the old save");
+   CHECK(holds(SAVE, ram, 2048), "cut paid once: the memory not written");
+   CHECK(     !notice_num
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !copies("backups", SAVE_BACKUP_UNSAVED, NULL, 0),
+         "cut paid once: a recovery file or notice");
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
+}
+
+static void lane_cut_paid_once(void)
+{
+   cut_paid_once(10);
+   cut_paid_once(11);
+}
+
 /* Both slots hold a state load's image and no check follows the
  * write, as on Android in the background: neither image lands over
  * it, and each is backed up. */
@@ -5376,6 +5434,7 @@ int main(void)
    lane_main_write_pay_fails_landed();
    lane_main_write_pays_both();
    lane_owed_by_both();
+   lane_cut_paid_once();
    lane_state_load_copy_once_compressed();
    lane_main_write_no_rest();
    lane_main_write_pays_failed();

@@ -166,6 +166,9 @@ static void save_file_owe_bits(struct save_file *f, int bits)
 #define SAVE_FILE_OWED_BLANKED_SEEN (1 << 29)
 #define SAVE_FILE_OWED_CUT_SEEN     (1 << 30)
 #define SAVE_FILE_OWED_REASONS      ((1 << SAVE_BACKUP_REASON_LAST) - 1)
+/* A reason's mark, 1 << (reason + SAVE_FILE_OWED_PAYING), while one
+ * thread makes its copy: the other leaves the file until it is made. */
+#define SAVE_FILE_OWED_PAYING       16
 
 /* Owes @reason's copy unless @seen is raised. */
 static void save_file_owe_once(struct save_file *f,
@@ -288,15 +291,30 @@ static bool save_file_pay(struct save_file *f, const char *path,
       return false;
    for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)
    {
+      int now;
       unsigned seq = 0;
+      int mark     = 1 << (r + SAVE_FILE_OWED_PAYING);
       enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
       enum save_backup_result res;
       if (!(owed & (1 << r)))
+         continue;
+      /* Claimed once, so no copy is made of a file already written */
+      for (;;)
+      {
+         now = retro_atomic_load_acquire_int(&f->owed);
+         if (     !(now & (1 << r)) || (now & mark)
+               || retro_atomic_cas_int(&f->owed, now, now | mark))
+            break;
+      }
+      if (now & mark)
+         return false;
+      if (!(now & (1 << r)))
          continue;
       res = save_backups_copy_file_at(path, (enum save_backup_reason)r,
             sync, save_file_seq(f, r, &seq), &place);
       if (res == SAVE_BACKUP_FAILED)
       {
+         retro_atomic_fetch_and_int(&f->owed, ~mark);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
          return false;
       }
@@ -310,7 +328,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
       }
       if (r == SAVE_BACKUP_CHANGED_ELSEWHERE)
          retro_atomic_store_release_int(&f->copy_place, (int)place);
-      retro_atomic_fetch_and_int(&f->owed, ~(1 << r));
+      retro_atomic_fetch_and_int(&f->owed, ~(mark | (1 << r)));
    }
    return true;
 }
@@ -1684,6 +1702,20 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
                copy, sync))
    {
+#ifdef HAVE_THREADS
+      retro_ctx_memory_info_t live;
+      /* The worker is making a copy this write owes: it writes this
+       * memory after it. */
+      if (     paid && copy && f
+            && (retro_atomic_load_acquire_int(&f->owed)
+               & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING))
+            && (handle = autosave_flushable(slot, &live)))
+      {
+         autosave_flush(handle, live.data, 0, false);
+         content_save_written();
+         return true;
+      }
+#endif
       if (rewrite)
          save_files_unsynced = true;
       if (!copy)
