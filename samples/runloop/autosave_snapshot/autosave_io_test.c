@@ -3551,9 +3551,10 @@ static void refuse_copies(bool refuse)
       filestream_delete("backups");
 }
 
-/* A state load's image whose copy the main thread could not make is
- * written over its write and backed up from the file, before that
- * write lands again. The image is the worker's last write. */
+/* A state load's image whose copy the main thread could not make: that
+ * write leaves the file, its memory kept in a recovery file, and the
+ * image is written and backed up from the file before the memory
+ * lands. The image is the worker's last write. */
 static void lane_main_write_pays_failed(void)
 {
    static unsigned char disk[BIG], ram[BIG], l1[BIG];
@@ -3568,14 +3569,59 @@ static void lane_main_write_pays_failed(void)
    memcpy(ram, l1, BIG);
    event_save_files(true, false, true, true, NULL);
    refuse_copies(false);
+   CHECK(holds(SAVE, disk, BIG), "pays failed: the write made");
    retro_atomic_store_release_int(&gate_open, 1);
    wait_flushed();
    wait_requested();
-   CHECK(holds(SAVE, l1, BIG) && written_in_order("LDL"),
-         "pays failed: the image not written before the write again");
+   autosave_check();
+   wait_requested();
+   stop();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, newest,
+            sizeof(newest)) == 1 && holds(newest, l1, BIG),
+         "pays failed: the memory not in a recovery file");
+   CHECK(holds(SAVE, l1, BIG) && written_in_order("DL"),
+         "pays failed: the image not written before the memory");
    CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
             sizeof(newest)) == 1 && holds(newest, disk, BIG),
          "pays failed: the copy is not the pre-load save");
+   flush_lane_end();
+}
+
+/* A state load's image renamed into place, its copy not yet owed, and
+ * the main thread's copy from the image refused: that write leaves the
+ * file, and the next check writes the memory once the copy is made
+ * from the file. */
+static void lane_main_write_pay_fails_landed(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   fill_id(disk, BIG, 119, 'D');
+   fill_id(p1, BIG, 120, 'P');
+   fill_id(l1, BIG, 121, 'L');
+   flush_lane_begin(disk, ram);
+   start(ram, BIG, false);
+   memcpy(ram, p1, BIG);
+   stall(3);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(wait_stalled(), "pay fails landed: the worker did not stop "
+         "after its rename");
+   memcpy(ram, l1, BIG);
+   refuse_copies(true);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holds(SAVE, p1, BIG), "pay fails landed: the image written over");
+   refuse_copies(false);
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   autosave_check();
+   wait_requested();
+   stop();
+   CHECK(holds(SAVE, l1, BIG), "pay fails landed: the save is not the "
+         "memory");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 1 && holds(newest, p1, BIG),
+         "pay fails landed: the copy is not the pre-load save");
    flush_lane_end();
 }
 
@@ -5327,6 +5373,7 @@ int main(void)
    lane_flush_points_queue();
    lane_main_write_pays_waiting();
    lane_main_write_pays_landed();
+   lane_main_write_pay_fails_landed();
    lane_main_write_pays_both();
    lane_owed_by_both();
    lane_state_load_copy_once_compressed();

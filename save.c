@@ -1333,8 +1333,9 @@ static autosave_t *autosave_main_write(unsigned i)
 /* Main thread, before it writes the file of @handle itself: a state
  * load's image still in a slot is backed up from the image, oldest
  * first, as the worker would once it had written it. The slot is then
- * marked, unless a copy failed. */
-static void autosave_main_pay(autosave_t *handle, bool sync)
+ * marked. False when a copy failed: the file, which may hold that
+ * image with its copy not yet owed, must stay as it is. */
+static bool autosave_main_pay(autosave_t *handle, bool sync)
 {
    unsigned n;
    for (n = 0; n < 2; n++)
@@ -1366,7 +1367,7 @@ static void autosave_main_pay(autosave_t *handle, bool sync)
          }
       }
       if (r < SAVE_BACKUP_REASON_LAST)
-         continue;
+         return false;
       /* Retried when the worker takes the image; ends when it has
        * written it and owed the copies, which the file write makes. */
       while (     (w & AUTOSAVE_FLUSH_FULL)
@@ -1374,6 +1375,7 @@ static void autosave_main_pay(autosave_t *handle, bool sync)
                   (w & AUTOSAVE_FLUSH_BITS) | AUTOSAVE_FLUSH_PAID))
          w = retro_atomic_load_acquire_int(&handle->flush[slot]);
    }
+   return true;
 }
 
 /* The file holds @mem_info's memory now: the worker writes it again
@@ -1597,6 +1599,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    retro_ctx_memory_info_t mem_info;
    struct save_file *f;
    bool changed;
+   bool paid = true;
 #ifdef HAVE_THREADS
    autosave_t *handle;
 #endif
@@ -1634,7 +1637,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       }
    }
    else if ((handle = autosave_main_write(slot)) && copy)
-      autosave_main_pay(handle, sync);
+      paid = autosave_main_pay(handle, sync);
 #endif
 
    /* Quick check: if the file already exists and matches
@@ -1677,8 +1680,9 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    }
 
    changed = save_file_changed(f, ram.path);
-   if (!save_file_pay(f, ram.path, mem_info.data, mem_info.size,
-            copy, sync))
+   if (     !paid
+         || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
+               copy, sync))
    {
       if (rewrite)
          save_files_unsynced = true;
