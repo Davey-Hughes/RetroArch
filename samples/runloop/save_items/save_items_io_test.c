@@ -47,6 +47,34 @@ static void *io_test_items_realloc(void *ptr, size_t len)
    return realloc(ptr, len);
 }
 
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#include <retro_atomic.h>
+
+/* While set, the next thread save.c starts waits to run until it is
+ * cleared: a copy job held before it takes its image. */
+static retro_atomic_int_t thread_start_hold =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static void (*held_start_fn)(void*);
+
+static void held_start(void *data)
+{
+   while (retro_atomic_load_acquire_int(&thread_start_hold))
+      retro_sleep(1);
+   held_start_fn(data);
+}
+
+static sthread_t *io_test_sthread_create(void (*fn)(void*), void *data)
+{
+   if (retro_atomic_load_acquire_int(&thread_start_hold) && !held_start_fn)
+   {
+      held_start_fn = fn;
+      return sthread_create(held_start, data);
+   }
+   return sthread_create(fn, data);
+}
+#define sthread_create io_test_sthread_create
+#endif
 #define malloc io_test_malloc
 #define calloc io_test_calloc
 #define realloc io_test_save_realloc
@@ -95,6 +123,9 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
    io_test_cas((p), (expected), (desired))
 #endif
 #include "../../../save.c"
+#ifdef HAVE_THREADS
+#undef sthread_create
+#endif
 #undef filestream_atomic_in_place
 #undef filestream_write_file_atomic_synced
 #undef retro_eventcount_commit_wait
@@ -21353,6 +21384,337 @@ static void test_close_aside_saved_worker(void)
 }
 #endif
 
+/* An unsynced save of the files, as a network or web request makes */
+static bool save_files_now(void)
+{
+   return event_save_files(true, false, false, true, NULL);
+}
+
+/* A file with nonblank bytes, loaded into a buffer item and blanked:
+ * its next write owes the blanked copy. */
+static void blanked_item(const char *path, unsigned char *file, size_t len)
+{
+   struct retro_save_item items[1];
+   fill_bytes(file, len, 0x60);
+   put(path, file, len);
+   items[0] = buffer_item("srm", path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "blanked item: not loaded");
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+}
+
+#ifdef HAVE_THREADS
+static retro_atomic_int_t save_returned  = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t save_timed_out = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+/* Lets a held copy go when the save has not returned in 5 s: the main
+ * thread was making it. */
+static void copy_watchdog(void *data)
+{
+   unsigned i;
+   (void)data;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&save_returned))
+         return;
+      retro_sleep(1);
+   }
+   retro_atomic_store_release_int(&save_timed_out, 1);
+   retro_atomic_store_release_int(&copy_rename_mode, 0);
+}
+
+/* save_files_now() with a copy held: false in @main when the main
+ * thread made a copy itself. */
+static bool save_files_copy_held(bool *main)
+{
+   bool ok;
+   sthread_t *t;
+   retro_atomic_store_release_int(&save_returned, 0);
+   retro_atomic_store_release_int(&save_timed_out, 0);
+   t  = sthread_create(copy_watchdog, NULL);
+   ok = save_files_now();
+   retro_atomic_store_release_int(&save_returned, 1);
+   sthread_join(t);
+   *main = retro_atomic_load_acquire_int(&save_timed_out) != 0;
+   return ok;
+}
+
+/* Until every copy job has written its last, then the next frame's
+ * fill, which frees them with autosave off */
+static void jobs_done(void)
+{
+   unsigned i;
+   for (i = 0; i < autosave_state.num_retired; i++)
+      if (autosave_state.retired[i]->job)
+      {
+         sthread_join(autosave_state.retired[i]->thread);
+         autosave_state.retired[i]->thread = NULL;
+      }
+   event_save_items_fill(false);
+}
+
+static bool one_job(void)
+{
+   return   autosave_state.num_retired == 1
+         && autosave_state.retired[0]->job;
+}
+
+static void release_copy(void *data)
+{
+   (void)data;
+   retro_sleep(100);
+   copy_rename(false);
+}
+#endif
+
+/* A copy an item's file owes is made off the main thread, by a copy
+ * job that writes the image after it; the main thread copies nothing.
+ * Without threads the save makes it itself. */
+static void test_copy_off_main(void)
+{
+   unsigned char file[12];
+   char newest[PATH_MAX_LENGTH];
+#ifdef HAVE_THREADS
+   bool main = false;
+#endif
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+#ifdef HAVE_THREADS
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main), "copy_off_main: the save failed");
+   CHECK(!main, "copy_off_main: the main thread made the copy");
+   CHECK(one_job(), "copy_off_main: no copy job");
+   wait_copy_held();
+   CHECK(     holds(srm_path, file, sizeof(file))
+         && !copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0),
+         "copy_off_main: written before its copy");
+   copy_rename(false);
+   jobs_done();
+   CHECK(!autosave_state.num_retired, "copy_off_main: the job not freed");
+#else
+   CHECK(save_files_now(), "copy_off_main: the save failed");
+#endif
+   CHECK(holds(srm_path, image(), 12), "copy_off_main: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, newest, sizeof(newest))
+               == 1
+         && holds(newest, file, sizeof(file)) && !recovered(),
+         "copy_off_main: written over without its copy");
+}
+
+#ifdef HAVE_THREADS
+/* A save while the job makes its copy hands it the newer image, which
+ * takes the older one's place: the job writes only the newest, after
+ * the copy; nothing is recovered or shown. */
+static void test_copy_job_handoff(void)
+{
+   unsigned char file[12];
+   bool main = false;
+   unsigned n;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main, "job_handoff: no job");
+   wait_copy_held();
+   n       = notice_num;
+   wram[0] = 0x31;
+   CHECK(save_files_now(), "job_handoff: the second save");
+   CHECK(one_job(), "job_handoff: a second writer");
+   wram[0] = 0x32;
+   CHECK(save_files_now(), "job_handoff: the third save");
+   CHECK(     holds(srm_path, file, sizeof(file)) && !recovered()
+         && notice_num == n, "job_handoff: written before its copy");
+   copy_rename(false);
+   jobs_done();
+   CHECK(holds(srm_path, image(), 12), "job_handoff: newest not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && !recovered() && notice_num == n && !errors(),
+         "job_handoff: copied twice, recovered or shown");
+}
+
+/* A job that has ended leaves nothing owed: the next save writes on the
+ * main thread. One whose copy fails (pass 1) keeps the file, recovers
+ * the image, names it, and the next save owes the copy again. */
+static void test_copy_job_done(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      const char *path = pass ? blk_srm : srm_path;
+      start();
+      if (pass)
+      {
+         path_mkdir(BLK);
+         block_copies(true);
+      }
+      blanked_item(path, file, sizeof(file));
+      CHECK(save_files_now() && one_job(), "job_done: no job");
+      jobs_done();
+      if (!pass)
+      {
+         wram[0] = 0x41;
+         CHECK(     save_files_now() && !autosave_state.num_retired
+               && holds(path, image(), 12), "job_done: not written");
+         continue;
+      }
+      CHECK(     holds(path, file, sizeof(file)) && recovered() == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "job_done: failed copy not recovered or named");
+      block_copies(false);
+      CHECK(save_files_now() && one_job(), "job_done: not owed again");
+      jobs_done();
+      CHECK(     holds(path, image(), 12)
+            && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+            "job_done: copy not made later");
+   }
+}
+
+/* The close joins a job still making its copy before it writes: its
+ * image lands, after the copy, with no notice. */
+static void test_close_joins_copy(void)
+{
+   unsigned char file[12];
+   bool main = false;
+   sthread_t *t;
+   unsigned n;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(), "close_joins: no job");
+   wait_copy_held();
+   n = notice_num;
+   t = sthread_create(release_copy, NULL);
+   autosave_deinit();
+   sthread_join(t);
+   CHECK(!autosave_state.num_retired, "close_joins: the job not joined");
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && !recovered() && notice_num == n,
+         "close_joins: image lost, uncopied or shown");
+}
+
+/* No room for a job on the retired list: the main thread makes the
+ * copy and writes, as before. */
+static void test_copy_job_start_fails(void)
+{
+   unsigned char file[12];
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   fail_save_reallocs = true;
+   CHECK(save_files_now(), "job_start_fails: the save failed");
+   fail_save_reallocs = false;
+   CHECK(!autosave_state.num_retired, "job_start_fails: a job");
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && !recovered(), "job_start_fails: not copied and written");
+}
+
+/* An item's worker makes the copy its file owes: the save hands it the
+ * image, which it writes after the copy. */
+static void test_worker_woken_for_copy(void)
+{
+   unsigned char file[12];
+   bool main = false;
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "worker_copy: not loaded");
+   if (!(h = start_autosave(false)))
+      return;
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main, "worker_copy: the save");
+   CHECK(!autosave_state.num_retired, "worker_copy: a job beside the worker");
+   wait_copy_held();
+   CHECK(holds(srm_path, file, sizeof(file)), "worker_copy: written first");
+   copy_rename(false);
+   CHECK(wait_holds(srm_path, image(), 12), "worker_copy: not written");
+   autosave_deinit();
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1 && !recovered(),
+         "worker_copy: written over without its copy");
+}
+
+/* An old type's last image a type change left is copied by a job,
+ * from the image, not the file; the new type's write waits for it and
+ * is written by the next save. A copy that fails (pass 1) recovers the
+ * image, and the file still owes its copy. */
+static void test_type_change_copy_job(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      unsigned char old[12];
+      bool main = false;
+      struct retro_save_item items[1];
+      const char *path = pass ? blk_srm : srm_path;
+      const char *dir  = pass ? BLK "/backups" : BACKUPS;
+
+      start();
+      if (pass)
+         path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0x70);
+      put(path, file, sizeof(file));
+      items[0] = card_item("a", path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      card[0] ^= 0xff;
+      memcpy(old, file, sizeof(old));
+      old[0]   = card[0];
+      items[0] = buffer_item("b", path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[0] ^= 0xff;
+      if (pass)
+         block_copies(true);
+      /* The job waits to start: the new type's image finds the old
+       * one's waiting. */
+      held_start_fn = NULL;
+      retro_atomic_store_release_int(&thread_start_hold, 1);
+      CHECK(save_files_now() && one_job(),
+            "copy_job: no job for the old type");
+      retro_atomic_store_release_int(&thread_start_hold, 0);
+      jobs_done();
+      CHECK(holds(path, file, sizeof(file)), "copy_job: written first");
+      if (pass)
+      {
+         CHECK(     !copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
+               && holding("cfg/recovery", old, sizeof(old)) == 1,
+               "copy_job: failed copy not recovered");
+         block_copies(false);
+         CHECK(save_files_copy_held(&main) && !main, "copy_job: the save");
+         jobs_done();
+         CHECK(holds(path, image(), 12), "copy_job: new type not written");
+         CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && holding(dir, file, sizeof(file)) == 1,
+               "copy_job: the file not copied once owed again");
+         continue;
+      }
+      CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(dir, old, sizeof(old)) == 1
+            && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+            "copy_job: old type not copied from its image, or not named");
+      CHECK(     save_files_now() && !autosave_state.num_retired
+            && holds(path, image(), 12), "copy_job: new type not written");
+      CHECK(copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1,
+            "copy_job: copied twice");
+   }
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -21784,6 +22146,15 @@ int main(void)
 #endif
    test_item_in_place_failed_then();
    test_item_no_room();
+   test_copy_off_main();
+#ifdef HAVE_THREADS
+   test_copy_job_handoff();
+   test_copy_job_done();
+   test_close_joins_copy();
+   test_copy_job_start_fails();
+   test_worker_woken_for_copy();
+   test_type_change_copy_job();
+#endif
 
    save_items_clear();
    event_save_items_deinit();
