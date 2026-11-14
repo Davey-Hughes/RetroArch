@@ -683,7 +683,7 @@ def lane_nosave_netplay_disconnect(args, n):
     then = time.time() - 120
     os.utime(r.srm, (then, then))
     mtime = r.srm.stat().st_mtime_ns
-    port, host_port = 55700 + n, 55800 + n
+    port, host_port = free_port(), free_port(socket.SOCK_STREAM)
     cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
                    netplay_public_announce='false',
                    netplay_use_mitm_server='false',
