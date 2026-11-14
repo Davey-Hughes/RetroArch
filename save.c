@@ -311,13 +311,29 @@ static bool save_file_hold(struct save_file *f, const char *path,
    return ok;
 }
 
+/* @a and @b name the same file: Windows lists a folder's files with a
+ * separator the made name may not have used. */
+static bool save_file_same_path(const char *a, const char *b)
+{
+#ifdef _WIN32
+   for (; *a && *b; a++, b++)
+      if (     *a != *b
+            && !(   (*a == '/' || *a == '\\')
+                 && (*b == '/' || *b == '\\')))
+         return false;
+   return *a == *b;
+#else
+   return string_is_equal(a, b);
+#endif
+}
+
 /* A flush's or close's recovery file @rec keeps its image: when it is
  * the held one (an image both held), the next hold makes another. */
 static void save_file_unhold(struct save_file *f, const char *rec)
 {
    if (     f
          && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
-         && string_is_equal(f->held_path, rec))
+         && save_file_same_path(f->held_path, rec))
       retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
             SAVE_FILE_HELD_NONE);
 }
