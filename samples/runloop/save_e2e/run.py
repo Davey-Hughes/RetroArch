@@ -449,7 +449,7 @@ def lane_state_load_copy(args, n):
     state.  The autosave rests 60 s, so only the flush before each load
     writes the progress; the next write backs it up, once per load."""
     r = Run(args.run_dir, 'state_load_copy-%d' % n)
-    port = 55600 + n
+    port = free_port()
     cfg = r.config(autosave_interval='60', network_cmd_enable='true',
                    network_cmd_port=str(port),
                    sort_savestates_enable='false',
