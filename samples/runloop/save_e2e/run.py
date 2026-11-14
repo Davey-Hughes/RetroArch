@@ -173,6 +173,28 @@ class Run:
         return path.exists()
 
 
+# RetroArch's log lines for a port it could not bind.
+BIND_FAILED = ('[NetCMD] Failed to bind socket',
+               '[Netplay] Failed to bind port')
+
+
+def free_port(kind=socket.SOCK_DGRAM):
+    """A port nothing holds: a fixed one clashes with other runs of this
+    harness. RetroArch binds it a moment later."""
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind(('', 0))
+        return s.getsockname()[1]
+
+
+def port_taken(r):
+    """Another program took the port before RetroArch bound it."""
+    log = r.log.read_text(errors='replace') if r.log.exists() else ''
+    for line in log.splitlines():
+        if any(b in line for b in BIND_FAILED):
+            return 'environment: port taken: ' + line.strip()
+    return None
+
+
 def check(failures, cond, what):
     if not cond:
         failures.append(what)
@@ -365,7 +387,7 @@ def lane_explicit_save_copies(args, n):
     old, new = pattern(91), pattern(92)
     r.srm.write_bytes(old)
     os.chmod(r.srm, 0)
-    port = 55500 + n
+    port = free_port()
     cfg = r.config(autosave_interval='0', network_cmd_enable='true',
                    network_cmd_port=str(port))
     env = r.env(SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=92,
@@ -1523,6 +1545,9 @@ def main():
     for lane in lanes:
         for n in range(args.runs):
             r, failures = LANES[lane](args, n)
+            taken = port_taken(r) if failures else None
+            if taken:
+                failures = [taken]
             if failures:
                 bad += 1
                 print('FAIL %s run %d: %s (%s)' % (lane, n,
