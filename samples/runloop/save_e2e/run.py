@@ -1464,7 +1464,124 @@ def lane_close_while_held(args, n):
     return r, failures
 
 
+AUTO_STATE_CFG = dict(savestate_auto_save='true', savestate_auto_load='true',
+                      savestate_file_compression='false',
+                      savestate_thumbnail_enable='false',
+                      sort_savestates_enable='false',
+                      sort_savestates_by_content_enable='false')
+
+
+def auto_copies(r, name='game'):
+    """The not-loaded copies of states/<name>.state.auto, oldest first."""
+    d = r.dir / 'states' / 'backups'
+    if not d.is_dir():
+        return []
+    return sorted((p for p in d.rglob('*')
+                   if p.name.startswith(name + ' - ')
+                   and p.name.endswith(' - not-loaded.state.auto')),
+                  key=lambda p: p.name)
+
+
+def auto_state_clean(failures, r, log):
+    """No temps, no recovery files, no failure notices."""
+    states = r.dir / 'states'
+    check(failures, not [p for p in states.rglob('*')
+                         if p.name.endswith('.tmp')], 'a temp was left')
+    rec = r.dir / 'config' / 'recovery'
+    check(failures, not rec.is_dir() or not any(rec.rglob('*.state*')),
+          'a recovery file was made')
+    for bad in ('Unsaved progress', 'Could not keep', 'Could not put'):
+        check(failures, bad not in log, 'log: %s' % bad)
+
+
+def lane_auto_load_ignored(args, n):
+    """The core takes the auto-load and changes nothing, then the
+    session's automatic saves write over the .auto: the old one is
+    copied once a session, not when a copy already holds it."""
+    r = Run(args.run_dir, 'auto_load_ignored-%d' % n)
+    auto = r.dir / 'states' / 'game.state.auto'
+    cfg = r.config(savestate_automatic_interval='1', **AUTO_STATE_CFG)
+    failures = []
+
+    def session(seed, copies):
+        old = auto.read_bytes()
+        env = r.env(SAVE_E2E_IGNORE_LOAD=1, SAVE_E2E_FRAME_MS=10,
+                    SAVE_E2E_TOUCHES='30:%d' % seed)
+        r.start(args, cfg, 300, env)
+        rc = r.wait(60)
+        log = r.log.read_text(errors='replace')
+        got = auto_copies(r)
+        tag = 'session %d: ' % seed
+        check(failures, rc == 0, tag + 'retroarch exit %s' % rc)
+        check(failures, '(automatic)' in log, tag + 'no interval save')
+        check(failures, auto.exists() and pattern(seed) in auto.read_bytes(),
+              tag + 'the .auto is not the session\'s state')
+        check(failures, len(got) == copies,
+              tag + '%d copies, want %d' % (len(got), copies))
+        check(failures, any(p.read_bytes() == old for p in got),
+              tag + 'the old .auto is lost')
+        auto_state_clean(failures, r, log)
+
+    auto.write_bytes(pattern(61))
+    session(62, 1)
+    session(63, 2)
+    # The .auto the newest copy holds: no second copy of it
+    copies = auto_copies(r)
+    if copies:
+        auto.write_bytes(copies[-1].read_bytes())
+    session(64, 2)
+    return r, failures
+
+
+def lane_content_switch_auto_save(args, n):
+    """Other content loaded while a game runs: the first game's .auto is
+    written once, in its own name, and the one it replaced is copied."""
+    r = Run(args.run_dir, 'content_switch_auto_save-%d' % n)
+    port = free_port()
+    states = r.dir / 'states'
+    auto = states / 'game.state.auto'
+    other = r.dir / 'other.bin'
+    other.write_bytes(b'')
+    auto.write_bytes(pattern(71))
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
+                   **AUTO_STATE_CFG)
+    env = r.env(SAVE_E2E_IGNORE_LOAD=1, SAVE_E2E_FRAME_MS=10,
+                SAVE_E2E_TOUCHES='30:72')
+    r.start(args, cfg, 1000000000, env)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    failures = []
+    check(failures, r.wait_for(r.dir / 'touched-72'), 'no touch')
+    sock.sendto(('LOAD_CONTENT %s|%s' % (args.core, other)).encode(),
+                ('127.0.0.1', port))
+    deadline, loaded = time.time() + 30, False
+    while not loaded and time.time() < deadline \
+            and r.proc.poll() is None:
+        loaded = log_text(r).count('[Core] Version of libretro API') >= 2
+        time.sleep(0.05)
+    check(failures, loaded, 'the other content did not load')
+    # The new game's close is not under test
+    r.kill()
+    r.drain.join()
+    sock.close()
+    log = log_text(r)
+    got = auto_copies(r)
+    check(failures, auto.exists() and pattern(72) in auto.read_bytes(),
+          'the first game\'s .auto is not its state')
+    check(failures, log.count('[State] Auto save state to "%s"' % auto) == 1,
+          '%d auto state writes for the first game'
+          % log.count('[State] Auto save state to "%s"' % auto))
+    check(failures, len(got) == 1 and got[0].read_bytes() == pattern(71),
+          '%d copies of the replaced .auto' % len(got))
+    check(failures, not (states / 'other.state.auto').exists()
+          or pattern(72) not in (states / 'other.state.auto').read_bytes(),
+          'the first game\'s state went to the other\'s name')
+    auto_state_clean(failures, r, log)
+    return r, failures
+
+
 LANES = {
+    'auto_load_ignored': lane_auto_load_ignored,
+    'content_switch_auto_save': lane_content_switch_auto_save,
     'autosave_full_disk': lane_autosave_full_disk,
     'autosave_kill_mid_write': lane_autosave_kill_mid_write,
     'no_rewrite_at_launch': lane_no_rewrite_at_launch,

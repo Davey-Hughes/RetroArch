@@ -2753,6 +2753,24 @@ static bool content_auto_state_move_aside(const char *path, unsigned *held,
    return true;
 }
 
+/* Copies @path to the backups, or where no name fits there to its
+ * recovery folder. Files only, for any thread. */
+static bool content_auto_state_copy_aside(const char *path, bool sync)
+{
+   enum save_backup_result result = SAVE_BACKUP_FAILED;
+   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   if (dir && save_backups_dir(dir, PATH_MAX_LENGTH, path))
+      result = save_backups_copy_to(dir, path, NULL,
+            SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
+   if (     result == SAVE_BACKUP_FAILED && dir
+         && save_backups_recovery_dir(dir, PATH_MAX_LENGTH, path, NULL,
+            SAVE_BACKUP_NOT_LOADED))
+      result = save_backups_copy_to(dir, path, NULL,
+            SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
+   free(dir);
+   return result != SAVE_BACKUP_FAILED;
+}
+
 /* An .auto the session wanted and did not load (load failed, hardcore,
  * netplay, a replay, an entry slot) goes to the backups before the
  * first write over it: held as @held, or moved as @moved. */
@@ -2769,6 +2787,16 @@ static bool content_auto_state_set_aside(const char *path, unsigned *held,
          && !content_auto_state_move_aside(path, held, moved, len, sync))
       return false;
    runloop_st->auto_state_owned = true;
+   /* A load the core reported and ignored leaves the old one only on
+    * disk: a copy before the session's first automatic save over it */
+   if (     !runloop_st->auto_state_kept
+         && !content_auto_state_copy_aside(path, sync))
+   {
+      RARCH_ERR("[State] Could not keep \"%s\": not saving over it.\n",
+            path);
+      return false;
+   }
+   runloop_st->auto_state_kept  = true;
    return true;
 }
 

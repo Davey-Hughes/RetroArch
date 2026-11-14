@@ -395,6 +395,9 @@ struct runloop
    bool auto_state_save_ready;
    /* The .auto is this session's: loaded, or moved to the backups */
    bool auto_state_owned;
+   /* The .auto from before is in the backups: copied before the
+    * session's first automatic save over it */
+   bool auto_state_kept;
    /* At the auto-load: Auto Load State or asked, and the savestate
     * bypass.  The close goes by these: an override may be gone. */
    bool auto_state_wanted;

@@ -5,7 +5,8 @@
  *    run.py expects (seed SAVE_E2E_SEED) and creates SAVE_E2E_MARK.
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
- * SAVE_E2E_LATE=n: reports no save RAM before frame n. */
+ * SAVE_E2E_LATE=n: reports no save RAM before frame n.
+ * SAVE_E2E_IGNORE_LOAD=1: a state load reports success, changes nothing. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,7 @@ static retro_video_refresh_t video_cb;
 static retro_input_poll_t poll_cb;
 static unsigned char *sram;
 static size_t sram_size;
-static long frame, touch_frame = -1, late_frame;
+static long frame, touch_frame = -1, late_frame, ignore_load;
 static unsigned frame_ms, seed;
 static unsigned fb[16 * 16];
 /* SAVE_E2E_TOUCHES: "frame:seed,..."; each makes <mark>-<seed> */
@@ -137,7 +138,8 @@ RETRO_API bool retro_unserialize(const void *data, size_t len)
 {
    if (!sram || len < sram_size)
       return false;
-   memcpy(sram, data, sram_size);
+   if (!ignore_load)
+      memcpy(sram, data, sram_size);
    return true;
 }
 RETRO_API void retro_cheat_reset(void) { }
@@ -159,6 +161,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    frame_ms    = (unsigned)env_long("SAVE_E2E_FRAME_MS", 0);
    seed        = (unsigned)env_long("SAVE_E2E_SEED", 1);
    late_frame  = env_long("SAVE_E2E_LATE", 0);
+   ignore_load = env_long("SAVE_E2E_IGNORE_LOAD", 0);
    {
       const char *t = getenv("SAVE_E2E_TOUCHES");
       char *end;

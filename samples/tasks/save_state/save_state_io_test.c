@@ -2256,19 +2256,29 @@ static void test_auto_state(void)
        "auto state: turned on, once a session");
    stub_settings.bools.savestate_auto_load = false;
 
-   /* loaded, or Auto Load State off: written over as it is */
+   /* loaded (the core may have ignored it), or Auto Load State off:
+    * copied before the session's first automatic save over it */
    auto_state_clear(dir);
    retro_vfs_mkdir_impl(dir);
    stub_runloop.auto_state_owned = false;
    stub_runloop.auto_state_wanted = false;
+   stub_runloop.auto_state_kept  = false;
    filestream_write_file(path, "old", 3);
-   okf(content_auto_save_state(path) && auto_backups(path, "old") == 0,
-       "auto state: no copy without Auto Load State");
+   okf(content_auto_save_state(path) && auto_backups(path, "old") == 1,
+       "auto state: copied without Auto Load State");
    stub_runloop.auto_state_owned = true;
    stub_runloop.auto_state_wanted = true;
-   filestream_write_file(path, "old", 3);
-   okf(content_auto_save_state(path) && auto_backups(path, "old") == 0,
-       "auto state: no copy of the one loaded");
+   stub_runloop.auto_state_kept  = false;
+   filestream_write_file(path, "old2", 4);
+   okf(content_auto_save_state(path) && auto_backups(path, "old2") == 1,
+       "auto state: the one loaded is copied");
+   filestream_write_file(path, "old3", 4);
+   okf(content_auto_save_state(path) && auto_backups(path, NULL) == 2,
+       "auto state: the one loaded, once a session");
+   stub_runloop.auto_state_kept  = false;
+   filestream_write_file(path, "old2", 4);
+   okf(content_auto_save_state(path) && auto_backups(path, NULL) == 2,
+       "auto state: the one loaded, not when a copy holds it");
 
    /* no backups folder to keep it in: the unloaded one stays */
    auto_state_clear(dir);
@@ -2278,6 +2288,10 @@ static void test_auto_state(void)
    filestream_write_file(path, "old", 3);
    okf(!content_auto_save_state(path) && file_size(path) == 3,
        "auto state: not kept, not written over");
+   stub_runloop.auto_state_owned = true;
+   stub_runloop.auto_state_kept  = false;
+   okf(!content_auto_save_state(path) && file_size(path) == 3,
+       "auto state: the one loaded not kept, not written over");
 
    auto_state_clear(dir);
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -3019,12 +3033,14 @@ static void test_auto_state_policy_chain(void)
 {
    const char *path = "save_state_io_test_auto_-1.state";
    retro_time_t now = 10000000;
-   unsigned i;
+   unsigned i, kept;
 
    frontend_reset();
    core_fill(TEST_SAVE_STATE_CHUNK);
    stub_settings.uints.savestate_automatic_interval = 1;
    filestream_write_file(path, "old", 3);
+   /* Earlier lanes' copies of the same slot */
+   kept = auto_backups(path, NULL);
 
    for (i = 0; i < 11; i++)
    {
@@ -3037,7 +3053,7 @@ static void test_auto_state_policy_chain(void)
       content_save_state_automatic(now + 1000000);
       now += 10000000;
    }
-   okf(file_size(path) == 3 && auto_backups(path, NULL) == 0,
+   okf(file_size(path) == 3 && auto_backups(path, NULL) == kept,
        "policy chain: no interval save over it, no copies");
 
    /* the Auto slot saved or loaded by hand: the session's */
