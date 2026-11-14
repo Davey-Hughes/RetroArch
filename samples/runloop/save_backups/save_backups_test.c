@@ -724,6 +724,30 @@ static void backup_retention_not_loaded(void)
    CHECK(holds(ROOT "/notloaded/backups/Game - 2026-11-03 14-00-00 - 0001-kqmz - Snes9x - not-loaded.srm", "s0"));
 }
 
+/* previous-session keeps the newest 10 copies */
+static void backup_retention_previous_session(void)
+{
+   unsigned k;
+   char text[8];
+   struct save_backup_name name;
+   char dir[] = ROOT "/prevsession/backups";
+   save_backups_set_roots(ROOT "/prevsession", NULL, NULL, NULL, NULL,
+         NULL, "Snes9x");
+   for (k = 0; k < 12; k++)
+   {
+      set_time(15, 0, (int)k);
+      snprintf(text, sizeof(text), "p%u", k);
+      CHECK(save_backups_copy_to(dir, ROOT "/prevsession/Game.state.auto",
+            NULL, SAVE_BACKUP_PREVIOUS_SESSION, text, strlen(text), false)
+            == SAVE_BACKUP_MADE);
+   }
+   CHECK(count_files(dir) == 10);
+   CHECK(!path_is_valid(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-01 - 0002-kqmz - Snes9x - previous-session.state.auto"));
+   CHECK(holds(ROOT "/prevsession/backups/Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", "p2"));
+   CHECK(save_backups_parse("Game - 2026-11-03 15-00-02 - 0003-kqmz - Snes9x - previous-session.state.auto", &name)
+         && name.reason == SAVE_BACKUP_PREVIOUS_SESSION);
+}
+
 /* A not-loaded automatic state held beside itself while a task copies
  * it: the held names, naming the copy, its retention, and the temps of
  * copies that never finished. */
@@ -2432,6 +2456,7 @@ int main(void)
    skip_other_device();
    backup_retention();
    backup_retention_not_loaded();
+   backup_retention_previous_session();
    backup_held();
    backup_retention_cut();
    backup_retention_long();

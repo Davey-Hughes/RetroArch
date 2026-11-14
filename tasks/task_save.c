@@ -2790,21 +2790,33 @@ static bool content_auto_state_copy_aside(const char *path, bool sync)
    char *dir = (char*)malloc(PATH_MAX_LENGTH);
    if (dir && save_backups_dir(dir, PATH_MAX_LENGTH, path))
       result = save_backups_copy_to(dir, path, NULL,
-            SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
+            SAVE_BACKUP_PREVIOUS_SESSION, NULL, 0, sync);
    if (     result == SAVE_BACKUP_FAILED && dir
          && save_backups_recovery_dir(dir, PATH_MAX_LENGTH, path, NULL,
-            SAVE_BACKUP_NOT_LOADED))
+            SAVE_BACKUP_PREVIOUS_SESSION))
       result = save_backups_copy_to(dir, path, NULL,
-            SAVE_BACKUP_NOT_LOADED, NULL, 0, sync);
+            SAVE_BACKUP_PREVIOUS_SESSION, NULL, 0, sync);
    free(dir);
    return result != SAVE_BACKUP_FAILED;
 }
 
+/* @path holds @data: size first, then bytes. */
+static bool content_auto_state_same(const char *path, const void *data,
+      size_t len)
+{
+#if defined(HAVE_COMPRESSION)
+   return rzipstream_matches_buf(path, data, len);
+#else
+   return filestream_matches_buf(path, data, len);
+#endif
+}
+
 /* An .auto the session wanted and did not load (load failed, hardcore,
  * netplay, a replay, an entry slot) goes to the backups before the
- * first write over it: held as @held, or moved as @moved. */
-static bool content_auto_state_set_aside(const char *path, unsigned *held,
-      char *moved, size_t len, bool sync)
+ * first write over it: held as @held, or moved as @moved. @data is the
+ * state about to be written. */
+static bool content_auto_state_set_aside(const char *path, const void *data,
+      size_t data_len, unsigned *held, char *moved, size_t len, bool sync)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    settings_t *settings        = config_get_ptr();
@@ -2817,8 +2829,10 @@ static bool content_auto_state_set_aside(const char *path, unsigned *held,
       return false;
    runloop_st->auto_state_owned = true;
    /* A load the core reported and ignored leaves the old one only on
-    * disk: a copy before the session's first automatic save over it */
+    * disk: a copy before the session's first automatic save over it,
+    * unless it holds that state */
    if (     !runloop_st->auto_state_kept
+         && !content_auto_state_same(path, data, data_len)
          && !content_auto_state_copy_aside(path, sync))
    {
       RARCH_ERR("[State] Could not keep \"%s\": not saving over it.\n",
@@ -2920,12 +2934,6 @@ static bool content_auto_state_write(const char *path, bool closing)
    /* A failed close (rzip's last chunk, a full disk) is a failed save. */
    _close_ret = intfstream_close(file);
    free(file);
-   /* Kept for a recovery file at a close only */
-   if (!closing)
-   {
-      free(serial_data);
-      serial_data = NULL;
-   }
 
    /* No room to record a move: one could not be put back. At a close
     * the new one is synced before the old one moves, as Save State. */
@@ -2933,9 +2941,15 @@ static bool content_auto_state_write(const char *path, bool closing)
    if (     _close_ret == 0
          && (   !moved
              || (closing && !content_sync_file(tmp_path))
-             || !content_auto_state_set_aside(path, &held, moved,
-               PATH_MAX_LENGTH, closing)))
+             || !content_auto_state_set_aside(path, serial_data, _len,
+               &held, moved, PATH_MAX_LENGTH, closing)))
       _close_ret = -1;
+   /* Kept for a recovery file at a close only */
+   if (!closing)
+   {
+      free(serial_data);
+      serial_data = NULL;
+   }
    if (!content_finish_state_tmp(path, tmp_path, suffix, _close_ret == 0,
             closing))
    {

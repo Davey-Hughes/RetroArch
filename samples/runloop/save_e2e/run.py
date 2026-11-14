@@ -1471,14 +1471,14 @@ AUTO_STATE_CFG = dict(savestate_auto_save='true', savestate_auto_load='true',
                       sort_savestates_by_content_enable='false')
 
 
-def auto_copies(r, name='game'):
-    """The not-loaded copies of states/<name>.state.auto, oldest first."""
+def auto_copies(r, name='game', reason='previous-session'):
+    """The <reason> copies of states/<name>.state.auto, oldest first."""
     d = r.dir / 'states' / 'backups'
     if not d.is_dir():
         return []
     return sorted((p for p in d.rglob('*')
                    if p.name.startswith(name + ' - ')
-                   and p.name.endswith(' - not-loaded.state.auto')),
+                   and p.name.endswith(' - %s.state.auto' % reason)),
                   key=lambda p: p.name)
 
 
@@ -1518,6 +1518,8 @@ def lane_auto_load_ignored(args, n):
               tag + 'the .auto is not the session\'s state')
         check(failures, len(got) == copies,
               tag + '%d copies, want %d' % (len(got), copies))
+        check(failures, not auto_copies(r, reason='not-loaded'),
+              tag + 'a not-loaded copy')
         check(failures, any(p.read_bytes() == old for p in got),
               tag + 'the old .auto is lost')
         auto_state_clean(failures, r, log)
@@ -1530,6 +1532,31 @@ def lane_auto_load_ignored(args, n):
     if copies:
         auto.write_bytes(copies[-1].read_bytes())
     session(64, 2)
+    return r, failures
+
+
+def lane_auto_state_same(args, n):
+    """The session's automatic saves write the state the .auto already
+    holds: no copy of it."""
+    r = Run(args.run_dir, 'auto_state_same-%d' % n)
+    auto = r.dir / 'states' / 'game.state.auto'
+    cfg = r.config(savestate_automatic_interval='1', **AUTO_STATE_CFG)
+    failures = []
+    r.start(args, cfg, 300, r.env(SAVE_E2E_FRAME_MS=10,
+                                  SAVE_E2E_TOUCHES='30:81'))
+    rc = r.wait(60)
+    first = auto.read_bytes() if auto.exists() else b''
+    check(failures, rc == 0 and pattern(81) in first,
+          'first session: exit %s, no .auto' % rc)
+    r.start(args, cfg, 300, r.env(SAVE_E2E_FRAME_MS=10))
+    rc = r.wait(60)
+    log = r.log.read_text(errors='replace')
+    got = auto_copies(r) + auto_copies(r, reason='not-loaded')
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, '[State] Auto save state to' in log, 'no auto save')
+    check(failures, auto.read_bytes() == first, 'the .auto changed')
+    check(failures, not got, '%d copies' % len(got))
+    auto_state_clean(failures, r, log)
     return r, failures
 
 
@@ -1648,6 +1675,7 @@ def lane_symlink_save_kept(args, n):
 
 LANES = {
     'auto_load_ignored': lane_auto_load_ignored,
+    'auto_state_same': lane_auto_state_same,
     'symlink_save_kept': lane_symlink_save_kept,
     'content_switch_auto_save': lane_content_switch_auto_save,
     'autosave_full_disk': lane_autosave_full_disk,

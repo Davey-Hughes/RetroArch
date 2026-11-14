@@ -96,7 +96,8 @@ static const char *const save_backups_reasons[SAVE_BACKUP_REASON_LAST] =
    "blanked",
    "unsaved",
    "replaced",
-   "deleted"
+   "deleted",
+   "previous-session"
 };
 
 static char *save_backups_roots[SAVE_BACKUPS_ROOT_LAST];
@@ -948,6 +949,7 @@ static bool save_backups_retained(const struct save_backups_copies *c,
          || reason == SAVE_BACKUP_CHANGED_ELSEWHERE
          || reason == SAVE_BACKUP_REPLACED
          || reason == SAVE_BACKUP_DELETED
+         || reason == SAVE_BACKUP_PREVIOUS_SESSION
          || (  reason == SAVE_BACKUP_NOT_LOADED
             && string_is_equal(c->ext, ".state.auto")));
 }

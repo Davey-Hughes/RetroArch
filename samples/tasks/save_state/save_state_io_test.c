@@ -2141,7 +2141,8 @@ static void test_writes_counted(void)
  * before the first write over it.
  * ----------------------------------------------------------------- */
 /* Not-loaded copies in @dir holding @want; NULL @want: any content */
-static unsigned auto_backups_in(const char *dir, const char *want)
+static unsigned auto_backups_in(const char *dir, const char *want,
+      enum save_backup_reason reason)
 {
    unsigned i, n = 0;
    struct string_list *list;
@@ -2154,7 +2155,7 @@ static unsigned auto_backups_in(const char *dir, const char *want)
       void   *data = NULL;
       int64_t len  = 0;
       if (     save_backups_parse(path_basename(list->elems[i].data), &name)
-            && name.reason == SAVE_BACKUP_NOT_LOADED
+            && name.reason == reason
             && (  !want
                || (  filestream_read_file(list->elems[i].data, &data, &len)
                   && len == (int64_t)strlen(want)
@@ -2171,7 +2172,15 @@ static unsigned auto_backups(const char *auto_path, const char *want)
    char dir[PATH_MAX_LENGTH];
    if (!save_backups_dir(dir, sizeof(dir), auto_path))
       return 0;
-   return auto_backups_in(dir, want);
+   return auto_backups_in(dir, want, SAVE_BACKUP_NOT_LOADED);
+}
+
+static unsigned session_backups(const char *auto_path, const char *want)
+{
+   char dir[PATH_MAX_LENGTH];
+   if (!save_backups_dir(dir, sizeof(dir), auto_path))
+      return 0;
+   return auto_backups_in(dir, want, SAVE_BACKUP_PREVIOUS_SESSION);
 }
 
 static void auto_state_clear(const char *dir)
@@ -2264,21 +2273,29 @@ static void test_auto_state(void)
    stub_runloop.auto_state_wanted = false;
    stub_runloop.auto_state_kept  = false;
    filestream_write_file(path, "old", 3);
-   okf(content_auto_save_state(path) && auto_backups(path, "old") == 1,
+   okf(content_auto_save_state(path) && session_backups(path, "old") == 1
+         && auto_backups(path, NULL) == 0,
        "auto state: copied without Auto Load State");
    stub_runloop.auto_state_owned = true;
    stub_runloop.auto_state_wanted = true;
    stub_runloop.auto_state_kept  = false;
    filestream_write_file(path, "old2", 4);
-   okf(content_auto_save_state(path) && auto_backups(path, "old2") == 1,
+   okf(content_auto_save_state(path) && session_backups(path, "old2") == 1,
        "auto state: the one loaded is copied");
    filestream_write_file(path, "old3", 4);
-   okf(content_auto_save_state(path) && auto_backups(path, NULL) == 2,
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
        "auto state: the one loaded, once a session");
    stub_runloop.auto_state_kept  = false;
    filestream_write_file(path, "old2", 4);
-   okf(content_auto_save_state(path) && auto_backups(path, NULL) == 2,
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
        "auto state: the one loaded, not when a copy holds it");
+   stub_runloop.auto_state_kept  = false;
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2
+         && stub_runloop.auto_state_kept,
+       "auto state: not when it holds the state written");
+   filestream_write_file(path, "old4", 4);
+   okf(content_auto_save_state(path) && session_backups(path, NULL) == 2,
+       "auto state: none later in a session it held the state");
 
    /* no backups folder to keep it in: the unloaded one stays */
    auto_state_clear(dir);
@@ -2346,7 +2363,7 @@ static void test_auto_state_no_room(void)
    filestream_write_file(path, "old", 3);
    okf(content_auto_save_state(path) && file_size(path) > (long)core_len,
        "auto state: no room, the save is written");
-   okf(auto_backups_in(dir, "old") == 1,
+   okf(auto_backups_in(dir, "old", SAVE_BACKUP_NOT_LOADED) == 1,
        "auto state: no room, the unloaded one is in its recovery folder");
 
    /* the new one not moved in: the old one back from there */
@@ -2355,7 +2372,7 @@ static void test_auto_state_no_room(void)
    filestream_write_file(path, "old", 3);
    __atomic_store_n(&refuse_renames, REFUSE_FINISH, __ATOMIC_RELAXED);
    okf(!content_auto_save_state(path) && file_size(path) == 3
-         && auto_backups_in(dir, NULL) == 0,
+         && auto_backups_in(dir, NULL, SAVE_BACKUP_NOT_LOADED) == 0,
        "auto state: no room, a failed finish puts it back from there");
    __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
 
@@ -2365,7 +2382,7 @@ static void test_auto_state_no_room(void)
    filestream_write_file(held, "held", 4);
    content_auto_state_keep(path);
    pump(100);
-   okf(auto_backups_in(dir, "held") == 1,
+   okf(auto_backups_in(dir, "held", SAVE_BACKUP_NOT_LOADED) == 1,
        "auto state: no room, a held one is copied to its recovery folder");
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    deep_rm("sst_deep");
