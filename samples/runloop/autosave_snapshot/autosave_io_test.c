@@ -319,9 +319,9 @@ static unsigned worker_save_opens;
  * CLOSE_TEMP (4) or a later one (5), or after its first open of the
  * save itself for writing (6) or a later one (7), just before it
  * owes the first save its cut (8) or blanked (9) copy, before it
- * opens the save to read it (10), or just before it claims the first
- * save's cut copy (11), until stall_mode changes; the main thread never
- * stops. */
+ * opens the save to read it (10), just before it claims the first
+ * save's cut copy (11), or before it opens a recovery file to write it
+ * (12), until stall_mode changes; the main thread never stops. */
 static retro_atomic_int_t stall_mode;
 static retro_atomic_int_t stalled;
 
@@ -379,6 +379,9 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && string_is_equal(path_basename(path), SAVE))
       stall_here(10);
+   if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && strstr(path, "recovery"))
+      stall_here(12);
 #endif
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && string_is_equal(path_basename(path), WORKER_TEMP))
@@ -2492,15 +2495,15 @@ static void lane_flush_same_image(void)
       set_vfs(4096, false);
       start_at(save, ram, BIG, false);
 
-      /* Besides one notice per flush: once a session, the copy that
-       * cannot be made, or else the autosave write that failed; and
-       * once, the session's recovery file the checks replace. */
+      /* Besides one notice per flush, once a session: the autosave
+       * write that failed, or else the session's recovery file the
+       * checks replace. The copy that cannot be made is logged. */
       flush_failing(ram, p1);
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, newest, sizeof(newest)) == 1
             && holds(newest, p1, BIG),
             "same: the image is not in one recovery file");
       CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
-            && notice_num == 1 + c, "same: not told");
+            && notice_num == 1, "same: not told");
       if (!c)
          CHECK(copies(dir, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
                "same: no newer copy to skip over");
@@ -2510,7 +2513,7 @@ static void lane_flush_same_image(void)
             && holds(newest, p1, BIG),
             "same: the same image made another file");
       CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2
-            && notice_num == 3, "same: the same image not told");
+            && notice_num == 3 - c, "same: the same image not told");
 
       flush_failing(ram, p2);
       flush_failing(ram, p1);
@@ -2521,7 +2524,7 @@ static void lane_flush_same_image(void)
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
             "same: the newest not compared");
       CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 5 + c
-            && notice_num == 6 + c, "same: not one notice each");
+            && notice_num == 6, "same: not one notice each");
 
       /* The chain's first folder works again: the newest is still in
        * the fallback, and is the file. */
@@ -2532,13 +2535,15 @@ static void lane_flush_same_image(void)
          CHECK(!copies("blk/backups", SAVE_BACKUP_UNSAVED, NULL, 0)
                && copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
                "same: the newest in another folder not compared");
-         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 7 && notice_num == 8,
+         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 7 && notice_num == 7,
                "same: the other folder's not told");
       }
       capture_and_wait();
       CHECK(holds(save, c ? cut : disk, c ? (size_t)cut_len : BIG),
             "same: the save changed");
-      CHECK(!logged('W', "") && !logged('E', ""), "same: the worker logged");
+      CHECK(logged('W', "Couldn't back up") == (c ? 5u : 0u)
+            && logged('W', "") == (c ? 5u : 0u) && !logged('E', ""),
+            "same: the worker logged other than its failed copies");
       stop();
       set_vfs(0, false);
       use_test_vfs(false);
@@ -2548,6 +2553,9 @@ static void lane_flush_same_image(void)
    }
    clean();
 }
+
+static void stall(int mode);
+static bool wait_stalled(void);
 
 /* A flush whose owed copy cannot be made: the save stays and the image
  * goes to one recovery file; both notices, each once. Later checks
@@ -2576,10 +2584,17 @@ static void lane_flush_copy_fails(void)
    path_init_savefile_rtc(save);
    CHECK(!event_load_save_files(false), "flush_copy: a cut rzip loaded");
    notice_num = 0;
+   use_test_vfs(true);
    start_at(save, ram, BIG, false);
 
+   /* No notice before the image is kept, then only where it is */
    memcpy(ram, p1, BIG);
+   stall(12);
    event_flush_save_files(true, false, bsl);
+   CHECK(wait_stalled(), "flush_copy: the image never kept");
+   autosave_check();
+   CHECK(!notice_num, "flush_copy: told before the image was kept");
+   stall(0);
    wait_flushed();
    memcpy(ram, l1, BIG);
    wait_requested();
@@ -2593,9 +2608,11 @@ static void lane_flush_copy_fails(void)
       capture_and_wait();
    CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2,
          "flush_copy: not one recovery notice each");
-   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
-         "flush_copy: not one backup notice");
-   CHECK(notice_num == 3, "flush_copy: another notice");
+   CHECK(!notices(MSG_SAVE_BACKUP_FAILED),
+         "flush_copy: a backup notice besides where the save went");
+   CHECK(notice_num == 2, "flush_copy: another notice");
+   CHECK(logged('W', "Couldn't back up") == 1,
+         "flush_copy: the failed copy not logged");
    CHECK(!logged('W', "Unsaved progress"), "flush_copy: the worker logged");
    CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
             sizeof(newest)) == 2 && holds(newest, l1, BIG),
@@ -2609,10 +2626,13 @@ static void lane_flush_copy_fails(void)
    CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
             sizeof(newest)) == 2 && holds(newest, ram, BIG),
          "flush_copy: the close's image is not in the session's file");
-   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2 && notice_num == 3,
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2 && notice_num == 2,
          "flush_copy: the close named it again");
+   CHECK(logged('W', "Couldn't back up") == 2,
+         "flush_copy: the close's failed copy not logged");
    CHECK(logged('W', "Unsaved progress") == 1,
          "flush_copy: the close not logged");
+   use_test_vfs(false);
    path_deinit_savefile();
    clean();
 }
@@ -2653,6 +2673,8 @@ static void lane_flush_unrecoverable(void)
    autosave_check();
    CHECK(notices(MSG_SAVE_WRITE_FAILED) == 2,
          "unrecoverable: the second not shown");
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 3,
+         "unrecoverable: the lost image's failed copy not shown");
    CHECK(!notices(MSG_SAVE_WRITE_RECOVERED),
          "unrecoverable: told it was recovered");
    CHECK(holds(save, disk, BIG), "unrecoverable: the save changed");
@@ -2668,8 +2690,9 @@ static void lane_flush_unrecoverable(void)
    event_flush_save_files(true, false, bsl);
    stop();
    CHECK(notices(MSG_SAVE_WRITE_FAILED) == 3, "unrecoverable: not shown at exit");
-   CHECK(logged_msg(MSG_SAVE_WRITE_FAILED) == 1 && logged('W', "") == 1,
-         "unrecoverable: not one log line at exit");
+   CHECK(logged_msg(MSG_SAVE_WRITE_FAILED) == 1
+         && logged('W', "Couldn't back up") == 2 && logged('W', "") == 3,
+         "unrecoverable: not one log line at exit and each failed copy");
    set_vfs(0, false);
    use_test_vfs(false);
    path_deinit_savefile();
@@ -2746,10 +2769,11 @@ static void lane_flush_fails_at_quit(void)
             sizeof(newest)) == 1 && holds(newest, p1, BIG),
          "fails_at_quit: the image is not in one recovery file, copy failed");
    CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
-         && notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 2,
-         "fails_at_quit: not one notice each, copy failed");
-   CHECK(logged_msg(MSG_SAVE_WRITE_RECOVERED) == 1 && logged('W', "") == 1,
-         "fails_at_quit: not one log line, copy failed");
+         && !notices(MSG_SAVE_BACKUP_FAILED) && notice_num == 1,
+         "fails_at_quit: not one notice, copy failed");
+   CHECK(logged_msg(MSG_SAVE_WRITE_RECOVERED) == 1
+         && logged('W', "Couldn't back up") == 1 && logged('W', "") == 2,
+         "fails_at_quit: not one log line each, copy failed");
    gate_next = false;
    gate_ec   = NULL;
    path_deinit_savefile();
@@ -4785,6 +4809,75 @@ static void lane_held_flush_kept(void)
 #endif
 }
 
+/* Copies that fail with nowhere to hold the image: the backup notice,
+ * once, is all that tells it; a state load's flush or a close write adds
+ * that it was not saved. */
+static void lane_copy_fails_nowhere(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned i;
+
+   for (i = 0; i < 3; i++)
+   {
+      clean();
+      save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 31);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false), "nowhere: a cut rzip loaded");
+      notice_num = 0;
+      start_at(save, ram, BIG, false);
+      fill(ram, BIG, 32);
+      if (i == 2)
+      {
+         /* On the main thread; autosave's last check tells the copy */
+         event_save_files(true, false, true, true, NULL);
+         stop();
+         CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 2,
+               "nowhere: the close not shown as not saved and not backed up");
+         CHECK(holds(save, cut, (size_t)cut_len),
+               "nowhere: the close wrote the save");
+         CHECK(logged('W', "Couldn't back up") == 1,
+               "nowhere: the close's failed copy not logged");
+         path_deinit_savefile();
+         continue;
+      }
+      if (i)
+      {
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         wait_flushed();
+         autosave_check();
+         CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 2,
+               "nowhere: the flush not shown as not saved and not backed up");
+      }
+      capture_and_wait();
+      ram[0]++;
+      capture_and_wait();
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "nowhere: the backup notice not shown once");
+      CHECK(notices(MSG_SAVE_WRITE_FAILED) == i && notice_num == 1 + i,
+            "nowhere: another notice");
+      CHECK(!notices(MSG_SAVE_WRITE_RECOVERED), "nowhere: told recovered");
+      CHECK(holds(save, cut, (size_t)cut_len), "nowhere: the save written");
+      stop();
+      path_deinit_savefile();
+   }
+   clean();
+#endif
+}
+
 /* An autosave that keeps failing is shown once a session; each
  * close or flush write that fails is shown. No recovery file can be
  * made here (a file where its folder goes, no config folder). */
@@ -5455,6 +5548,7 @@ int main(void)
    lane_blanked_backed_up();
    lane_owed_copy_fails();
    lane_held_flush_kept();
+   lane_copy_fails_nowhere();
    lane_write_failed_notice();
    lane_recovery_announced();
    lane_recovery_announced_after_write();
