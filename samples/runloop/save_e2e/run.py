@@ -248,6 +248,54 @@ def lane_autosave_full_disk(args, n):
     return r, failures
 
 
+def lane_owed_copy_fails_then_kill(args, n):
+    """A save whose copy can't be made (a file where the backups folder
+    goes) stays as it is; each autosave's image replaces one recovery
+    file in config/recovery, named once, and a kill leaves the newest
+    there."""
+    r = Run(args.run_dir, 'owed_copy_fails_then_kill-%d' % n)
+    old = pattern(91)
+    r.srm.write_bytes(old)
+    os.chmod(r.srm, 0)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_TOUCHES='30:92,250:93')
+    r.start(args, r.config(), 1000000000, env)
+    failures = []
+
+    def held(seed):
+        deadline = time.time() + 20
+        while time.time() < deadline and r.proc.poll() is None:
+            got = r.copies('unsaved', rec)
+            if len(got) == 1 and got[0].read_bytes() == pattern(seed):
+                break
+            time.sleep(0.05)
+        return r.copies('unsaved', rec)
+
+    check(failures, r.wait_for(r.dir / 'touched-92'), 'no first touch')
+    os.chmod(r.srm, 0o644)
+    got1 = held(92)
+    check(failures, len(got1) == 1 and got1[0].read_bytes() == pattern(92),
+          'the first image is not in one recovery file: %s' % got1)
+    check(failures, r.wait_for(r.dir / 'touched-93'), 'no second touch')
+    got2 = held(93)
+    r.kill()
+    r.drain.join()
+    log = log_text(r)
+    told = [l for l in log.splitlines() if "Couldn't" in l
+            and r.srm.name in l]
+    check(failures, len(got2) == 1 and got2[0].read_bytes() == pattern(93),
+          'the second image is not in one recovery file: %s' % got2)
+    check(failures, got1 == got2, 'not the same recovery file')
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    check(failures, not r.temps(), 'temporaries left: %s' % r.temps())
+    # The recovery file's notice is on screen only (the autosave lanes
+    # count it); the log has the load's notice and nothing else.
+    check(failures, len(told) == 1 and "Couldn't read" in told[0],
+          'notices: %s' % told)
+    return r, failures
+
+
 def lane_autosave_kill_mid_write(args, n):
     """Killed in the middle of an autosave write, the save is
     the old image or the new one, never a part."""
@@ -1674,6 +1722,7 @@ def lane_symlink_save_kept(args, n):
 
 
 LANES = {
+    'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
     'auto_state_same': lane_auto_state_same,
     'symlink_save_kept': lane_symlink_save_kept,

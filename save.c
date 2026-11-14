@@ -84,7 +84,8 @@ enum save_file_flags
    SAVE_FILE_CHANGED_ELSEWHERE  = (1 << 11),
    SAVE_FILE_CHANGED_NOTICED    = (1 << 12),
    SAVE_FILE_RECOVERY_MADE      = (1 << 13),
-   SAVE_FILE_WRITTEN_AFTER      = (1 << 14)
+   SAVE_FILE_WRITTEN_AFTER      = (1 << 14),
+   SAVE_FILE_HELD_NOTICED       = (1 << 15)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -94,6 +95,14 @@ enum save_file_rec_flags
    SAVE_FILE_REC_CRC            = (1 << 1), /* rec_crc is set */
    SAVE_FILE_REC_KEPT           = (1 << 2), /* a recovery file holds it */
    SAVE_FILE_REC_UNSYNCED       = (1 << 3)
+};
+
+/* save_file.held: the session's one recovery file while a copy fails */
+enum save_file_held
+{
+   SAVE_FILE_HELD_NONE = 0,
+   SAVE_FILE_HELD_BUSY,         /* a thread makes or replaces it */
+   SAVE_FILE_HELD_MADE
 };
 
 /* One per entry of task_save_files, for the session. Workers read and
@@ -112,6 +121,10 @@ struct save_file
     * change copy, for their notices */
    retro_atomic_int_t rec_place;
    retro_atomic_int_t copy_place;
+   /* enum save_file_held; held_path is named before MADE and never
+    * changes after */
+   retro_atomic_int_t held;
+   char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
    unsigned rec_flags;          /* enum save_file_rec_flags */
@@ -140,6 +153,8 @@ static struct save_file *save_file_get(unsigned slot)
          retro_atomic_int_init(&save_files[i].first_bsl, 0);
          retro_atomic_int_init(&save_files[i].rec_place, 0);
          retro_atomic_int_init(&save_files[i].copy_place, 0);
+         retro_atomic_int_init(&save_files[i].held, SAVE_FILE_HELD_NONE);
+         save_files[i].held_path = NULL;
          save_files[i].rec_crc   = 0;
          save_files[i].rec_flags = 0;
       }
@@ -265,11 +280,54 @@ static bool save_image_blank(const void *data, size_t len)
    return true;
 }
 
+/* @data, meant for @path, in the session's one recovery file while a
+ * copy @path owes fails: made once (with @make), then replaced as the
+ * image changes. False when that file does not hold it. */
+static bool save_file_hold(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync, bool make)
+{
+   bool ok = false;
+   int was = retro_atomic_load_acquire_int(&f->held);
+   if (     !len || was == SAVE_FILE_HELD_BUSY
+         || (was == SAVE_FILE_HELD_NONE && !make)
+         || !retro_atomic_cas_int(&f->held, was, SAVE_FILE_HELD_BUSY))
+      return false;
+   if (was == SAVE_FILE_HELD_MADE)
+      ok =  filestream_matches_buf(f->held_path, data, len)
+         || (sync
+            ? filestream_write_file_atomic_synced(f->held_path, data,
+               (int64_t)len)
+            : filestream_write_file_atomic(f->held_path, data,
+               (int64_t)len));
+   else if ((   f->held_path
+             || (f->held_path = (char*)malloc(PATH_MAX_LENGTH)))
+         && save_backups_recover_away(f->held_path, PATH_MAX_LENGTH, path,
+            data, len, sync))
+   {
+      ok  = true;
+      was = SAVE_FILE_HELD_MADE;
+   }
+   retro_atomic_store_release_int(&f->held, was);
+   return ok;
+}
+
+/* A flush's or close's recovery file @rec keeps its image: when it is
+ * the held one (an image both held), the next hold makes another. */
+static void save_file_unhold(struct save_file *f, const char *rec)
+{
+   if (     f
+         && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
+         && string_is_equal(f->held_path, rec))
+      retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
+            SAVE_FILE_HELD_NONE);
+}
+
 /* Makes the copies @f owes before @path is written over with @data.
- * False when one is owed and not made: the file must stay as it is.
- * Without @copy (a write inside a frame) nothing is copied. */
+ * False when one is owed and not made: the file must stay as it is,
+ * and with @hold @data goes to save_file_hold(). Without @copy (a
+ * write inside a frame) nothing is copied. */
 static bool save_file_pay(struct save_file *f, const char *path,
-      const void *data, size_t len, bool copy, bool sync)
+      const void *data, size_t len, bool copy, bool sync, bool hold)
 {
    unsigned r;
    int owed;
@@ -315,6 +373,9 @@ static bool save_file_pay(struct save_file *f, const char *path,
       if (res == SAVE_BACKUP_FAILED)
       {
          retro_atomic_fetch_and_int(&f->owed, ~mark);
+         /* Held before the notice is raised, so it names the file */
+         if (hold)
+            save_file_hold(f, path, data, len, sync, true);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
          return false;
       }
@@ -380,6 +441,24 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    else
       save_file_notice_in(msg, path, dir, log);
    free(dir);
+}
+
+/* A copy that failed, once a session: where the image is once
+ * save_file_hold() made its file, else that it stays in memory. */
+static void save_file_backup_notice(struct save_file *f, const char *path,
+      bool log)
+{
+   if (retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
+   {
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
+      if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
+               & SAVE_FILE_HELD_NOTICED))
+         save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
+               (int)save_backups_place_of(f->held_path), false, log);
+   }
+   else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
+            & SAVE_FILE_BACKUP_NOTICED))
+      save_file_notice(MSG_SAVE_BACKUP_FAILED, path, log);
 }
 
 #ifdef HAVE_THREADS
@@ -655,8 +734,11 @@ static void autosave_recover(autosave_t *save, const void *image)
       made = save_backups_recover(rec, PATH_MAX_LENGTH, save->path, image,
             save->bufsize, true) != 0;
    if (made && save->file)
+   {
+      save_file_unhold(save->file, rec);
       retro_atomic_store_release_int(&save->file->rec_place,
             (int)save_backups_place_of(rec));
+   }
    free(rec);
    if (save->file)
       retro_atomic_fetch_or_int(&save->file->flags, made
@@ -699,7 +781,7 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
    if (changed)
       save_file_owe(save->file, SAVE_BACKUP_CHANGED_ELSEWHERE);
    if (save_file_pay(save->file, save->path, image, save->bufsize,
-            true, true))
+            true, true, !flush))
    {
       bool dropped;
       bool written = false;
@@ -1027,12 +1109,8 @@ static void save_file_check_notices(struct save_file *f, const char *path,
          || !(retro_atomic_load_acquire_int(&f->flags) & raised))
       return;
    flags = retro_atomic_fetch_and_int(&f->flags, ~raised);
-   if (     (flags & SAVE_FILE_BACKUP_FAILED)
-         && !(flags & SAVE_FILE_BACKUP_NOTICED))
-   {
-      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
-      save_file_notice(MSG_SAVE_BACKUP_FAILED, path, false);
-   }
+   if (flags & SAVE_FILE_BACKUP_FAILED)
+      save_file_backup_notice(f, path, false);
    if (     (flags & SAVE_FILE_WRITE_FAILED)
          && !(flags & SAVE_FILE_WRITE_NOTICED))
    {
@@ -1548,7 +1626,10 @@ static void save_file_recover(struct save_file *f, const char *path,
                sync))
    {
       if (f)
+      {
+         save_file_unhold(f, rec);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
+      }
       save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
             save_backups_place_of(rec), false, true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
@@ -1716,7 +1797,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    changed = save_file_changed(f, ram.path);
    if (     !paid
          || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
-               copy, sync))
+               copy, sync, kept || (!sync && !flush)))
    {
 #ifdef HAVE_THREADS
       retro_ctx_memory_info_t live;
@@ -1740,19 +1821,24 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
                ram.path);
          return false;
       }
-      /* The image stays in memory: no recovery file. */
+      /* The image stays in memory and in the session's recovery file */
       if (kept || (!sync && !flush))
       {
-         if (     f
-               && !(retro_atomic_fetch_or_int(&f->flags,
-                     SAVE_FILE_BACKUP_NOTICED)
-                  & SAVE_FILE_BACKUP_NOTICED))
-            save_file_notice(MSG_SAVE_BACKUP_FAILED, ram.path, true);
+         if (f)
+            save_file_backup_notice(f, ram.path, true);
          return false;
       }
       if (!mem_info.size)
          RARCH_WARN("[SRAM] \"%s\" not emptied: it could not be "
                "backed up.\n", ram.path);
+      /* At a close: into the session's recovery file, named already */
+      if (     !flush && f
+            && save_file_hold(f, ram.path, mem_info.data, mem_info.size,
+               sync, false))
+      {
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", f->held_path);
+         return false;
+      }
       save_file_recover(f, ram.path, mem_info.data, mem_info.size, sync);
       return false;
    }
@@ -2083,9 +2169,12 @@ static unsigned content_state_fetch_count  = 0;
 
 void path_deinit_savefile(void)
 {
+   size_t i;
    if (task_save_files)
       string_list_free(task_save_files);
    task_save_files = NULL;
+   for (i = 0; i < save_files_num; i++)
+      free(save_files[i].held_path);
    free(save_files);
    save_files      = NULL;
    save_files_num  = 0;

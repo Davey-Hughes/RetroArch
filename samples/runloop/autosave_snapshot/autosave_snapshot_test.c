@@ -204,6 +204,25 @@ size_t save_backups_recover_away(char *s, size_t len, const char *path,
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
 
+/* save_file_hold()'s: no recovery file is made here, so none holds an
+ * image or is replaced. */
+bool filestream_matches_buf(const char *path, const void *data, size_t len)
+{
+   (void)path;
+   (void)data;
+   (void)len;
+   return false;
+}
+
+bool filestream_write_file_atomic(const char *path, const void *data,
+      int64_t size)
+{
+   (void)path;
+   (void)data;
+   (void)size;
+   return false;
+}
+
 const char *save_backups_reason_name(enum save_backup_reason reason)
 {
    (void)reason;

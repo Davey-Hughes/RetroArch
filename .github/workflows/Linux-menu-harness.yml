@@ -301,7 +301,8 @@ jobs:
              --lane unload_override_after_held \
              --lane unload_bypass_after_held \
              --lane auto_load_ignored --lane auto_state_same \
-             --lane content_switch_auto_save --lane symlink_save_kept
+             --lane content_switch_auto_save --lane symlink_save_kept \
+             --lane owed_copy_fails_then_kill
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
