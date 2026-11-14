@@ -449,7 +449,9 @@ struct autosave
    unsigned handoff_slot;
    bool handoff_flush;
    char *path;
+   /* "<target>.auto.tmp", then the target: content_write_target() */
    char *tmp_path;
+   const char *target;
    /* Its file's session state; outlives the handle */
    struct save_file *file;
    /* Retired handles whose workers may not have ended yet */
@@ -541,7 +543,8 @@ static int autosave_write(autosave_t *save, const void *image,
 
    if (in_place)
       return written ? 0 : -1;
-   ret = filestream_finish_atomic_suffix(save->path, suffix, written, true);
+   ret = filestream_finish_atomic_suffix(save->target, suffix, written,
+         true);
    if (ret == 1)
       filestream_delete(tmp);
    return ret == 0 ? 0 : -1;
@@ -553,7 +556,8 @@ static int autosave_write_at_quit(autosave_t *save, const void *image)
 {
    int ret   = -1;
    char *tmp = (char*)malloc(PATH_MAX_LENGTH);
-   if (tmp && filestream_atomic_temp_name(tmp, PATH_MAX_LENGTH, save->path))
+   if (tmp && filestream_atomic_temp_name(tmp, PATH_MAX_LENGTH,
+            save->target))
       ret = autosave_write(save, image, tmp, ".tmp") ? -1 : 0;
    free(tmp);
    return ret;
@@ -623,14 +627,14 @@ static void autosave_serve(autosave_t *save)
          char *tmp_path = (char*)malloc(PATH_MAX_LENGTH);
          ok =     tmp_path
                && filestream_atomic_temp_name(tmp_path, PATH_MAX_LENGTH,
-                     save->path)
-               && content_finish_tmp(save->path, rzipstream_write_file(
+                     save->target)
+               && content_finish_tmp(save->target, rzipstream_write_file(
                      tmp_path, save->handoff_image, save->bufsize), true);
          free(tmp_path);
       }
       else
 #endif
-         ok = filestream_write_file_atomic_synced(save->path,
+         ok = filestream_write_file_atomic_synced(save->target,
                save->handoff_image, save->bufsize);
       if (ok)
          save_file_keep_stat(save->file, save->path);
@@ -881,6 +885,8 @@ static autosave_t *autosave_new(const char *path,
 {
    size_t      path_len;
    void       *buf               = NULL;
+   char       *target            = NULL;
+   const char *to                = path;
    autosave_t *handle            = (autosave_t*)malloc(sizeof(*handle));
    if (!handle)
       return NULL;
@@ -934,17 +940,27 @@ static autosave_t *autosave_new(const char *path,
       return NULL;
    }
 
-   path_len                      = strlen(path);
-   if (!(handle->tmp_path = (char*)malloc(path_len
-               + sizeof(AUTOSAVE_TMP_SUFFIX))))
+   if (     (target = (char*)malloc(PATH_MAX_LENGTH))
+         && content_write_target(target, PATH_MAX_LENGTH, path))
+      to = target;
+   path_len                      = strlen(to);
+   /* One block, freed as tmp_path */
+   if (!(handle->tmp_path = (char*)malloc(2 * path_len
+               + sizeof(AUTOSAVE_TMP_SUFFIX) + 1)))
    {
+      free(target);
       free(handle->path);
       free(handle);
       return NULL;
    }
-   memcpy(handle->tmp_path, path, path_len);
+   memcpy(handle->tmp_path, to, path_len);
    memcpy(handle->tmp_path + path_len, AUTOSAVE_TMP_SUFFIX,
          sizeof(AUTOSAVE_TMP_SUFFIX));
+   handle->target = handle->tmp_path + path_len
+      + sizeof(AUTOSAVE_TMP_SUFFIX);
+   memcpy(handle->tmp_path + path_len + sizeof(AUTOSAVE_TMP_SUFFIX), to,
+         path_len + 1);
+   free(target);
 
    /* At least a byte: malloc(0) may return NULL. */
    if (!(buf = malloc(len ? len : 1)))
@@ -1759,29 +1775,34 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    /* Write via a temporary file, so a crash or power loss mid-save
     * leaves the previous save intact instead of a truncated one; in
     * place where there is no rename (filestream_atomic_in_place()). */
+   {
+      bool written;
+      char *target   = (char*)malloc(PATH_MAX_LENGTH);
+      const char *to = target
+         && content_write_target(target, PATH_MAX_LENGTH, ram.path)
+         ? target : ram.path;
 #if defined(HAVE_COMPRESSION)
-   if (compress)
-   {
-      char tmp_path[PATH_MAX_LENGTH];
-      if (filestream_atomic_in_place(ram.path))
+      if (compress)
       {
-         if (!rzipstream_write_file(ram.path, mem_info.data, mem_info.size))
-            goto fail;
+         char tmp_path[PATH_MAX_LENGTH];
+         if (filestream_atomic_in_place(ram.path))
+            written = rzipstream_write_file(ram.path, mem_info.data,
+                  mem_info.size);
+         else
+            written =    filestream_atomic_temp_name(tmp_path,
+                           sizeof(tmp_path), to)
+                      && content_finish_tmp(to, rzipstream_write_file(
+                           tmp_path, mem_info.data, mem_info.size), sync);
       }
-      else if (     !filestream_atomic_temp_name(tmp_path,
-                        sizeof(tmp_path), ram.path)
-            || !content_finish_tmp(ram.path, rzipstream_write_file(
-                  tmp_path, mem_info.data, mem_info.size), sync))
-         goto fail;
-   }
-   else
+      else
 #endif
-   {
-      if (!(sync
+         written = sync
             ? filestream_write_file_atomic_synced(
-                  ram.path, mem_info.data, mem_info.size)
+                  to, mem_info.data, mem_info.size)
             : filestream_write_file_atomic(
-                  ram.path, mem_info.data, mem_info.size)))
+                  to, mem_info.data, mem_info.size);
+      free(target);
+      if (!written)
          goto fail;
    }
 

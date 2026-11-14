@@ -629,6 +629,25 @@ bool content_finish_tmp(const char *path, bool ok, bool sync)
    return ret == 0;
 }
 
+size_t content_write_target(char *s, size_t len, const char *path)
+{
+   if (strlcpy(s, path, len) >= len)
+      return 0;
+   path_resolve_realpath(s, len, true);
+   return strlen(s);
+}
+
+/* A slot's write target. The .auto is moved aside by name, so a link
+ * there is replaced as it is. */
+static const char *content_state_write_target(char *s, const char *path)
+{
+   if (     s
+         && !content_is_auto_state(path)
+         && content_write_target(s, PATH_MAX_LENGTH, path))
+      return s;
+   return path;
+}
+
 static bool content_auto_state_move_aside(const char *path, unsigned *held,
       char *moved, size_t len, bool sync);
 static void content_auto_state_put_back(const char *path, unsigned n,
@@ -717,8 +736,10 @@ static void task_save_handler_finished(retro_task_t *task,
     * on success, discard it otherwise. */
    {
       char tmp_path[PATH_MAX_LENGTH];
+      char *target     = (char*)malloc(PATH_MAX_LENGTH);
+      const char *to   = content_state_write_target(target, state->path);
 
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), to))
       {
          /* Nothing was written: the open refused the same path. */
          if (!task_get_error(task))
@@ -743,7 +764,7 @@ static void task_save_handler_finished(retro_task_t *task,
          landed = (moved && sync)
             ? content_finish_state_tmp(state->path, tmp_path, ".tmp", ok,
                   true)
-            : content_finish_tmp(state->path, ok, sync);
+            : content_finish_tmp(to, ok, sync);
          if (!landed && ok)
          {
             task_set_error(task, strdup(
@@ -760,6 +781,7 @@ static void task_save_handler_finished(retro_task_t *task,
          }
          free(moved);
       }
+      free(target);
    }
 
    if (state->data)
@@ -1167,12 +1189,14 @@ static void task_save_handler(retro_task_t *task)
    if (!state->file)
    {
       char tmp_path[PATH_MAX_LENGTH];
+      char *target = (char*)malloc(PATH_MAX_LENGTH);
 
       /* Write to "<path>.tmp"; task_save_handler_finished moves it
        * into place on success or deletes it on failure or cancel.
        * A path too long to take the suffix is refused rather than
        * written in place. */
-      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path),
+               content_state_write_target(target, state->path)))
          state->file   = NULL;
       else if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
          state->file   = intfstream_open_rzip_file(
@@ -1181,6 +1205,7 @@ static void task_save_handler(retro_task_t *task)
          state->file   = intfstream_open_file(
                tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+      free(target);
 
       if (!state->file)
       {

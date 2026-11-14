@@ -52,6 +52,11 @@ bool content_save_state_to_ram(void);
  * @sync waits for the disk first (filestream_finish_atomic_synced). */
 bool content_finish_tmp(const char *path, bool ok, bool sync);
 
+/* The file a write of @path replaces, into @s: a symbolic link's
+ * target, so the link stays. @path as given when it can't be
+ * resolved. 0 when @path does not fit. */
+size_t content_write_target(char *s, size_t len, const char *path);
+
 /* Save a ram state from memory to disk; @sync, as at a close. */
 bool content_ram_state_to_file(const char *path, bool sync);
 
