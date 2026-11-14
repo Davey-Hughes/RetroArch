@@ -491,7 +491,7 @@ def lane_flush_points(args, n):
     Each write is a rename, so a new inode counts one.  Network commands
     are not read while the menu is open, so the menu comes last."""
     r = Run(args.run_dir, 'flush_points-%d' % n)
-    port = 55900 + n
+    port = free_port()
     cfg = r.config(autosave_interval='60', network_cmd_enable='true',
                    network_cmd_port=str(port))
     env = r.env(SAVE_E2E_TOUCHES='30:81,300:82', SAVE_E2E_FRAME_MS=10)
