@@ -242,6 +242,19 @@ bool content_finish_tmp(const char *path, bool ok, bool sync)
          : filestream_finish_atomic(path, ok)) == 0;
 }
 
+/* As task_save.c's: a link's target */
+size_t content_write_target(char *s, size_t len, const char *path)
+{
+   size_t _len = strlcpy(s, path, len);
+   if (_len >= len)
+      return 0;
+   /* A resolved name cut to fit names another file: the path as given */
+   if (     path_resolve_realpath(s, len, true)
+         && (_len = strlen(s)) + 1 >= len)
+      _len = strlcpy(s, path, len);
+   return _len;
+}
+
 /* The save stands in for one on smb:// or nfs:// (no rename): written
  * in place, as file_stream.c writes those (filestream_atomic_test). */
 static bool in_place_saves;

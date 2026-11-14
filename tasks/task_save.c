@@ -631,10 +631,14 @@ bool content_finish_tmp(const char *path, bool ok, bool sync)
 
 size_t content_write_target(char *s, size_t len, const char *path)
 {
-   if (strlcpy(s, path, len) >= len)
+   size_t _len = strlcpy(s, path, len);
+   if (_len >= len)
       return 0;
-   path_resolve_realpath(s, len, true);
-   return strlen(s);
+   /* A resolved name cut to fit names another file: the path as given */
+   if (     path_resolve_realpath(s, len, true)
+         && (_len = strlen(s)) + 1 >= len)
+      _len = strlcpy(s, path, len);
+   return _len;
 }
 
 /* A slot's write target. The .auto is moved aside by name, so a link
