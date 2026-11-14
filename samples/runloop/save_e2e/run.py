@@ -902,7 +902,7 @@ def lane_folder_off_unchanged(args, n):
     r = Run(args.run_dir, 'folder_off_unchanged-%d' % n)
     failures = []
     gone = r.dir / 'gone'
-    port = 56300 + n
+    port = free_port()
     cfg = folder_off_run(r, port)
     # The core fills save RAM in its first frame.
     r.start(args, cfg, 20000, r.env(SAVE_E2E_TOUCH_FRAME=0,
@@ -948,7 +948,7 @@ def lane_folder_off_recovers(args, n):
     failures = []
     gone = r.dir / 'gone'
     rec_dir = r.dir / 'config' / 'recovery'
-    port = 56200 + n
+    port = free_port()
     cfg = folder_off_run(r, port)
     trace = r.dir / 'strace.log'
     prefix = ['strace', '-f', '-qq', '-ttt', '-y', '-o', str(trace), '-e',
