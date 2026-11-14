@@ -74,6 +74,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <retro_timers.h>
 
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
@@ -227,6 +228,27 @@ static bool mode_ran(void)
       && strstr(core_log() + log_mark, "run\n") != NULL;
 }
 
+
+static unsigned copies_holding(const char *folder, const char *path,
+      enum save_backup_reason reason, const unsigned char *data,
+      size_t len);
+
+/* copies_holding() once @n are there, 10 s at most: an unsynced save's
+ * item copies are made by copy jobs. */
+static unsigned copies_holding_wait(const char *folder, const char *path,
+      enum save_backup_reason reason, const unsigned char *data,
+      size_t len, unsigned n)
+{
+   unsigned i;
+   unsigned got = 0;
+   for (i = 0; i < 10000; i++)
+   {
+      if ((got = copies_holding(folder, path, reason, data, len)) >= n)
+         break;
+      retro_sleep(1);
+   }
+   return got;
+}
 
 /* Copies of @path in @folder for @reason, or with
  * SAVE_BACKUP_REASON_LAST for any reason but "unsaved", holding @data
@@ -2202,8 +2224,8 @@ static void lane_roots(void)
    core_wram()[2] = 0x77;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    fill_pathname_join(p, sub, SAVE_BACKUPS_DIR, sizeof(p));
-   CHECK(copies_holding(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
-            SRM_SIZE) == 1, "roots: no copy in the content's folder");
+   CHECK(copies_holding_wait(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1, "roots: no copy in the content's folder");
    folder_clear(p);
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
    fill_pathname_join(p, p, "roots", sizeof(p));
