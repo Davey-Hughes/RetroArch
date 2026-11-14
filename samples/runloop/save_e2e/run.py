@@ -1304,12 +1304,12 @@ def close_unload(send, r):
 
 def lane_quit_after_held_state(args, n):
     return close_after_held_state(args, n, 'quit_after_held_state',
-                                  55920 + n, close_quit, exits=True)
+                                  free_port(), close_quit, exits=True)
 
 
 def lane_unload_after_held_state(args, n):
     return close_after_held_state(args, n, 'unload_after_held_state',
-                                  55940 + n, close_unload)
+                                  free_port(), close_unload)
 
 
 def lane_load_after_held_state(args, n):
@@ -1320,7 +1320,7 @@ def lane_load_after_held_state(args, n):
         other.write_bytes(b'')
         send(('LOAD_CONTENT %s|%s' % (args.core, other)).encode())
     return close_after_held_state(args, n, 'load_after_held_state',
-                                  55960 + n, close)
+                                  free_port(), close)
 
 
 def close_unload_quit(send, r):
@@ -1336,7 +1336,7 @@ def lane_quit_during_unload(args, n):
     """A quit (SIGINT) while Unload Core waits for a state write: one
     auto state, the quit's."""
     return close_after_held_state(args, n, 'quit_during_unload',
-                                  56000 + n, close_unload_quit, exits=True)
+                                  free_port(), close_unload_quit, exits=True)
 
 
 # Auto save and load on in a game override only.
@@ -1349,7 +1349,7 @@ def lane_quit_during_unload_override(args, n):
     after Unload Core dropped the override, does not save; the close
     still does, once."""
     return close_after_held_state(args, n, 'quit_during_unload_override',
-                                  56080 + n, close_unload_quit,
+                                  free_port(), close_unload_quit,
                                   base=AUTO_OFF, override=AUTO_OVERRIDE,
                                   exits=True)
 
@@ -1359,7 +1359,7 @@ def lane_unload_override_kept(args, n):
     override's settings (an uncompressed state): the .auto the load
     failed on is kept in the backups."""
     return close_after_held_state(
-        args, n, 'unload_override_kept', 56020 + n, close_unload,
+        args, n, 'unload_override_kept', free_port(), close_unload,
         slot=None, base=dict(AUTO_OFF, savestate_file_compression='true'),
         override=dict(AUTO_OVERRIDE, savestate_file_compression='false'),
         unloadable=True)
@@ -1370,7 +1370,7 @@ def lane_unload_override_after_held(args, n):
     saves after the override is gone, as the content was loaded with
     it, and keeps the .auto the load failed on in the backups."""
     return close_after_held_state(args, n, 'unload_override_after_held',
-                                  56040 + n, close_unload, slot=0,
+                                  free_port(), close_unload, slot=0,
                                   base=AUTO_OFF, override=AUTO_OVERRIDE,
                                   unloadable=True)
 
@@ -1379,7 +1379,7 @@ def lane_unload_bypass_after_held(args, n):
     """The same with a core info file that says no save states and the
     savestate bypass on in the override: the close still saves."""
     return close_after_held_state(
-        args, n, 'unload_bypass_after_held', 56060 + n, close_unload,
+        args, n, 'unload_bypass_after_held', free_port(), close_unload,
         slot=0, base={'savestate_auto_load': 'false',
                       'core_info_savestate_bypass': 'false'},
         override={'core_info_savestate_bypass': 'true'},
@@ -1407,7 +1407,7 @@ def lane_close_while_held(args, n):
                 return
     threading.Thread(target=accept, daemon=True).start()
     for i, close in enumerate((b'UNLOAD_CORE', b'QUIT')):
-        port = 55980 + 2 * n + i
+        port = free_port()
         r = Run(args.run_dir, 'close_while_held-%d-%d' % (n, i))
         cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
                        savestate_auto_save='true',
