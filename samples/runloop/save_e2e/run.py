@@ -614,7 +614,7 @@ def lane_recovery_announced_after_write(args, n):
     the save.  The next load announces the file all the same, and its
     own write resolves it."""
     r = Run(args.run_dir, 'recovery_announced_after_write-%d' % n)
-    port = 56100 + n
+    port = free_port()
     r.srm.write_bytes(pattern(100))
     blocker = r.saves / 'backups'
     blocker.write_bytes(b'x')
