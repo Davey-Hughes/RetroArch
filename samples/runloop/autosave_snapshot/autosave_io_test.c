@@ -1722,9 +1722,11 @@ static bool gate_next;
 static retro_eventcount_t *gate_ec;
 static retro_atomic_int_t gate_parked;
 static retro_atomic_int_t gate_open;
-/* Entries to and returns from a worker's wait for a copy. */
+/* Entries to and returns from a worker's wait for a copy; wait_ec is
+ * notified at each entry. */
 static retro_atomic_int_t wait_entries;
 static retro_atomic_int_t wait_leaves;
+static retro_eventcount_t wait_ec;
 
 sthread_t *test_sthread_create(void (*thread_func)(void*), void *userdata)
 {
@@ -1771,6 +1773,7 @@ void test_commit_wait(retro_eventcount_t *ec, int key)
 {
    bool held = ec == gate_ec;
    retro_atomic_fetch_add_int(&wait_entries, 1);
+   retro_eventcount_notify(&wait_ec);
    if (held)
       retro_atomic_store_release_int(&gate_parked, 1);
    retro_eventcount_commit_wait(ec, key);
@@ -1786,17 +1789,34 @@ retro_time_t test_time_usec(void)
 
 static autosave_t *slots[1];
 
+static bool requested(void)
+{
+   return   slots[0]
+         && retro_atomic_load_acquire_int(&slots[0]->snapshot_requested);
+}
+
+/* The worker asks before it waits, so its wait's entry wakes this
+ * however busy the machine is. The bound only ends a stalled run: a
+ * minute with no worker wait at all. */
 static void wait_requested(void)
 {
-   unsigned i;
-   for (i = 0; i < 5000; i++)
+   unsigned idle = 0;
+   while (!requested())
    {
-      if (     slots[0]
-            && retro_atomic_load_acquire_int(&slots[0]->snapshot_requested))
+      int key = retro_eventcount_prepare_wait(&wait_ec);
+      if (requested())
+      {
+         retro_eventcount_cancel_wait(&wait_ec);
          return;
-      retro_sleep(1);
+      }
+      if (retro_eventcount_commit_wait_timeout(&wait_ec, key, 1000000))
+         idle = 0;
+      else if (++idle >= 60)
+      {
+         CHECK(0, "snapshot request timed out");
+         return;
+      }
    }
-   CHECK(0, "snapshot request timed out");
 }
 
 /* One check: the worker copies, writes if it differs, and asks again. */
@@ -6220,6 +6240,8 @@ int main(void)
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
    retro_atomic_int_init(&wait_leaves, 0);
+   if (!retro_eventcount_init(&wait_ec))
+      return 2;
    lane_state_load_copy_worker();
    lane_changed_elsewhere_worker();
    lane_changed_elsewhere_no_room_worker();
