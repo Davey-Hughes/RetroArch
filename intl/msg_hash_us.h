@@ -33122,6 +33122,10 @@ MSG_HASH(
    "Couldn't read %s; it will be backed up before the game saves."
    )
 MSG_HASH(
+   MSG_SAVE_FILE_EMPTY,
+   "%s was empty; nothing was loaded."
+   )
+MSG_HASH(
    MSG_SAVE_BACKUP_FAILED,
    "Couldn't back up %s; its changes are kept for now."
    )

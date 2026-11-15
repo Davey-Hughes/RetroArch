@@ -1820,15 +1820,21 @@ static bool content_load_ram_file(unsigned slot)
    if (!filestream_read_file(ram.path, &buf, &rc))
 #endif
    {
-      save_file_owe(f, SAVE_BACKUP_UNREADABLE);
-      if (     f
-            && !(retro_atomic_fetch_or_int(&f->flags,
-                  SAVE_FILE_UNREADABLE_NOTICED)
-               & SAVE_FILE_UNREADABLE_NOTICED))
+      /* rzip reads no header from an empty file */
+      if (!path_get_size(ram.path))
+         rc = 0;
+      else
       {
-         save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
+         save_file_owe(f, SAVE_BACKUP_UNREADABLE);
+         if (     f
+               && !(retro_atomic_fetch_or_int(&f->flags,
+                     SAVE_FILE_UNREADABLE_NOTICED)
+                  & SAVE_FILE_UNREADABLE_NOTICED))
+         {
+            save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
+         }
+         return false;
       }
-      return false;
    }
 
    if (rc > 0)
@@ -1849,6 +1855,11 @@ static bool content_load_ram_file(unsigned slot)
       success = true;
       if (f && !save_image_blank(buf, (size_t)rc))
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_LOADED_NONBLANK);
+   }
+   else
+   {
+      /* What a write killed part-way leaves: loaded as if missing */
+      save_file_notice(MSG_SAVE_FILE_EMPTY, ram.path, true);
    }
 
    if (buf)
