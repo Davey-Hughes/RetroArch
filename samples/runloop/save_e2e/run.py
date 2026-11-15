@@ -670,9 +670,14 @@ def lane_recovery_announced_after_write(args, n):
                    network_cmd_port=str(port),
                    sort_savestates_enable='false',
                    sort_savestates_by_content_enable='false')
+    # The worker writes the loaded image right after the recovery file,
+    # so the recovery file's write is held until the blocker is gone.
+    held, release = r.dir / 'held', r.dir / 'release'
     env = r.env(SAVE_E2E_SRAM=2048,
                 SAVE_E2E_TOUCHES='30:101,300:102,700:103',
-                SAVE_E2E_FRAME_MS=10)
+                SAVE_E2E_FRAME_MS=10, LD_PRELOAD=args.shim,
+                SAVE_E2E_STALL=r.dir / 'config' / 'recovery',
+                SAVE_E2E_STALL_MARK=held, SAVE_E2E_STALL_RELEASE=release)
     failures = []
     r.start(args, cfg, 1200, env)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -686,17 +691,15 @@ def lane_recovery_announced_after_write(args, n):
     check(failures, r.wait_for(Path('%s-102' % mark)), 'no second touch')
     sock.sendto(b'LOAD_STATE', ('127.0.0.1', port))
     sock.close()
-    recs = []
-    deadline = time.time() + 10
-    while not recs and time.time() < deadline:
-        recs = sorted(r.dir.rglob('game - * - unsaved.srm'))
-        time.sleep(0.02)
+    check(failures, r.wait_for(held, 10), 'the recovery file was not held')
     check(failures, not Path('%s-103' % mark).exists(),
           'touch 103 came before the recovery file')
+    blocker.unlink()
+    release.write_bytes(b'')
+    rc = r.wait(60)
+    recs = sorted(r.dir.rglob('game - * - unsaved.srm'))
     notice = 'Unsaved progress for %s is in %s.' % (
         r.srm, recs[0].parent if recs else '(no recovery file)')
-    blocker.unlink()
-    rc = r.wait(60)
     check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
     check(failures, len(recs) == 1
           and recs[0].read_bytes() == pattern(102, 2048),
@@ -1766,7 +1769,8 @@ LANES = {
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',
               'quit_during_unload', 'quit_during_unload_override',
-              'unload_override_after_held', 'unload_bypass_after_held')
+              'unload_override_after_held', 'unload_bypass_after_held',
+              'recovery_announced_after_write')
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
