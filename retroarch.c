@@ -5046,7 +5046,7 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_THREADS
          if (!(runloop_st->flags & RUNLOOP_FLAG_USE_SRAM))
             break;
-         autosave_deinit();
+         autosave_deinit_carry();
          {
 #ifdef HAVE_NETWORKING
             unsigned autosave_interval =
