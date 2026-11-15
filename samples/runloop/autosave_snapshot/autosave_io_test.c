@@ -258,6 +258,13 @@ runloop_state_t *runloop_state_get_ptr(void)
    return &runloop_st;
 }
 
+static video_driver_state_t video_st;
+
+video_driver_state_t *video_state_get_ptr(void)
+{
+   return &video_st;
+}
+
 static unsigned synced_writes;
 
 bool content_finish_tmp(const char *path, bool ok, bool sync)
@@ -4300,12 +4307,14 @@ static void cadence_start(unsigned char *ram, long long busy_usec,
    cadence_start_len(ram, BIG, busy_usec, interval);
 }
 
-/* As the default: 2 s checks with 121 frames each, a 60 s cap. */
+/* As the default: 2 s checks with 121 frames each at 60 Hz, a 60 s
+ * cap. */
 static void settle_start(unsigned char *ram, unsigned interval)
 {
    cadence_start(ram, 60000000, interval);
    cadence_step   = AUTOSAVE_SETTLE_USEC;
    cadence_frames = 121;
+   video_st.av_info.timing.fps = 60.0;
 }
 
 /* One check, save RAM changed first if @change: the writes it made. */
@@ -4327,6 +4336,7 @@ static void cadence_end(void)
    rest_fast      = false;
    cadence_step   = 0;
    cadence_frames = 0;
+   video_st.av_info.timing.fps = 0.0;
    set_vfs(0, false);
    use_test_vfs(false);
    clean();
@@ -4428,8 +4438,9 @@ static const char *settle_run(unsigned char *ram, const char *changes,
 }
 
 /* Save RAM of up to 1 MiB with an interval of 10 s or less: checked
- * every 2 s; written once a check sees it unchanged 120 core frames
- * after the first change not on disk, at most 3 times in a row and
+ * every 2 s; written once a check sees it unchanged 2 s of the core's
+ * frames (120 for a rate it can't have) after the first change not on
+ * disk, at most 3 times in a row and
  * then once per 3 intervals; while it keeps changing, once a busy
  * period after that first change; a failed write an interval later. */
 static void lane_autosave_cadence_settle(void)
@@ -4495,6 +4506,60 @@ static void lane_autosave_cadence_settle(void)
    CHECK(!strcmp(settle_run(ram, "....", got), "0001"),
          "settle: not written once 120 frames ran from the change");
    stop();
+
+   /* 2 s of the core's own frames: 100 at 50 Hz, 120 at 60 Hz, at the
+    * rate of the check that writes; slowed, still held. */
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 50.0;
+   cadence_frames = 99;
+   CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+         "settle: 50 Hz written before 100 frames");
+   cadence_frames = 100;
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01"),
+         "settle: 50 Hz not written at the quiet check after 100 frames");
+   stop();
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 59.94;
+   cadence_frames = 119;
+   CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+         "settle: 60 Hz written before 120 frames");
+   cadence_frames = 120;
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01"),
+         "settle: 60 Hz not written after 120 frames");
+   stop();
+   settle_start(ram, 10);
+   video_st.av_info.timing.fps = 50.0;
+   cadence_frames = 25;
+   CHECK(!strcmp(settle_run(ram, "c.....", got), "000010"),
+         "settle: 50 Hz slowed not held to 100 frames");
+   stop();
+   settle_start(ram, 10);
+   cadence_frames = 100;
+   CHECK(!strcmp(settle_run(ram, "c", got), "0"), "settle: 60 Hz wrote");
+   video_st.av_info.timing.fps = 50.0;
+   CHECK(!strcmp(settle_run(ram, ".", got), "1"),
+         "settle: not written at the rate the core changed to (50 Hz)");
+   CHECK(!strcmp(settle_run(ram, "c", got), "0"), "settle: 50 Hz wrote");
+   video_st.av_info.timing.fps = 60.0;
+   CHECK(!strcmp(settle_run(ram, "..", got), "01"),
+         "settle: not held at the rate the core changed to (60 Hz)");
+   stop();
+
+   /* A rate the core can't have: 120 frames. */
+   {
+      static const double rates[] = { 0.0, -60.0, 0.5, 1e30 };
+      volatile double zero = 0.0;
+      for (i = 0; i <= sizeof(rates) / sizeof(rates[0]); i++)
+      {
+         settle_start(ram, 10);
+         video_st.av_info.timing.fps = i < sizeof(rates) / sizeof(rates[0])
+            ? rates[i] : zero / zero;
+         cadence_frames = 100;
+         CHECK(!strcmp(settle_run(ram, "c..", got), "001"),
+               "settle: a rate the core can't have not 120 frames");
+         stop();
+      }
+   }
 
    /* A refused write: tried again 10 s later, not at each check. */
    settle_start(ram, 10);

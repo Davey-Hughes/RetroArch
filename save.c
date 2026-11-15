@@ -43,6 +43,7 @@
 #include "runloop.h"
 #include "save_backups.h"
 #include "verbosity.h"
+#include "gfx/video_driver.h"
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
 #include <compat/strl.h>
@@ -608,7 +609,9 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 #define AUTOSAVE_SETTLE_SIZE     (1 << 20)
 #define AUTOSAVE_SETTLE_INTERVAL 10
 #define AUTOSAVE_SETTLE_USEC     2000000
+/* Frames for a core whose rate is missing or out of range */
 #define AUTOSAVE_SETTLE_FRAMES   120
+#define AUTOSAVE_SETTLE_FPS_MAX  1000.0
 #define AUTOSAVE_SETTLE_BURST    3
 
 typedef struct autosave autosave_t;
@@ -641,7 +644,8 @@ struct autosave
    /* main_gen when flush_buf[i] and the snapshot were filled */
    int flush_gen[2];
    int snapshot_gen;
-   /* The core's frame count when the snapshot was filled */
+   /* The core's frame count and rate when the snapshot was filled */
+   double snapshot_fps;
    unsigned snapshot_frames;
    /* Worker only: main_gen of the last image written here */
    int put_gen;
@@ -1049,10 +1053,18 @@ struct autosave_settle
    bool dirty;
 };
 
+/* AUTOSAVE_SETTLE_USEC of the core's own frames at @fps */
+static unsigned autosave_settle_frames(double fps)
+{
+   if (!(fps >= 1.0 && fps <= AUTOSAVE_SETTLE_FPS_MAX))
+      return AUTOSAVE_SETTLE_FRAMES;
+   return (unsigned)(fps * (AUTOSAVE_SETTLE_USEC / 1000000) + 0.5);
+}
+
 /* Whether the snapshot, @changed since the previous check, is written
  * now. One not on disk is written at a check that sees it unchanged
- * once the core has run AUTOSAVE_SETTLE_FRAMES frames since it was
- * first seen, paid from credit (one write per 3 intervals, bursts of
+ * once the core has run autosave_settle_frames() since it was first
+ * seen, paid from credit (one write per 3 intervals, bursts of
  * AUTOSAVE_SETTLE_BURST), or @busy after it was first seen; a write
  * that failed an interval after it. */
 static bool autosave_settled(autosave_t *save, struct autosave_settle *st,
@@ -1078,7 +1090,7 @@ static bool autosave_settled(autosave_t *save, struct autosave_settle *st,
       return true;
    if (     changed
          || save->snapshot_frames - st->since_frames
-            < AUTOSAVE_SETTLE_FRAMES)
+            < autosave_settle_frames(save->snapshot_fps))
       return false;
    st->credit     += now - st->credit_time;
    st->credit_time = now;
@@ -1243,6 +1255,7 @@ static autosave_t *autosave_new(const char *path,
    handle->handoff_slot          = 0;
    handle->handoff_flush         = false;
    handle->snapshot_gen          = 0;
+   handle->snapshot_fps          = 0.0;
    handle->snapshot_frames       = 0;
    handle->put_gen               = 0;
    handle->last_write            = cpu_features_get_time_usec();
@@ -1652,6 +1665,7 @@ void autosave_check(void)
       memcpy(handle->snapshot, mem_info.data, handle->bufsize);
       handle->snapshot_gen = retro_atomic_load_relaxed_int(&handle->main_gen);
       handle->snapshot_frames = runloop_state_get_ptr()->core_frames;
+      handle->snapshot_fps    = video_state_get_ptr()->av_info.timing.fps;
       retro_atomic_store_release_int(&handle->snapshot_requested, 0);
       retro_eventcount_notify(&handle->ec);
    }

@@ -271,6 +271,13 @@ runloop_state_t *runloop_state_get_ptr(void)
    return &runloop_st;
 }
 
+static video_driver_state_t video_st;
+
+video_driver_state_t *video_state_get_ptr(void)
+{
+   return &video_st;
+}
+
 /* The main thread meanwhile writes any image the worker hands over. */
 static void wait_requested(void)
 {
