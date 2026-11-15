@@ -218,12 +218,15 @@ static int save_file_stat(const char *path)
    return key > 1 ? (int)key : 2;
 }
 
-static void save_file_keep(struct save_file *f, int stat)
+/* @written: false for what a failed write left */
+static void save_file_keep(struct save_file *f, int stat, bool written)
 {
    if (!f)
       return;
    retro_atomic_store_release_int(&f->stat, stat);
-   if (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_RECOVERY_MADE)
+   if (     written
+         && (retro_atomic_load_acquire_int(&f->flags)
+            & SAVE_FILE_RECOVERY_MADE))
       retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_WRITTEN_AFTER);
 }
 
@@ -232,7 +235,7 @@ static void save_file_keep(struct save_file *f, int stat)
 static void save_file_keep_stat(struct save_file *f, const char *path)
 {
    if (f)
-      save_file_keep(f, save_file_stat(path));
+      save_file_keep(f, save_file_stat(path), true);
 }
 
 /* Another program wrote @path since it was loaded or last written
@@ -873,20 +876,24 @@ static void autosave_recover(autosave_t *save, const void *image,
               | (copy_failed ? SAVE_FILE_BACKUP_FAILED : 0));
 }
 
-/* Worker, its write done: keeps the stat autosave_write() took of its
+/* Worker, its write over: keeps the stat autosave_write() took of its
  * temporary, or, once the main thread began a write since @gen, its
- * main_gen at the commit's start, reads back what is there, as after a
- * write in place. None when the main thread wrote: it kept its own. */
-static void autosave_keep_stat(autosave_t *save, int seq, int gen)
+ * main_gen at the commit's start, reads back what is there. In place
+ * it is read back too, failed or not: what a failed write left is no
+ * other program's. None when the main thread wrote: it kept its own. */
+static void autosave_keep_stat(autosave_t *save, int seq, int gen,
+      bool written)
 {
    if (retro_atomic_load_acquire_int(&save->own_seq) == seq)
    {
       if (filestream_atomic_in_place(save->path))
-         save_file_keep_stat(save->file, save->path);
+         save_file_keep(save->file, save_file_stat(save->path), written);
    }
+   else if (!written)
+      return;
    else if (retro_atomic_load_seq_cst_int(&save->main_gen) == gen)
       save_file_keep(save->file,
-            retro_atomic_load_acquire_int(&save->own_stat));
+            retro_atomic_load_acquire_int(&save->own_stat), true);
    else
       save_file_keep_stat(save->file, save->path);
 }
@@ -955,8 +962,8 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
          written = ret == 0;
       }
       /* Before the commit ends: see autosave_file_changed() */
-      if (written)
-         autosave_keep_stat(save, own_seq, own_gen);
+      if (!dropped)
+         autosave_keep_stat(save, own_seq, own_gen, written);
       retro_atomic_store_release_int(&save->committing, 0);
       if (dropped)
          return;
@@ -2160,6 +2167,9 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    return true;
 
 fail:
+   /* What a write in place left is no other program's */
+   if (filestream_atomic_in_place(ram.path))
+      save_file_keep(f, save_file_stat(ram.path), false);
    if (rewrite)
       save_files_unsynced = true;
    RARCH_ERR("[SRAM] %s.\n",

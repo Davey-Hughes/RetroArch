@@ -3356,6 +3356,74 @@ static void lane_in_place_write_fails(void)
    in_place_saves = false;
 }
 
+/* A write in place that fails part-way, by the worker (passes 0, 1) or
+ * the main thread (2, 3): its image is in a recovery file, and the next
+ * write takes what it left for its own, not another program's. Once
+ * another program writes the save after it (1, 3), that is copied and
+ * told. */
+static void lane_in_place_failed_then(void)
+{
+   static unsigned char disk[BIG], ram[BIG], m1[BIG], m2[BIG], o1[BIG];
+   char rec[PATH_MAX_LENGTH];
+   unsigned pass;
+
+   fill_id(disk, BIG, 130, 'D');
+   fill_id(m1, BIG, 131, 'A');
+   fill_id(m2, BIG, 132, 'B');
+   fill_id(o1, BIG, 133, 'O');
+   for (pass = 0; pass < 4; pass++)
+   {
+      bool worker = pass < 2;
+      flush_lane_begin(disk, ram);
+      in_place_saves = true;
+      if (worker)
+         start(ram, BIG, false);
+      set_vfs(BIG / 2, false);
+      memcpy(ram, m1, BIG);
+      event_save_files(true, false, true, true, NULL);
+      if (worker)
+      {
+         wait_flushed();
+         wait_requested();
+         autosave_check();
+         wait_requested();
+      }
+      CHECK(copies("backups", SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+            && holds(rec, m1, BIG),
+            "in place failed then: the image not in a recovery file");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "in place failed then: not told it was recovered");
+      set_vfs(0, false);
+      if (pass & 1)
+         put_elsewhere(SAVE, o1, BIG, 4);
+      memcpy(ram, m2, BIG);
+      event_save_files(true, false, true, true, NULL);
+      if (worker)
+      {
+         wait_flushed();
+         wait_requested();
+         autosave_check();
+         wait_requested();
+      }
+      CHECK(holds(SAVE, m2, BIG), "in place failed then: not written");
+      if (pass & 1)
+      {
+         char newest[PATH_MAX_LENGTH];
+         CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                  sizeof(newest)) == 1 && holds(newest, o1, BIG)
+               && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+               "in place failed then: another program's write not told");
+      }
+      else
+         CHECK(!copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+               && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+               "in place failed then: what it left taken for another "
+               "program's");
+      flush_lane_end();
+      in_place_saves = false;
+   }
+}
+
 /* At a quit: state loads' images of a long-named save queued when
  * the main thread joins the worker are written by the worker itself,
  * through ".tmp", in order; none goes to a recovery file. */
@@ -6410,6 +6478,7 @@ int main(int argc, char **argv)
    LANE(lane_in_place_save_files);
    LANE(lane_in_place_resized);
    LANE(lane_in_place_write_fails);
+   LANE(lane_in_place_failed_then);
    LANE(lane_flush_points_queue);
    LANE(lane_main_write_pays_waiting);
    LANE(lane_main_write_pays_landed);
