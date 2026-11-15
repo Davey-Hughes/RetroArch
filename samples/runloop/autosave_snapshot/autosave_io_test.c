@@ -66,13 +66,27 @@ retro_time_t cpu_features_get_time_usec(void);
 #define BIG         8192
 
 static int failures;
+/* Main thread only, between lanes */
+static const char *lane_now = "start-up";
+static const char *lane_only;
 
 #define CHECK(cond, msg) \
    do { \
       if (!(cond)) \
       { \
-         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, msg); \
+         fprintf(stderr, "FAIL %s:%d: %s: %s\n", __FILE__, __LINE__, \
+               lane_now, msg); \
          failures++; \
+      } \
+   } while (0)
+
+/* With an argument, only the lanes whose name has it in */
+#define LANE(fn) \
+   do { \
+      if (!lane_only || strstr(#fn, lane_only)) \
+      { \
+         lane_now = #fn; \
+         fn(); \
       } \
    } while (0)
 
@@ -209,7 +223,8 @@ void runloop_msg_queue_push(const char *msg, size_t len,
                ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED,
                NULL, 0))
       {
-         fprintf(stderr, "notice names the wrong folder: %s\n", msg);
+         fprintf(stderr, "notice names the wrong folder: %s: %s\n",
+               lane_now, msg);
          notice_dir_wrong++;
       }
    }
@@ -6182,7 +6197,7 @@ static void lane_backup_logged(void)
    clean();
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 #if defined(_WIN32) && !defined(_XBOX)
    if (deep_save_want("nr", 2) <= 2 + 2)
@@ -6191,110 +6206,113 @@ int main(void)
       return 1;
    }
 #endif
+   if (argc > 1)
+      lane_only = argv[1];
 #ifdef HAVE_THREADS
    if (!(vfs_lock = slock_new()) || !(log_lock = slock_new()))
       return 2;
 #endif
-   lane_close_full_disk();
-   lane_close_unchanged();
-   lane_close_sync();
-   lane_close_erased();
-   lane_late_core();
-   lane_unreadable_backed_up();
-   lane_blanked_backed_up();
-   lane_owed_copy_fails();
-   lane_held_flush_kept();
-   lane_copy_fails_nowhere();
-   lane_flush_then_unheld();
-   lane_held_rewrite_fails();
-   lane_explicit_held_worker();
-   lane_held_named_flush();
-   lane_ram_rtc_one_notice();
-   lane_ram_rtc_two_saves();
-   lane_write_failed_notice();
-   lane_recovery_announced();
-   lane_recovery_announced_after_write();
-   lane_recovery_reused_announced();
-   lane_recovery_elsewhere();
-   lane_recovery_no_mtime();
-   lane_changed_no_mtime();
-   lane_noload_save();
-   lane_explicit_request();
-   lane_cut_copy_old_core();
-   lane_erase_copy_fails();
-   lane_rewrite_after_failed_copy();
-   lane_explicit_copy_fails();
-   lane_backup_logged();
-   lane_state_load_copy_sync();
-   lane_state_load_keeps_first_sync();
-   lane_flush_copy_fails_sync();
-   lane_flush_write_fails_sync();
-   lane_flush_same_image_sync();
-   lane_changed_elsewhere_close();
-   lane_changed_elsewhere_no_room_close();
-   lane_place_notice_no_name();
-   lane_changed_elsewhere_copy_fails();
-   lane_flush_points_sync();
-   lane_flush_points_sync_noworker();
-   lane_flush_in_place_noworker();
+   LANE(lane_close_full_disk);
+   LANE(lane_close_unchanged);
+   LANE(lane_close_sync);
+   LANE(lane_close_erased);
+   LANE(lane_late_core);
+   LANE(lane_unreadable_backed_up);
+   LANE(lane_blanked_backed_up);
+   LANE(lane_owed_copy_fails);
+   LANE(lane_held_flush_kept);
+   LANE(lane_copy_fails_nowhere);
+   LANE(lane_flush_then_unheld);
+   LANE(lane_held_rewrite_fails);
+   LANE(lane_explicit_held_worker);
+   LANE(lane_held_named_flush);
+   LANE(lane_ram_rtc_one_notice);
+   LANE(lane_ram_rtc_two_saves);
+   LANE(lane_write_failed_notice);
+   LANE(lane_recovery_announced);
+   LANE(lane_recovery_announced_after_write);
+   LANE(lane_recovery_reused_announced);
+   LANE(lane_recovery_elsewhere);
+   LANE(lane_recovery_no_mtime);
+   LANE(lane_changed_no_mtime);
+   LANE(lane_noload_save);
+   LANE(lane_explicit_request);
+   LANE(lane_cut_copy_old_core);
+   LANE(lane_erase_copy_fails);
+   LANE(lane_rewrite_after_failed_copy);
+   LANE(lane_explicit_copy_fails);
+   LANE(lane_backup_logged);
+   LANE(lane_state_load_copy_sync);
+   LANE(lane_state_load_keeps_first_sync);
+   LANE(lane_flush_copy_fails_sync);
+   LANE(lane_flush_write_fails_sync);
+   LANE(lane_flush_same_image_sync);
+   LANE(lane_changed_elsewhere_close);
+   LANE(lane_changed_elsewhere_no_room_close);
+   LANE(lane_place_notice_no_name);
+   LANE(lane_changed_elsewhere_copy_fails);
+   LANE(lane_flush_points_sync);
+   LANE(lane_flush_points_sync_noworker);
+   LANE(lane_flush_in_place_noworker);
 #ifdef HAVE_THREADS
    retro_atomic_int_init(&wait_entries, 0);
    retro_atomic_int_init(&wait_leaves, 0);
    if (!retro_eventcount_init(&wait_ec))
       return 2;
-   lane_state_load_copy_worker();
-   lane_changed_elsewhere_worker();
-   lane_changed_elsewhere_no_room_worker();
-   lane_changed_elsewhere_vanished_worker();
-   lane_flush_with_snapshot();
-   lane_flush_queue();
-   lane_flush_retire_guard();
-   lane_flush_at_quit();
-   lane_flush_size_changed();
-   lane_flush_write_fails();
-   lane_flush_copy_fails();
-   lane_flush_unrecoverable();
-   lane_flush_fails_at_quit();
-   lane_flush_reap_no_log();
-   lane_flush_zero_bytes();
-   lane_flush_same_image();
-   lane_flush_points_worker();
-   lane_suspend_race();
-   lane_long_name();
-   lane_long_name_at_quit();
-   lane_long_name_keeps_stat();
-   lane_in_place_save_files();
-   lane_in_place_resized();
-   lane_in_place_write_fails();
-   lane_flush_points_queue();
-   lane_main_write_pays_waiting();
-   lane_main_write_pays_landed();
-   lane_main_write_pay_fails_landed();
-   lane_main_write_pays_both();
-   lane_owed_by_both();
-   lane_cut_paid_once();
-   lane_state_load_copy_once_compressed();
-   lane_main_write_no_rest();
-   lane_main_write_pays_failed();
-   lane_main_write_paid_taken();
-   lane_main_write_replaces_paid();
-   lane_main_write_paid_out_fails();
-   lane_main_write_paid_dropped();
-   lane_autosave_cadence();
-   lane_autosave_full_disk();
-   lane_no_rewrite_at_launch();
-   lane_interval_unwritten();
-   lane_enable_unwritten();
-   lane_pointer_requery();
-   lane_resize_unwritten();
-   lane_resize_extent();
-   lane_resize_erased();
-   lane_retire_bounded();
-   lane_no_join_running();
-   lane_create_retry();
+   LANE(lane_state_load_copy_worker);
+   LANE(lane_changed_elsewhere_worker);
+   LANE(lane_changed_elsewhere_no_room_worker);
+   LANE(lane_changed_elsewhere_vanished_worker);
+   LANE(lane_flush_with_snapshot);
+   LANE(lane_flush_queue);
+   LANE(lane_flush_retire_guard);
+   LANE(lane_flush_at_quit);
+   LANE(lane_flush_size_changed);
+   LANE(lane_flush_write_fails);
+   LANE(lane_flush_copy_fails);
+   LANE(lane_flush_unrecoverable);
+   LANE(lane_flush_fails_at_quit);
+   LANE(lane_flush_reap_no_log);
+   LANE(lane_flush_zero_bytes);
+   LANE(lane_flush_same_image);
+   LANE(lane_flush_points_worker);
+   LANE(lane_suspend_race);
+   LANE(lane_long_name);
+   LANE(lane_long_name_at_quit);
+   LANE(lane_long_name_keeps_stat);
+   LANE(lane_in_place_save_files);
+   LANE(lane_in_place_resized);
+   LANE(lane_in_place_write_fails);
+   LANE(lane_flush_points_queue);
+   LANE(lane_main_write_pays_waiting);
+   LANE(lane_main_write_pays_landed);
+   LANE(lane_main_write_pay_fails_landed);
+   LANE(lane_main_write_pays_both);
+   LANE(lane_owed_by_both);
+   LANE(lane_cut_paid_once);
+   LANE(lane_state_load_copy_once_compressed);
+   LANE(lane_main_write_no_rest);
+   LANE(lane_main_write_pays_failed);
+   LANE(lane_main_write_paid_taken);
+   LANE(lane_main_write_replaces_paid);
+   LANE(lane_main_write_paid_out_fails);
+   LANE(lane_main_write_paid_dropped);
+   LANE(lane_autosave_cadence);
+   LANE(lane_autosave_full_disk);
+   LANE(lane_no_rewrite_at_launch);
+   LANE(lane_interval_unwritten);
+   LANE(lane_enable_unwritten);
+   LANE(lane_pointer_requery);
+   LANE(lane_resize_unwritten);
+   LANE(lane_resize_extent);
+   LANE(lane_resize_erased);
+   LANE(lane_retire_bounded);
+   LANE(lane_no_join_running);
+   LANE(lane_create_retry);
    slock_free(vfs_lock);
    slock_free(log_lock);
 #endif
+   lane_now = "end";
    CHECK(!notice_dir_wrong, "a notice names a folder its file is not in");
    if (failures)
    {
