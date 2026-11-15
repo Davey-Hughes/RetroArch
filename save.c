@@ -1914,7 +1914,8 @@ static void save_file_check_recovery(unsigned slot)
             & SAVE_FILE_RECOVERY_NOTICED)
          || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
       return;
-   if (!path_get_mtime(path, &mtime))
+   /* An empty save is as old as a missing one */
+   if (!path_get_mtime(path, &mtime) || !path_get_size(path))
       mtime = INT64_MIN;
    if (save_backups_find_recovery(rec, PATH_MAX_LENGTH, path, mtime))
    {
