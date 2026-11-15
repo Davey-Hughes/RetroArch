@@ -330,13 +330,14 @@ static bool save_file_same_path(const char *a, const char *b)
 }
 
 /* A flush's or close's recovery file @rec keeps its image: when it is
- * the held one (an image both held), the next hold makes another. */
-static void save_file_unhold(struct save_file *f, const char *rec)
+ * the held one (an image both held), the next hold makes another. True
+ * when it was, and so already named once its notice was shown. */
+static bool save_file_unhold(struct save_file *f, const char *rec)
 {
-   if (     f
+   return   f
          && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
-         && save_file_same_path(f->held_path, rec))
-      retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
+         && save_file_same_path(f->held_path, rec)
+         && retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
             SAVE_FILE_HELD_NONE);
 }
 
@@ -460,20 +461,89 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
    save_file_notice_in(msg, path, "", log);
 }
 
-/* Names the folder at @place (enum save_backups_place) its file is in;
- * @own as in save_backups_place_dir(). */
+/* The folder at @place (enum save_backups_place) @path's file is in,
+ * in @dir when it fits; @own as in save_backups_place_dir(). No full
+ * path: just the folder's name. */
+static const char *save_file_place_dir(char *dir, const char *path,
+      int place, bool own)
+{
+   if (dir && save_backups_place_dir(dir, PATH_MAX_LENGTH, path,
+            (enum save_backups_place)place, own))
+      return dir;
+   return place == SAVE_BACKUPS_PLACE_COPIES
+      ? SAVE_BACKUPS_DIR : SAVE_BACKUPS_RECOVERY_DIR;
+}
+
+/* Names the folder at @place its file is in */
 static void save_file_place_notice(enum msg_hash_enums msg,
       const char *path, int place, bool own, bool log)
 {
    char *dir = (char*)malloc(PATH_MAX_LENGTH);
-   /* No full path: just the folder's name */
-   if (!dir || !save_backups_place_dir(dir, PATH_MAX_LENGTH, path,
-            (enum save_backups_place)place, own))
-      save_file_notice_in(msg, path, place == SAVE_BACKUPS_PLACE_COPIES
-            ? SAVE_BACKUPS_DIR : SAVE_BACKUPS_RECOVERY_DIR, log);
-   else
-      save_file_notice_in(msg, path, dir, log);
+   save_file_notice_in(msg, path,
+         save_file_place_dir(dir, path, place, own), log);
    free(dir);
+}
+
+/* While a save of the files writes: the first file whose recovery it
+ * names, told once it ends, for the files after it in that folder
+ * too. */
+static unsigned save_files_rec_depth;
+static char *save_files_rec_path;
+static char *save_files_rec_dir;
+static bool save_files_rec_more;
+static bool save_files_rec_log;
+
+static void save_files_rec_begin(void)
+{
+   save_files_rec_depth++;
+}
+
+static void save_files_rec_end(void)
+{
+   if (!save_files_rec_depth || --save_files_rec_depth)
+      return;
+   if (save_files_rec_path)
+      save_file_notice_in(save_files_rec_more
+            ? MSG_SAVES_WRITE_RECOVERED : MSG_SAVE_WRITE_RECOVERED,
+            save_files_rec_path, save_files_rec_dir, save_files_rec_log);
+   free(save_files_rec_path);
+   free(save_files_rec_dir);
+   save_files_rec_path = NULL;
+   save_files_rec_dir  = NULL;
+   save_files_rec_more = false;
+   save_files_rec_log  = false;
+}
+
+/* MSG_SAVE_WRITE_RECOVERED for @path, its recovery at @place: in a save
+ * of the files, one notice for the files it names in one folder. */
+static void save_file_rec_notice(const char *path, int place, bool log)
+{
+   char *dir = save_files_rec_depth ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   if (dir)
+   {
+      const char *in = save_file_place_dir(dir, path, place, false);
+      if (!save_files_rec_path)
+      {
+         if (in != dir)
+            strlcpy(dir, in, PATH_MAX_LENGTH);
+         if ((save_files_rec_path = strdup(path)))
+         {
+            save_files_rec_dir = dir;
+            save_files_rec_log = log;
+            return;
+         }
+      }
+      else if (     string_is_equal(in, save_files_rec_dir)
+               && !string_is_equal(path, save_files_rec_path))
+      {
+         save_files_rec_more = true;
+         free(dir);
+         return;
+      }
+      free(dir);
+   }
+   save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path, place, false,
+         log);
 }
 
 /* A copy that failed: with @held (the image went to the held file)
@@ -488,8 +558,8 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
       if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
             && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
                & SAVE_FILE_HELD_NOTICED))
-         save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
-               (int)save_backups_place_of(f->held_path), false, log);
+         save_file_rec_notice(path,
+               (int)save_backups_place_of(f->held_path), log);
    }
    else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
             & SAVE_FILE_BACKUP_NOTICED))
@@ -772,22 +842,26 @@ static void autosave_serve(autosave_t *save)
 static void autosave_recover(autosave_t *save, const void *image,
       bool copy_failed)
 {
-   char *rec = NULL;
-   bool made = false;
+   char *rec  = NULL;
+   bool made  = false;
+   bool named = false;
    if (     save->bufsize
          && (rec = (char*)malloc(PATH_MAX_LENGTH)))
       made = save_backups_recover(rec, PATH_MAX_LENGTH, save->path, image,
             save->bufsize, true) != 0;
    if (made && save->file)
    {
-      save_file_unhold(save->file, rec);
+      named =  save_file_unhold(save->file, rec)
+            && (retro_atomic_load_acquire_int(&save->file->flags)
+               & SAVE_FILE_HELD_NOTICED);
       retro_atomic_store_release_int(&save->file->rec_place,
             (int)save_backups_place_of(rec));
    }
    free(rec);
    if (save->file)
       retro_atomic_fetch_or_int(&save->file->flags, made
-            ? SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_RECOVERY_MADE
+            ? (named ? 0 : SAVE_FILE_FLUSH_RECOVERED)
+              | SAVE_FILE_RECOVERY_MADE
             : SAVE_FILE_FLUSH_LOST
               | (copy_failed ? SAVE_FILE_BACKUP_FAILED : 0));
 }
@@ -1717,8 +1791,9 @@ static bool content_load_ram_file(unsigned slot)
 static bool save_file_recover(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
-   bool made = false;
-   char *rec = NULL;
+   bool made  = false;
+   bool named = false;
+   char *rec  = NULL;
    if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH))
          && save_backups_recover(rec, PATH_MAX_LENGTH, path, data, len,
@@ -1726,11 +1801,13 @@ static bool save_file_recover(struct save_file *f, const char *path,
    {
       if (f)
       {
-         save_file_unhold(f, rec);
+         named =  save_file_unhold(f, rec)
+               && (retro_atomic_load_acquire_int(&f->flags)
+                  & SAVE_FILE_HELD_NOTICED);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
       }
-      save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
-            save_backups_place_of(rec), false, true);
+      if (!named)
+         save_file_rec_notice(path, save_backups_place_of(rec), true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       made = true;
    }
@@ -2044,10 +2121,12 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       return false;
    if (sync)
       save_files_unsynced = false;
+   save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
       if (!content_save_ram_file(i, compress_files, sync, rewrite, copy,
                false, false))
          ret = false;
+   save_files_rec_end();
    if (sync)
       for (i = 0; i < task_save_files->size; i++)
          save_file_keep_recovery(i);
@@ -2062,6 +2141,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          || !is_sram_used
          || runloop_state_get_ptr()->save_load_hold)
       return;
+   save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
    {
       int bits = task_save_files->elems[i].attr.i == RETRO_MEMORY_SAVE_RAM
@@ -2087,6 +2167,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
             kept);
       save_file_owe_bits(save_file_get(i), bits);
    }
+   save_files_rec_end();
 }
 
 void event_flush_save_files(bool is_sram_used, bool compress_files,

@@ -76,17 +76,21 @@ static int failures;
       } \
    } while (0)
 
-/* What the core reports for RETRO_MEMORY_SAVE_RAM; RTC has none. */
+/* What the core reports for RETRO_MEMORY_SAVE_RAM and RETRO_MEMORY_RTC */
 static void  *core_data;
 static size_t core_size;
+static void  *rtc_data;
+static size_t rtc_size;
 /* Main thread only */
 static unsigned memory_reads;
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    memory_reads++;
-   info->data = info->id == RETRO_MEMORY_SAVE_RAM ? core_data : NULL;
-   info->size = info->id == RETRO_MEMORY_SAVE_RAM ? core_size : 0;
+   info->data = info->id == RETRO_MEMORY_SAVE_RAM ? core_data
+      : info->id == RETRO_MEMORY_RTC ? rtc_data : NULL;
+   info->size = info->id == RETRO_MEMORY_SAVE_RAM ? core_size
+      : info->id == RETRO_MEMORY_RTC ? rtc_size : 0;
    return true;
 }
 
@@ -155,7 +159,8 @@ static unsigned logged(char level, const char *text)
 /* The notices that name the folder their file is in */
 static bool notice_names_dir(int msg)
 {
-   return msg == MSG_SAVE_WRITE_RECOVERED || msg == MSG_SAVE_RECOVERY_NEWER
+   return msg == MSG_SAVE_WRITE_RECOVERED || msg == MSG_SAVES_WRITE_RECOVERED
+      || msg == MSG_SAVE_RECOVERY_NEWER
       || msg == MSG_SAVE_CHANGED_ELSEWHERE;
 }
 
@@ -5136,6 +5141,240 @@ static void lane_flush_then_unheld(void)
 #endif
 }
 
+/* Files in @dir holding @data */
+static unsigned holding(const char *dir, const void *data, size_t len)
+{
+   size_t i;
+   unsigned n = 0;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (holds(list->elems[i].data, data, len))
+         n++;
+   if (list)
+      string_list_free(list);
+   return n;
+}
+
+#define RTC_SAVE "blk/game.rtc"
+
+/* A held file named once: a state load's flush of its image lands in
+ * it, not told again, from the main thread (pass 0) or a worker (pass
+ * 1). */
+static void lane_held_named_flush(void)
+{
+   static unsigned char cut[BIG * 2], ram[BIG], a[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned pass;
+
+   fill(a, BIG, 46);
+   for (pass = 0; pass < 2; pass++)
+   {
+#ifndef HAVE_THREADS
+      if (pass)
+         break;
+#endif
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 45);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false),
+            "held_named_flush: a cut rzip loaded");
+      notice_num = 0;
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         start_at(save, ram, BIG, false);
+         memcpy(ram, a, BIG);
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+      {
+         memcpy(ram, a, BIG);
+         event_save_files(true, false, false, true, NULL);
+      }
+      CHECK(     copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+                  sizeof(newest)) == 1 && holds(newest, a, BIG)
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1,
+            "held_named_flush: not held, or not told");
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      if (pass)
+         wait_flushed();
+#endif
+      CHECK(     holds(save, cut, (size_t)cut_len)
+            && copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+                  sizeof(newest)) == 1 && holds(newest, a, BIG),
+            "held_named_flush: the flush not in the held file");
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         capture_and_wait();
+         stop();
+      }
+#endif
+      CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1
+            && logged('W', "Unsaved progress") <= 1,
+            "held_named_flush: named again");
+      path_deinit_savefile();
+      clean();
+   }
+}
+
+/* A .srm and its .rtc recovered in one save, held (pass 0) or at a
+ * close (pass 1): one notice names both. Then the .srm's held file
+ * can't take its newer image, only in memory: that shows; the .rtc's
+ * held file takes its own, not named again. */
+static void lane_ram_rtc_one_notice(void)
+{
+   static unsigned char cut[BIG * 2], rcut[BIG * 2], ram[BIG], rtc[BIG];
+   char held[PATH_MAX_LENGTH], inner[PATH_MAX_LENGTH + 2];
+   struct string_list *list;
+   int64_t cut_len  = 0;
+   int64_t rcut_len = 0;
+   const char *save = "blk/game.srm";
+   size_t i;
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(ram, BIG, 50);
+      fill(rtc, BIG, 51);
+      put_cut_rzip(save, ram, BIG, cut, &cut_len);
+      put_cut_rzip(RTC_SAVE, rtc, BIG, rcut, &rcut_len);
+      memset(ram, 0, BIG);
+      memset(rtc, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      rtc_data  = rtc;
+      rtc_size  = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(!event_load_save_files(false), "ram_rtc: cut rzips loaded");
+      notice_num = 0;
+      fill(ram, BIG, 52);
+      fill(rtc, BIG, 53);
+      event_save_files(true, false, pass == 1, true, NULL);
+      CHECK(     holds(save, cut, (size_t)cut_len)
+            && holds(RTC_SAVE, rcut, (size_t)rcut_len)
+            && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
+            && holding("cfg/recovery", ram, BIG) == 1
+            && holding("cfg/recovery", rtc, BIG) == 1,
+            "ram_rtc: not both recovered");
+      CHECK(     notices(MSG_SAVES_WRITE_RECOVERED) == 1 && notice_num == 1
+            && strstr(notice_last, " game.srm|")
+            && logged_msg(MSG_SAVES_WRITE_RECOVERED) == 1,
+            "ram_rtc: not one notice for both");
+      if (!pass)
+      {
+         held[0] = '\0';
+         list    = dir_list_new("cfg/recovery", NULL, false, true, false,
+               false);
+         for (i = 0; list && i < list->size; i++)
+            if (holds(list->elems[i].data, ram, BIG))
+               strlcpy(held, list->elems[i].data, sizeof(held));
+         if (list)
+            string_list_free(list);
+         /* A folder in its place, not empty: no rename can take it */
+         filestream_delete(held);
+         path_mkdir(held);
+         snprintf(inner, sizeof(inner), "%s/x", held);
+         put(inner, "x", 1);
+         fill(ram, BIG, 54);
+         fill(rtc, BIG, 55);
+         event_save_files(true, false, false, true, NULL);
+         CHECK(     holds(save, cut, (size_t)cut_len)
+               && holds(RTC_SAVE, rcut, (size_t)rcut_len)
+               && holding("cfg/recovery", rtc, BIG) == 1
+               && !holding("cfg/recovery", ram, BIG)
+               && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
+                  == 1,
+               "ram_rtc: the .rtc's held file not replaced");
+         CHECK(     notices(MSG_SAVE_BACKUP_FAILED) == 1
+               && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+               && !notices(MSG_SAVE_WRITE_RECOVERED) && notice_num == 2,
+               "ram_rtc: the image only in memory not told, or named again");
+         filestream_delete(inner);
+         path_rmdir(held);
+      }
+      rtc_data = NULL;
+      rtc_size = 0;
+      path_deinit_savefile();
+      clean();
+   }
+}
+
+/* A .srm and its .rtc held by different saves: a notice each. */
+static void lane_ram_rtc_two_saves(void)
+{
+   static unsigned char cut[BIG * 2], ram[BIG], rtc[BIG], other[BIG];
+   int64_t cut_len  = 0;
+   int64_t mtime    = 0;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 56);
+   fill(rtc, BIG, 57);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   put(RTC_SAVE, rtc, BIG);
+   CHECK(     path_get_mtime(RTC_SAVE, &mtime)
+         && path_set_mtime(RTC_SAVE, mtime - 60),
+         "rtc_two_saves: cannot age the .rtc");
+   memset(ram, 0, BIG);
+   memset(rtc, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   rtc_data  = rtc;
+   rtc_size  = BIG;
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   event_load_save_files(false);
+   notice_num = 0;
+   fill(ram, BIG, 58);
+   fill(rtc, BIG, 59);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     holds(RTC_SAVE, rtc, BIG) && holding("cfg/recovery", ram, BIG) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1
+         && strstr(notice_last, " game.srm|"),
+         "rtc_two_saves: the .srm not held and told alone");
+   fill(other, BIG, 60);
+   put_elsewhere(RTC_SAVE, other, BIG, 4);
+   fill(rtc, BIG, 61);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     holds(RTC_SAVE, other, BIG)
+         && holding("cfg/recovery", rtc, BIG) == 1
+         && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 2,
+         "rtc_two_saves: the .rtc not held");
+   CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 2
+         && !notices(MSG_SAVES_WRITE_RECOVERED) && notice_num == 2
+         && strstr(notice_last, " game.rtc|"),
+         "rtc_two_saves: not a notice each");
+   fat_mtime = false;
+   use_test_vfs(false);
+   rtc_data  = NULL;
+   rtc_size  = 0;
+   path_deinit_savefile();
+   clean();
+}
+
 #ifdef HAVE_THREADS
 /* The worker for slot 0 of autosave_init(), once it asks for a copy */
 static void start_listed(void)
@@ -5949,6 +6188,9 @@ int main(void)
    lane_flush_then_unheld();
    lane_held_rewrite_fails();
    lane_explicit_held_worker();
+   lane_held_named_flush();
+   lane_ram_rtc_one_notice();
+   lane_ram_rtc_two_saves();
    lane_write_failed_notice();
    lane_recovery_announced();
    lane_recovery_announced_after_write();

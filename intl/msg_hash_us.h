@@ -33130,6 +33130,10 @@ MSG_HASH(
    "Couldn't save %s; your progress is in %s."
    )
 MSG_HASH(
+   MSG_SAVES_WRITE_RECOVERED,
+   "Couldn't save %s and other saves; your progress is in %s."
+   )
+MSG_HASH(
    MSG_SAVE_WRITE_FAILED,
    "Couldn't save %s."
    )
