@@ -527,6 +527,12 @@ static int64_t RETRO_CALLCONV test_write(struct retro_vfs_file_handle *h,
    return room == (int64_t)len ? room : -1;
 }
 
+#ifdef HAVE_THREADS
+/* The main thread's renames of the save land 30 s back, as a write in
+ * another second than the worker's would */
+static bool age_main_renames;
+#endif
+
 static int RETRO_CALLCONV test_rename(const char *old_path,
       const char *new_path)
 {
@@ -554,6 +560,13 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
 #ifdef HAVE_THREADS
    if (string_is_equal(path_basename(old_path), WORKER_TEMP))
       stall_here(3);
+   if (     !ret && age_main_renames
+         && sthread_get_current_thread_id() == main_thread)
+   {
+      int64_t mtime = 0;
+      if (retro_vfs_get_mtime_impl(new_path, &mtime) == 0)
+         retro_vfs_set_mtime_impl(new_path, mtime - 30);
+   }
 #endif
    return ret;
 }
@@ -3386,8 +3399,8 @@ static void lane_long_name_at_quit(void)
 }
 
 /* The main thread's write of a handed-over image keeps the save's
- * stat, so its own write in the same frame, before the worker wakes,
- * is not taken for another program's. */
+ * stat, so its own write in the same frame is not taken for another
+ * program's. */
 static void lane_long_name_keeps_stat(void)
 {
    static unsigned char disk[BIG], ram[BIG], s1[BIG], m2[BIG];
@@ -3409,16 +3422,13 @@ static void lane_long_name_keeps_stat(void)
    CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
          "long name stat: cannot age the save");
    save_file_keep_stat(save_file_get(0), SAVE);
-   stall(1);
    autosave_check();
-   CHECK(wait_stalled(), "long name stat: the worker did not stop");
    memcpy(ram, m2, BIG);
    event_save_files(true, false, true, true, NULL);
    CHECK(holds(SAVE, m2, BIG), "long name stat: the save not written");
    CHECK(!notices(MSG_SAVE_CHANGED_ELSEWHERE)
          && !copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
          "long name stat: the served write taken for another program's");
-   stall(0);
    CHECK(serve_until_requested(), "long name stat: the worker did not go on");
    flush_lane_end();
 }
@@ -3568,17 +3578,20 @@ static void lane_main_write_pays_landed(void)
 }
 
 /* The same with the save aged, so the worker's rename always changes
- * its stat: a main thread's write while the worker has not yet kept it,
- * after the rename (pass 0) or in its stat (1), takes the change for
- * the worker's, not another program's. */
+ * its stat: a main thread's write while the worker has not yet kept it
+ * takes the change for the worker's, not another program's. So does
+ * the next, made once the worker is done (pass 0) or while it opens its
+ * next temporary (1): the worker kept the stat of what the main thread
+ * wrote, in another second, not of its own temporary. */
 static void lane_main_write_landed_own(void)
 {
-   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG];
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], l2[BIG];
    unsigned pass;
 
    fill_id(disk, BIG, 122, 'D');
    fill_id(p1, BIG, 123, 'P');
    fill_id(l1, BIG, 124, 'L');
+   fill_id(l2, BIG, 129, 'M');
    for (pass = 0; pass < 2; pass++)
    {
       int64_t mtime = 0;
@@ -3595,29 +3608,90 @@ static void lane_main_write_landed_own(void)
       use_test_vfs(true);
       main_thread      = sthread_get_current_thread_id();
       main_write_opens = 0;
+      age_main_renames = true;
       start(ram, BIG, false);
       memcpy(ram, p1, BIG);
       stall(3);
       event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
       CHECK(wait_stalled(), "landed own: the worker did not stop after "
             "its rename");
+      memcpy(ram, l1, BIG);
+      event_save_files(true, false, true, true, NULL);
       if (pass)
       {
-         stall(1);
+         stall(2);
          CHECK(wait_stalled(), "landed own: the worker did not stop in "
-               "its stat");
+               "its next write");
       }
-      memcpy(ram, l1, BIG);
+      else
+      {
+         stall(0);
+         wait_flushed();
+         wait_requested();
+         CHECK(holds(SAVE, l1, BIG),
+               "landed own: the save is not the memory");
+      }
+      memcpy(ram, l2, BIG);
       event_save_files(true, false, true, true, NULL);
       stall(0);
       wait_flushed();
       wait_requested();
-      CHECK(holds(SAVE, l1, BIG), "landed own: the save is not the memory");
+      autosave_check();
+      wait_requested();
+      CHECK(holds(SAVE, l2, BIG), "landed own: the next write not made");
       CHECK(!copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
             && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
             "landed own: the worker's write taken for another program's");
+      age_main_renames = false;
       flush_lane_end();
    }
+}
+
+/* As lane_main_write_landed_own() pass 0, with another program's write
+ * landing after the worker's rename: the main thread's write copies it
+ * and says so. */
+static void lane_main_write_outside_landed(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], o1[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+
+   fill_id(disk, BIG, 125, 'D');
+   fill_id(p1, BIG, 126, 'P');
+   fill_id(l1, BIG, 127, 'L');
+   fill_id(o1, BIG, 128, 'O');
+   clean();
+   put(SAVE, disk, BIG);
+   CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+         "outside landed: cannot age the save");
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "outside landed: no load");
+   use_test_vfs(true);
+   main_thread      = sthread_get_current_thread_id();
+   main_write_opens = 0;
+   start(ram, BIG, false);
+   memcpy(ram, p1, BIG);
+   stall(3);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(wait_stalled(), "outside landed: the worker did not stop after "
+         "its rename");
+   put_elsewhere(SAVE, o1, BIG, 4);
+   memcpy(ram, l1, BIG);
+   event_save_files(true, false, true, true, NULL);
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   CHECK(holds(SAVE, l1, BIG), "outside landed: the save is not the memory");
+   CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+            sizeof(newest)) == 1 && holds(newest, o1, BIG),
+         "outside landed: no copy of the other program's save");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+         "outside landed: not told it changed elsewhere");
+   flush_lane_end();
 }
 
 /* The worker about to owe the copy for @r (cut or blanked) when a
@@ -6340,6 +6414,7 @@ int main(int argc, char **argv)
    LANE(lane_main_write_pays_waiting);
    LANE(lane_main_write_pays_landed);
    LANE(lane_main_write_landed_own);
+   LANE(lane_main_write_outside_landed);
    LANE(lane_main_write_pay_fails_landed);
    LANE(lane_main_write_pays_both);
    LANE(lane_owed_by_both);

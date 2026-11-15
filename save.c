@@ -218,15 +218,21 @@ static int save_file_stat(const char *path)
    return key > 1 ? (int)key : 2;
 }
 
+static void save_file_keep(struct save_file *f, int stat)
+{
+   if (!f)
+      return;
+   retro_atomic_store_release_int(&f->stat, stat);
+   if (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_RECOVERY_MADE)
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_WRITTEN_AFTER);
+}
+
 /* At load and after each own write: read back, not taken from the
  * clock, so coarse mtimes (FAT: 2 s) never look like a change. */
 static void save_file_keep_stat(struct save_file *f, const char *path)
 {
-   if (!f)
-      return;
-   retro_atomic_store_release_int(&f->stat, save_file_stat(path));
-   if (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_RECOVERY_MADE)
-      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_WRITTEN_AFTER);
+   if (f)
+      save_file_keep(f, save_file_stat(path));
 }
 
 /* Another program wrote @path since it was loaded or last written
@@ -664,6 +670,10 @@ struct autosave
    /* Set by the worker from its last check of main_gen until its
     * write is done. */
    retro_atomic_int_t committing;
+   /* The stat of each temporary the worker renames over the file, set
+    * before the rename (autosave_file_changed()); own_seq counts them */
+   retro_atomic_int_t own_stat;
+   retro_atomic_int_t own_seq;
    retro_atomic_int_t handoff; /* AUTOSAVE_HANDOFF_*, 0 when none */
    retro_atomic_int_t quit;
    /* The worker's last store: the handle is the main thread's after it */
@@ -726,6 +736,12 @@ static int autosave_write(autosave_t *save, const void *image,
 
    if (in_place)
       return written ? 0 : -1;
+   /* A rename keeps the size and mtime on every backend that has one */
+   if (written)
+   {
+      retro_atomic_fetch_add_seq_cst_int(&save->own_seq, 1);
+      retro_atomic_store_release_int(&save->own_stat, save_file_stat(tmp));
+   }
    ret = filestream_finish_atomic_suffix(save->target, suffix, written,
          true);
    if (ret == 1)
@@ -857,6 +873,24 @@ static void autosave_recover(autosave_t *save, const void *image,
               | (copy_failed ? SAVE_FILE_BACKUP_FAILED : 0));
 }
 
+/* Worker, its write done: keeps the stat autosave_write() took of its
+ * temporary, or, once the main thread began a write since @gen, its
+ * main_gen at the commit's start, reads back what is there, as after a
+ * write in place. None when the main thread wrote: it kept its own. */
+static void autosave_keep_stat(autosave_t *save, int seq, int gen)
+{
+   if (retro_atomic_load_acquire_int(&save->own_seq) == seq)
+   {
+      if (filestream_atomic_in_place(save->path))
+         save_file_keep_stat(save->file, save->path);
+   }
+   else if (retro_atomic_load_seq_cst_int(&save->main_gen) == gen)
+      save_file_keep(save->file,
+            retro_atomic_load_acquire_int(&save->own_stat));
+   else
+      save_file_keep_stat(save->file, save->path);
+}
+
 /* Writes @image, taken at main_gen @gen, unless it is the last one
  * written, making the copies the file owes first. On failure the last
  * written image stays as it was and unwritten stays set, so the next
@@ -897,6 +931,7 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
    {
       bool dropped;
       bool written = false;
+      int own_seq, own_gen;
       /* Told once its copy is made */
       if (changed)
          retro_atomic_fetch_or_int(&save->file->flags,
@@ -904,6 +939,8 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
       /* Against autosave_main_write(): it sees this write under way,
        * or this sees its count. A flush's slot is flush_take's. */
       retro_atomic_fetch_add_seq_cst_int(&save->committing, 1);
+      own_seq = retro_atomic_load_acquire_int(&save->own_seq);
+      own_gen = retro_atomic_load_seq_cst_int(&save->main_gen);
       dropped = flush
          ? (retro_atomic_load_acquire_int(&save->flush[save->flush_take])
             & AUTOSAVE_FLUSH_PAID) != 0
@@ -917,9 +954,9 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
          dropped = ret > 0;
          written = ret == 0;
       }
-      /* Before the commit ends: see autosave_wrote_since() */
+      /* Before the commit ends: see autosave_file_changed() */
       if (written)
-         save_file_keep_stat(save->file, save->path);
+         autosave_keep_stat(save, own_seq, own_gen);
       retro_atomic_store_release_int(&save->committing, 0);
       if (dropped)
          return;
@@ -1100,6 +1137,8 @@ static autosave_t *autosave_new(const char *path,
    retro_atomic_int_init(&handle->flush[1], 0);
    retro_atomic_int_init(&handle->main_gen, 0);
    retro_atomic_int_init(&handle->committing, 0);
+   retro_atomic_int_init(&handle->own_stat, 0);
+   retro_atomic_int_init(&handle->own_seq, 0);
    retro_atomic_int_init(&handle->handoff, 0);
    handle->flush_owed[0]         = 0;
    handle->flush_owed[1]         = 0;
@@ -1680,17 +1719,37 @@ static autosave_t *autosave_flushable(unsigned i,
    return handle;
 }
 
-/* Main thread: whether a worker of slot @i is writing, or kept a stat
- * since @f's was @stat: a change seen meanwhile may be its own write. */
-static bool autosave_wrote_since(unsigned i, struct save_file *f,
-      int stat)
+/* Main thread: save_file_differs() for slot @i's save @path, less its
+ * workers' own writes. One renamed in has the stat its worker set
+ * before the rename; one in place has its stat only after, so none
+ * counts while one writes or since one kept its stat. Nor while a
+ * worker sets one: it may be hiding the last. */
+static bool autosave_file_changed(unsigned i, struct save_file *f,
+      const char *path)
 {
-   autosave_t *handle = i < autosave_state.num
+   int stat, now;
+   unsigned seq       = 0;
+   bool in_place      = filestream_atomic_in_place(path);
+   autosave_t *list   = i < autosave_state.num
       ? autosave_state.list[i] : NULL;
-   for (; handle; handle = handle->prev)
-      if (retro_atomic_load_seq_cst_int(&handle->committing))
-         return true;
-   return f && retro_atomic_load_acquire_int(&f->stat) != stat;
+   autosave_t *handle;
+   for (handle = list; handle; handle = handle->prev)
+      seq += (unsigned)retro_atomic_load_seq_cst_int(&handle->own_seq);
+   if (     !f
+         || !(stat = retro_atomic_load_acquire_int(&f->stat))
+         || (now = save_file_stat(path)) == stat
+         || now == 1)
+      return false;
+   for (handle = list; handle; handle = handle->prev)
+   {
+      if (     retro_atomic_load_seq_cst_int(&handle->own_stat) == now
+            || (in_place
+               && retro_atomic_load_seq_cst_int(&handle->committing)))
+         return false;
+      seq -= (unsigned)retro_atomic_load_seq_cst_int(&handle->own_seq);
+   }
+   return   !seq
+         && !(in_place && retro_atomic_load_acquire_int(&f->stat) != stat);
 }
 
 #endif
@@ -1979,11 +2038,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    }
 
 #ifdef HAVE_THREADS
-   {
-      int stat = f ? retro_atomic_load_acquire_int(&f->stat) : 0;
-      changed  =    save_file_differs(f, ram.path)
-                && !autosave_wrote_since(slot, f, stat);
-   }
+   changed = autosave_file_changed(slot, f, ram.path);
 #else
    changed = save_file_differs(f, ram.path);
 #endif
