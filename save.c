@@ -85,7 +85,9 @@ enum save_file_flags
    SAVE_FILE_CHANGED_NOTICED    = (1 << 12),
    SAVE_FILE_RECOVERY_MADE      = (1 << 13),
    SAVE_FILE_WRITTEN_AFTER      = (1 << 14),
-   SAVE_FILE_HELD_NOTICED       = (1 << 15)
+   SAVE_FILE_HELD_NOTICED       = (1 << 15),
+   /* With BACKUP_FAILED: its image went to the held file */
+   SAVE_FILE_BACKUP_HELD        = (1 << 16)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -398,8 +400,9 @@ static bool save_file_pay(struct save_file *f, const char *path,
             return false;
          }
          /* Held before the notice is raised, so it names the file */
-         save_file_hold(f, path, data, len, sync, true);
-         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED
+               | (save_file_hold(f, path, data, len, sync, true)
+                  ? SAVE_FILE_BACKUP_HELD : 0));
          return false;
       }
       /* Once per reason a load, a state load or an outside change,
@@ -468,9 +471,10 @@ static void save_file_place_notice(enum msg_hash_enums msg,
 
 /* A copy that failed, once a session: where the image is once
  * save_file_hold() made its file, else that it stays in memory, unless
- * a recovery file's notice told already where the save went. */
+ * @held: this image went to the held file, which this notice or, once
+ * a flush's image replaced it, that flush's names. */
 static void save_file_backup_notice(struct save_file *f, const char *path,
-      bool log)
+      bool held, bool log)
 {
    if (retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
    {
@@ -480,8 +484,7 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
          save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
                (int)save_backups_place_of(f->held_path), false, log);
    }
-   else if (   !(retro_atomic_load_acquire_int(&f->flags)
-               & SAVE_FILE_RECOVERY_MADE)
+   else if (   !held
             && !(retro_atomic_fetch_or_int(&f->flags,
                   SAVE_FILE_BACKUP_NOTICED) & SAVE_FILE_BACKUP_NOTICED))
       save_file_notice(MSG_SAVE_BACKUP_FAILED, path, log);
@@ -1136,7 +1139,8 @@ static void save_file_check_notices(struct save_file *f, const char *path,
       bool log)
 {
    int flags;
-   const int raised = SAVE_FILE_BACKUP_FAILED | SAVE_FILE_WRITE_FAILED
+   const int raised = SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD
+      | SAVE_FILE_WRITE_FAILED
       | SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_FLUSH_LOST
       | SAVE_FILE_CHANGED_ELSEWHERE;
    if (     !f
@@ -1144,7 +1148,8 @@ static void save_file_check_notices(struct save_file *f, const char *path,
       return;
    flags = retro_atomic_fetch_and_int(&f->flags, ~raised);
    if (flags & SAVE_FILE_BACKUP_FAILED)
-      save_file_backup_notice(f, path, false);
+      save_file_backup_notice(f, path,
+            (flags & SAVE_FILE_BACKUP_HELD) != 0, false);
    if (     (flags & SAVE_FILE_WRITE_FAILED)
          && !(flags & SAVE_FILE_WRITE_NOTICED))
    {
@@ -1862,7 +1867,10 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       if (kept || (!sync && !flush))
       {
          if (f)
-            save_file_backup_notice(f, ram.path, true);
+            save_file_backup_notice(f, ram.path,
+                  (retro_atomic_fetch_and_int(&f->flags,
+                     ~SAVE_FILE_BACKUP_HELD) & SAVE_FILE_BACKUP_HELD) != 0,
+                  true);
          return false;
       }
       if (!mem_info.size)

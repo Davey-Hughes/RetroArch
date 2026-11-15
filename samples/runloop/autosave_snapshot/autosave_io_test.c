@@ -4878,6 +4878,76 @@ static void lane_copy_fails_nowhere(void)
 #endif
 }
 
+static unsigned files_in(const char *dir)
+{
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   unsigned n = list ? (unsigned)list->size : 0;
+   if (list)
+      string_list_free(list);
+   return n;
+}
+
+/* A flush's image in a recovery file, then a check's failed copy whose
+ * image no recovery file can take: that one is shown, as it is only in
+ * memory and the flush's file holds an older image. */
+static void lane_flush_then_unheld(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG], a[BIG], b[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len  = 0;
+   const char *save = "blk/game.srm";
+   unsigned top;
+
+   clean();
+   top = files_in(".");
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 36);
+   fill(a, BIG, 37);
+   fill(b, BIG, 38);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "unheld: a cut rzip loaded");
+   notice_num = 0;
+
+   memcpy(ram, a, BIG);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, a, BIG),
+         "unheld: the flush's image not in one recovery file");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1,
+         "unheld: the flush not told");
+
+   /* No recovery folder any more */
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   start_at(save, ram, BIG, false);
+   memcpy(ram, b, BIG);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == 2,
+         "unheld: the image only in memory not told");
+   stop();
+   CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 2,
+         "unheld: told again at the end");
+   CHECK(holds(save, cut, (size_t)cut_len), "unheld: the save written");
+   CHECK(files_in("cfg/recovery") == 1
+         && copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, a, BIG),
+         "unheld: the flush's recovery file changed or another made");
+   CHECK(files_in("blk") == 2 && files_in(".") == top,
+         "unheld: another file");
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
 /* An autosave that keeps failing is shown once a session; each
  * close or flush write that fails is shown. No recovery file can be
  * made here (a file where its folder goes, no config folder). */
@@ -5549,6 +5619,7 @@ int main(void)
    lane_owed_copy_fails();
    lane_held_flush_kept();
    lane_copy_fails_nowhere();
+   lane_flush_then_unheld();
    lane_write_failed_notice();
    lane_recovery_announced();
    lane_recovery_announced_after_write();
