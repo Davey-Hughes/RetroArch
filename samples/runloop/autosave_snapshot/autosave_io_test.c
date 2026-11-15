@@ -3209,13 +3209,15 @@ static bool wait_parked(void)
 }
 
 /* Until the worker asks for a copy, the main thread writes any image
- * it hands over. */
+ * it hands over. It asks before it takes a flush: until that is
+ * written too. */
 static bool serve_until_requested(void)
 {
    unsigned i;
    for (i = 0; i < 5000; i++)
    {
-      if (retro_atomic_load_acquire_int(&slots[0]->snapshot_requested))
+      if (     retro_atomic_load_acquire_int(&slots[0]->snapshot_requested)
+            && !autosave_flush_waiting(slots[0]))
          return true;
 #ifdef AUTOSAVE_HANDOFF_POSTED
       autosave_serve(slots[0]);
