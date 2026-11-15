@@ -5064,6 +5064,7 @@ static void lane_copy_fails_nowhere(void)
 #endif
 }
 
+#ifdef HAVE_THREADS
 static unsigned files_in(const char *dir)
 {
    struct string_list *list = dir_list_new(dir, NULL, false, true,
@@ -5073,6 +5074,7 @@ static unsigned files_in(const char *dir)
       string_list_free(list);
    return n;
 }
+#endif
 
 /* A flush's image in a recovery file, then a check's failed copy whose
  * image no recovery file can take: that one is shown, as it is only in
