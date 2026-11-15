@@ -572,6 +572,8 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
 }
 
 static bool fat_mtime;
+/* Every recovery file in one second: the newest is the last named */
+static bool recovery_one_second;
 
 static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
 {
@@ -583,6 +585,8 @@ static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
    ret = retro_vfs_get_mtime_impl(path, mtime);
    if (!ret && fat_mtime)
       *mtime &= ~(int64_t)1;
+   if (!ret && recovery_one_second && strstr(path_basename(path), "unsaved"))
+      *mtime = 1;
    return ret;
 }
 
@@ -2522,7 +2526,9 @@ static void flush_failing(void *ram, const void *image)
 
 /* The same memory flushed again into a failing save: one recovery file,
  * in whichever folder the chain reached, each flush told. Only the
- * newest recovery file is compared, not a newer copy nor an older one. */
+ * newest recovery file is compared, not a newer copy nor an older one.
+ * Newest by mtime: in one second, so the held file, rewritten by each
+ * check, is never newer than the flushes' (lane_held_named_flush). */
 static void lane_flush_same_image(void)
 {
    static unsigned char cut[BIG * 2], disk[BIG], ram[BIG], p1[BIG], p2[BIG];
@@ -2557,6 +2563,7 @@ static void lane_flush_same_image(void)
       log_num = 0;
       LOG_UNLOCK();
       use_test_vfs(true);
+      recovery_one_second = true;
       set_vfs(4096, false);
       start_at(save, ram, BIG, false);
 
@@ -2610,6 +2617,7 @@ static void lane_flush_same_image(void)
             && logged('W', "") == (c ? 5u : 0u) && !logged('E', ""),
             "same: the worker logged other than its failed copies");
       stop();
+      recovery_one_second = false;
       set_vfs(0, false);
       use_test_vfs(false);
       path_deinit_savefile();
