@@ -323,8 +323,9 @@ static unsigned worker_save_opens;
  * save itself for writing (6) or a later one (7), just before it
  * owes the first save its cut (8) or blanked (9) copy, before it
  * opens the save to read it (10), just before it claims the first
- * save's cut copy (11), or before it opens a recovery file to write it
- * (12), until stall_mode changes; the main thread never stops. */
+ * save's cut copy (11), before it opens a recovery file to write it
+ * (12), or just before it owes the first save its changed-elsewhere
+ * copy (13), until stall_mode changes; the main thread never stops. */
 static retro_atomic_int_t stall_mode;
 static retro_atomic_int_t stalled;
 
@@ -347,7 +348,9 @@ static void stall_owing(retro_atomic_int_t *p, int bits)
    if (     (     (mode == 8 && (bits & (1 << SAVE_BACKUP_CUT)))
                || (mode == 9 && (bits & (1 << SAVE_BACKUP_BLANKED)))
                || (mode == 11 && (bits
-                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_OWED_PAYING)))))
+                  & (1 << (SAVE_BACKUP_CUT + SAVE_FILE_OWED_PAYING))))
+               || (mode == 13 && (bits
+                  & (1 << SAVE_BACKUP_CHANGED_ELSEWHERE))))
          && p == stall_owed)
       stall_here(mode);
 }
@@ -2951,6 +2954,68 @@ static bool wait_stalled(void)
       retro_sleep(1);
    }
    return false;
+}
+
+/* Another program writes the save, then removes it between the
+ * worker's stat and its copy: nothing to copy, so no notice names a
+ * folder; a later change is still copied and told. */
+static void lane_changed_elsewhere_vanished_worker(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+   unsigned wrong = notice_dir_wrong;
+   const enum save_backup_reason ce = SAVE_BACKUP_CHANGED_ELSEWHERE;
+
+   clean();
+   fill(disk, BIG, 76);
+   put(SAVE, disk, BIG);
+   CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+         "vanished_worker: cannot age the save");
+   memset(ram, 0, BIG);
+   use_test_vfs(true);
+   fat_mtime = true;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "vanished_worker: no load");
+   main_thread = sthread_get_current_thread_id();
+   stall_owed  = &save_file_get(0)->owed;
+   start(ram, BIG, false);
+
+   fill(other, BIG, 77);
+   put_elsewhere(SAVE, other, BIG, 4);
+   ram[0] = 9;
+   stall(13);
+   autosave_check();
+   CHECK(wait_stalled(), "vanished_worker: the worker did not stop");
+   remove(SAVE);
+   stall(0);
+   wait_requested();
+   capture_and_wait();
+   CHECK(holds(SAVE, ram, BIG), "vanished_worker: the memory not written");
+   CHECK(!copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "vanished_worker: a copy or recovery file of nothing");
+   CHECK(notice_dir_wrong == wrong && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+         "vanished_worker: told of a copy that was never made");
+
+   put_elsewhere(SAVE, other, BIG, 4);
+   ram[0] = 10;
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("backups", ce, newest, sizeof(newest)) == 1
+         && holds(newest, other, BIG),
+         "vanished_worker: a later change not backed up");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
+         && notice_dir_wrong == wrong,
+         "vanished_worker: a later change not told once");
+   stop();
+   stall_owed = NULL;
+   CHECK(holds(SAVE, ram, BIG), "vanished_worker: not written at the end");
+   fat_mtime = false;
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
 }
 
 /* Suspend writes on the main thread, synced, while the
@@ -5794,6 +5859,7 @@ int main(void)
    lane_state_load_copy_worker();
    lane_changed_elsewhere_worker();
    lane_changed_elsewhere_no_room_worker();
+   lane_changed_elsewhere_vanished_worker();
    lane_flush_with_snapshot();
    lane_flush_queue();
    lane_flush_retire_guard();

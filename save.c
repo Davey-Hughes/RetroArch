@@ -344,9 +344,11 @@ static void save_file_unhold(struct save_file *f, const char *rec)
  * False when one is owed and not made: the file must stay as it is,
  * and with @hold @data goes to save_file_hold() and the failure is
  * raised; without it, the caller tells where @data went or raises it.
- * Without @copy (a write inside a frame) nothing is copied. */
+ * Without @copy (a write inside a frame) nothing is copied. @changed is
+ * cleared when the file was gone by its changed-elsewhere copy. */
 static bool save_file_pay(struct save_file *f, const char *path,
-      const void *data, size_t len, bool copy, bool sync, bool hold)
+      const void *data, size_t len, bool copy, bool sync, bool hold,
+      bool *changed)
 {
    unsigned r;
    int owed;
@@ -414,7 +416,12 @@ static bool save_file_pay(struct save_file *f, const char *path,
                path, save_backups_reason_name((enum save_backup_reason)r));
       }
       if (r == SAVE_BACKUP_CHANGED_ELSEWHERE)
-         retro_atomic_store_release_int(&f->copy_place, (int)place);
+      {
+         if (res == SAVE_BACKUP_NO_FILE)
+            *changed = false;
+         else
+            retro_atomic_store_release_int(&f->copy_place, (int)place);
+      }
       retro_atomic_fetch_and_int(&f->owed, ~(mark | (1 << r)));
    }
    return true;
@@ -822,7 +829,7 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
    if (changed)
       save_file_owe(save->file, SAVE_BACKUP_CHANGED_ELSEWHERE);
    if ((paid = save_file_pay(save->file, save->path, image, save->bufsize,
-            true, true, !flush)))
+            true, true, !flush, &changed)))
    {
       bool dropped;
       bool written = false;
@@ -1892,7 +1899,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    changed = save_file_changed(f, ram.path);
    if (     !paid
          || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
-               copy, sync, kept || (!sync && !flush)))
+               copy, sync, kept || (!sync && !flush), &changed))
    {
 #ifdef HAVE_THREADS
       retro_ctx_memory_info_t live;
