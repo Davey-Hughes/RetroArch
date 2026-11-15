@@ -264,6 +264,13 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    return true;
 }
 
+static runloop_state_t runloop_st;
+
+runloop_state_t *runloop_state_get_ptr(void)
+{
+   return &runloop_st;
+}
+
 /* The main thread meanwhile writes any image the worker hands over. */
 static void wait_requested(void)
 {
