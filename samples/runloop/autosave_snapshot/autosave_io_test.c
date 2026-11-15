@@ -5423,6 +5423,39 @@ static void lane_empty_file_at_load(void)
    clean();
 }
 
+/* Save RAM erased with compression on: the next load reads the save
+ * as empty, not unreadable, and it is not written again while the
+ * memory stays empty. */
+static void lane_erased_compressed_reload(void)
+{
+   static unsigned char ram[BIG];
+   unsigned opens;
+
+   close_at_zero(true, BIG, true, true);
+   CHECK(emptied(SAVE), "erased_reload: the save was not emptied");
+   notice_num = 0;
+   use_test_vfs(true);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(!event_load_save_files(false), "erased_reload: loaded");
+   CHECK(     notices(MSG_SAVE_FILE_EMPTY) == 1
+         &&  !notices(MSG_SAVE_FILE_UNREADABLE)
+         &&  !copies("backups", SAVE_BACKUP_UNREADABLE, NULL, 0),
+         "erased_reload: not read as empty");
+   core_size = 0;
+   opens     = get_write_opens();
+   event_save_files(true, true, false, true, NULL);
+   event_save_files(true, true, false, true, NULL);
+   CHECK(get_write_opens() == opens && emptied(SAVE),
+         "erased_reload: the empty save written again");
+   path_deinit_savefile();
+   use_test_vfs(false);
+   clean();
+}
+
 /* One write of the current image: by the worker, or at close. */
 static void write_once(void *ram, size_t len)
 {
@@ -6876,6 +6909,7 @@ int main(int argc, char **argv)
    LANE(lane_late_core);
    LANE(lane_unreadable_backed_up);
    LANE(lane_empty_file_at_load);
+   LANE(lane_erased_compressed_reload);
    LANE(lane_blanked_backed_up);
    LANE(lane_owed_copy_fails);
    LANE(lane_held_flush_kept);
