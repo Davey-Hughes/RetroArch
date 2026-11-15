@@ -259,7 +259,7 @@ def lane_owed_copy_fails_then_kill(args, n):
     os.chmod(r.srm, 0)
     (r.saves / 'backups').write_bytes(b'x')
     rec = r.dir / 'config' / 'recovery'
-    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_TOUCHES='30:92,250:93')
+    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_TOUCHES='30:92,1000:93')
     r.start(args, r.config(), 1000000000, env)
     failures = []
 
