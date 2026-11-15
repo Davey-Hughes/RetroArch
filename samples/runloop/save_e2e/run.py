@@ -1676,7 +1676,7 @@ def lane_symlink_save_kept(args, n):
                    savestate_thumbnail_enable='false',
                    sort_savestates_enable='false',
                    sort_savestates_by_content_enable='false')
-    env = r.env(SAVE_E2E_TOUCHES='30:92,400:93', SAVE_E2E_FRAME_MS=10)
+    env = r.env(SAVE_E2E_TOUCHES='30:92,1000:93', SAVE_E2E_FRAME_MS=10)
     r.start(args, cfg, 1000000000, env)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     failures = []
