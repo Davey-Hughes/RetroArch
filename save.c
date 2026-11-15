@@ -240,15 +240,6 @@ static bool save_file_differs(struct save_file *f, const char *path)
          && now != 1;
 }
 
-/* As save_file_differs(), and then it owes a copy. */
-static bool save_file_changed(struct save_file *f, const char *path)
-{
-   if (!save_file_differs(f, path))
-      return false;
-   save_file_owe(f, SAVE_BACKUP_CHANGED_ELSEWHERE);
-   return true;
-}
-
 /* @seq for save_backups_copy_file_at() of @f's file for @r: the session's
  * first state-load copy is kept and recorded. NULL when there is none
  * to keep nor to record. */
@@ -926,6 +917,9 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
          dropped = ret > 0;
          written = ret == 0;
       }
+      /* Before the commit ends: see autosave_wrote_since() */
+      if (written)
+         save_file_keep_stat(save->file, save->path);
       retro_atomic_store_release_int(&save->committing, 0);
       if (dropped)
          return;
@@ -935,7 +929,6 @@ static void autosave_put(autosave_t *save, const void *image, int gen,
          save->unwritten  = false;
          save->put_gen    = gen;
          save->last_write = cpu_features_get_time_usec();
-         save_file_keep_stat(save->file, save->path);
          return;
       }
       if (!flush && save->file)
@@ -1687,6 +1680,19 @@ static autosave_t *autosave_flushable(unsigned i,
    return handle;
 }
 
+/* Main thread: whether a worker of slot @i is writing, or kept a stat
+ * since @f's was @stat: a change seen meanwhile may be its own write. */
+static bool autosave_wrote_since(unsigned i, struct save_file *f,
+      int stat)
+{
+   autosave_t *handle = i < autosave_state.num
+      ? autosave_state.list[i] : NULL;
+   for (; handle; handle = handle->prev)
+      if (retro_atomic_load_seq_cst_int(&handle->committing))
+         return true;
+   return f && retro_atomic_load_acquire_int(&f->stat) != stat;
+}
+
 #endif
 
 static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
@@ -1972,7 +1978,17 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       }
    }
 
-   changed = save_file_changed(f, ram.path);
+#ifdef HAVE_THREADS
+   {
+      int stat = f ? retro_atomic_load_acquire_int(&f->stat) : 0;
+      changed  =    save_file_differs(f, ram.path)
+                && !autosave_wrote_since(slot, f, stat);
+   }
+#else
+   changed = save_file_differs(f, ram.path);
+#endif
+   if (changed)
+      save_file_owe(f, SAVE_BACKUP_CHANGED_ELSEWHERE);
    if (     !paid
          || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
                copy, sync, kept || (!sync && !flush), &changed))
