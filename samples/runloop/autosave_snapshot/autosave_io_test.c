@@ -905,6 +905,38 @@ static void lane_changed_elsewhere_close(void)
    clean();
 }
 
+/* No save at load; another program renames one in while the game
+ * runs: the close write backs it up first and says so. */
+static void lane_changed_elsewhere_appeared(void)
+{
+   static unsigned char ram[BIG], other[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(!event_load_save_files(false), "appeared: loaded with no file");
+   fill(other, BIG, 95);
+   put("game.other", other, BIG);
+   CHECK(!rename("game.other", SAVE), "appeared: cannot rename one in");
+   fill(ram, BIG, 96);
+   event_save_files(true, false, true, true, NULL);
+   CHECK(copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+            sizeof(newest)) == 1 && holds(newest, other, BIG),
+         "appeared: the file that appeared was not backed up");
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "appeared: another copy");
+   CHECK(holds(SAVE, ram, BIG), "appeared: not written after the copy");
+   CHECK(notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1,
+         "appeared: not one notice");
+   path_deinit_savefile();
+   remove("game.other");
+   clean();
+}
+
 #if defined(_WIN32) && !defined(_XBOX)
 /* save_backups.c's MAX_PATH, in the full path */
 static long deep_save_want(const char *dir, size_t len)
@@ -5002,6 +5034,55 @@ static void lane_unreadable_backed_up(void)
    clean();
 }
 
+/* An empty save, as a write killed part-way leaves one, counts as
+ * missing: told at a load, never unreadable, older than any recovery
+ * file, and what another program writes over it is copied first.
+ * Pass 1 has noload-save. */
+static void lane_empty_file_at_load(void)
+{
+   static unsigned char disk[BIG], ram[BIG], other[BIG];
+   char rec[PATH_MAX_LENGTH], newest[PATH_MAX_LENGTH];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      int64_t mtime = 0;
+      bool noload   = pass == 1;
+      clean();
+      put(SAVE, "", 0);
+      fill(disk, BIG, 91);
+      CHECK(save_backups_recover(rec, sizeof(rec), SAVE, disk, BIG, false)
+            && path_get_mtime(SAVE, &mtime)
+            && path_set_mtime(rec, mtime - 60),
+            "empty_at_load: no older recovery file");
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      CHECK(!event_load_save_files(noload), "empty_at_load: loaded");
+      CHECK(notices(MSG_SAVE_FILE_EMPTY) == (unsigned)!noload
+            && logged_msg(MSG_SAVE_FILE_EMPTY) == (unsigned)!noload,
+            "empty_at_load: not told once at a load");
+      CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1
+            && notice_num == 2u - noload,
+            "empty_at_load: an older recovery file not announced");
+      fill(other, BIG, 92);
+      if (!noload)
+         put_elsewhere(SAVE, other, BIG, 4);
+      fill(ram, BIG, 93);
+      event_save_files(true, false, true, true, NULL);
+      CHECK(noload || (copies("backups", SAVE_BACKUP_CHANGED_ELSEWHERE,
+               newest, sizeof(newest)) == 1 && holds(newest, other, BIG)),
+            "empty_at_load: what was written over it not copied");
+      CHECK(!copies("backups", SAVE_BACKUP_UNREADABLE, NULL, 0),
+            "empty_at_load: copied as unreadable");
+      CHECK(holds(SAVE, ram, BIG), "empty_at_load: not written");
+      path_deinit_savefile();
+   }
+   clean();
+}
+
 /* One write of the current image: by the worker, or at close. */
 static void write_once(void *ram, size_t len)
 {
@@ -6452,6 +6533,7 @@ int main(int argc, char **argv)
    LANE(lane_close_erased);
    LANE(lane_late_core);
    LANE(lane_unreadable_backed_up);
+   LANE(lane_empty_file_at_load);
    LANE(lane_blanked_backed_up);
    LANE(lane_owed_copy_fails);
    LANE(lane_held_flush_kept);
@@ -6482,6 +6564,7 @@ int main(int argc, char **argv)
    LANE(lane_flush_write_fails_sync);
    LANE(lane_flush_same_image_sync);
    LANE(lane_changed_elsewhere_close);
+   LANE(lane_changed_elsewhere_appeared);
    LANE(lane_changed_elsewhere_no_room_close);
    LANE(lane_place_notice_no_name);
    LANE(lane_changed_elsewhere_copy_fails);
