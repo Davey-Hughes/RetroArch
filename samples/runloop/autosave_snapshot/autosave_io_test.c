@@ -1827,6 +1827,34 @@ static bool requested(void)
          && retro_atomic_load_acquire_int(&slots[0]->snapshot_requested);
 }
 
+/* Where a stalled run's worker is: a wait with handoff 1 is for the
+ * main thread to write its image. */
+static void tell_worker(void)
+{
+   autosave_t *s = slots[0];
+   int in        = retro_atomic_load_acquire_int(&wait_entries)
+      - retro_atomic_load_acquire_int(&wait_leaves);
+   if (!s)
+      return;
+   VFS_LOCK();
+   put_log[put_num] = '\0';
+   fprintf(stderr, "   worker %s; asked %d, handoff %d, flush %#x %#x, "
+         "committing %d, main_gen %d, stall %d (%d), quit %d, exited %d, "
+         "written \"%s\"\n",
+         in ? "in a wait" : "in no wait",
+         retro_atomic_load_acquire_int(&s->snapshot_requested),
+         retro_atomic_load_acquire_int(&s->handoff),
+         (unsigned)retro_atomic_load_acquire_int(&s->flush[0]),
+         (unsigned)retro_atomic_load_acquire_int(&s->flush[1]),
+         retro_atomic_load_acquire_int(&s->committing),
+         retro_atomic_load_acquire_int(&s->main_gen),
+         retro_atomic_load_acquire_int(&stall_mode),
+         retro_atomic_load_acquire_int(&stalled),
+         retro_atomic_load_acquire_int(&s->quit),
+         retro_atomic_load_acquire_int(&s->exited), put_log);
+   VFS_UNLOCK();
+}
+
 /* The worker asks before it waits, so its wait's entry wakes this
  * however busy the machine is. The bound only ends a stalled run: a
  * minute with no worker wait at all. */
@@ -1846,6 +1874,7 @@ static void wait_requested(void)
       else if (++idle >= 60)
       {
          CHECK(0, "snapshot request timed out");
+         tell_worker();
          return;
       }
    }
