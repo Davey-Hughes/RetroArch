@@ -476,24 +476,23 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    free(dir);
 }
 
-/* A copy that failed, once a session: where the image is once
- * save_file_hold() made its file, else that it stays in memory, unless
- * @held: this image went to the held file, which this notice or, once
- * a flush's image replaced it, that flush's names. */
+/* A copy that failed: with @held (the image went to the held file)
+ * the file's folder once a session, unless a flush's image replaced it
+ * and that flush's notice names it; else, once a session, that it
+ * stays in memory. */
 static void save_file_backup_notice(struct save_file *f, const char *path,
       bool held, bool log)
 {
-   if (retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
+   if (held)
    {
-      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED);
-      if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
+      if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
+            && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
                & SAVE_FILE_HELD_NOTICED))
          save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path,
                (int)save_backups_place_of(f->held_path), false, log);
    }
-   else if (   !held
-            && !(retro_atomic_fetch_or_int(&f->flags,
-                  SAVE_FILE_BACKUP_NOTICED) & SAVE_FILE_BACKUP_NOTICED))
+   else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
+            & SAVE_FILE_BACKUP_NOTICED))
       save_file_notice(MSG_SAVE_BACKUP_FAILED, path, log);
 }
 
@@ -1929,7 +1928,8 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          if (f)
             save_file_backup_notice(f, ram.path,
                   (retro_atomic_fetch_and_int(&f->flags,
-                     ~SAVE_FILE_BACKUP_HELD) & SAVE_FILE_BACKUP_HELD) != 0,
+                     ~(SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD))
+                   & SAVE_FILE_BACKUP_HELD) != 0,
                   true);
          return false;
       }

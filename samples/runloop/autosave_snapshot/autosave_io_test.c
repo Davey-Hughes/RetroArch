@@ -268,10 +268,16 @@ bool test_atomic_in_place(const char *path)
          || filestream_atomic_in_place(path);
 }
 
+/* A recovery file already made can't be written again: set only while
+ * the worker waits for its next image. */
+static bool refuse_recovery_rewrite;
+
 bool test_write_atomic_synced(const char *path, const void *data,
       int64_t size)
 {
    synced_writes++;
+   if (refuse_recovery_rewrite && strstr(path, "recovery"))
+      return false;
    if (in_place_saves && test_atomic_in_place(path))
    {
       RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
@@ -4836,6 +4842,118 @@ static void lane_owed_copy_fails(void)
    clean();
 }
 
+/* The held file can't take a newer image: that image is only in
+ * memory, so "Couldn't back up" is shown, once, though the held file's
+ * notice came before; the held file keeps the image it has. */
+static void lane_held_rewrite_fails(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG], first[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len = 0;
+   unsigned i, base;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 31);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "held_rewrite: a cut rzip loaded");
+   start_at(save, ram, BIG, false);
+   base = notice_num;
+   fill(ram, BIG, 32);
+   memcpy(first, ram, BIG);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 1,
+         "held_rewrite: the first image not held and told");
+
+   refuse_recovery_rewrite = true;
+   for (i = 0; i < 2; i++)
+   {
+      fill(ram, BIG, 33 + i);
+      capture_and_wait();
+      capture_and_wait();
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "held_rewrite: the image only in memory not told once");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 2,
+            "held_rewrite: another notice");
+      CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+               sizeof(newest)) == 1 && holds(newest, first, BIG),
+            "held_rewrite: the held file changed or another made");
+   }
+   refuse_recovery_rewrite = false;
+
+   fill(ram, BIG, 35);
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_rewrite: the held file did not take the image again");
+   CHECK(notice_num == base + 2, "held_rewrite: told when held again");
+   stop();
+   fill(ram, BIG, 36);
+   event_save_files(true, false, true, true, NULL);
+   CHECK(holds(save, cut, (size_t)cut_len), "held_rewrite: save written");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_rewrite: the close not in the one recovery file");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && notices(MSG_SAVE_BACKUP_FAILED) == 1 && notice_num == base + 2,
+         "held_rewrite: another file or notice at the close");
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
+/* An explicit save's image held while a worker runs: its notice names
+ * the folder and no check tells it again as only in memory. */
+static void lane_explicit_held_worker(void)
+{
+#ifdef HAVE_THREADS
+   static unsigned char cut[BIG * 2], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+   int64_t cut_len = 0;
+   unsigned base;
+   const char *save = "blk/game.srm";
+
+   clean();
+   path_mkdir("blk");
+   put("blk/backups", "x", 1);
+   fill(ram, BIG, 37);
+   put_cut_rzip(save, ram, BIG, cut, &cut_len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(save);
+   CHECK(!event_load_save_files(false), "explicit_held: a cut rzip loaded");
+   start_at(save, ram, BIG, false);
+   base = notice_num;
+   fill(ram, BIG, 38);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "explicit_held: the image not held");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == base + 1,
+         "explicit_held: not told where it is");
+   capture_and_wait();
+   capture_and_wait();
+   CHECK(!notices(MSG_SAVE_BACKUP_FAILED) && notice_num == base + 1,
+         "explicit_held: a check told it as only in memory");
+   stop();
+   path_deinit_savefile();
+   clean();
+#endif
+}
+
 /* A state load's flush that the session's recovery file already holds
  * keeps that file: the image after the load goes to another. */
 static void lane_held_flush_kept(void)
@@ -5827,6 +5945,8 @@ int main(void)
    lane_held_flush_kept();
    lane_copy_fails_nowhere();
    lane_flush_then_unheld();
+   lane_held_rewrite_fails();
+   lane_explicit_held_worker();
    lane_write_failed_notice();
    lane_recovery_announced();
    lane_recovery_announced_after_write();
