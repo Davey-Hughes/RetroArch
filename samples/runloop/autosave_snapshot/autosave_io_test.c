@@ -37,6 +37,7 @@ static int test_cas(retro_atomic_int_t *p, int expected, int desired);
 #define sthread_join test_sthread_join
 #define cpu_features_get_time_usec test_time_usec
 #define retro_eventcount_commit_wait test_commit_wait
+#define retro_eventcount_commit_wait_timeout test_commit_wait_timeout
 /* The busy cap's 60 s, set per lane: 0 (writes whenever the image
  * differs, as the lanes before the cadence expect) unless a lane sets
  * it before it starts a worker. */
@@ -54,9 +55,12 @@ bool filestream_atomic_in_place(const char *path);
 #undef sthread_join
 #undef cpu_features_get_time_usec
 #undef retro_eventcount_commit_wait
+#undef retro_eventcount_commit_wait_timeout
 sthread_t *sthread_create(void (*thread_func)(void*), void *userdata);
 void sthread_join(sthread_t *thread);
 void retro_eventcount_commit_wait(retro_eventcount_t *ec, int key);
+bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
+      int64_t timeout_us);
 retro_time_t cpu_features_get_time_usec(void);
 #endif
 
@@ -1844,6 +1848,21 @@ void test_commit_wait(retro_eventcount_t *ec, int key)
    retro_atomic_fetch_add_int(&wait_leaves, 1);
    while (held && !retro_atomic_load_acquire_int(&gate_open))
       retro_sleep(1);
+}
+
+/* Set while no worker runs: a worker's rest ends at once, and the lane
+ * moves the clock. rest_asked is the last rest asked for. */
+static bool rest_fast;
+static int64_t rest_asked;
+
+bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
+      int64_t timeout_us)
+{
+   if (!rest_fast)
+      return retro_eventcount_commit_wait_timeout(ec, key, timeout_us);
+   rest_asked = timeout_us;
+   retro_eventcount_cancel_wait(ec);
+   return false;
 }
 
 retro_time_t test_time_usec(void)
@@ -4251,20 +4270,42 @@ static void lane_main_write_paid_dropped(void)
    flush_lane_end();
 }
 
-/* A worker checking only when the lane makes a copy, resting
- * @interval s after each, with a busy cap of @busy_usec. */
-static void cadence_start(unsigned char *ram, long long busy_usec,
-      unsigned interval)
+/* Before each cadence check, the clock and the core's frame count move
+ * on this much. */
+static retro_time_t cadence_step;
+static unsigned cadence_frames;
+
+/* A worker of @len bytes checking only when the lane makes a copy,
+ * its rests ending at once, with an @interval s and a busy cap of
+ * @busy_usec. */
+static void cadence_start_len(unsigned char *ram, size_t len,
+      long long busy_usec, unsigned interval)
 {
    test_busy_usec = busy_usec;
+   rest_fast      = true;
+   rest_asked     = 0;
    core_data      = ram;
-   core_size      = BIG;
-   slots[0] = autosave_new(SAVE, ram, BIG, interval, false,
+   core_size      = len;
+   slots[0] = autosave_new(SAVE, ram, len, interval, false,
          RETRO_MEMORY_SAVE_RAM, false, NULL);
    CHECK(slots[0] != NULL, "cadence: autosave_new failed");
    autosave_state.list = slots;
    autosave_state.num  = 1;
    wait_requested();
+}
+
+static void cadence_start(unsigned char *ram, long long busy_usec,
+      unsigned interval)
+{
+   cadence_start_len(ram, BIG, busy_usec, interval);
+}
+
+/* As the default: 2 s checks with 121 frames each, a 60 s cap. */
+static void settle_start(unsigned char *ram, unsigned interval)
+{
+   cadence_start(ram, 60000000, interval);
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
 }
 
 /* One check, save RAM changed first if @change: the writes it made. */
@@ -4274,8 +4315,21 @@ static unsigned cadence_check(unsigned char *ram, bool change)
    unsigned opens = get_write_opens();
    if (change)
       ram[next++] ^= 0xFF;
+   now_usec               += cadence_step;
+   runloop_st.core_frames += cadence_frames;
    capture_and_wait();
    return get_write_opens() - opens;
+}
+
+static void cadence_end(void)
+{
+   test_busy_usec = 0;
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
+   set_vfs(0, false);
+   use_test_vfs(false);
+   clean();
 }
 
 /* The autosave cadence, one check at a time: a change after a quiet
@@ -4332,17 +4386,18 @@ static void lane_autosave_cadence(void)
 
    /* An interval longer than the cap is the cap: still changing, not
     * written once the cap has passed, written once the interval has. */
-   cadence_start(ram, 500000, 1);
+   cadence_start(ram, 500000, 11);
    cadence_check(ram, true);
    now_usec += test_busy_usec;
    w = cadence_check(ram, true);
    CHECK(w == 0, "cadence: a save changing at every check written "
          "before the interval");
-   now_usec += test_busy_usec;
+   now_usec += 11000000 - test_busy_usec;
    w = cadence_check(ram, true);
    CHECK(w == 1 && holds(SAVE, ram, BIG),
          "cadence: a save changing at every check not written after "
          "the interval");
+   CHECK(rest_asked == 11000000, "cadence: the rest is not the interval");
    stop();
 
    /* A failed write is tried again at the next check, though the save
@@ -4357,9 +4412,227 @@ static void lane_autosave_cadence(void)
          "cadence: a failed write not tried again at the next check");
    stop();
 
-   test_busy_usec = 0;
-   use_test_vfs(false);
+   cadence_end();
+}
+
+/* A check for each of @changes, 'c' changing save RAM first: in @out,
+ * the writes each made, as digits. */
+static const char *settle_run(unsigned char *ram, const char *changes,
+      char *out)
+{
+   unsigned i;
+   for (i = 0; changes[i]; i++)
+      out[i] = (char)('0' + cadence_check(ram, changes[i] == 'c'));
+   out[i] = '\0';
+   return out;
+}
+
+/* Save RAM of up to 1 MiB with an interval of 10 s or less: checked
+ * every 2 s; written once a check sees it unchanged 120 core frames
+ * after the first change not on disk, at most 3 times in a row and
+ * then once per 3 intervals; while it keeps changing, once a busy
+ * period after that first change; a failed write an interval later. */
+static void lane_autosave_cadence_settle(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   static char got[128];
+   unsigned char *big;
+   unsigned i, w;
+
    clean();
+   fill(disk, BIG, 82);
+   put(SAVE, disk, BIG);
+   memcpy(ram, disk, BIG);
+   use_test_vfs(true);
+
+   /* A save over 3 checks: written once, at the quiet check after. */
+   settle_start(ram, 10);
+   CHECK(!strcmp(settle_run(ram, "ccc..", got), "00010"),
+         "settle: a burst not written once, at the quiet check after");
+   CHECK(holds(SAVE, ram, BIG), "settle: the burst's last image not on disk");
+   CHECK(rest_asked == AUTOSAVE_SETTLE_USEC, "settle: not a 2 s check");
+   stop();
+
+   /* A minute quiet, then a save: nothing written while it changes. */
+   settle_start(ram, 10);
+   for (i = w = 0; i < 31; i++)
+      w += cadence_check(ram, false);
+   CHECK(w == 0, "settle: an unchanged save written");
+   CHECK(!strcmp(settle_run(ram, "ccc.", got), "0001"),
+         "settle: written mid-save after a long quiet");
+   stop();
+
+   /* Changing at every check: once per busy period, counted from the
+    * first change not on disk. */
+   settle_start(ram, 10);
+   for (i = 0; i < 62; i++)
+      got[i] = 'c';
+   got[62] = '\0';
+   settle_run(ram, got, got);
+   CHECK(!strcmp(got, "00000000000000000000000000000010"
+                      "000000000000000000000000000001"),
+         "settle: a save changing at every check not written once per "
+         "busy period from its first change");
+   stop();
+
+   /* A save every 4 s: 3 in a row, then once per 30 s. */
+   settle_start(ram, 10);
+   for (i = 0; i < 48; i++)
+      got[i] = (i & 1) ? '.' : 'c';
+   got[48] = '\0';
+   settle_run(ram, got, got);
+   CHECK(!strcmp(got, "010101000000000001000000000000010000000000000001"),
+         "settle: a periodic save not held to 3 in a row, then 1 per 30 s");
+   stop();
+
+   /* The core paused: no write while its frames stand still; slowed
+    * to 30 frames a check, once 120 have run since the change. */
+   settle_start(ram, 10);
+   cadence_frames = 0;
+   CHECK(!strcmp(settle_run(ram, "c.....", got), "000000"),
+         "settle: written with no frames run");
+   cadence_frames = 30;
+   CHECK(!strcmp(settle_run(ram, "....", got), "0001"),
+         "settle: not written once 120 frames ran from the change");
+   stop();
+
+   /* A refused write: tried again 10 s later, not at each check. */
+   settle_start(ram, 10);
+   set_vfs(0, true);
+   CHECK(!strcmp(settle_run(ram, "c.", got), "01")
+         && !holds(SAVE, ram, BIG), "settle: no refused write");
+   CHECK(!strcmp(settle_run(ram, ".....", got), "00001"),
+         "settle: a failed write not tried again after the interval");
+   set_vfs(0, false);
+   CHECK(!strcmp(settle_run(ram, ".....", got), "00001")
+         && holds(SAVE, ram, BIG),
+         "settle: a failed write not written after the interval");
+   stop();
+
+   /* Above 10 s, the interval and the rule as before. */
+   settle_start(ram, 11);
+   CHECK(!strcmp(settle_run(ram, "c", got), "1")
+         && rest_asked == 11000000,
+         "settle: on with an interval over 10 s");
+   stop();
+
+   /* Up to 1 MiB, 2 s checks; over, the interval and the rule as
+    * before. */
+   if ((big = (unsigned char*)calloc(1, AUTOSAVE_SETTLE_SIZE + 1)))
+   {
+      cadence_start_len(big, AUTOSAVE_SETTLE_SIZE, 60000000, 10);
+      cadence_step   = AUTOSAVE_SETTLE_USEC;
+      cadence_frames = 121;
+      CHECK(!strcmp(settle_run(big, "c.", got), "01")
+            && rest_asked == AUTOSAVE_SETTLE_USEC,
+            "settle: off at 1 MiB");
+      stop();
+      cadence_start_len(big, AUTOSAVE_SETTLE_SIZE + 1, 60000000, 10);
+      CHECK(!strcmp(settle_run(big, "c", got), "1")
+            && rest_asked == 10000000,
+            "settle: on over 1 MiB");
+      stop();
+      free(big);
+   }
+   else
+      CHECK(0, "settle: no memory");
+
+   cadence_end();
+}
+
+/* A worker settling at 2 s checks with the session state: a written
+ * image is not written again by the flush after it. */
+static void lane_settle_then_flush(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG];
+   char got[8];
+
+   fill(disk, BIG, 83);
+   fill(p1, BIG, 84);
+   flush_lane_begin(disk, ram);
+   memcpy(ram, disk, BIG);
+   rest_fast = true;
+   slots[0]  = autosave_new(SAVE, ram, BIG, 10, false,
+         RETRO_MEMORY_SAVE_RAM, false, save_file_get(0));
+   CHECK(slots[0] != NULL, "settle_flush: autosave_new failed");
+   autosave_state.list = slots;
+   autosave_state.num  = 1;
+   wait_requested();
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
+
+   memcpy(ram, p1, BIG);
+   CHECK(!strcmp(settle_run(ram, "..", got), "01")
+         && holds(SAVE, p1, BIG), "settle_flush: the save not written");
+   {
+      unsigned opens = get_write_opens();
+      event_flush_save_files(true, false, 0);
+      wait_flushed();
+      wait_requested();
+      CHECK(get_write_opens() == opens,
+            "settle_flush: the flush wrote the same image again");
+   }
+   flush_lane_end();
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
+}
+
+/* As lane_state_load_copy_worker, settling: each load is written at
+ * the quiet check after it, with the one copy of the pre-load save it
+ * owes. */
+static void lane_state_load_copy_settle(void)
+{
+   static unsigned char disk[BIG], ram[BIG], p1[BIG], l1[BIG], p2[BIG];
+   char newest[PATH_MAX_LENGTH];
+   char got[8];
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   fill(disk, BIG, 85);
+   fill(p1, BIG, 86);
+   fill(l1, BIG, 87);
+   fill(p2, BIG, 88);
+   flush_lane_begin(disk, ram);
+   rest_fast = true;
+   slots[0]  = autosave_new(SAVE, ram, BIG, 10, false,
+         RETRO_MEMORY_SAVE_RAM, false, save_file_get(0));
+   CHECK(slots[0] != NULL, "state_load_settle: autosave_new failed");
+   autosave_state.list = slots;
+   autosave_state.num  = 1;
+   wait_requested();
+   cadence_step   = AUTOSAVE_SETTLE_USEC;
+   cadence_frames = 121;
+
+   memcpy(ram, p1, BIG);
+   event_flush_save_files(true, false, bsl);
+   wait_flushed();
+   CHECK(holds(SAVE, p1, BIG), "state_load_settle: the flush not written");
+   memcpy(ram, l1, BIG);
+   CHECK(!strcmp(settle_run(ram, ".", got), "0")
+         && !copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "state_load_settle: written or copied at the load's check");
+   CHECK(!strcmp(settle_run(ram, "...", got), "100")
+         && holds(SAVE, l1, BIG),
+         "state_load_settle: the load not written once settled");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 1 && holds(newest, p1, BIG),
+         "state_load_settle: not one copy of the pre-load save");
+
+   memcpy(ram, p2, BIG);
+   event_flush_save_files(true, false, bsl);
+   wait_flushed();
+   CHECK(holds(SAVE, p2, BIG), "state_load_settle: second flush not written");
+   memcpy(ram, l1, BIG);
+   CHECK(!strcmp(settle_run(ram, "....", got), "0100")
+         && holds(SAVE, l1, BIG),
+         "state_load_settle: second load not written once settled");
+   CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+            sizeof(newest)) == 2 && holds(newest, p2, BIG),
+         "state_load_settle: not one copy for the second load");
+   flush_lane_end();
+   rest_fast      = false;
+   cadence_step   = 0;
+   cadence_frames = 0;
 }
 
 /* A full disk or a refused rename keeps the old save whole and
@@ -4438,6 +4711,8 @@ static void lane_no_rewrite_at_launch(void)
    if (slots[0])
    {
       ram[0] ^= 0xFF;
+      capture_and_wait();
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
       capture_and_wait();
    }
    joining_all = true;
@@ -5771,6 +6046,8 @@ static void lane_interval_unwritten(void)
       start_listed();
       ram[0] ^= 1;
       capture_and_wait();
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture_and_wait();
       CHECK(holds(SAVE, ram, BIG),
             "interval_unwritten: the first change not written");
       ram[1] ^= 1;
@@ -6618,6 +6895,9 @@ int main(int argc, char **argv)
    LANE(lane_main_write_paid_out_fails);
    LANE(lane_main_write_paid_dropped);
    LANE(lane_autosave_cadence);
+   LANE(lane_autosave_cadence_settle);
+   LANE(lane_settle_then_flush);
+   LANE(lane_state_load_copy_settle);
    LANE(lane_autosave_full_disk);
    LANE(lane_no_rewrite_at_launch);
    LANE(lane_interval_unwritten);

@@ -602,6 +602,15 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 #define AUTOSAVE_BUSY_USEC 60000000
 #endif
 
+/* Save RAM this small, with an interval this short, is checked every
+ * AUTOSAVE_SETTLE_USEC and written once a game's save ends: see
+ * autosave_settled(). */
+#define AUTOSAVE_SETTLE_SIZE     (1 << 20)
+#define AUTOSAVE_SETTLE_INTERVAL 10
+#define AUTOSAVE_SETTLE_USEC     2000000
+#define AUTOSAVE_SETTLE_FRAMES   120
+#define AUTOSAVE_SETTLE_BURST    3
+
 typedef struct autosave autosave_t;
 
 /* Autosave support. */
@@ -632,6 +641,8 @@ struct autosave
    /* main_gen when flush_buf[i] and the snapshot were filled */
    int flush_gen[2];
    int snapshot_gen;
+   /* The core's frame count when the snapshot was filled */
+   unsigned snapshot_frames;
    /* Worker only: main_gen of the last image written here */
    int put_gen;
    /* The image handed to the main thread, its main_gen and flush slot;
@@ -1024,6 +1035,61 @@ static bool autosave_woken(autosave_t *save)
          || autosave_flush_waiting(save);
 }
 
+/* Worker only: autosave_settled()'s state */
+struct autosave_settle
+{
+   /* The first check that saw the snapshot not on disk */
+   retro_time_t since;
+   /* Paid for settled writes, refilled with time */
+   retro_time_t credit;
+   retro_time_t credit_time;
+   /* When a failed write is tried again */
+   retro_time_t retry;
+   unsigned since_frames;
+   bool dirty;
+};
+
+/* Whether the snapshot, @changed since the previous check, is written
+ * now. One not on disk is written at a check that sees it unchanged
+ * once the core has run AUTOSAVE_SETTLE_FRAMES frames since it was
+ * first seen, paid from credit (one write per 3 intervals, bursts of
+ * AUTOSAVE_SETTLE_BURST), or @busy after it was first seen; a write
+ * that failed an interval after it. */
+static bool autosave_settled(autosave_t *save, struct autosave_settle *st,
+      bool changed, retro_time_t now, retro_time_t busy)
+{
+   retro_time_t cost = (retro_time_t)save->interval * 3000000;
+   if (     !save->unwritten
+         && retro_atomic_load_acquire_int(&save->main_gen) == save->put_gen
+         && !memcmp(save->buffer, save->snapshot, save->bufsize))
+   {
+      st->dirty = false;
+      return false;
+   }
+   if (!st->dirty)
+   {
+      st->dirty        = true;
+      st->since        = now;
+      st->since_frames = save->snapshot_frames;
+   }
+   if (save->unwritten)
+      return now >= st->retry;
+   if (now - st->since >= busy)
+      return true;
+   if (     changed
+         || save->snapshot_frames - st->since_frames
+            < AUTOSAVE_SETTLE_FRAMES)
+      return false;
+   st->credit     += now - st->credit_time;
+   st->credit_time = now;
+   if (st->credit > AUTOSAVE_SETTLE_BURST * cost)
+      st->credit  = AUTOSAVE_SETTLE_BURST * cost;
+   if (st->credit < cost)
+      return false;
+   st->credit     -= cost;
+   return true;
+}
+
 static void autosave_thread(void *data)
 {
    autosave_t *save  = (autosave_t*)data;
@@ -1032,8 +1098,22 @@ static void autosave_thread(void *data)
          (const uint8_t*)save->buffer, save->bufsize);
    bool prev_changed = false;
    retro_time_t busy = (retro_time_t)save->interval * 1000000;
+   retro_time_t rest = busy;
+   struct autosave_settle st;
+   bool settle       =    save->bufsize <= AUTOSAVE_SETTLE_SIZE
+                       && save->interval
+                       && save->interval <= AUTOSAVE_SETTLE_INTERVAL;
    if (busy < AUTOSAVE_BUSY_USEC)
       busy = AUTOSAVE_BUSY_USEC;
+   if (settle)
+      rest = AUTOSAVE_SETTLE_USEC;
+   st.since          = 0;
+   st.credit         = (retro_time_t)save->interval * 3000000
+      * AUTOSAVE_SETTLE_BURST;
+   st.credit_time    = cpu_features_get_time_usec();
+   st.retry          = 0;
+   st.since_frames   = 0;
+   st.dirty          = false;
 
    while (!autosave_quitting(save))
    {
@@ -1063,23 +1143,36 @@ static void autosave_thread(void *data)
       if (retro_atomic_load_acquire_int(&save->snapshot_requested))
          continue;
 
-      /* The snapshot remains ours until the next request. Written at
-       * the first check after a quiet one, once it settles, or once
-       * per busy period while it keeps changing; one not yet on disk
-       * (a failed or dropped write) at once. */
+      /* The snapshot remains ours until the next request. Settling,
+       * as autosave_settled() says; otherwise written at the first
+       * check after a quiet one, once it settles, or once per busy
+       * period while it keeps changing; one not yet on disk (a failed
+       * or dropped write) at once. */
       {
-         uint32_t crc = encoding_crc32(0,
+         uint32_t crc     = encoding_crc32(0,
                (const uint8_t*)save->snapshot, save->bufsize);
-         bool changed = crc != prev_crc;
-         if (     save->unwritten || !changed || !prev_changed
-               || cpu_features_get_time_usec() - save->last_write >= busy)
+         bool changed     = crc != prev_crc;
+         retro_time_t now = cpu_features_get_time_usec();
+         bool due         = settle
+            ? autosave_settled(save, &st, changed, now, busy)
+            :    save->unwritten || !changed || !prev_changed
+              || now - save->last_write >= busy;
+         if (due)
+         {
             autosave_put(save, save->snapshot, save->snapshot_gen, false);
+            if (!save->unwritten)
+               st.dirty = false;
+            st.retry     = now + (retro_time_t)save->interval * 1000000;
+         }
          prev_crc     = crc;
          prev_changed = changed;
       }
       /* The main thread wrote since the copy: a newer one, not a rest */
       if (retro_atomic_load_acquire_int(&save->main_gen) != save->snapshot_gen)
+      {
+         st.retry = 0;
          continue;
+      }
 
       /* Rest an interval; a flush or quit ends it early. */
       if (save->interval)
@@ -1088,13 +1181,7 @@ static void autosave_thread(void *data)
          if (autosave_quitting(save) || autosave_flush_waiting(save))
             retro_eventcount_cancel_wait(&save->ec);
          else
-            retro_eventcount_commit_wait_timeout(&save->ec, key,
-#if defined(_MSC_VER) && _MSC_VER <= 1200
-                  save->interval * 1000000
-#else
-                  save->interval * 1000000LL
-#endif
-                  );
+            retro_eventcount_commit_wait_timeout(&save->ec, key, rest);
          autosave_take_flush(save);
       }
    }
@@ -1156,6 +1243,7 @@ static autosave_t *autosave_new(const char *path,
    handle->handoff_slot          = 0;
    handle->handoff_flush         = false;
    handle->snapshot_gen          = 0;
+   handle->snapshot_frames       = 0;
    handle->put_gen               = 0;
    handle->last_write            = cpu_features_get_time_usec();
    handle->flush_fill            = 0;
@@ -1563,6 +1651,7 @@ void autosave_check(void)
       }
       memcpy(handle->snapshot, mem_info.data, handle->bufsize);
       handle->snapshot_gen = retro_atomic_load_relaxed_int(&handle->main_gen);
+      handle->snapshot_frames = runloop_state_get_ptr()->core_frames;
       retro_atomic_store_release_int(&handle->snapshot_requested, 0);
       retro_eventcount_notify(&handle->ec);
    }
