@@ -470,6 +470,52 @@ def lane_explicit_save_copies(args, n):
     return r, failures
 
 
+def lane_explicit_save_copy_fails(args, n):
+    """The network command's SAVE_FILES when the copy the save owes
+    can't be made (a file where the backups folder goes): the image
+    goes to a recovery file and the reply says so.  A core with no
+    save RAM gets the reply that nothing was saved."""
+    r = Run(args.run_dir, 'explicit_save_copy_fails-%d' % n)
+    old = pattern(91)
+    r.srm.write_bytes(old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its save RAM from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=92, SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 0: no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'run 0: no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in a recovery file",
+          'run 0: SAVE_FILES reply %r' % reply)
+    recs = r.copies('unsaved', rec)
+    check(failures, len(recs) == 1 and recs[0].read_bytes() == pattern(92),
+          'run 0: the image is not in one recovery file: %s' % recs)
+    check(failures, r.srm.read_bytes() == old, 'run 0: .srm changed')
+    rc = c.quit()
+    check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
+
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=0, SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 1: no network commands')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == 'SAVE_FILES ERROR nothing to save: no content '
+          'is loaded, or the core has no save files',
+          'run 1: SAVE_FILES reply %r' % reply)
+    rc = c.quit()
+    check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
+    return r, failures
+
+
 def lane_cut_copy_old_core(args, n):
     """A save longer than the core's memory (an old core's partial
     load) is copied before the first shorter write over it."""
@@ -1755,6 +1801,7 @@ LANES = {
     'late_core_backed_up': lane_late_core_backed_up,
     'noload_save_backed_up': lane_noload_save_backed_up,
     'explicit_save_copies': lane_explicit_save_copies,
+    'explicit_save_copy_fails': lane_explicit_save_copy_fails,
     'cut_copy_old_core': lane_cut_copy_old_core,
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,

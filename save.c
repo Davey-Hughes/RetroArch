@@ -59,6 +59,9 @@ static struct string_list *task_save_files = NULL;
 /* An unsynced write may have left bytes the disk does not hold yet: a
  * synced request writes them again even when they match. */
 static bool save_files_unsynced = false;
+/* The last event_save_files() put an image whose copy failed in the
+ * held file */
+static bool save_files_held = false;
 
 /* Marks @slot's memory as having had a size this session: only then
  * does a drop to 0 bytes empty its save at close. */
@@ -2200,11 +2203,14 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       if (kept || (!sync && !flush))
       {
          if (f)
-            save_file_backup_notice(f, ram.path,
-                  (retro_atomic_fetch_and_int(&f->flags,
+         {
+            bool held = (retro_atomic_fetch_and_int(&f->flags,
                      ~(SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD))
-                   & SAVE_FILE_BACKUP_HELD) != 0,
-                  true);
+                  & SAVE_FILE_BACKUP_HELD) != 0;
+            save_file_backup_notice(f, ram.path, held, true);
+            if (held)
+               save_files_held = true;
+         }
          return false;
       }
       if (!mem_info.size)
@@ -2312,6 +2318,7 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    unsigned i;
    bool ret     = true;
    bool rewrite = sync && save_files_unsynced;
+   save_files_held = false;
 #ifdef HAVE_CHEATS
    cheat_manager_save_game_specific_cheats(path_cheat_database);
 #endif
@@ -2453,6 +2460,11 @@ bool event_save_files_recovered(void)
       if (save_files[i].rec_flags & SAVE_FILE_REC_KEPT)
          return true;
    return false;
+}
+
+bool event_save_files_held(void)
+{
+   return save_files_held;
 }
 
 bool event_load_save_files(bool is_sram_load_disabled)

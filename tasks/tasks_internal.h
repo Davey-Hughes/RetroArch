@@ -585,6 +585,10 @@ void event_seed_recovered_save_files(void);
 /* A recovery file holds the save RAM event_recover_save_files() saw */
 bool event_save_files_recovered(void);
 
+/* The last event_save_files() failed a copy and kept that save's image
+ * in a recovery file */
+bool event_save_files_held(void);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);

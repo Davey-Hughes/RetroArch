@@ -245,8 +245,10 @@ jobs:
           # writes nothing to it (strace); a save that does not read at
           # load, that a core reports late or that is not loaded on
           # request is copied before the first write over it, also by
-          # the network command's unsynced SAVE_FILES, and one longer
-          # than the core's memory before the first shorter write;
+          # the network command's unsynced SAVE_FILES, which says so
+          # when that copy fails and the image went to a recovery file,
+          # and one longer than the core's memory before the first
+          # shorter write;
           # unsaved progress from a failed write is announced at the
           # next load, also when the session wrote the save after it;
           # the progress a state load rolls back, and a save
@@ -282,6 +284,7 @@ jobs:
              --lane autosave_full_disk --lane no_rewrite_at_launch \
              --lane unreadable_backed_up --lane late_core_backed_up \
              --lane noload_save_backed_up --lane explicit_save_copies \
+             --lane explicit_save_copy_fails \
              --lane cut_copy_old_core --lane recovery_announced \
              --lane recovery_announced_after_write \
              --lane state_load_copy --lane changed_elsewhere \

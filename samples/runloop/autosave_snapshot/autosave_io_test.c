@@ -5687,6 +5687,42 @@ static void lane_explicit_held_worker(void)
 #endif
 }
 
+/* An explicit save whose copy fails tells its caller the image is
+ * held; the next one, which writes, does not. */
+static void lane_explicit_held_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 39);
+   put("blk/game.srm", disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "held_said: no load");
+   put("blk/backups", "x", 1);
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 40);
+   CHECK(   !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held(), "held_said: not said held");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "held_said: the image not held");
+   filestream_delete("blk/backups");
+   fill(ram, BIG, 41);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(   holds("blk/game.srm", ram, BIG) && !event_save_files_held(),
+         "held_said: written and said held");
+   path_deinit_savefile();
+   clear_dir("blk/backups");
+   path_rmdir("blk/backups");
+   clean();
+}
+
 /* A state load's flush that the session's recovery file already holds
  * keeps that file: the image after the load goes to another. */
 static void lane_held_flush_kept(void)
@@ -6999,6 +7035,7 @@ int main(int argc, char **argv)
    LANE(lane_flush_then_unheld);
    LANE(lane_held_rewrite_fails);
    LANE(lane_explicit_held_worker);
+   LANE(lane_explicit_held_said);
    LANE(lane_held_named_flush);
    LANE(lane_held_shrink);
    LANE(lane_ram_rtc_one_notice);
