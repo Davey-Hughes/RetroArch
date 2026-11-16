@@ -1630,7 +1630,7 @@ int main(void)
    retro_atomic_store_relaxed_int(&refuse_move, 0);
 #if defined(TCS_MOVE_WORKER)
    {
-      static const int64_t small[] = { 1, 1, 1, 1, 1 };
+      static const int64_t tiny[]  = { 1, 1, 1, 1, 1 };
       static const int64_t sized[] = { 6 << 20, 6 << 20, 6 << 20, 17 << 20, 1 };
       static const int64_t edge[]  = { 8 << 20, 8 << 20 };
       /* held at their syncs, a slow card: the copies, while the sync
@@ -1646,11 +1646,11 @@ int main(void)
       hold_mode = 0;
       state_writing = false;
       retro_atomic_store_relaxed_int(&refuse_move, 0);
-      budget_lane(small, 5, 3, false);
+      budget_lane(tiny, 5, 3, false);
       budget_lane(sized, 5, 2, false);
       /* at the budget, not under it: the second waits */
       budget_lane(edge, 2, 1, false);
-      budget_lane(small, 5, 3, true);
+      budget_lane(tiny, 5, 3, true);
    }
 #endif
    for (t = 0; t < 2; t++)
