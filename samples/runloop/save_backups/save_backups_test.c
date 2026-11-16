@@ -28,11 +28,11 @@ static struct tm *test_localtime(const time_t *timep, struct tm *result)
 
 static bool strftime_fails;
 
-static size_t test_strftime(char *s, size_t max, const char *format,
+static size_t test_strftime(char *s, size_t len, const char *format,
       const struct tm *tm)
 {
    if (!strftime_fails)
-      return strftime(s, max, format, tm);
+      return strftime(s, len, format, tm);
    *s = '\0';
    return 0;
 }
@@ -918,16 +918,16 @@ static size_t count_tagged(const char *dir, char tag)
 }
 
 /* @count before-state-load copies of @name into @dir, made at minute
- * @min, holding "<tag><k>". */
+ * @minute, holding "<tag><k>". */
 static void make_copies(const char *dir, const char *name, const char *core,
-      char tag, unsigned count, int min)
+      char tag, unsigned count, int minute)
 {
    unsigned k;
    char text[16], path[256];
    snprintf(path, sizeof(path), "%s/%s", dir, name);
    for (k = 0; k < count; k++)
    {
-      set_time(20, min, (int)k);
+      set_time(20, minute, (int)k);
       snprintf(text, sizeof(text), "%c%u", tag, k);
       CHECK(save_backups_copy_to(dir, path, core,
             SAVE_BACKUP_BEFORE_STATE_LOAD, text, strlen(text), true)
