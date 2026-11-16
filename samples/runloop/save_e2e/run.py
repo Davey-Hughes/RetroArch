@@ -516,6 +516,45 @@ def lane_explicit_save_copy_fails(args, n):
     return r, failures
 
 
+def lane_explicit_save_hold_fails(args, n):
+    """The network command's SAVE_FILES when neither the copy the save
+    owes nor a recovery file can be made (files where their folders
+    go): the reply says the progress is only in memory, and the close
+    still recovers it once a recovery folder can be used."""
+    r = Run(args.run_dir, 'explicit_save_hold_fails-%d' % n)
+    old = pattern(93)
+    r.srm.write_bytes(old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    rec.write_bytes(b'x')
+    away = r.dir / ('appdata' if WINDOWS else 'xdg-config/retroarch')
+    away.mkdir(parents=True, exist_ok=True)
+    (away / 'recovery').write_bytes(b'x')
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its save RAM from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=94, SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in memory only",
+          'SAVE_FILES reply %r' % reply)
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    rec.unlink()
+    rc = c.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    recs = r.copies('unsaved', rec)
+    check(failures, len(recs) == 1 and recs[0].read_bytes() == pattern(94),
+          'the close did not recover the memory: %s' % recs)
+    check(failures, r.srm.read_bytes() == old, '.srm changed at the close')
+    return r, failures
+
+
 def lane_cut_copy_old_core(args, n):
     """A save longer than the core's memory (an old core's partial
     load) is copied before the first shorter write over it."""
@@ -1802,6 +1841,7 @@ LANES = {
     'noload_save_backed_up': lane_noload_save_backed_up,
     'explicit_save_copies': lane_explicit_save_copies,
     'explicit_save_copy_fails': lane_explicit_save_copy_fails,
+    'explicit_save_hold_fails': lane_explicit_save_hold_fails,
     'cut_copy_old_core': lane_cut_copy_old_core,
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,

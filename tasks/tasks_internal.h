@@ -589,6 +589,10 @@ bool event_save_files_recovered(void);
  * in a recovery file */
 bool event_save_files_held(void);
 
+/* The last event_save_files() failed a copy and kept that save's image
+ * only in memory */
+bool event_save_files_in_memory(void);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);

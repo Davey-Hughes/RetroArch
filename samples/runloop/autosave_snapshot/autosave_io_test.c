@@ -4102,6 +4102,37 @@ static void lane_main_write_pays_failed(void)
    flush_lane_end();
 }
 
+/* As above, at an explicit save: it tells its caller the memory is
+ * only in memory, and the next check writes it after the image. */
+static void lane_main_write_unpaid_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG], l1[BIG];
+
+   fill_id(disk, BIG, 134, 'D');
+   fill_id(l1, BIG, 135, 'L');
+   flush_lane_begin(disk, ram);
+   start_parked(ram);
+   refuse_copies(true);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   memcpy(ram, l1, BIG);
+   CHECK(   !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "unpaid said: not said only in memory");
+   refuse_copies(false);
+   CHECK(   holds(SAVE, disk, BIG)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "unpaid said: the write made or the memory held");
+   retro_atomic_store_release_int(&gate_open, 1);
+   wait_flushed();
+   wait_requested();
+   autosave_check();
+   wait_requested();
+   stop();
+   CHECK(holds(SAVE, l1, BIG) && written_in_order("DL"),
+         "unpaid said: the memory not written after the image");
+   flush_lane_end();
+}
+
 /* A state load's image renamed into place, its copy not yet owed, and
  * the main thread's copy from the image refused: that write leaves the
  * file, and the next check writes the memory once the copy is made
@@ -5723,6 +5754,44 @@ static void lane_explicit_held_said(void)
    clean();
 }
 
+/* An explicit save whose copy fails with nowhere to hold its image
+ * tells its caller the image is only in memory; the next one, which
+ * writes, does not. */
+static void lane_explicit_memory_said(void)
+{
+   static unsigned char disk[BIG], ram[BIG];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 42);
+   put("blk/game.srm", disk, BIG);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "memory_said: no load");
+   put("blk/backups", "x", 1);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 43);
+   CHECK(   !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "memory_said: not said only in memory");
+   CHECK(   holds("blk/game.srm", disk, BIG)
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "memory_said: the save written or the image held");
+   filestream_delete("blk/backups");
+   fill(ram, BIG, 44);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(   holds("blk/game.srm", ram, BIG) && !event_save_files_in_memory(),
+         "memory_said: written and said only in memory");
+   path_deinit_savefile();
+   clear_dir("blk/backups");
+   path_rmdir("blk/backups");
+   clean();
+}
+
 /* A state load's flush that the session's recovery file already holds
  * keeps that file: the image after the load goes to another. */
 static void lane_held_flush_kept(void)
@@ -7036,6 +7105,7 @@ int main(int argc, char **argv)
    LANE(lane_held_rewrite_fails);
    LANE(lane_explicit_held_worker);
    LANE(lane_explicit_held_said);
+   LANE(lane_explicit_memory_said);
    LANE(lane_held_named_flush);
    LANE(lane_held_shrink);
    LANE(lane_ram_rtc_one_notice);
@@ -7109,6 +7179,7 @@ int main(int argc, char **argv)
    LANE(lane_state_load_copy_once_compressed);
    LANE(lane_main_write_no_rest);
    LANE(lane_main_write_pays_failed);
+   LANE(lane_main_write_unpaid_said);
    LANE(lane_main_write_paid_taken);
    LANE(lane_main_write_replaces_paid);
    LANE(lane_main_write_paid_out_fails);

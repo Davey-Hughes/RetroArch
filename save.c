@@ -60,8 +60,9 @@ static struct string_list *task_save_files = NULL;
  * synced request writes them again even when they match. */
 static bool save_files_unsynced = false;
 /* The last event_save_files() put an image whose copy failed in the
- * held file */
-static bool save_files_held = false;
+ * held file, or kept one only in memory */
+static bool save_files_held      = false;
+static bool save_files_in_memory = false;
 
 /* Marks @slot's memory as having had a size this session: only then
  * does a drop to 0 bytes empty its save at close. */
@@ -2210,6 +2211,8 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
             save_file_backup_notice(f, ram.path, held, true);
             if (held)
                save_files_held = true;
+            else
+               save_files_in_memory = true;
          }
          return false;
       }
@@ -2318,7 +2321,8 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    unsigned i;
    bool ret     = true;
    bool rewrite = sync && save_files_unsynced;
-   save_files_held = false;
+   save_files_held      = false;
+   save_files_in_memory = false;
 #ifdef HAVE_CHEATS
    cheat_manager_save_game_specific_cheats(path_cheat_database);
 #endif
@@ -2465,6 +2469,11 @@ bool event_save_files_recovered(void)
 bool event_save_files_held(void)
 {
    return save_files_held;
+}
+
+bool event_save_files_in_memory(void)
+{
+   return save_files_in_memory;
 }
 
 bool event_load_save_files(bool is_sram_load_disabled)
