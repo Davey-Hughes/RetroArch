@@ -683,6 +683,10 @@ static void register_items(const struct retro_save_item *items,
  * .srm and .rtc add them. */
 static void relaunch(void)
 {
+#ifdef HAVE_THREADS
+   /* As the frontend's close: writers and copy jobs end first */
+   autosave_deinit();
+#endif
    event_save_items_deinit();
    save_items_clear();
    path_deinit_savefile();
