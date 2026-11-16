@@ -295,13 +295,15 @@ static bool save_file_hold(struct save_file *f, const char *path,
          || (was == SAVE_FILE_HELD_NONE && !make)
          || !retro_atomic_cas_int(&f->held, was, SAVE_FILE_HELD_BUSY))
       return false;
+   /* A shorter image would cut the held one: it goes elsewhere */
    if (was == SAVE_FILE_HELD_MADE)
-      ok =  filestream_matches_buf(f->held_path, data, len)
-         || (sync
-            ? filestream_write_file_atomic_synced(f->held_path, data,
-               (int64_t)len)
-            : filestream_write_file_atomic(f->held_path, data,
-               (int64_t)len));
+      ok =     path_get_size(f->held_path) <= (int64_t)len
+            && (   filestream_matches_buf(f->held_path, data, len)
+                || (sync
+                  ? filestream_write_file_atomic_synced(f->held_path, data,
+                     (int64_t)len)
+                  : filestream_write_file_atomic(f->held_path, data,
+                     (int64_t)len)));
    else if ((   f->held_path
              || (f->held_path = (char*)malloc(PATH_MAX_LENGTH)))
          && save_backups_recover_away(f->held_path, PATH_MAX_LENGTH, path,

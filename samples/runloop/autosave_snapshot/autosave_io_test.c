@@ -5884,6 +5884,83 @@ static unsigned holding(const char *dir, const void *data, size_t len)
    return n;
 }
 
+/* Memory shrunk while a copy fails: its shorter image does not cut the
+ * held one, but is told as only in memory and goes to a recovery file
+ * of its own at the close; written by explicit saves (pass 0) or a
+ * worker (pass 1). */
+static void lane_held_shrink(void)
+{
+   static unsigned char disk[BIG], ram[BIG], first[BIG];
+   unsigned pass;
+   const char *save = "blk/game.srm";
+
+   for (pass = 0; pass < 2; pass++)
+   {
+#ifndef HAVE_THREADS
+      if (pass)
+         break;
+#endif
+      clean();
+      path_mkdir("blk");
+      put("blk/backups", "x", 1);
+      fill(disk, BIG, 44);
+      put(save, disk, BIG);
+      memset(ram, 0, BIG);
+      core_data = ram;
+      core_size = BIG;
+      path_init_savefile_new();
+      path_init_savefile_rtc(save);
+      CHECK(event_load_save_files(false), "held_shrink: no load");
+      save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      if (pass)
+         start_at(save, ram, BIG, false);
+#endif
+      fill(ram, BIG, 45);
+      memcpy(first, ram, BIG);
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+         event_save_files(true, false, false, true, NULL);
+      CHECK(holding("cfg/recovery", first, BIG) == 1,
+            "held_shrink: the image not held");
+      core_size = BIG / 2;
+      fill(ram, BIG / 2, 46);
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         autosave_lock();
+         autosave_unlock();
+         wait_requested();
+         capture_and_wait();
+         capture_and_wait();
+      }
+      else
+#endif
+         event_save_files(true, false, false, true, NULL);
+      CHECK(holding("cfg/recovery", first, BIG) == 1,
+            "held_shrink: the held image cut");
+#ifdef HAVE_THREADS
+      if (pass)
+         stop();
+#endif
+      event_save_files(true, false, true, true, NULL);
+      CHECK(holds(save, disk, BIG), "held_shrink: written without its copy");
+      CHECK(     holding("cfg/recovery", first, BIG) == 1
+            &&   holding("cfg/recovery", ram, BIG / 2) == 1,
+            "held_shrink: an image not kept at the close");
+      CHECK(notices(MSG_SAVE_BACKUP_FAILED) == 1,
+            "held_shrink: the shorter image not told once");
+      path_deinit_savefile();
+      clean();
+   }
+}
+
 #define RTC_SAVE "blk/game.rtc"
 
 /* A held file named once: a state load's flush of its image lands in
@@ -6923,6 +7000,7 @@ int main(int argc, char **argv)
    LANE(lane_held_rewrite_fails);
    LANE(lane_explicit_held_worker);
    LANE(lane_held_named_flush);
+   LANE(lane_held_shrink);
    LANE(lane_ram_rtc_one_notice);
    LANE(lane_ram_rtc_two_saves);
    LANE(lane_write_failed_notice);
