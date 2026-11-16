@@ -2142,7 +2142,9 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
        * the first differing byte - which is the case that goes on to
        * write. */
 #if defined(HAVE_COMPRESSION)
-      if (rzipstream_matches_buf(ram.path, mem_info.data,
+      /* rzip refuses a 0-byte file. */
+      if (     (!mem_info.size && !path_get_size(ram.path))
+            || rzipstream_matches_buf(ram.path, mem_info.data,
                mem_info.size))
 #else
       if (filestream_matches_buf(ram.path, mem_info.data,
