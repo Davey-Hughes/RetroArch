@@ -565,13 +565,13 @@ static size_t save_backups_game_len(const char *game, size_t game_len,
       size_t core_len, size_t ext_len)
 {
    unsigned i;
-   size_t max = save_backups_game_max(core_len, ext_len);
-   if (game_len <= max)
+   size_t limit = save_backups_game_max(core_len, ext_len);
+   if (game_len <= limit)
       return game_len;
-   for (i = 0; i < SAVE_BACKUPS_CUT_ROOM && max
-         && ((unsigned char)game[max] & 0xC0) == 0x80; i++)
-      max--;
-   return max;
+   for (i = 0; i < SAVE_BACKUPS_CUT_ROOM && limit
+         && ((unsigned char)game[limit] & 0xC0) == 0x80; i++)
+      limit--;
+   return limit;
 }
 
 #ifdef SAVE_BACKUPS_PATH_MAX
