@@ -180,14 +180,14 @@ static void use_device(const char *t)
    save_backups_device_kept = false;
 }
 
-static void set_time(int hour, int min, int sec)
+static void set_time(int hour, int minute, int sec)
 {
    memset(&test_tm, 0, sizeof(test_tm));
    test_tm.tm_year = 126;
    test_tm.tm_mon  = 10;
    test_tm.tm_mday = 3;
    test_tm.tm_hour = hour;
-   test_tm.tm_min  = min;
+   test_tm.tm_min  = minute;
    test_tm.tm_sec  = sec;
 }
 
