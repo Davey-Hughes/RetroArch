@@ -185,15 +185,16 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 
 #define MAX_LOG 128
 static char log_lines[MAX_LOG][PATH_MAX_LENGTH * 2];
-static unsigned log_num;
+/* Copy jobs log at once: each line claims its slot */
+static retro_atomic_int_t log_num = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 static void log_line(char level, const char *fmt, va_list ap)
 {
-   if (log_num < MAX_LOG)
+   int i = retro_atomic_fetch_add_int(&log_num, 1);
+   if (i < MAX_LOG)
    {
-      log_lines[log_num][0] = level;
-      vsnprintf(log_lines[log_num] + 1, sizeof(log_lines[0]) - 1, fmt, ap);
-      log_num++;
+      log_lines[i][0] = level;
+      vsnprintf(log_lines[i] + 1, sizeof(log_lines[0]) - 1, fmt, ap);
    }
 }
 
@@ -225,8 +226,9 @@ void RARCH_ERR(const char *fmt, ...)
 static unsigned logged(char level, const char *text)
 {
    unsigned i, n = 0;
-   CHECK(log_num < MAX_LOG, "the log filled up");
-   for (i = 0; i < log_num; i++)
+   unsigned num  = (unsigned)retro_atomic_load_acquire_int(&log_num);
+   CHECK(num < MAX_LOG, "the log filled up");
+   for (i = 0; i < num && i < MAX_LOG; i++)
       if (log_lines[i][0] == level && strstr(log_lines[i] + 1, text))
          n++;
    return n;
@@ -715,7 +717,7 @@ static void relaunch(void)
    snapshot_ready      = true;
    snapshot_calls      = 0;
    notice_num     = 0;
-   log_num        = 0;
+   retro_atomic_store_release_int(&log_num, 0);
    loaded_calls   = 0;
    loaded_saw_file = false;
    memset(card, 0, sizeof(card));
@@ -748,6 +750,9 @@ static void unhook_vfs(void);
 /* As relaunch(), with no file left from an earlier lane */
 static void start(void)
 {
+#ifdef HAVE_THREADS
+   autosave_deinit();
+#endif
    unhook_vfs();
    clear_dir(BACKUPS);
    clear_dir(BLK "/backups");
