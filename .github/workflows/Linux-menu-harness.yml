@@ -247,8 +247,9 @@ jobs:
           # request is copied before the first write over it, also by
           # the network command's unsynced SAVE_FILES, which says so
           # when that copy fails and whether the image went to a
-          # recovery file or stays in memory, and one longer than the
-          # core's memory before the first shorter write;
+          # recovery file, stays in memory or, with an RTC file, both,
+          # and one longer than the core's memory before the first
+          # shorter write;
           # unsaved progress from a failed write is announced at the
           # next load, also when the session wrote the save after it;
           # the progress a state load rolls back, and a save
@@ -285,6 +286,7 @@ jobs:
              --lane unreadable_backed_up --lane late_core_backed_up \
              --lane noload_save_backed_up --lane explicit_save_copies \
              --lane explicit_save_copy_fails --lane explicit_save_hold_fails \
+             --lane explicit_save_held_and_memory \
              --lane cut_copy_old_core --lane recovery_announced \
              --lane recovery_announced_after_write \
              --lane state_load_copy --lane changed_elsewhere \

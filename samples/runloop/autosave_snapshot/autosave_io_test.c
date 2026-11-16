@@ -6285,6 +6285,51 @@ static void lane_ram_rtc_two_saves(void)
    clean();
 }
 
+/* One explicit save whose .rtc goes to its recovery file and whose
+ * .srm stays only in memory (a shorter image would cut its held one)
+ * tells its caller both. */
+static void lane_explicit_both_said(void)
+{
+   static unsigned char disk[BIG], rdisk[BIG], ram[BIG], rtc[BIG];
+
+   clean();
+   path_mkdir("blk");
+   fill(disk, BIG, 62);
+   fill(rdisk, BIG, 63);
+   put("blk/game.srm", disk, BIG);
+   put(RTC_SAVE, rdisk, BIG);
+   memset(ram, 0, BIG);
+   memset(rtc, 0, BIG);
+   core_data = ram;
+   core_size = BIG;
+   rtc_data  = rtc;
+   rtc_size  = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc("blk/game.srm");
+   CHECK(event_load_save_files(false), "both_said: no load");
+   put("blk/backups", "x", 1);
+   save_file_owe(save_file_get(0), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   save_file_owe(save_file_get(1), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   fill(ram, BIG, 64);
+   CHECK(   !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held() && !event_save_files_in_memory()
+         && holding("cfg/recovery", ram, BIG) == 1,
+         "both_said: the .srm not held");
+   core_size = BIG / 2;
+   fill(rtc, BIG, 65);
+   CHECK(   !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held() && event_save_files_in_memory(),
+         "both_said: not said held and only in memory");
+   CHECK(   holds("blk/game.srm", disk, BIG) && holds(RTC_SAVE, rdisk, BIG)
+         && holding("cfg/recovery", rtc, BIG) == 1
+         && holding("cfg/recovery", ram, BIG) == 1,
+         "both_said: a save written, or not the .rtc held");
+   rtc_data = NULL;
+   rtc_size = 0;
+   path_deinit_savefile();
+   clean();
+}
+
 #ifdef HAVE_THREADS
 /* The worker for slot 0 of autosave_init(), once it asks for a copy */
 static void start_listed(void)
@@ -7110,6 +7155,7 @@ int main(int argc, char **argv)
    LANE(lane_held_shrink);
    LANE(lane_ram_rtc_one_notice);
    LANE(lane_ram_rtc_two_saves);
+   LANE(lane_explicit_both_said);
    LANE(lane_write_failed_notice);
    LANE(lane_recovery_announced);
    LANE(lane_recovery_announced_after_write);

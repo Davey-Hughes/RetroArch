@@ -555,6 +555,52 @@ def lane_explicit_save_hold_fails(args, n):
     return r, failures
 
 
+def lane_explicit_save_held_and_memory(args, n):
+    """One SAVE_FILES that leaves the .rtc's image in its recovery file
+    and the .srm's only in memory (a folder where its recovery file was):
+    the reply names both."""
+    r = Run(args.run_dir, 'explicit_save_held_and_memory-%d' % n)
+    old, rtc_old = pattern(95), pattern(96, 64)
+    rtc = r.saves / 'game.rtc'
+    r.srm.write_bytes(old)
+    rtc.write_bytes(rtc_old)
+    (r.saves / 'backups').write_bytes(b'x')
+    rec = r.dir / 'config' / 'recovery'
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Not loaded: the core reports its memory from frame 5 on.
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_LATE=5, SAVE_E2E_TOUCH_FRAME=30,
+                                    SAVE_E2E_SEED=97, SAVE_E2E_RTC=64,
+                                    SAVE_E2E_FRAME_MS=10))
+    failures = []
+    c = Commands(r, port)
+    check(failures, c.ready(), 'no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+          "file; progress kept in a recovery file",
+          'first SAVE_FILES reply %r' % reply)
+    held = r.copies('unsaved', rec)
+    check(failures, len(held) == 1, 'the .srm not held: %s' % held)
+    if held:
+        held[0].unlink()
+        held[0].mkdir()
+        (held[0] / 'x').write_bytes(b'x')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't back up save "
+          "files; progress kept in a recovery file and in memory",
+          'second SAVE_FILES reply %r' % reply)
+    check(failures, r.srm.read_bytes() == old, '.srm changed')
+    check(failures, rtc.read_bytes() == rtc_old, '.rtc changed')
+    if held:
+        (held[0] / 'x').unlink()
+        held[0].rmdir()
+    rc = c.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    return r, failures
+
+
 def lane_cut_copy_old_core(args, n):
     """A save longer than the core's memory (an old core's partial
     load) is copied before the first shorter write over it."""
@@ -1842,6 +1888,7 @@ LANES = {
     'explicit_save_copies': lane_explicit_save_copies,
     'explicit_save_copy_fails': lane_explicit_save_copy_fails,
     'explicit_save_hold_fails': lane_explicit_save_hold_fails,
+    'explicit_save_held_and_memory': lane_explicit_save_held_and_memory,
     'cut_copy_old_core': lane_cut_copy_old_core,
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,
