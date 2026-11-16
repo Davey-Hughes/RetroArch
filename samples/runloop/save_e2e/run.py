@@ -899,21 +899,39 @@ class Commands:
         self.sock.sendto(cmd, ('127.0.0.1', self.port))
 
     def ask(self, cmd):
+        """@cmd's reply, past any left by an ask that timed out."""
         self.send(cmd)
         try:
-            return self.sock.recv(4096).decode(errors='replace')
+            while True:
+                reply = self.sock.recv(4096).decode(errors='replace')
+                if reply.startswith(cmd.split()[0].decode()):
+                    return reply
         except socket.timeout:
             return ''
 
     def paused(self, want, timeout=10):
-        """PAUSE_TOGGLE until GET_STATUS says @want (paused or not)."""
-        self.send(b'PAUSE_TOGGLE')
+        """PAUSE_TOGGLE until GET_STATUS says @want (paused or not).  A
+        toggle read in the frame after the last one is a held key, not a
+        press: one that five later replies show not taken is sent again."""
+        status = 'GET_STATUS PAUSED' if want else 'GET_STATUS PLAYING'
         deadline = time.time() + timeout
         while time.time() < deadline and self.r.proc.poll() is None:
-            if self.ask(b'GET_STATUS').startswith(
-                    'GET_STATUS PAUSED' if want else 'GET_STATUS PLAYING'):
-                return True
-            time.sleep(0.02)
+            self.sock.setblocking(False)
+            try:
+                while self.sock.recv(4096):
+                    pass
+            except OSError:
+                pass
+            self.sock.settimeout(1)
+            self.send(b'PAUSE_TOGGLE')
+            untaken = 0
+            while (untaken < 5 and time.time() < deadline
+                   and self.r.proc.poll() is None):
+                reply = self.ask(b'GET_STATUS')
+                if reply.startswith(status):
+                    return True
+                untaken += bool(reply)
+                time.sleep(0.02)
         return False
 
     def quit(self, timeout=60):
