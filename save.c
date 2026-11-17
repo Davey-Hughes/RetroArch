@@ -3560,8 +3560,8 @@ void event_save_items_ran(double fps)
  * owed. */
 static bool save_item_write(struct save_file *f, const char *path,
       const void *data, size_t len, size_t *drop, bool compress,
-      bool sync, bool rewrite, bool copy, bool kept, autosave_t *live,
-      autosave_t *worker, autosave_t *own)
+      bool sync, bool rewrite, bool copy, bool flush, bool kept,
+      autosave_t *live, autosave_t *worker, autosave_t *own)
 {
    int unpaid   = 0;
    bool changed = false;
@@ -3591,7 +3591,7 @@ static bool save_item_write(struct save_file *f, const char *path,
                "bytes stay.\n", path, (unsigned)*drop);
          retro_atomic_fetch_and_int(&f->owed, ~unpaid);
          ok    = content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-               compress, sync, rewrite, copy, false, kept, live, true,
+               compress, sync, rewrite, copy, flush, kept, live, true,
                worker, own);
          save_file_owe(f, SAVE_BACKUP_CUT);
          *drop = 0;
@@ -3601,7 +3601,7 @@ static bool save_item_write(struct save_file *f, const char *path,
          *drop = 0;
    }
    return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-         compress, sync, rewrite, copy, false, kept, live, true, worker,
+         compress, sync, rewrite, copy, flush, kept, live, true, worker,
          own);
 }
 
@@ -3629,9 +3629,11 @@ static void save_item_check_generation(const save_items_set_t *set,
 }
 #endif
 
+/* @flush: a state load replaces the image next. @owed is owed once it
+ * is written. */
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
-      bool kept)
+      bool flush, bool kept, int owed)
 {
    size_t len;
    void *data;
@@ -3684,19 +3686,29 @@ static bool content_save_item_file(const save_items_set_t *set,
    }
    if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
       drop = it->tail_size;
+   if (owed)
+      RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
+            it->path);
 #ifdef HAVE_THREADS
-   /* Its file's retired writer writes it after what it holds. */
-   if (writer && autosave_hand(writer, data, len, drop, 0))
+   /* Its file's retired writer writes it after what it holds. A state
+    * load's image it cannot take yet goes to a recovery file. */
+   if (writer)
    {
-      free(data);
-      return true;
+      int handed = autosave_hand(writer, data, len, drop, owed);
+      if (handed < 0 && flush)
+         save_file_recover(r->file, it->path, data, len, false);
+      if (handed)
+      {
+         free(data);
+         return true;
+      }
    }
-   /* Memory that stays as it is, or a file written in place (no
-    * rename): its worker writes it. */
+   /* Memory that stays as it is, a state load's image, or a file
+    * written in place (no rename): its worker writes it. */
    if (     r->autosave && !autosave_quitting(r->autosave)
-         && (kept || filestream_atomic_in_place(it->path)))
+         && (kept || owed || filestream_atomic_in_place(it->path)))
    {
-      autosave_flush(r->autosave, data, len, drop, 0, kept);
+      autosave_flush(r->autosave, data, len, drop, owed, kept);
       content_save_written();
       free(data);
       return true;
@@ -3707,7 +3719,8 @@ static bool content_save_item_file(const save_items_set_t *set,
 #endif
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
-         kept, live, worker, r->autosave);
+         flush, kept, live, worker, r->autosave);
+   save_file_owe_bits(r->file, owed);
    if (it->type_changed)
       save_item_told_type(r->file, it->path);
    if (drop)
@@ -3773,8 +3786,8 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
                o->initial_size, o->path, o->data, o->len))
       {
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy, false, NULL, NULL,
-               NULL);
+               &o->drop, o->encoded, sync, rewrite, copy, false, false,
+               NULL, NULL, NULL);
          if (o->typed)
             save_item_told_type(o->file, o->path);
          if (!ok)
@@ -3802,7 +3815,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
 /* Writes the orphans, then every frontend-owned item that has been
  * filled: one still waiting for its fill would overwrite its file. */
 static bool content_save_items(bool compress, bool sync, bool rewrite,
-      bool copy, bool kept)
+      bool copy, bool flush, bool kept, int owed)
 {
    unsigned i;
    bool ret;
@@ -3815,7 +3828,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
             && !content_save_item_file(set, i, compress, sync, rewrite,
-                  copy, kept))
+                  copy, flush, kept, owed))
          ret = false;
    save_items_rec_once         = false;
    save_items_held_shown       = false;
@@ -4468,7 +4481,8 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       return false;
    if (sync)
       save_files_unsynced = false;
-   if (!content_save_items(compress_files, sync, rewrite, copy, false))
+   if (!content_save_items(compress_files, sync, rewrite, copy, false,
+            false, 0))
       ret = false;
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
@@ -4492,10 +4506,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          || runloop_state_get_ptr()->save_load_hold)
       return;
    /* A departed item's last image first, never over a newer write */
-   if (kept)
-      content_save_items(compress_files, true, false, true, true);
-   else
-      content_save_orphans(false, false, true);
+   content_save_items(compress_files, kept, false, true, !kept, kept, owed);
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
    {

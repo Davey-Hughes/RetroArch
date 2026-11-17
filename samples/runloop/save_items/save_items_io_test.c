@@ -4053,6 +4053,75 @@ static void test_item_flush_points(void)
    CHECK(holds(srm_path, image(), 12), "flush: not written once it can be");
 }
 
+/* The flush before a state load writes an item after the copies its
+ * file owes; the next write after the load backs up what it wrote, the
+ * session's first such copy kept past retention. When it cannot be
+ * written, the image the load replaces goes to a recovery file. */
+static void test_state_load_backs_up_item(void)
+{
+   unsigned char file[12], other[16], pre[12];
+   char first[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned k, writes;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   start();
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   memcpy(pre, image(), sizeof(pre));
+   event_flush_save_files(true, false, bsl);
+   CHECK(holds(srm_path, pre, 12), "state_load_item: the flush did not write");
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "state_load_item: a copy before the load");
+   wram[0] = 2;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "state_load_item: the load not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, first,
+               sizeof(first)) == 1
+         && holds(first, pre, 12),
+         "state_load_item: no copy of the pre-load save");
+   memcpy(pre, image(), sizeof(pre));
+   writes = saved(srm_path);
+   event_flush_save_files(true, false, bsl);
+   CHECK(saved(srm_path) == writes, "state_load_item: unchanged, written");
+   wram[0] = 3;
+   CHECK(     save_files()
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 2
+         && holding(BACKUPS, pre, 12) == 1,
+         "state_load_item: an unchanged flush's copy not made");
+   for (k = 0; k < 12; k++)
+   {
+      wram[1] = (unsigned char)(10 + k);
+      event_flush_save_files(true, false, bsl);
+      wram[1] = (unsigned char)(50 + k);
+      save_files();
+   }
+   CHECK(     exists(first)
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 11,
+         "state_load_item: the session's first copy pruned");
+
+   start();
+   path_mkdir(BLK);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   wram[0] = 4;
+   memcpy(pre, image(), sizeof(pre));
+   event_flush_save_files(true, false, bsl);
+   block_copies(false);
+   CHECK(     holds(blk_srm, other, sizeof(other))
+         && holding("cfg/recovery", pre, 12) == 1,
+         "state_load_item: the image a load replaces not recovered");
+}
+
 /* An EXACT_SIZE item shorter than its file: the file is copied (cut)
  * and that is shown once, naming the folder (W1). */
 static void test_item_cut_noticed(void)
@@ -7508,6 +7577,116 @@ static void test_item_flush_points_worker(void)
          "flush_worker: not written once it can be");
    autosave_deinit();
 }
+
+/* test_state_load_backs_up_item with a worker resting a long interval:
+ * the flush hands the item to it, which writes it at once and owes
+ * the copy after; its next write after the load makes it. Pass 1 in
+ * place. */
+static void test_state_load_backs_up_item_worker(void)
+{
+   unsigned char file[12], pre[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   bool written;
+   autosave_t *h;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      in_place_srm = pass == 1;
+      fill_bytes(file, sizeof(file), 0xc0);
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         break;
+      h->interval = 100;
+      autosave_lock();
+      autosave_unlock();
+      wram[0] = 1;
+      memcpy(pre, image(), sizeof(pre));
+      event_flush_save_files(true, false, bsl);
+      CHECK(wait_holds(srm_path, pre, 12) && !saved(srm_path),
+            "state_load_worker: not written by the resting worker");
+      CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+            "state_load_worker: a copy before the load");
+      wram[0] = 2;
+      wait_requested(h);
+      autosave_lock();
+      autosave_unlock();
+      written = wait_holds(srm_path, image(), 12);
+      /* The worker logs its copy: the log is read once it is joined. */
+      autosave_deinit();
+      CHECK(written && !saved(srm_path),
+            "state_load_worker: the load not written by the worker");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+                  sizeof(newest)) == 1
+            && holds(newest, pre, 12),
+            "state_load_worker: no copy of the pre-load save");
+   }
+   in_place_srm = false;
+}
+
+/* A state load while the item's file has a retired writer: the flush
+ * hands the item to it in place of a last image not yet taken, owed
+ * the copy once written (pass 0); while the last image is being
+ * written, the image the load replaces goes to a recovery file
+ * (pass 1). */
+static void test_state_load_backs_up_item_retired(void)
+{
+   unsigned char last[12], pre[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(pre, image(), sizeof(pre));
+   event_flush_save_files(true, false, bsl);
+   CHECK(!exists(srm_path), "state_load_retired: written beside its writer");
+   retired_release();
+   CHECK(holds(srm_path, pre, 12) && !saved(srm_path),
+         "state_load_retired: not handed over");
+   wram[0] = 4;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "state_load_retired: the load not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
+               sizeof(newest)) == 1
+         && holds(newest, pre, 12),
+         "state_load_retired: no copy of the pre-load save");
+   autosave_deinit();
+
+   if (!retire_held(items, last))
+      return;
+   wram[0] = 2;
+   memcpy(pre, image(), sizeof(pre));
+   event_flush_save_files(true, false, bsl);
+   CHECK(!exists(srm_path),
+         "state_load_retired: written while its writer writes");
+   retired_release();
+   CHECK(     holds(srm_path, last, 12)
+         && holding(BACKUPS, pre, 12) == 1,
+         "state_load_retired: the image a load replaces not recovered");
+   autosave_deinit();
+}
 #endif
 
 #if defined(_WIN32) && !defined(_XBOX)
@@ -7755,6 +7934,7 @@ int main(void)
    test_item_write_keeps_old_on_failed_rename();
    test_item_changed_elsewhere();
    test_item_flush_points();
+   test_state_load_backs_up_item();
    test_item_cut_noticed();
    test_item_held_unsynced();
    test_item_held_close();
@@ -7823,6 +8003,8 @@ int main(void)
    test_item_worker_failed_rename();
    test_item_changed_elsewhere_worker();
    test_item_flush_points_worker();
+   test_state_load_backs_up_item_worker();
+   test_state_load_backs_up_item_retired();
 #endif
    test_item_no_room();
 
