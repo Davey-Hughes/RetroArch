@@ -50,7 +50,10 @@ static void *io_test_items_realloc(void *ptr, size_t len)
 #define malloc io_test_malloc
 #define calloc io_test_calloc
 #define realloc io_test_save_realloc
+#define filestream_atomic_in_place test_atomic_in_place
 #include "../../../save.c"
+#undef filestream_atomic_in_place
+bool filestream_atomic_in_place(const char *path);
 #undef calloc
 #undef realloc
 #define realloc io_test_items_realloc
@@ -149,6 +152,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 #define MAX_NOTICES 32
 static int notice_ids[MAX_NOTICES];
 static unsigned notice_num;
+static char notice_last[256];
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -163,6 +167,7 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)category;
    if (notice_num < MAX_NOTICES)
       notice_ids[notice_num++] = atoi(msg + 3);
+   strlcpy(notice_last, msg, sizeof(notice_last));
 }
 
 /* runloop.c's notice of a left-out item */
@@ -289,6 +294,15 @@ static void clear_dir(const char *dir)
  * paths. */
 static char dir_s[PATH_MAX_LENGTH];
 static char srm_path[PATH_MAX_LENGTH];
+/* srm_path stands in for a save on smb:// or nfs:// (no rename): the
+ * worker writes it in place. */
+static bool in_place_srm;
+
+bool test_atomic_in_place(const char *path)
+{
+   return   (in_place_srm && string_is_equal(path, srm_path))
+         || filestream_atomic_in_place(path);
+}
 static char flash_path[PATH_MAX_LENGTH];
 static char card_path[PATH_MAX_LENGTH];
 static char cart_path[PATH_MAX_LENGTH];
@@ -3350,7 +3364,28 @@ static retro_atomic_int_t copy_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t copy_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* An open of srm_path itself for writing (in place) held while set */
+static bool open_hooked;
+static retro_atomic_int_t open_hold_mode =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t open_held =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
 static struct retro_vfs_interface rename_iface;
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (     retro_atomic_load_acquire_int(&open_hold_mode)
+         && (mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && string_is_equal(path, srm_path))
+   {
+      retro_atomic_store_release_int(&open_held, 1);
+      while (retro_atomic_load_acquire_int(&open_hold_mode))
+         retro_sleep(1);
+      retro_atomic_store_release_int(&open_held, 0);
+   }
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
 
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
@@ -3383,7 +3418,7 @@ static void rename_vfs(void)
    struct retro_vfs_interface_info info;
    memset(&rename_iface, 0, sizeof(rename_iface));
    rename_iface.get_path     = retro_vfs_file_get_path_impl;
-   rename_iface.open         = retro_vfs_file_open_impl;
+   rename_iface.open         = holding_open;
    rename_iface.close        = retro_vfs_file_close_impl;
    rename_iface.size         = retro_vfs_file_size_impl;
    rename_iface.tell         = retro_vfs_file_tell_impl;
@@ -3401,7 +3436,7 @@ static void rename_vfs(void)
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
-   info.iface = *refused_temp || *worker_temp || copy_hooked
+   info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
       ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
@@ -3458,6 +3493,30 @@ static void wait_copy_held(void)
       retro_sleep(1);
    }
    CHECK(0, "the copy's rename not reached");
+}
+
+/* The worker's open of srm_path in place held while @on. Set while
+ * the workers wait; letting go leaves the VFS as it is. */
+static void open_hold(bool on)
+{
+   retro_atomic_store_release_int(&open_hold_mode, on ? 1 : 0);
+   if (on && !open_hooked)
+   {
+      open_hooked = true;
+      rename_vfs();
+   }
+}
+
+static void wait_open_held(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&open_held))
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "the worker's open in place not reached");
 }
 #endif
 
@@ -6886,6 +6945,267 @@ static void test_type_change_uncopied(void)
    }
 }
 
+#ifdef HAVE_THREADS
+/* An item written in place (smb://, nfs://; stood in for here) gets a
+ * worker, which writes it in place. A save of the files while the
+ * worker writes it hands its image to the worker, which writes it
+ * after its own: the main thread never writes the file, and the newest
+ * lands last. */
+static void test_item_in_place_worker(void)
+{
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   in_place_srm = true;
+   if (!(h = start_autosave(false)))
+   {
+      autosave_deinit();
+      in_place_srm = false;
+      return;
+   }
+   open_hold(true);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_open_held();
+   wram[0] = 2;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(save_files(), "in_place: not saved");
+   open_hold(false);
+   CHECK(wait_holds(srm_path, newer, 12),
+         "in_place: the newest image not last");
+   wait_worker_done(h);
+   CHECK(holds(srm_path, newer, 12) && !saved(srm_path),
+         "in_place: written by the main thread, or an older image last");
+   wram[0] = 3;
+   CHECK(save_files() && wait_holds(srm_path, image(), 12)
+         && !saved(srm_path),
+         "in_place: a save of the files not handed to the worker");
+   CHECK(!notice_num && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "in_place: a notice or a copy");
+   autosave_deinit();
+   in_place_srm = false;
+}
+
+/* @h's image handed to the main thread, waiting for its next check */
+static bool wait_parked(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (     retro_atomic_load_acquire_int(&h->handoff)
+            == AUTOSAVE_HANDOFF_POSTED)
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
+/* The frame loop's checks until @h asks again: each image it hands
+ * over meanwhile is served. */
+static bool serve_until_requested(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&h->snapshot_requested))
+         return true;
+      autosave_check();
+      retro_sleep(1);
+   }
+   return false;
+}
+
+/* An item whose worker cannot open its temporary (a name too long for
+ * it; a folder stands in here): the image is handed to the main
+ * thread, which writes it through "<path>.tmp" at its next check. One
+ * still waiting when a save of the files writes a newer image is
+ * dropped, by the item's handle: the newer image stays. */
+static void test_item_long_name(void)
+{
+   char tmp[PATH_MAX_LENGTH], main_tmp[PATH_MAX_LENGTH];
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   strlcpy(tmp, srm_path, sizeof(tmp));
+   strlcat(tmp, AUTOSAVE_TMP_SUFFIX, sizeof(tmp));
+   filestream_atomic_temp_name(main_tmp, sizeof(main_tmp), srm_path);
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   path_mkdir(tmp);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(wait_parked(h), "long_name: the image not handed over");
+   CHECK(!exists(srm_path), "long_name: written before the next check");
+   CHECK(serve_until_requested(h), "long_name: the worker did not ask again");
+   CHECK(holds(srm_path, image(), 12) && !exists(main_tmp),
+         "long_name: not written by the main thread, or a temporary left");
+
+   /* A quiet check first: the change is then written at once. */
+   capture(h);
+   wram[0] = 2;
+   autosave_lock();
+   autosave_unlock();
+   CHECK(wait_parked(h), "long_name: the second image not handed over");
+   wram[0] = 3;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(save_files() && holds(srm_path, newer, 12),
+         "long_name: the save of the files not written");
+   /* The newer image, handed to the worker too, comes back the same
+    * way. */
+   CHECK(serve_until_requested(h), "long_name: the worker did not ask again");
+   CHECK(holds(srm_path, newer, 12),
+         "long_name: an older image over the save of the files");
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !notice_num,
+         "long_name: a copy or a notice");
+   autosave_deinit();
+   path_rmdir(tmp);
+}
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX)
+/* save_backups.c's MAX_PATH, in the full path */
+static long deep_item_want(const char *dir, size_t len)
+{
+   static char full[PATH_MAX_LENGTH];
+   strlcpy(full, dir, sizeof(full));
+   path_resolve_realpath(full, sizeof(full), false);
+   return (long)len + 259 - 29 - (long)strlen(full);
+}
+#endif
+
+/* A file so deep under s/ that no copy name fits beside it, while it
+ * and its temporaries do: its copies go to its folder in
+ * <config>/recovery. */
+static void deep_item(char *path, size_t len)
+{
+   static char dir[PATH_MAX_LENGTH];
+   long want;
+   size_t _len;
+   fill_pathname_join(dir, dir_s, "nr", sizeof(dir));
+   _len = strlen(dir);
+   path_mkdir(dir);
+#if defined(_WIN32) && !defined(_XBOX)
+   want = deep_item_want(dir, _len);
+#else
+   want = PATH_MAX_LENGTH - 60;
+#endif
+   while ((long)_len + 2 < want)
+   {
+      size_t k = (size_t)(want - (long)_len - 1);
+      if (k > 200)
+         k = 200;
+      dir[_len++] = '/';
+      memset(dir + _len, 'd', k);
+      _len += k;
+   }
+   dir[_len] = '\0';
+   path_mkdir(dir);
+   fill_pathname_join(path, dir, "game.srm", len);
+}
+
+static void deep_item_remove(const char *path)
+{
+   static char dir[PATH_MAX_LENGTH];
+   char *slash;
+   filestream_delete(path);
+   save_backups_place_dir(dir, sizeof(dir), path,
+         SAVE_BACKUPS_PLACE_CONFIG, true);
+   clear_dir(dir);
+   path_rmdir(dir);
+   save_backups_dir(dir, sizeof(dir), path);
+   clear_dir(dir);
+   path_rmdir(dir);
+   strlcpy(dir, path, sizeof(dir));
+   while ((slash = find_last_slash(dir)) && strlen(dir) > strlen(dir_s))
+   {
+      *slash = '\0';
+      path_rmdir(dir);
+   }
+}
+
+/* An item so deep that no copy name fits beside its file: a change
+ * from outside is copied into its folder in <config>/recovery, by the
+ * main thread and by its worker, as save RAM's is; none is made beside
+ * it, and the one notice names that folder. */
+static void test_item_no_room(void)
+{
+   static char path[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH];
+   char newest[PATH_MAX_LENGTH];
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+   unsigned pass;
+#ifdef HAVE_THREADS
+   const unsigned passes = 2;
+#else
+   const unsigned passes = 1;
+#endif
+   for (pass = 0; pass < passes; pass++)
+   {
+      const char *named;
+#ifdef HAVE_THREADS
+      autosave_t *h = NULL;
+#endif
+      start();
+      deep_item(path, sizeof(path));
+      fill_bytes(file, sizeof(file), 0x31);
+      put(path, file, sizeof(file));
+      items[0] = buffer_item("srm", path);
+      register_items(items, 1);
+      event_load_save_files(false);
+#ifdef HAVE_THREADS
+      if (pass && !(h = start_autosave(false)))
+      {
+         deep_item_remove(path);
+         return;
+      }
+#endif
+      fill_bytes(other, sizeof(other), 0x32);
+      put(path, other, sizeof(other));
+      wram[0] = 1;
+#ifdef HAVE_THREADS
+      if (h)
+      {
+         capture(h);
+         CHECK(wait_holds(path, image(), 12) && !saved(path),
+               "no_room: not written by the worker");
+         capture(h);
+      }
+      else
+#endif
+         CHECK(save_files(), "no_room: not saved");
+      CHECK(holds(path, image(), 12), "no_room: not written after the copy");
+      save_backups_place_dir(dir, sizeof(dir), path,
+            SAVE_BACKUPS_PLACE_CONFIG, true);
+      named = strchr(notice_last, '|');
+      CHECK(     copies(dir, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                  sizeof(newest)) == 1
+            && holds(newest, other, sizeof(other)),
+            "no_room: no copy in its recovery folder");
+      CHECK(     notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
+            && named && string_is_equal(named + 1, dir),
+            "no_room: not one notice naming its recovery folder");
+      save_backups_dir(dir, sizeof(dir), path);
+      CHECK(!copies(dir, SAVE_BACKUP_REASON_LAST, NULL, 0),
+            "no_room: a copy beside it");
+#ifdef HAVE_THREADS
+      if (h)
+         autosave_deinit();
+#endif
+      deep_item_remove(path);
+   }
+}
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -6906,6 +7226,13 @@ int main(void)
    fill_pathname_join(b_path, dir_s, "b.srm", sizeof(b_path));
    fill_pathname_join(core_path, dir_s, "core.dat", sizeof(core_path));
    fill_pathname_join(eep_path, dir_s, "game.eep", sizeof(eep_path));
+#if defined(_WIN32) && !defined(_XBOX)
+   if (deep_item_want(dir_s, strlen(dir_s)) <= (long)strlen(dir_s) + 4)
+   {
+      puts("FAIL save_items_io_test: run folder too long");
+      return 1;
+   }
+#endif
    fill_pathname_join(card2_path, dir_s, "card2.bin", sizeof(card2_path));
    fill_pathname_join(old_srm, dir_s, "old.srm", sizeof(old_srm));
    fill_pathname_join(a_sav, dir_s, "a.sav", sizeof(a_sav));
@@ -7047,6 +7374,11 @@ int main(void)
    test_unreadable_file_worker();
 #endif
    test_type_change_uncopied();
+#ifdef HAVE_THREADS
+   test_item_in_place_worker();
+   test_item_long_name();
+#endif
+   test_item_no_room();
 
    save_items_clear();
    event_save_items_deinit();

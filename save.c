@@ -3658,10 +3658,12 @@ static bool content_save_item_file(const save_items_set_t *set,
       free(data);
       return true;
    }
-   /* Memory that stays as it is: its worker writes it. */
-   if (kept && r->autosave && !autosave_quitting(r->autosave))
+   /* Memory that stays as it is, or a file written in place (no
+    * rename): its worker writes it. */
+   if (     r->autosave && !autosave_quitting(r->autosave)
+         && (kept || filestream_atomic_in_place(it->path)))
    {
-      autosave_flush(r->autosave, data, len, drop, 0, true);
+      autosave_flush(r->autosave, data, len, drop, 0, kept);
       content_save_written();
       free(data);
       return true;
@@ -4024,11 +4026,9 @@ static void autosave_items_start(bool fresh)
    {
       struct save_item_file *r = &save_item_files.files[i];
       const save_item_t *it    = &set->items[i];
-      /* In place, the main thread writes it alone. */
       if (     r->autosave
             || !r->taken_up
             || !save_items_frontend_owned(it)
-            || filestream_atomic_in_place(it->path)
             || save_file_open(it->path)
             || save_item_waiting(it->path))
          continue;
