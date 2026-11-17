@@ -2673,6 +2673,81 @@ static void test_orphan_no_memory(void)
          "orphan_no_memory: written later, or an error");
 }
 
+/* A departed item's last image whose file owes a copy that a save of
+ * the files cannot make: an unsynced save leaves it waiting for the
+ * next, as save RAM's memory waits; it is never dropped unwritten. */
+static void test_orphan_waits_for_copy(void)
+{
+   unsigned char file[12], other[16], want[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   wram[0] = 1;
+   memcpy(want, image(), sizeof(want));
+   register_items(NULL, 0);
+   CHECK(     !event_save_files(true, false, false, false, NULL)
+         && save_item_files.num_orphans == 1
+         && holds(blk_srm, other, sizeof(other)),
+         "orphan_waits: dropped inside a frame");
+   block_copies(true);
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && save_item_files.num_orphans == 1
+         && holds(blk_srm, other, sizeof(other)) && recovered() == 1
+         && holding("cfg/recovery", want, sizeof(want)) == 1,
+         "orphan_waits: dropped at an unsynced save");
+   block_copies(false);
+   CHECK(     save_files() && !save_item_files.num_orphans
+         && holds(blk_srm, want, sizeof(want))
+         && holding(BLK "/backups", other, sizeof(other)) == 1,
+         "orphan_waits: not written once copied");
+}
+
+/* Where save RAM's image goes to a recovery file when its owed copy
+ * cannot be made (a synced save, the flush before a state load), so
+ * does a departed item's: its file kept, the orphan gone. */
+static void test_orphan_recovered_unwritten(void)
+{
+   unsigned char file[12], other[16], want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0xb0);
+      put(blk_srm, file, sizeof(file));
+      items[0] = buffer_item("srm", blk_srm);
+      register_items(items, 1);
+      event_load_save_files(false);
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+      wram[0] = (unsigned char)(2 + pass);
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      block_copies(true);
+      if (pass)
+         save_files();
+      else
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      block_copies(false);
+      CHECK(     !save_item_files.num_orphans
+            && holds(blk_srm, other, sizeof(other))
+            && holding("cfg/recovery", want, sizeof(want)) == 1,
+            pass ? "orphan_recovered: not recovered at a synced save"
+                 : "orphan_recovered: not recovered before a state load");
+   }
+}
+
 #ifdef HAVE_THREADS
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
@@ -7907,6 +7982,8 @@ int main(void)
    test_orphans();
    test_late_fill();
    test_orphan_no_memory();
+   test_orphan_waits_for_copy();
+   test_orphan_recovered_unwritten();
    test_save_no_image();
    test_close_unfilled();
    test_type_change_copy_named();

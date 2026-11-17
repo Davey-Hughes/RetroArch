@@ -3764,7 +3764,8 @@ static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
 
 /* The last images of items that left, before anything else writes
  * their files. Without @copy, one to copy for a type change waits. */
-static bool content_save_orphans(bool sync, bool rewrite, bool copy)
+static bool content_save_orphans(bool sync, bool rewrite, bool copy,
+      bool flush)
 {
    unsigned i, k;
    bool ret = true;
@@ -3791,13 +3792,20 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
                o->initial_size, o->path, o->data, o->len))
       {
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy, false, false,
+               &o->drop, o->encoded, sync, rewrite, copy, flush, false,
                NULL, NULL, NULL);
          if (o->typed)
             save_item_told_type(o->file, o->path);
          if (!ok)
          {
             ret = false;
+            /* Not recovered: it waits for the next save, as save RAM's
+             * image stays in memory. */
+            if (!sync && !flush)
+            {
+               save_item_files.orphans[k++] = *o;
+               continue;
+            }
             save_file_owe_bits(o->file, o->owe_after);
             free(o->path);
             free(o->data);
@@ -3828,7 +3836,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
 
    save_items_rec_once         = true;
    ret                         = content_save_orphans(sync, rewrite,
-         copy);
+         copy, flush);
    for (i = 0; set && i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
