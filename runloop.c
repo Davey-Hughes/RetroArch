@@ -3977,11 +3977,15 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          {
             if (save_items_take_refusal())
                runloop_save_items_notice(NULL);
+            /* A refused set ended the one before. */
+            if (save_items_state_get_ptr()->dropped)
+               event_save_items_registered();
             save_items_drop_previous();
             return false;
          }
          while ((left_out = save_items_take_left_out()))
             runloop_save_items_notice(left_out);
+         event_save_items_registered();
          save_items_drop_previous();
          break;
       }

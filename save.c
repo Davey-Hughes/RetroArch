@@ -42,6 +42,7 @@
 #include "msg_hash.h"
 #include "runloop.h"
 #include "save_backups.h"
+#include "save_items.h"
 #include "verbosity.h"
 #include "gfx/video_driver.h"
 #ifdef HAVE_CHEATS
@@ -1580,6 +1581,9 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
 
       mem_info.id         = type;
 
+      if (save_items_legacy_retired(type))
+         continue;
+
       core_get_memory(&mem_info);
       content_mark_sized(i, &mem_info);
 
@@ -2238,11 +2242,14 @@ static bool content_save_image(struct save_file *f, const char *path,
    if (!sync)
       save_files_unsynced = true;
 
-   RARCH_LOG("[SRAM] %s #%u %s \"%s\".\n",
-         msg_hash_to_str(MSG_SAVING_RAM_TYPE),
-         type,
-         msg_hash_to_str(MSG_TO),
-         path);
+   if (type == SAVE_ITEMS_NONE)
+      RARCH_LOG("[SRAM] Saving \"%s\".\n", path);
+   else
+      RARCH_LOG("[SRAM] %s #%u %s \"%s\".\n",
+            msg_hash_to_str(MSG_SAVING_RAM_TYPE),
+            type,
+            msg_hash_to_str(MSG_TO),
+            path);
 
    /* Write via a temporary file, so a crash or power loss mid-save
     * leaves the previous save intact instead of a truncated one; in
@@ -2384,6 +2391,204 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          paid, worker, own);
 }
 
+/* Kept for each item of the current set, indexed like its items.
+ * Main thread. */
+struct save_item_file
+{
+   struct save_file *file;
+   /* What a buffer item held when it was taken up with no file to
+    * read: until it has a file, it is written only once it differs. */
+   uint32_t initial_crc;
+   size_t initial_size;
+   bool taken_up;
+};
+
+static struct save_item_files
+{
+   struct save_item_file *files;
+   const save_items_set_t *set;
+   unsigned num;
+} save_item_files;
+
+static void save_item_files_free(void)
+{
+   free(save_item_files.files);
+   save_item_files.files = NULL;
+   save_item_files.set   = NULL;
+   save_item_files.num   = 0;
+}
+
+/* The current set's records, made at their first use after it was
+ * registered; NULL with no item or no memory. */
+static struct save_item_file *save_item_files_get(
+      const save_items_set_t *set)
+{
+   if (save_item_files.files && save_item_files.set == set)
+      return save_item_files.files;
+   save_item_files_free();
+   if (     !set || !set->num_items
+         || !(save_item_files.files = (struct save_item_file*)calloc(
+               set->num_items, sizeof(*save_item_files.files))))
+      return NULL;
+   save_item_files.set = set;
+   save_item_files.num = set->num_items;
+   return save_item_files.files;
+}
+
+void event_save_items_registered(void)
+{
+   save_item_files_free();
+}
+
+/* A buffer item the frontend reads and writes whole */
+static bool save_item_is_buffer(const save_item_t *it)
+{
+   return   !it->left_out && it->path && *it->path
+         && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+}
+
+/* Item @i's bytes, @len of them; NULL with no memory or when the core
+ * gave none. */
+static void *save_item_image(const save_items_set_t *set, unsigned i,
+      size_t *len)
+{
+   void *image;
+   *len = save_items_size(set, i);
+   if (!(image = malloc(*len ? *len : 1)))
+      return NULL;
+   if (!save_items_copy_out(set, i, image, *len))
+   {
+      free(image);
+      return NULL;
+   }
+   return image;
+}
+
+/* No file to read: what the item holds now is kept to compare with. */
+static void save_item_take_up(const save_items_set_t *set, unsigned i,
+      struct save_item_file *r)
+{
+   size_t len;
+   void *image     = save_item_image(set, i, &len);
+   r->taken_up     = image != NULL;
+   r->initial_crc  = image ? encoding_crc32(0, (const uint8_t*)image, len)
+                           : 0;
+   r->initial_size = len;
+   free(image);
+}
+
+/* Item @i's file read into it; rzip reads raw files too. */
+static bool content_load_item_file(const save_items_set_t *set,
+      unsigned i, struct save_item_file *r)
+{
+   int64_t rc;
+   void *buf        = NULL;
+   bool ok          = false;
+   const char *path = set->items[i].path;
+
+   if (!path_is_valid(path))
+   {
+      save_item_take_up(set, i, r);
+      return false;
+   }
+#if defined(HAVE_COMPRESSION)
+   if (!rzipstream_read_file(path, &buf, &rc))
+#else
+   if (!filestream_read_file(path, &buf, &rc))
+#endif
+   {
+      RARCH_ERR("[SRAM] Could not read \"%s\".\n", path);
+      save_file_owe(r->file, SAVE_BACKUP_UNREADABLE);
+      if (     r->file
+            && !(retro_atomic_fetch_or_int(&r->file->flags,
+                  SAVE_FILE_UNREADABLE_NOTICED)
+               & SAVE_FILE_UNREADABLE_NOTICED))
+         save_file_notice(MSG_SAVE_FILE_UNREADABLE, path, true);
+      save_item_take_up(set, i, r);
+      return false;
+   }
+   if (rc > 0)
+   {
+      if (r->file)
+         retro_atomic_store_release_size(&r->file->loaded, (size_t)rc);
+      ok = save_items_copy_in(set, i, buf, (size_t)rc);
+      if (r->file && !save_image_blank(buf, (size_t)rc))
+         retro_atomic_fetch_or_int(&r->file->flags,
+               SAVE_FILE_LOADED_NONBLANK);
+   }
+   free(buf);
+   return ok;
+}
+
+/* Each buffer item's file, read into it before the first frame. */
+static bool content_load_items(void)
+{
+   unsigned i;
+   bool ret                     = false;
+   const save_items_set_t *set  = save_items_state_get_ptr()->current;
+   struct save_item_file *files = save_item_files_get(set);
+   if (!files)
+      return false;
+   for (i = 0; i < set->num_items; i++)
+   {
+      const save_item_t *it = &set->items[i];
+      if (!save_item_is_buffer(it))
+         continue;
+      files[i].file = save_file_at(it->path);
+      save_file_keep_stat(files[i].file, it->path);
+      ret |= content_load_item_file(set, i, &files[i]);
+      save_file_check_recovery_at(files[i].file, it->path);
+   }
+   return ret;
+}
+
+/* Each buffer item whose bytes differ from its file, after the copies
+ * it owes; with no file, only once they differ from what it held when
+ * taken up. Raw unless the core lets it be compressed. */
+static bool content_save_items(bool compress, bool sync, bool rewrite,
+      bool copy)
+{
+   unsigned i;
+   bool ret                     = true;
+   const save_items_set_t *set  = save_items_state_get_ptr()->current;
+   struct save_item_file *files = save_item_files_get(set);
+   if (!files)
+      return true;
+   for (i = 0; i < set->num_items; i++)
+   {
+      size_t len;
+      void *image;
+      const save_item_t *it    = &set->items[i];
+      struct save_item_file *r = &files[i];
+      if (!save_item_is_buffer(it))
+         continue;
+      if (!r->file)
+         r->file = save_file_at(it->path);
+      if (!(image = save_item_image(set, i, &len)))
+      {
+         ret = false;
+         continue;
+      }
+      if (     !r->taken_up
+            || path_is_valid(it->path)
+            || len != r->initial_size
+            || encoding_crc32(0, (const uint8_t*)image, len)
+               != r->initial_crc)
+      {
+         if (!content_save_image(r->file, it->path, SAVE_ITEMS_NONE,
+                  image, len, compress && (it->item.flags
+                     & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM),
+                  sync, rewrite, copy, false, false, NULL, true, NULL,
+                  NULL))
+            ret = false;
+         else if (sync)
+            save_file_keep_recovery_at(r->file, it->path);
+      }
+      free(image);
+   }
+   return ret;
+}
+
 bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       bool copy, const char *path_cheat_database)
 {
@@ -2401,10 +2606,14 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       return false;
    if (sync)
       save_files_unsynced = false;
+   if (!content_save_items(compress_files, sync, rewrite, copy))
+      ret = false;
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
-      if (!content_save_ram_file(i, compress_files, sync, rewrite, copy,
-               false, false))
+      if (     !save_items_legacy_retired(
+                  task_save_files->elems[i].attr.i)
+            && !content_save_ram_file(i, compress_files, sync, rewrite,
+                  copy, false, false))
          ret = false;
    save_files_rec_end();
    if (sync)
@@ -2557,6 +2766,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    if (!task_save_files)
       return false;
 
+   if (!is_sram_load_disabled)
+      ret = content_load_items();
+
    for (i = 0; i < task_save_files->size; i++)
       save_file_keep_stat(save_file_get(i), task_save_files->elems[i].data);
 
@@ -2577,6 +2789,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
     * processed correctly */
    for (i = 0; i < task_save_files->size; i++)
    {
+      if (save_items_legacy_retired(task_save_files->elems[i].attr.i))
+         continue;
       ret |= content_load_ram_file(i);
       save_file_check_recovery(i);
    }
@@ -2655,6 +2869,7 @@ void path_deinit_savefile(void)
    if (task_save_files)
       string_list_free(task_save_files);
    task_save_files = NULL;
+   save_item_files_free();
    while (save_file_list)
    {
       struct save_file *next = save_file_list->next;

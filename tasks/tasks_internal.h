@@ -593,6 +593,10 @@ bool event_save_files_held(void);
  * only in memory */
 bool event_save_files_in_memory(void);
 
+/* After each registration of save items, and a refused one that ended
+ * the set before */
+void event_save_items_registered(void);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);

@@ -2,7 +2,8 @@ CC ?= cc
 ROOT := ../../..
 LRC := $(ROOT)/libretro-common
 TARGET := autosave_snapshot_test
-SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c \
+SOURCES := autosave_snapshot_test.c $(ROOT)/save_items.c \
+           $(ROOT)/libretro-common/rthreads/rthreads.c \
            $(ROOT)/libretro-common/rthreads/retro_eventcount.c \
            $(ROOT)/libretro-common/encodings/encoding_crc32.c \
            $(ROOT)/libretro-common/features/features_cpu.c \
@@ -12,7 +13,7 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/libretro-common/rthreads/rthreads.c 
 # autosave_io_test: real files through file_stream, rzip and a test VFS.
 IO_TARGET := autosave_io_test
 IO_NOTHREADS_TARGET := autosave_io_test_nothreads
-IO_SOURCES := autosave_io_test.c $(ROOT)/save_backups.c \
+IO_SOURCES := autosave_io_test.c $(ROOT)/save_backups.c $(ROOT)/save_items.c \
               $(LRC)/compat/compat_strl.c \
               $(LRC)/compat/fopen_utf8.c \
               $(LRC)/encodings/encoding_crc32.c \
@@ -71,7 +72,7 @@ endif
 all: $(TARGET) $(IO_TARGET) $(IO_NOTHREADS_TARGET) \
      $(DEFAULT_TARGET) $(DEFAULT_NOTHREADS_TARGET)
 
-$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
+$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/save_items.h $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 $(IO_TARGET): $(IO_SOURCES) $(IO_THREAD_SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
