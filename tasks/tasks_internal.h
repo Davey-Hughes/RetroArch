@@ -658,6 +658,16 @@ bool event_save_files_held(void);
  * only in memory */
 bool event_save_files_in_memory(void);
 
+/* After each registration of save items, and a refused one that ended
+ * the set before */
+void event_save_items_registered(void);
+
+/* At each frame start: items added or grown since are filled */
+void event_save_items_fill(bool is_sram_load_disabled);
+
+/* At content unload, before the set is cleared */
+void event_save_items_deinit(void);
+
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);
