@@ -5657,6 +5657,7 @@ static bool core_unload_game(void)
       runloop_st->current_core.flags      &= ~RETRO_CORE_FLAG_GAME_LOADED;
    }
 
+   event_save_items_deinit();
    save_items_clear();
 
    /* A staged switch keeps the device running until its driver stage
@@ -8181,6 +8182,8 @@ static bool display_menu_libretro(
          input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
 
       video_driver_ff_frameskip_decide(current_time);
+      event_save_items_fill(
+            (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
       runloop_st->in_core_frame = true;
       if (core_run())
          runloop_st->core_frames++;
@@ -10692,6 +10695,11 @@ int runloop_iterate(void)
          runloop_st->flags       |= RUNLOOP_FLAG_CORE_RUNNING;
          break;
    }
+
+   /* Before any retro_run() of this frame: run-ahead and preemptive
+    * frames call it without core_run(). */
+   event_save_items_fill(
+         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
 
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)

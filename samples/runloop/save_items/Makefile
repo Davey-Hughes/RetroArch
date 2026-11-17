@@ -9,12 +9,12 @@ SOURCES := save_items_test.c $(ROOT)/save_items.c \
            $(ROOT)/libretro-common/compat/compat_posix_string.c \
            $(ROOT)/libretro-common/encodings/encoding_utf.c \
            $(ROOT)/libretro-common/time/rtime.c
-# save_items_io_test: save.c's item reads and writes over real files.
+# save_items_io_test: save.c's item reads and writes over real files;
+# it includes save.c and save_items.c.
 LRC := $(ROOT)/libretro-common
 IO_TARGET := save_items_io_test
 IO_NT_TARGET := save_items_io_test_nothreads
-IO_SOURCES := save_items_io_test.c $(ROOT)/save_items.c \
-              $(ROOT)/save_backups.c \
+IO_SOURCES := save_items_io_test.c $(ROOT)/save_backups.c \
               $(LRC)/compat/compat_strl.c \
               $(LRC)/compat/compat_posix_string.c \
               $(LRC)/compat/fopen_utf8.c \
@@ -76,12 +76,13 @@ $(TARGET)$(EXE): $(SOURCES) save_items_header.o $(ROOT)/save_items.h \
 	$(CC) $(CFLAGS) $(SOURCES) save_items_header.o $(LDFLAGS) -o $@
 
 $(IO_TARGET)$(EXE): $(IO_SOURCES) $(IO_THREAD_SOURCES) $(ROOT)/save.c \
-                    $(ROOT)/save_items.h $(ROOT)/autosave.h
+                    $(ROOT)/save_items.c $(ROOT)/save_items.h \
+                    $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(IO_CFLAGS) -DHAVE_THREADS $(IO_SOURCES) \
 	      $(IO_THREAD_SOURCES) $(LDFLAGS) $(IO_LDFLAGS) -lpthread -o $@
 
-$(IO_NT_TARGET)$(EXE): $(IO_SOURCES) $(ROOT)/save.c $(ROOT)/save_items.h \
-                       $(ROOT)/autosave.h
+$(IO_NT_TARGET)$(EXE): $(IO_SOURCES) $(ROOT)/save.c $(ROOT)/save_items.c \
+                       $(ROOT)/save_items.h $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(IO_CFLAGS) $(IO_SOURCES) $(LDFLAGS) $(IO_LDFLAGS) \
 	      -o $@
 
