@@ -205,6 +205,12 @@ static bool notice_dir_unchecked;
 static unsigned copies(const char *dir, enum save_backup_reason reason,
       char *newest, size_t len);
 
+/* runloop.c's notice of a left-out save item */
+void runloop_save_items_notice(const char *name)
+{
+   (void)name;
+}
+
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)

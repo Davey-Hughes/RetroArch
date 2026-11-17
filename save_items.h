@@ -223,6 +223,10 @@ bool save_items_legacy_retired(unsigned memory_type);
  * SAVE_ITEMS_NONE when none, or when the memory was retired already. */
 unsigned save_items_check_memory(unsigned memory_type, const char *path);
 
+/* A left-out item's last image reached its file: the memory it retired
+ * goes back to the frontend's own saving. */
+void save_items_unretire(unsigned memory_type);
+
 /* Whether the frontend loads and writes this item's file. */
 bool save_items_frontend_owned(const save_item_t *it);
 

@@ -2579,6 +2579,18 @@ unsigned save_items_check_memory(unsigned memory_type, const char *path)
    return held;
 }
 
+void save_items_unretire(unsigned memory_type)
+{
+   unsigned i;
+   for (i = 0; i < save_items_st.num_retired; i++)
+      if (save_items_st.retired[i] == memory_type)
+      {
+         save_items_st.retired[i] =
+            save_items_st.retired[--save_items_st.num_retired];
+         return;
+      }
+}
+
 bool save_items_frontend_owned(const save_item_t *it)
 {
    return it->path

@@ -2164,7 +2164,7 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
 
 /* A refused registration, or the left-out item @name; the log has
  * the details while logging is on. */
-static void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(const char *name)
 {
    char msg[512];
    if (name)
