@@ -2067,7 +2067,7 @@ static bool save_file_recover(struct save_file *f, const char *path,
       }
       if (     !named
             && (   !save_items_rec_shown
-                || !string_is_equal(rec, save_items_rec_shown)))
+                || !save_file_same_path(rec, save_items_rec_shown)))
          save_file_rec_notice(path, save_backups_place_of(rec), true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       made = true;
