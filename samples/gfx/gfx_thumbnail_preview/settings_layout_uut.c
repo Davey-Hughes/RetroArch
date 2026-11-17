@@ -15,6 +15,10 @@ const size_t settings_layout_gfx_thumbnails_off =
       offsetof(settings_t, uints.gfx_thumbnails);
 const size_t settings_layout_dir_thumbnails_off =
       offsetof(settings_t, paths.directory_thumbnails);
+const size_t settings_layout_sort_states_off =
+      offsetof(settings_t, bools.sort_savestates_enable);
+const size_t settings_layout_sort_states_by_content_off =
+      offsetof(settings_t, bools.sort_savestates_by_content_enable);
 
 /* The menu, runloop and playlist entry gfx_savestate_thumbnail_get_path
  * reads when the menu is on a playlist entry and no core is running,
@@ -50,4 +54,14 @@ const void *layout_savestate_entry_setup(void *menu_blob, size_t menu_size,
    strlcpy(runloop_st->savestate_dir, savestate_dir,
          sizeof(runloop_st->savestate_dir));
    return &entry;
+}
+
+/* The core loaded, whose name states sort by */
+int layout_savestate_core_set(void *runloop_blob, size_t runloop_size,
+      const char *core)
+{
+   if (runloop_size < sizeof(runloop_state_t))
+      return 0;
+   ((runloop_state_t*)runloop_blob)->system.info.library_name = core;
+   return 1;
 }

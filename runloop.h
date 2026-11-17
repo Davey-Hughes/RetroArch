@@ -1238,6 +1238,10 @@ void runloop_save_root_resolve(char *s, size_t len);
 /* Called at each main config load */
 void runloop_save_root_set_config(const char *path);
 
+/* A folder name the save root keeps for itself, in any letter case:
+ * no content or core folder right under a root takes one */
+bool runloop_save_dir_name_reserved(const char *name);
+
 #ifdef HAVE_CLOUDSYNC
 /* Cloud sync, which walks only the main config's save and state
  * folders, is paused while one is set but is not a directory. */

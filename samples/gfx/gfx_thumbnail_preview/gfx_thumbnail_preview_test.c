@@ -424,6 +424,58 @@ static void lane_savestate_thumbnail_path(void)
    stub_playlist_entry_set(NULL, NULL);
 }
 
+/* Sorted, the path is where a load puts states: no content or core
+ * folder right under the state folder takes a name it keeps for
+ * itself, in any case; under a content folder a core's name is free. */
+extern int stub_savestate_sort_set(const char *core, int by_core,
+      int by_content);
+static void lane_savestate_thumbnail_reserved(void)
+{
+   static const struct
+   {
+      const char *entry;
+      const char *core;
+      int         by_core;
+      int         by_content;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { "/roms/snes/Game.zip", "snes9x", 1, 1,
+         "./snes/snes9x/Game.state.png", "sorted by content folder and core" },
+      { "/roms/Backups/Game.zip", "snes9x", 0, 1,
+         "./Game.state.png", "no reserved content folder" },
+      { "/roms/backups/Game.zip", "snes9x", 1, 1,
+         "./snes9x/Game.state.png", "the core folder at the root instead" },
+      { "/roms/snes/Game.zip", "System", 1, 0,
+         "./Game.state.png", "no reserved core folder at the root" },
+      { "/roms/records/Game.zip", "SYSTEM", 1, 1,
+         "./Game.state.png", "nor once the content folder is dropped" },
+      { "/Game.zip", "cloud-sync", 1, 1,
+         "./Game.state.png", "nor for content at the root" },
+      { "/roms/snes/Game.zip", "System", 1, 1,
+         "./snes/System/Game.state.png", "a reserved core name in a folder" }
+   };
+   char     path[512];
+   unsigned i;
+
+   stub_dir_savestate_set(".");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok =    stub_playlist_entry_set("", cases[i].entry)
+               && stub_savestate_sort_set(cases[i].core, cases[i].by_core,
+                     cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
 #define SET_STILLS 5
 static void lane_still_sets(void)
 {
@@ -1302,6 +1354,7 @@ int main(int argc, char **argv)
       lane_cpu_retirement(argv[1]);
    }
    lane_savestate_thumbnail_path();
+   lane_savestate_thumbnail_reserved();
    lane_still_sets();
    for (i = 1; i < argc; i++)
       run(argv[i], argv[i], 1);

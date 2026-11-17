@@ -12036,8 +12036,7 @@ enum runloop_save_root runloop_save_root_check(char *s, size_t len,
    return RUNLOOP_SAVE_ROOT_NONE;
 }
 
-/* Folder names the save root keeps for itself */
-static bool runloop_save_dir_name_reserved(const char *name)
+bool runloop_save_dir_name_reserved(const char *name)
 {
    return string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
        || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)

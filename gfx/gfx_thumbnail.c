@@ -3607,13 +3607,21 @@ void gfx_savestate_thumbnail_get_path(
                     && _len && new_path[_len - 1] == ':'
                     && path_basename(new_path) == new_path + _len + 1))
          {
+            /* As a load sorts them: a content or core folder right
+             * under the root takes no name the root keeps */
+            bool by_content = false;
             if (settings->bools.sort_savestates_by_content_enable)
             {
                _len = fill_pathname_slash(new_savestate_dir, PATH_MAX_LENGTH);
-               fill_pathname_parent_dir_name(new_savestate_dir + _len,
-                     new_path, PATH_MAX_LENGTH - _len);
+               if (     !fill_pathname_parent_dir_name(new_savestate_dir + _len,
+                           new_path, PATH_MAX_LENGTH - _len)
+                     || runloop_save_dir_name_reserved(new_savestate_dir + _len))
+                  new_savestate_dir[_len] = '\0';
+               else
+                  by_content = true;
             }
-            if (settings->bools.sort_savestates_enable)
+            if (     settings->bools.sort_savestates_enable
+                  && (by_content || !runloop_save_dir_name_reserved(core)))
                fill_pathname_join(new_savestate_dir, new_savestate_dir,
                      core, PATH_MAX_LENGTH);
             sorted =    settings->bools.sort_savestates_enable

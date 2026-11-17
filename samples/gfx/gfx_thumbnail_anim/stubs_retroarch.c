@@ -217,6 +217,16 @@ static char gt_dir_savestate[1];
 char *dir_get_ptr(int t) { (void)t; return gt_dir_savestate; }
 void runloop_path_set_redirect(void *a, const char *b, const char *c)
 { (void)a; (void)b; (void)c; }
+/* runloop.c's rule, on the names save_backups.h gives */
+#include <string/stdstring.h>
+#include "../../../save_backups.h"
+bool runloop_save_dir_name_reserved(const char *name)
+{
+   return string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR)
+       || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
+}
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 bool gfx_animation_push(void *e) { (void)e; return true; }
 bool gfx_animation_kill_by_tag(uintptr_t *t) { (void)t; return true; }
