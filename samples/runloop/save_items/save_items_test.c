@@ -535,7 +535,7 @@ static void test_naming(void)
    static char want[PATH_MAX_LENGTH];
    static char long_content[PATH_MAX_LENGTH];
    static char long_ext[NAME_MAX_LENGTH];
-   char small[8];
+   char tiny[8];
    unsigned i, j;
    size_t _len;
    const char *got;
@@ -660,10 +660,10 @@ static void test_naming(void)
          RETRO_SAVE_INSTANCE_PRIMARY));
    p = plain_paths();
    path_of(RETRO_SAVE_ROOT_SAVE_DIR, "core/card1.mcd", 0, &p);
-   assert(fi.get_path(0, small, sizeof(small))
+   assert(fi.get_path(0, tiny, sizeof(tiny))
          == strlen("/saves/core/card1.mcd"));
-   assert(!strcmp(small, "/saves/"));
-   assert(fi.get_path(1, small, sizeof(small)) == 0);
+   assert(!strcmp(tiny, "/saves/"));
+   assert(fi.get_path(1, tiny, sizeof(tiny)) == 0);
 
    /* Re-resolved after the names move (netplay's .netplay dir). */
    p.savefile_dir = "/saves/.netplay";
@@ -671,7 +671,7 @@ static void test_naming(void)
    assert(!strcmp(cur()->items[0].path, "/saves/.netplay/core/card1.mcd"));
 
    save_items_clear();
-   assert(fi.get_path(0, small, sizeof(small)) == 0);
+   assert(fi.get_path(0, tiny, sizeof(tiny)) == 0);
 }
 
 static void test_legacy(void)
