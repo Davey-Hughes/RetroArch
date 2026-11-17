@@ -2999,6 +2999,43 @@ static void test_final_write_saves_off(void)
    event_save_items_deinit();
 }
 
+#define KEPT "Kept the last finished save"
+
+/* No worker: the close's save writes the image while can_snapshot()
+ * says true, and the final write, the game still saving it, keeps that
+ * image, logged once. Pass 1: a frame runs between them, so the final
+ * write takes the image now (M25). */
+static void test_snapshot_close_unthreaded(void)
+{
+   unsigned char settled[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 1;
+      memcpy(settled, image(), sizeof(settled));
+      CHECK(save_files() && holds(srm_path, settled, 12),
+            "close_unthreaded: the close's save");
+      if (pass)
+         event_save_items_ran(60.0);
+      snapshot_ready = false;
+      wram[1]        = 2;
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(     holds(srm_path, pass ? image() : settled, 12)
+            && logged('I', KEPT) == !pass && snapshot_calls == 2,
+            pass ? "close_unthreaded: kept across a frame"
+                 : "close_unthreaded: the settled image not kept");
+      event_save_items_deinit();
+   }
+}
+
 /* The core gives no image to write: logged at each save of the files,
  * the file as it was, nothing copied or recovered. */
 static void test_save_no_image(void)
@@ -8150,6 +8187,450 @@ static void test_item_no_room(void)
    }
 }
 
+#ifdef HAVE_THREADS
+/* The close after its workers stop: the save of the files, then the
+ * final write around the unload. */
+static void close_items(void)
+{
+   save_files();
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+}
+
+/* can_snapshot() false at the close: the file keeps the last image
+ * taken while it said true, logged once until a frame runs. */
+static void test_snapshot_close(void)
+{
+   unsigned char done[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   /* Settled: nothing new while running, at the close, or after it. */
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   memcpy(done, image(), sizeof(done));
+   CHECK(holds(srm_path, done, 12), "snapshot_close: the worker's write");
+   snapshot_ready = false;
+   wram[0]        = 2;
+   CHECK(save_files() && holds(srm_path, done, 12),
+         "snapshot_close: written while running");
+   core_frames(1, 60.0);
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, done, 12) && !saved(srm_path)
+         && logged('I', KEPT) == 2,
+         "snapshot_close: the settled image not kept");
+   event_save_items_deinit();
+
+   /* True again at the unload: the image now. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   snapshot_ready = false;
+   wram[0]        = 2;
+   autosave_deinit();
+   CHECK(save_files() && !saved(srm_path),
+         "snapshot_close: written while saving");
+   snapshot_ready = true;
+   wram[1]        = 3;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
+         "snapshot_close: the image now not written on true");
+   event_save_items_deinit();
+
+   /* A settled snapshot the worker took but had not written when the
+    * close stopped it: the record takes it and the close writes it. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   CHECK(autosave_fill_item(h), "snapshot_close: no snapshot");
+   memcpy(done, image(), sizeof(done));
+   /* Quit first: the worker wakes to it, not to the copy. */
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   snapshot_ready = false;
+   wram[0]        = 2;
+   autosave_deinit();
+   CHECK(!exists(srm_path), "snapshot_close: written at the join");
+   close_items();
+   CHECK(     holds(srm_path, done, 12) && saved(srm_path) == 1
+         && logged('I', KEPT) == 1,
+         "snapshot_close: the stopped worker's settled snapshot lost");
+   event_save_items_deinit();
+
+   /* The same for one still settling when the close stopped it. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   wram[0] = 2;
+   capture(h);
+   memcpy(done, image(), sizeof(done));
+   snapshot_ready = false;
+   wram[0]        = 3;
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, done, 12) && saved(srm_path) <= 1,
+         "snapshot_close: a settling snapshot lost at the close");
+   event_save_items_deinit();
+
+   /* A flush handed after that snapshot is newer: the close keeps the
+    * flush's image. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   CHECK(autosave_fill_item(h), "snapshot_close: no snapshot");
+   wram[0] = 2;
+   memcpy(done, image(), sizeof(done));
+   event_flush_kept_save_files(true, false);
+   wait_flushed(h);
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   snapshot_ready = false;
+   wram[0]        = 3;
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, done, 12) && !saved(srm_path),
+         "snapshot_close: an older snapshot written over a flush");
+   event_save_items_deinit();
+
+   /* Its last snapshot was taken at the cap: the image now. */
+   start();
+   use_can_snapshot = true;
+   snapshot_ready   = false;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   autosave_check();
+   core_frames(600, 60.0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12),
+         "snapshot_close: not copied at the cap");
+   wram[0] = 2;
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
+         "snapshot_close: an image taken at the cap kept");
+   event_save_items_deinit();
+
+   /* Its write of the settled snapshot failed: the image now. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   capture(h);
+   worker_rename(NULL, 0);
+   CHECK(!exists(srm_path), "snapshot_close: the refused write landed");
+   snapshot_ready = false;
+   wram[0]        = 2;
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
+         "snapshot_close: kept after a failed write");
+   event_save_items_deinit();
+
+   /* Autosave stopped mid-game, then a frame ran: the image now. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   autosave_deinit();
+   core_frames(1, 60.0);
+   snapshot_ready = false;
+   wram[0]        = 2;
+   close_items();
+   CHECK(     holds(srm_path, image(), 12) && saved(srm_path) == 1
+         && !logged('I', KEPT),
+         "snapshot_close: kept across a frame");
+   event_save_items_deinit();
+
+   /* The same with a snapshot its stopped worker had not written. */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   CHECK(autosave_fill_item(h), "snapshot_close: no snapshot");
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   autosave_deinit();
+   core_frames(1, 60.0);
+   snapshot_ready = false;
+   wram[0]        = 2;
+   close_items();
+   CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
+         "snapshot_close: a stopped worker's snapshot kept across a frame");
+   event_save_items_deinit();
+
+   /* Autosave off: the image now. */
+   start();
+   use_can_snapshot = true;
+   snapshot_ready   = false;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   close_items();
+   CHECK(     holds(srm_path, image(), 12) && saved(srm_path) == 1
+         && !logged('I', KEPT),
+         "snapshot_close: kept with autosave off");
+   event_save_items_deinit();
+}
+
+/* The close writes the image now because the file owes its copy: the
+ * final write keeps that image only if it was taken while the game said
+ * true. Pass 0: it was not, so the image after it is written. Pass 1:
+ * it was. */
+static void test_snapshot_close_owed(void)
+{
+   unsigned char file[16], cut[16], closed[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0x60);
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      use_can_snapshot = true;
+      path_mkdir(BLK);
+      put(blk_srm, file, sizeof(file));
+      items[0]       = buffer_item("srm", blk_srm);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      block_copies(true);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      capture(h);
+      /* Settled, written with its end: the cut's copy failed. */
+      memcpy(cut, image(), 12);
+      memcpy(cut + 12, file + 12, 4);
+      CHECK(holds(blk_srm, cut, 16), "close_owed: the worker's write");
+      block_copies(false);
+      snapshot_ready = pass == 1;
+      wram[0]        = 2;
+      autosave_deinit();
+      CHECK(save_files(), "close_owed: the close's save");
+      memcpy(closed, image(), 12);
+      CHECK(     holds(blk_srm, closed, 12)
+            && copies(BLK "/backups", SAVE_BACKUP_CUT, NULL, 0) == 1
+            && holding(BLK "/backups", cut, 16) == 1,
+            "close_owed: the owed copy's image kept");
+      /* Changed after the close's save */
+      snapshot_ready = false;
+      wram[1]        = 3;
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(     holds(blk_srm, pass ? closed : image(), 12)
+            && logged('I', KEPT) == pass,
+            pass ? "close_owed: the settled close image not kept"
+                 : "close_owed: an image taken while saving kept");
+      event_save_items_deinit();
+      clear_dir(BLK "/backups");
+      path_rmdir(BLK "/backups");
+   }
+}
+
+/* After a failed write, the save of the files writes the image now
+ * while the game is still saving, before the worker's settled
+ * snapshot, which is then dropped: the close does not keep that
+ * image. */
+static void test_snapshot_close_superseded(void)
+{
+   unsigned char mid[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   capture(h);
+   worker_rename(NULL, 0);
+   CHECK(!exists(srm_path), "close_superseded: the refused write landed");
+   wram[0] = 2;
+   /* Taken; the worker gets it after the save below. */
+   CHECK(autosave_fill_item(h), "close_superseded: no snapshot");
+   snapshot_ready = false;
+   wram[0]        = 3;
+   memcpy(mid, image(), sizeof(mid));
+   CHECK(save_files() && holds(srm_path, mid, 12),
+         "close_superseded: the image now not written");
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   wait_requested(h);
+   CHECK(holds(srm_path, mid, 12), "close_superseded: the older one landed");
+   autosave_deinit();
+   CHECK(save_files() && holds(srm_path, mid, 12),
+         "close_superseded: the close's save");
+   wram[1] = 4;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12) && !logged('I', KEPT),
+         "close_superseded: the dropped snapshot's image kept");
+   event_save_items_deinit();
+}
+
+/* The save of the files writes a settled image while the worker writes
+ * an older settled snapshot: pass 0 drops that write, pass 1 renames it
+ * first and the worker writes the newer one again, pass 2 quits before
+ * the worker takes it. The game then saves and the user quits: the
+ * close keeps the settled image. */
+static void test_snapshot_close_main_settled(void)
+{
+   unsigned char settled[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      /* One change: written at once, not left to settle. */
+      wram[0] = 2;
+      if (pass == 1)
+      {
+         worker_rename(srm_path, 2);
+         autosave_lock();
+         autosave_unlock();
+         wait_rename_held();
+      }
+      else
+         CHECK(autosave_fill_item(h), "close_main_settled: no snapshot");
+      wram[0] = 3;
+      memcpy(settled, image(), sizeof(settled));
+      CHECK(save_files(), "close_main_settled: the save of the files");
+      if (pass == 1)
+      {
+         retro_atomic_store_release_int(&worker_rename_mode, 0);
+         wait_worker_done(h);
+         worker_rename(NULL, 0);
+      }
+      else if (pass == 2)
+      {
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+      }
+      else
+      {
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+         wait_requested(h);
+      }
+      CHECK(holds(srm_path, settled, 12),
+            "close_main_settled: the older snapshot last");
+      snapshot_ready = false;
+      wram[0]        = 4;
+      autosave_lock();
+      autosave_unlock();
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(srm_path, settled, 12) && saved(srm_path) == 1
+            && logged('I', KEPT) == 1,
+            pass == 1
+            ? "close_main_settled: the image written again not kept"
+            : pass == 2
+            ? "close_main_settled: an older snapshot written at the close"
+            : "close_main_settled: the main thread's image not kept");
+      event_save_items_deinit();
+   }
+}
+
+/* The worker's older snapshot lands over a settled image the save of
+ * the files wrote, and writing that image again fails: the file holds
+ * the older one, so the close writes the image now. */
+static void test_snapshot_close_reissue_failed(void)
+{
+   unsigned char older[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 2;
+   memcpy(older, image(), sizeof(older));
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 3;
+   CHECK(save_files(), "close_reissue_failed: the save of the files");
+   /* The held rename lands; the next one is refused. */
+   retro_atomic_store_release_int(&worker_rename_mode, 1);
+   wait_worker_done(h);
+   worker_rename(NULL, 0);
+   CHECK(holds(srm_path, older, 12),
+         "close_reissue_failed: the older snapshot did not land");
+   snapshot_ready = false;
+   wram[0]        = 4;
+   autosave_lock();
+   autosave_unlock();
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, image(), 12) && !logged('I', KEPT),
+         "close_reissue_failed: the older snapshot kept");
+   event_save_items_deinit();
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -8241,6 +8722,7 @@ int main(void)
    test_final_write_synced();
    test_close_while_held_writes_nothing();
    test_final_write_saves_off();
+   test_snapshot_close_unthreaded();
    test_save_no_image();
    test_close_unfilled();
    test_type_change_copy_named();
@@ -8339,6 +8821,11 @@ int main(void)
    test_item_flush_points_worker();
    test_state_load_backs_up_item_worker();
    test_state_load_backs_up_item_retired();
+   test_snapshot_close();
+   test_snapshot_close_owed();
+   test_snapshot_close_superseded();
+   test_snapshot_close_main_settled();
+   test_snapshot_close_reissue_failed();
 #endif
    test_item_no_room();
 

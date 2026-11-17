@@ -845,6 +845,23 @@ struct autosave
    bool refusing;
    /* The last snapshot was taken while can_snapshot() said true */
    bool settled;
+   /* flush_buf[i] was taken while can_snapshot() said true */
+   bool flush_settled[2];
+   /* Main thread, items: no flush handed since the snapshot */
+   bool snapshot_last;
+   /* Main thread, items: its last write of the file was taken while
+    * can_snapshot() said true, and was handed back to the worker to
+    * write again after an older image */
+   bool wrote_settled;
+   bool reissued;
+   /* Cleared by the main thread's fill, set once the worker puts the
+    * snapshot; read as unwritten is */
+   bool snapshot_put;
+   /* Worker only until joined: the last image written was taken while
+    * can_snapshot() said true */
+   bool put_settled;
+   /* The worker's last write: 1 failed, 0 written */
+   retro_atomic_int_t failed;
 };
 
 static struct autosave_st autosave_state;
@@ -1074,7 +1091,7 @@ static void autosave_keep_stat(autosave_t *save, int seq, int gen,
  * thread backed up for that write. Memory erased to 0 bytes empties a
  * save, but makes none. */
 static void autosave_put(autosave_t *save, const void *image, size_t len,
-      size_t drop, int gen, bool flush)
+      size_t drop, int gen, bool flush, bool settled)
 {
    bool changed;
    bool paid;
@@ -1159,6 +1176,8 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
          return;
       if (written)
       {
+         save->put_settled = settled;
+         retro_atomic_store_release_int(&save->failed, 0);
          save->put_gen    = gen;
          save->last_write = cpu_features_get_time_usec();
          /* With no room to compare against, it is written again. */
@@ -1180,6 +1199,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
          retro_atomic_fetch_or_int(&save->file->flags,
                SAVE_FILE_WRITE_FAILED);
    }
+   retro_atomic_store_release_int(&save->failed, 1);
    if (!flush)
       return;
    if (!(retro_atomic_load_acquire_int(
@@ -1206,7 +1226,7 @@ static bool autosave_take_flush(autosave_t *save)
    if (!(w & AUTOSAVE_FLUSH_PAID))
       autosave_put(save, save->flush_buf[slot], save->flush_size[slot],
             save->flush_drop[slot], save->flush_gen[slot],
-            !(w & AUTOSAVE_FLUSH_KEPT));
+            !(w & AUTOSAVE_FLUSH_KEPT), save->flush_settled[slot]);
    /* Owed before the slot empties: a main write that finds it empty
     * makes them from the file. */
    if (!(retro_atomic_load_acquire_int(&save->flush[slot])
@@ -1241,7 +1261,7 @@ static bool autosave_take_final(autosave_t *save)
    if (retro_atomic_cas_int(&save->final_state, w, w | AUTOSAVE_FLUSH_OUT))
    {
       autosave_put(save, save->final, save->final_size, save->final_drop,
-            retro_atomic_load_acquire_int(&save->main_gen), true);
+            retro_atomic_load_acquire_int(&save->main_gen), true, false);
       save_file_owe_bits(save->file,
             retro_atomic_exchange_int(&save->final_state, 0)
             & ~AUTOSAVE_FLUSH_BITS);
@@ -1394,7 +1414,9 @@ static void autosave_thread(void *data)
          if (due)
          {
             autosave_put(save, save->snapshot, save->snapshot_size,
-                  save->snapshot_drop, save->snapshot_gen, false);
+                  save->snapshot_drop, save->snapshot_gen, false,
+                  save->settled);
+            save->snapshot_put = true;
             if (!save->unwritten)
                st.dirty = false;
             st.retry     = now + (retro_time_t)save->interval * 1000000;
@@ -1472,6 +1494,7 @@ static autosave_t *autosave_new_writer(const char *path,
    retro_atomic_int_init(&handle->own_stat, 0);
    retro_atomic_int_init(&handle->own_seq, 0);
    retro_atomic_int_init(&handle->handoff, 0);
+   retro_atomic_int_init(&handle->failed, 0);
    retro_atomic_int_init(&handle->final_state, 0);
    handle->flush_owed[0]         = 0;
    handle->flush_owed[1]         = 0;
@@ -1509,6 +1532,13 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->has_generation        = false;
    handle->refusing              = false;
    handle->settled               = false;
+   handle->flush_settled[0]      = false;
+   handle->flush_settled[1]      = false;
+   handle->snapshot_last         = false;
+   handle->wrote_settled         = false;
+   handle->reissued              = false;
+   handle->snapshot_put          = true;
+   handle->put_settled           = false;
    handle->interval              = interval;
    handle->type                  = type;
    handle->unwritten             = unwritten;
@@ -1985,7 +2015,8 @@ void autosave_unlock(void)
 
 /* False with no room for @len bytes: @owed goes to the file. */
 static bool autosave_fill(autosave_t *handle, unsigned slot,
-      const void *data, size_t len, size_t drop, int owed, bool kept)
+      const void *data, size_t len, size_t drop, int owed, bool kept,
+      bool settled)
 {
    if (len > handle->flush_cap[slot])
    {
@@ -2002,6 +2033,7 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
    handle->flush_size[slot] = len;
    handle->flush_drop[slot] = drop;
    handle->flush_owed[slot] = owed;
+   handle->flush_settled[slot] = settled;
    handle->flush_gen[slot]  = retro_atomic_load_relaxed_int(
          &handle->main_gen);
    retro_atomic_store_release_int(&handle->flush[slot],
@@ -2013,15 +2045,17 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
 /* Hands @data, less its last @drop bytes once copied for the cut, to
  * the worker of @handle to write after any flush out and before any
  * later image, then @owed. A @kept image is of memory
- * that stays as it is. Either replaces a kept or backed up image the
+ * that stays as it is; a @settled one was taken while can_snapshot()
+ * said true. Either replaces a kept or backed up image the
  * worker has not taken from the slot filled last. With both slots out
  * otherwise, only @owed is added, to the one filled last; a kept image
  * is left out, as the worker asks for a copy once they are written.
  * Copies; never waits. */
 static void autosave_flush(autosave_t *handle, const void *data,
-      size_t len, size_t drop, int owed, bool kept)
+      size_t len, size_t drop, int owed, bool kept, bool settled)
 {
    unsigned fill = handle->flush_fill;
+   handle->snapshot_last = false;
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -2034,13 +2068,14 @@ static void autosave_flush(autosave_t *handle, const void *data,
          autosave_fill(handle, !fill, data, len, drop,
                owed | ((w & AUTOSAVE_FLUSH_PAID)
                   ? 0 : handle->flush_owed[!fill])
-               | (w & ~AUTOSAVE_FLUSH_BITS), kept);
+               | (w & ~AUTOSAVE_FLUSH_BITS), kept, settled);
          break;
       }
       if (!(retro_atomic_load_acquire_int(&handle->flush[fill])
             & AUTOSAVE_FLUSH_FULL))
       {
-         if (autosave_fill(handle, fill, data, len, drop, owed, kept))
+         if (autosave_fill(handle, fill, data, len, drop, owed, kept,
+                  settled))
             handle->flush_fill = !fill;
          break;
       }
@@ -2194,7 +2229,7 @@ static void autosave_main_written(autosave_t *handle, const void *data,
 {
    if (     handle
          && (handle->item != SAVE_ITEMS_NONE || len == handle->bufsize))
-      autosave_flush(handle, data, len, 0, 0, true);
+      autosave_flush(handle, data, len, 0, 0, true, handle->wrote_settled);
 }
 
 /* Slot @i's live worker, or NULL; its memory in @mem_info. */
@@ -2535,7 +2570,7 @@ static bool content_save_image(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (((1 << SAVE_BACKUP_REASON_LAST) - 1) << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, 0, 0, false);
+         autosave_flush(worker, data, len, 0, 0, false, false);
          content_save_written();
          return true;
       }
@@ -2717,7 +2752,8 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       retro_ctx_memory_info_t live;
       if ((handle = autosave_flushable(slot, &live)))
       {
-         autosave_flush(handle, live.data, live.size, 0, 0, false);
+         autosave_flush(handle, live.data, live.size, 0, 0, false,
+               false);
          content_save_written();
          return true;
       }
@@ -2790,6 +2826,14 @@ struct save_item_file
    void *unload;
    size_t unload_size;
    bool unloading;
+   /* Since the last frame, its file holds an image taken while
+    * can_snapshot() said true; kept since then, and said so */
+   bool settled;
+   bool kept_told;
+   /* Its stopped worker's settled snapshot, not written: the close
+    * writes it */
+   void *stopped;
+   size_t stopped_size;
 };
 
 /* The last image of an item that left the set or its file, written at
@@ -2872,6 +2916,7 @@ void event_save_items_deinit(void)
       autosave_item_retire(i);
 #endif
       free(save_item_files.files[i].unload);
+      free(save_item_files.files[i].stopped);
    }
 #ifdef HAVE_THREADS
    autosave_state.given_back = 0;
@@ -3562,6 +3607,15 @@ bool event_save_items_fill_pending(void)
 
 void event_save_items_ran(double fps)
 {
+   unsigned i;
+   /* The game has moved on from what each file keeps. */
+   for (i = 0; i < save_item_files.num; i++)
+   {
+      save_item_files.files[i].settled   = false;
+      save_item_files.files[i].kept_told = false;
+      free(save_item_files.files[i].stopped);
+      save_item_files.files[i].stopped   = NULL;
+   }
 #ifdef HAVE_THREADS
    autosave_state.fps = fps;
    autosave_state.frames++;
@@ -3591,7 +3645,7 @@ static bool save_item_write(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, *drop, 0, false);
+         autosave_flush(worker, data, len, *drop, 0, false, false);
          content_save_written();
          *drop = 0;
          return true;
@@ -3687,10 +3741,11 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
 }
 
 /* Writes item @i's image @data and frees it. @flush: a state load
- * replaces the image next. @owed is owed once it is written. */
+ * replaces the image next. @owed is owed once it is written. @settled:
+ * taken while can_snapshot() said true. */
 static bool save_item_put(const save_items_set_t *set, unsigned i,
       void *data, size_t len, bool compress, bool sync, bool rewrite,
-      bool copy, bool flush, bool kept, int owed)
+      bool copy, bool flush, bool kept, int owed, bool settled)
 {
    bool ok;
    autosave_t *live         = NULL;
@@ -3725,6 +3780,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_file_recover(r->file, it->path, data, len, false);
       if (handed)
       {
+         r->settled = false;
          free(data);
          return true;
       }
@@ -3734,18 +3790,28 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    if (     r->autosave && !autosave_quitting(r->autosave)
          && (kept || owed || filestream_atomic_in_place(it->path)))
    {
-      autosave_flush(r->autosave, data, len, drop, owed, kept);
+      autosave_flush(r->autosave, data, len, drop, owed, kept, settled);
       content_save_written();
       free(data);
       return true;
    }
    live = autosave_main_write_handle(r->autosave);
+   if (r->autosave)
+      r->autosave->wrote_settled = settled;
    if (r->autosave && !autosave_quitting(r->autosave))
       worker = r->autosave;
 #endif
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
          flush, kept, live, worker, r->autosave);
+#ifdef HAVE_THREADS
+   if (r->autosave)
+   {
+      r->autosave->wrote_settled = settled && ok;
+      r->autosave->reissued      = live && ok;
+   }
+#endif
+   r->settled = settled && ok;
    save_file_owe_bits(r->file, owed);
    if (it->type_changed)
       save_item_told_type(r->file, it->path);
@@ -3757,16 +3823,64 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    return ok;
 }
 
+/* @r's file, or its live worker's next write, holds an image taken
+ * while can_snapshot() said true, and owes no copy first. */
+static bool save_item_file_settled(const struct save_item_file *r)
+{
+#ifdef HAVE_THREADS
+   if (r->autosave)
+      return    r->autosave->settled
+             && !retro_atomic_load_acquire_int(&r->autosave->failed);
+#endif
+   return    r->settled
+          && !(r->file && (retro_atomic_load_acquire_int(&r->file->owed)
+             & SAVE_FILE_OWED));
+}
+
+/* The game is still saving item @i unless @ready: its file keeps the
+ * last image taken while it said true, or *@data, its stopped worker's
+ * image, is lent to the caller to write. Nothing is taken from the
+ * core then. False when the image now is to be written. */
+static bool save_item_keeps(const save_items_set_t *set, unsigned i,
+      bool ready, void **data, size_t *len)
+{
+   struct save_item_file *r = &save_item_files.files[i];
+   *data = NULL;
+   if (ready || (!r->stopped && !save_item_file_settled(r)))
+   {
+      free(r->stopped);
+      r->stopped = NULL;
+      return false;
+   }
+   if (r->stopped)
+   {
+      *data      = r->stopped;
+      *len       = r->stopped_size;
+      r->stopped = NULL;
+      return true;
+   }
+   if (!r->kept_told)
+      RARCH_LOG("[SRAM] Kept the last finished save of \"%s\": the "
+            "game was still saving it.\n", set->items[i].path);
+   r->kept_told = true;
+   return true;
+}
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
 {
    size_t len;
    void *data;
+   bool ready = save_items_can_snapshot(set, i);
+   /* A state load replaces the image next: written as it is. */
+   if (save_item_keeps(set, i, ready || flush, &data, &len))
+      return !data || save_item_put(set, i, data, len, compress, sync,
+            rewrite, copy, flush, kept, owed, true);
    if (!save_item_take(set, i, &data, &len))
       return false;
    return !data || save_item_put(set, i, data, len, compress, sync,
-         rewrite, copy, flush, kept, owed);
+         rewrite, copy, flush, kept, owed, ready);
 }
 
 /* @o's image, taken by an item that changed its file's type, is
@@ -3988,6 +4102,8 @@ static bool autosave_fill_item(autosave_t *h)
                        && !r->generation_stuck;
    h->refusing       = false;
    h->settled        = settled;
+   h->snapshot_put   = false;
+   h->snapshot_last  = true;
    if (!settled && !r->cap_told)
    {
       r->cap_told = true;
@@ -4157,14 +4273,45 @@ static void autosave_item_free(autosave_t *h)
       save_item_told_type(f, f->path);
 }
 
+/* Joins item @r's writer and marks what its file holds. A settled
+ * snapshot newer than anything written that the worker dropped at its
+ * quit moves to @r, for the close to write. */
+static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
+{
+   int gen;
+   autosave_serve(h);
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_eventcount_notify(&h->ec);
+   sthread_join(h->thread);
+   h->thread = NULL;
+   gen       = retro_atomic_load_acquire_int(&h->main_gen);
+   if (     h->settled && !h->snapshot_put && h->snapshot_last
+         && h->snapshot_gen == gen)
+   {
+      free(r->stopped);
+      r->stopped      = h->snapshot;
+      r->stopped_size = h->snapshot_size;
+      h->snapshot     = NULL;
+      r->settled      = false;
+   }
+   else if (!h->unwritten && h->put_gen == gen)
+      r->settled = h->put_settled;
+   else
+      r->settled = h->wrote_settled && !h->reissued;
+}
+
 /* At autosave_deinit(): every item writer, joined. */
 static void autosave_items_free(void)
 {
    unsigned i;
    for (i = 0; i < save_item_files.num; i++)
    {
-      if (save_item_files.files[i].autosave)
-         autosave_item_free(save_item_files.files[i].autosave);
+      autosave_t *h = save_item_files.files[i].autosave;
+      if (h)
+      {
+         autosave_item_stop(h, &save_item_files.files[i]);
+         autosave_item_free(h);
+      }
       save_item_files.files[i].autosave = NULL;
    }
    for (i = 0; i < autosave_state.num_retired; i++)
@@ -4455,6 +4602,7 @@ void event_save_items_registered(void)
       {
          save_item_file_close(old, i, set);
          free(save_item_files.files[i].unload);
+         free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
 #endif
@@ -4576,7 +4724,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
       if (handle)
       {
          autosave_flush(handle, mem_info.data, mem_info.size, 0, bits,
-               kept);
+               kept, false);
          content_save_written();
          continue;
       }
@@ -4734,7 +4882,9 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
             || (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
       r->unloading = true;
-      save_item_take(set, i, &r->unload, &r->unload_size);
+      if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
+               &r->unload, &r->unload_size))
+         save_item_take(set, i, &r->unload, &r->unload_size);
    }
 }
 
@@ -4769,8 +4919,11 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
          if (     !r->taken_up
                || !save_items_frontend_owned(&set->items[i])
                || !(set->items[i].item.flags
-                  & RETRO_SAVE_FLAG_UNLOAD_WRITES)
-               || !save_item_take(set, i, &data, &len))
+                  & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+            continue;
+         if (     !save_item_keeps(set, i,
+                     save_items_can_snapshot(set, i), &data, &len)
+               && !save_item_take(set, i, &data, &len))
             continue;
       }
       r->unloading = false;
@@ -4778,7 +4931,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
          continue;
       if (is_sram_used)
          save_item_put(set, i, data, len, compress_files, true, rewrite,
-               true, false, false, 0);
+               true, false, false, 0, false);
       else
       {
          struct save_file *f = save_item_rec_file(set, i);
