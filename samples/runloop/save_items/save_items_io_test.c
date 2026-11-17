@@ -2612,14 +2612,14 @@ static void test_late_fill(void)
    event_load_save_files(false);
    items[1] = card_item("card", card_path);
    register_items(items, 2);
-   CHECK(     save_item_files.fill_pending
+   CHECK(     event_save_items_fill_pending()
          && !save_item_files.files[1].taken_up,
          "late_fill: filled inside the call");
    CHECK(     save_files() && !saved(card_path)
          && holds(card_path, saved6, sizeof(saved6)),
          "late_fill: written before its fill");
    event_save_items_fill(false);
-   CHECK(     !save_item_files.fill_pending
+   CHECK(     !event_save_items_fill_pending()
          && save_item_files.files[1].taken_up
          && !memcmp(card, saved6, sizeof(card)),
          "late_fill: not filled");
@@ -2629,7 +2629,7 @@ static void test_late_fill(void)
    put(card2_path, other, sizeof(other));
    items[1].path = card2_path;
    register_items(items, 2);
-   CHECK(save_item_files.fill_pending, "late_fill: the move not filled");
+   CHECK(event_save_items_fill_pending(), "late_fill: the move not filled");
    event_save_items_fill(false);
    CHECK(!memcmp(card, other, sizeof(card)),
          "late_fill: the moved id not read");

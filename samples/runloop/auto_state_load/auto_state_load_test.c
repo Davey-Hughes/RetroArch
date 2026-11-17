@@ -89,7 +89,20 @@ bool event_load_save_files(bool is_sram_load_disabled)
 bool command_event(enum event_command cmd, void *data)
 { (void)cmd; (void)data; return true; }
 
-static void mock_run(void) { runs++; }
+/* save.c's: an item registered inside a frame waits for the next
+ * frame start's fill */
+static bool fill_pending;
+static unsigned fills, loads_unfilled;
+bool event_save_items_fill_pending(void) { return fill_pending; }
+
+/* The runs inside which the core registers a save item */
+static unsigned register_first, register_last;
+static void mock_run(void)
+{
+   runs++;
+   if (register_first && runs >= register_first && runs <= register_last)
+      fill_pending = true;
+}
 static size_t mock_size(void)
 {
    size_checks++;
@@ -110,6 +123,8 @@ bool content_load_state_notify(const char *path, bool load_to_backup,
    assert(!load_to_backup && autoload == !manual_load);
    (void)user_data;
    load_done = cb;
+   if (fill_pending)
+      loads_unfilled++;
    loads++;
    return !load_refused;
 }
@@ -298,6 +313,9 @@ static void reset(unsigned frames, bool quirk)
    load_refused = false;
    manual_load  = false;
    auto_saves   = 0;
+   fill_pending = false;
+   fills = loads_unfilled = 0;
+   register_first = register_last = 0;
 }
 
 /* The state task's end, as the queue would call it */
@@ -402,6 +420,99 @@ static void test_auto_state_order(void)
    runloop_load_deferred_auto_state();
    assert(loads == 1 && runloop_state.auto_state_save_ready);
    puts("auto-state order tests passed");
+}
+
+/* runloop_iterate()'s order: the frame start's item fill, the core's
+ * frame, then the deferred auto-load */
+static void item_frame(void)
+{
+   if (fill_pending)
+   {
+      fill_pending = false;
+      fills++;
+   }
+   core_run();
+   runloop_load_deferred_auto_state();
+}
+
+/* An item the core registers inside a frame is filled from its file at
+ * the next frame start: the deferred auto-load waits that one frame, so
+ * the state goes over the filled item. */
+static void test_auto_state_item_fill(void)
+{
+   unsigned i;
+
+   /* with an item core */
+   reset(1, true);
+   register_first = register_last = 1;
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   assert(loads == 0 && fill_pending);
+   assert(runloop_state.auto_state_load_pending);
+   assert(!runloop_state.auto_state_load_attempted);
+   assert(!runloop_state.auto_state_save_ready);
+   assert(command_event_save_auto_state() == 0 && auto_saves == 0);
+   item_frame();
+   assert(fills == 1 && loads == 1 && loads_unfilled == 0);
+   assert(!runloop_state.auto_state_load_pending);
+   assert(runloop_state.auto_state_load_attempted);
+   assert(!runloop_state.auto_state_save_ready);
+   load_finished(NULL);
+   assert(runloop_state.auto_state_save_ready);
+   assert(runloop_state.auto_state_owned);
+   /* the next content waits again */
+   runloop_reset_auto_state_load(&runloop_state);
+   register_first = register_last = runs + 1;
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   assert(loads == 1);
+   item_frame();
+   assert(fills == 2 && loads == 2 && loads_unfilled == 0);
+
+   /* nothing pending: loaded after the first frame */
+   reset(1, true);
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   assert(fills == 0 && loads == 1);
+
+   /* registering until serialization is ready: the wait is that frame's */
+   reset(3, true);
+   register_first = 1;
+   register_last  = 3;
+   runloop_content_saves_ready(&runloop_state);
+   for (i = 0; i < 3; i++)
+      item_frame();
+   assert(loads == 0);
+   item_frame();
+   assert(fills == 3 && loads == 1 && loads_unfilled == 0);
+
+   /* registering every frame: one frame's wait, then loaded */
+   reset(1, true);
+   register_first = 1;
+   register_last  = (unsigned)-1;
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   assert(loads == 0);
+   item_frame();
+   assert(fills == 1 && loads == 1 && loads_unfilled == 1);
+   for (i = 0; i < 3; i++)
+      item_frame();
+   assert(loads == 1);
+
+#ifdef HAVE_CHEEVOS
+   /* hardcore from the frame it waited: refused, saves go ahead */
+   reset(1, true);
+   register_first = register_last = 1;
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   hardcore = true;
+   item_frame();
+   assert(loads == 0 && !runloop_state.auto_state_load_pending);
+   assert(runloop_state.auto_state_refused);
+   assert(runloop_state.auto_state_save_ready);
+   hardcore = false;
+#endif
+   puts("auto-state item fill tests passed");
 }
 
 #define STATES "asl_states"
@@ -983,6 +1094,7 @@ int main(void)
    test_auto_slot_owned();
    test_auto_state_refused();
    test_auto_state_order();
+   test_auto_state_item_fill();
    test_content_load_sweep();
    reset(3, true);
    assert(command_event_load_auto_state());

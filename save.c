@@ -3546,6 +3546,11 @@ void event_save_items_fill(bool is_sram_load_disabled)
 #endif
 }
 
+bool event_save_items_fill_pending(void)
+{
+   return save_item_files.fill_pending;
+}
+
 void event_save_items_ran(double fps)
 {
 #ifdef HAVE_THREADS
