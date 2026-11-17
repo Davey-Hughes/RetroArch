@@ -3682,11 +3682,12 @@ struct retro_hw_shared_context_interface
  * storage kinds, item flags and features the frontend supports.
  *
  * A core that wants to declare its saves calls this first, with
- * \c interface_version set to the lowest version it can use and the mask
+ * \c interface_version set to \c RETRO_SAVE_INTERFACE_VERSION and the mask
  * fields set to what it intends to use. The frontend writes back the version
- * it provides and clears every mask bit it does not support. The core then
- * registers only items whose storage kind survived, and keeps writing every
- * other save exactly as it does today.
+ * it provides, at most the core's, and clears every mask bit it does not
+ * support. A core that needs a later version than it got treats the call as
+ * unsupported. The core then registers only items whose storage kind
+ * survived, and keeps writing every other save exactly as it does today.
  *
  * A false return means the frontend does not implement this interface, or
  * offers no version the core can use: the core changes nothing. Old cores
@@ -3698,8 +3699,8 @@ struct retro_hw_shared_context_interface
  * @param[in,out] data <tt>struct retro_save_frontend_interface *</tt>.
  * May be \c NULL, which only probes availability.
  * @return \c true if the interface is available (even when \c data is
- * \c NULL), \c false if the core asked for a version newer than the frontend
- * provides or the interface is unsupported.
+ * \c NULL), \c false if the frontend offers no version the core can use or
+ * the interface is unsupported.
  * @see RETRO_ENVIRONMENT_SET_SAVE_INTERFACE
  * @see retro_save_frontend_interface
  */
@@ -7496,6 +7497,9 @@ struct retro_netpacket_callback
  * @{
  */
 
+/** The version of the save item interface this header describes. */
+#define RETRO_SAVE_INTERFACE_VERSION 1
+
 /** Who writes an item's bytes. */
 enum retro_save_storage
 {
@@ -8066,7 +8070,8 @@ typedef unsigned (RETRO_CALLCONV *retro_save_get_issues_t)(
  */
 struct retro_save_frontend_interface
 {
-   /** In: the lowest version the core can use. Out: the version provided. */
+   /** In: the version the core was built for. Out: the version the
+    * frontend provides, never above the core's. */
    unsigned interface_version;
 
    /** Out: \c enum retro_save_instance. */
@@ -8109,7 +8114,9 @@ typedef uint64_t (RETRO_CALLCONV *retro_save_get_generation_t)(unsigned item);
  * or a write still running on another thread. A core that cannot see
  * where the game's writes end may return false until the item has not
  * changed for a short time, as standalone emulators wait before writing
- * a card; it keeps that time short.
+ * a card; it keeps that time short. After \c retro_unload_game returns, a
+ * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES unless
+ * a write to it is still running on another thread.
  */
 typedef bool (RETRO_CALLCONV *retro_save_can_snapshot_t)(unsigned item);
 
@@ -8163,7 +8170,7 @@ struct retro_save_entry_interface;
  */
 struct retro_save_interface
 {
-   /** The version of this interface the core was written for. */
+   /** \c RETRO_SAVE_INTERFACE_VERSION: the version the core was built for. */
    unsigned interface_version;
 
    unsigned num_items;
@@ -8375,6 +8382,7 @@ typedef unsigned (RETRO_CALLCONV *retro_save_entry_remove_t)(unsigned item,
  */
 struct retro_save_entry_interface
 {
+   /** \c RETRO_SAVE_INTERFACE_VERSION: the version the core was built for. */
    unsigned interface_version;
 
    /** \c sizeof(struct retro_save_entry) in the core's build. */

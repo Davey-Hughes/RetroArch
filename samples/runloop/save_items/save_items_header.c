@@ -1,11 +1,16 @@
-/* Built as C89 with -pedantic -Werror: names every member and value of
- * the save interface once, so the header stays C89 and its numbers
- * stay put. */
+/* Built as C89 with -pedantic -Werror: names every member, value and
+ * callback type of the save interface, and pins each value and the order
+ * of each struct's members, so the header stays C89 and none of them
+ * move. */
 #include <stddef.h>
 
 #include <libretro.h>
 
 #define HEADER_CHECK(name, cond) typedef char header_##name[(cond) ? 1 : -1]
+#define HEADER_ORDER(name, type, a, b) HEADER_CHECK(name, \
+      offsetof(struct type, a) < offsetof(struct type, b))
+
+HEADER_CHECK(interface_version, RETRO_SAVE_INTERFACE_VERSION == 1);
 
 HEADER_CHECK(get_number, (RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
       & ~RETRO_ENVIRONMENT_EXPERIMENTAL) == 105);
@@ -110,10 +115,50 @@ HEADER_CHECK(instance_secondary, RETRO_SAVE_INSTANCE_SECONDARY == 1);
 HEADER_CHECK(instance_dummy, RETRO_SAVE_INSTANCE_DUMMY == INT_MAX);
 
 HEADER_CHECK(issue_refused, RETRO_SAVE_VERDICT_REFUSED == 0);
+HEADER_CHECK(issue_left_out, RETRO_SAVE_VERDICT_LEFT_OUT == 1);
 HEADER_CHECK(issue_ignored, RETRO_SAVE_VERDICT_IGNORED == 2);
 HEADER_CHECK(issue_verdict_dummy, RETRO_SAVE_VERDICT_DUMMY == INT_MAX);
+HEADER_CHECK(field_none, RETRO_SAVE_FIELD_NONE == 0);
+HEADER_CHECK(field_interface_version, RETRO_SAVE_FIELD_INTERFACE_VERSION == 1);
+HEADER_CHECK(field_num_items, RETRO_SAVE_FIELD_NUM_ITEMS == 2);
+HEADER_CHECK(field_item_size, RETRO_SAVE_FIELD_ITEM_SIZE == 3);
+HEADER_CHECK(field_items, RETRO_SAVE_FIELD_ITEMS == 4);
+HEADER_CHECK(field_request, RETRO_SAVE_FIELD_REQUEST == 5);
+HEADER_CHECK(field_get_result, RETRO_SAVE_FIELD_GET_RESULT == 6);
+HEADER_CHECK(field_get_generation, RETRO_SAVE_FIELD_GET_GENERATION == 7);
+HEADER_CHECK(field_can_snapshot, RETRO_SAVE_FIELD_CAN_SNAPSHOT == 8);
+HEADER_CHECK(field_loaded, RETRO_SAVE_FIELD_LOADED == 9);
+HEADER_CHECK(field_legacy_load, RETRO_SAVE_FIELD_LEGACY_LOAD == 10);
+HEADER_CHECK(field_redirect, RETRO_SAVE_FIELD_REDIRECT == 11);
+HEADER_CHECK(field_blob_size, RETRO_SAVE_FIELD_BLOB_SIZE == 12);
+HEADER_CHECK(field_blob_save, RETRO_SAVE_FIELD_BLOB_SAVE == 13);
+HEADER_CHECK(field_blob_load, RETRO_SAVE_FIELD_BLOB_LOAD == 14);
 HEADER_CHECK(field_entries, RETRO_SAVE_FIELD_ENTRIES == 15);
 HEADER_CHECK(field_flags, RETRO_SAVE_FIELD_FLAGS == 16);
+HEADER_CHECK(field_id, RETRO_SAVE_FIELD_ID == 17);
+HEADER_CHECK(field_label, RETRO_SAVE_FIELD_LABEL == 18);
+HEADER_CHECK(field_group, RETRO_SAVE_FIELD_GROUP == 19);
+HEADER_CHECK(field_scope_key, RETRO_SAVE_FIELD_SCOPE_KEY == 20);
+HEADER_CHECK(field_game_key, RETRO_SAVE_FIELD_GAME_KEY == 21);
+HEADER_CHECK(field_path, RETRO_SAVE_FIELD_PATH == 22);
+HEADER_CHECK(field_legacy_paths, RETRO_SAVE_FIELD_LEGACY_PATHS == 23);
+HEADER_CHECK(field_include, RETRO_SAVE_FIELD_INCLUDE == 24);
+HEADER_CHECK(field_exclude, RETRO_SAVE_FIELD_EXCLUDE == 25);
+HEADER_CHECK(field_format, RETRO_SAVE_FIELD_FORMAT == 26);
+HEADER_CHECK(field_accepts, RETRO_SAVE_FIELD_ACCEPTS == 27);
+HEADER_CHECK(field_base_hash, RETRO_SAVE_FIELD_BASE_HASH == 28);
+HEADER_CHECK(field_segments, RETRO_SAVE_FIELD_SEGMENTS == 29);
+HEADER_CHECK(field_max_size, RETRO_SAVE_FIELD_MAX_SIZE == 30);
+HEADER_CHECK(field_storage, RETRO_SAVE_FIELD_STORAGE == 31);
+HEADER_CHECK(field_scope, RETRO_SAVE_FIELD_SCOPE == 32);
+HEADER_CHECK(field_content_index, RETRO_SAVE_FIELD_CONTENT_INDEX == 33);
+HEADER_CHECK(field_port, RETRO_SAVE_FIELD_PORT == 34);
+HEADER_CHECK(field_root, RETRO_SAVE_FIELD_ROOT == 35);
+HEADER_CHECK(field_legacy_memory, RETRO_SAVE_FIELD_LEGACY_MEMORY == 36);
+HEADER_CHECK(field_format_version, RETRO_SAVE_FIELD_FORMAT_VERSION == 37);
+HEADER_CHECK(field_role, RETRO_SAVE_FIELD_ROLE == 38);
+HEADER_CHECK(field_state_relation, RETRO_SAVE_FIELD_STATE_RELATION == 39);
+HEADER_CHECK(field_write_timing, RETRO_SAVE_FIELD_WRITE_TIMING == 40);
 HEADER_CHECK(field_num_segments, RETRO_SAVE_FIELD_NUM_SEGMENTS == 41);
 HEADER_CHECK(field_dummy, RETRO_SAVE_FIELD_DUMMY == INT_MAX);
 HEADER_CHECK(issue_no_item, RETRO_SAVE_ISSUE_NO_ITEM == 0xffffffffu);
@@ -141,6 +186,89 @@ HEADER_CHECK(verdict_dummy, RETRO_SAVE_ENTRY_VERDICT_DUMMY == INT_MAX);
 HEADER_CHECK(entry_current, RETRO_SAVE_ENTRY_CURRENT_CONTENT == 1);
 HEADER_CHECK(entry_protected, RETRO_SAVE_ENTRY_PROTECTED == 2);
 HEADER_CHECK(entry_mounted, RETRO_SAVE_ENTRY_MOUNTED == 4);
+
+HEADER_ORDER(segment_1, retro_save_segment, data, size);
+
+HEADER_ORDER(item_1, retro_save_item, flags, id);
+HEADER_ORDER(item_2, retro_save_item, id, label);
+HEADER_ORDER(item_3, retro_save_item, label, group);
+HEADER_ORDER(item_4, retro_save_item, group, scope_key);
+HEADER_ORDER(item_5, retro_save_item, scope_key, game_key);
+HEADER_ORDER(item_6, retro_save_item, game_key, path);
+HEADER_ORDER(item_7, retro_save_item, path, legacy_paths);
+HEADER_ORDER(item_8, retro_save_item, legacy_paths, include);
+HEADER_ORDER(item_9, retro_save_item, include, exclude);
+HEADER_ORDER(item_10, retro_save_item, exclude, format);
+HEADER_ORDER(item_11, retro_save_item, format, accepts);
+HEADER_ORDER(item_12, retro_save_item, accepts, base_hash);
+HEADER_ORDER(item_13, retro_save_item, base_hash, segments);
+HEADER_ORDER(item_14, retro_save_item, segments, max_size);
+HEADER_ORDER(item_15, retro_save_item, max_size, storage);
+HEADER_ORDER(item_16, retro_save_item, storage, scope);
+HEADER_ORDER(item_17, retro_save_item, scope, content_index);
+HEADER_ORDER(item_18, retro_save_item, content_index, port);
+HEADER_ORDER(item_19, retro_save_item, port, root);
+HEADER_ORDER(item_20, retro_save_item, root, legacy_memory);
+HEADER_ORDER(item_21, retro_save_item, legacy_memory, format_version);
+HEADER_ORDER(item_22, retro_save_item, format_version, role);
+HEADER_ORDER(item_23, retro_save_item, role, state_relation);
+HEADER_ORDER(item_24, retro_save_item, state_relation, write_timing);
+HEADER_ORDER(item_25, retro_save_item, write_timing, num_segments);
+
+HEADER_ORDER(issue_1, retro_save_issue, item, field);
+HEADER_ORDER(issue_2, retro_save_issue, field, verdict);
+HEADER_ORDER(issue_3, retro_save_issue, verdict, text);
+
+HEADER_ORDER(fi_1, retro_save_frontend_interface, interface_version, instance);
+HEADER_ORDER(fi_2, retro_save_frontend_interface, instance, storage_kinds);
+HEADER_ORDER(fi_3, retro_save_frontend_interface, storage_kinds, item_flags);
+HEADER_ORDER(fi_4, retro_save_frontend_interface, item_flags, features);
+HEADER_ORDER(fi_5, retro_save_frontend_interface, features, get_path);
+HEADER_ORDER(fi_6, retro_save_frontend_interface, get_path, notify);
+HEADER_ORDER(fi_7, retro_save_frontend_interface, notify, get_issues);
+
+HEADER_ORDER(iface_1, retro_save_interface, interface_version, num_items);
+HEADER_ORDER(iface_2, retro_save_interface, num_items, item_size);
+HEADER_ORDER(iface_3, retro_save_interface, item_size, items);
+HEADER_ORDER(iface_4, retro_save_interface, items, request);
+HEADER_ORDER(iface_5, retro_save_interface, request, get_result);
+HEADER_ORDER(iface_6, retro_save_interface, get_result, get_generation);
+HEADER_ORDER(iface_7, retro_save_interface, get_generation, can_snapshot);
+HEADER_ORDER(iface_8, retro_save_interface, can_snapshot, loaded);
+HEADER_ORDER(iface_9, retro_save_interface, loaded, legacy_load);
+HEADER_ORDER(iface_10, retro_save_interface, legacy_load, redirect);
+HEADER_ORDER(iface_11, retro_save_interface, redirect, blob_size);
+HEADER_ORDER(iface_12, retro_save_interface, blob_size, blob_save);
+HEADER_ORDER(iface_13, retro_save_interface, blob_save, blob_load);
+HEADER_ORDER(iface_14, retro_save_interface, blob_load, entries);
+
+HEADER_ORDER(entry_1, retro_save_entry, size, flags);
+HEADER_ORDER(entry_2, retro_save_entry, flags, mtime);
+HEADER_ORDER(entry_3, retro_save_entry, mtime, handle);
+HEADER_ORDER(entry_4, retro_save_entry, handle, title);
+HEADER_ORDER(entry_5, retro_save_entry, title, detail);
+HEADER_ORDER(entry_6, retro_save_entry, detail, game_id);
+HEADER_ORDER(entry_7, retro_save_entry, game_id, version);
+HEADER_ORDER(entry_8, retro_save_entry, version, kind);
+HEADER_ORDER(entry_9, retro_save_entry, kind, verdict);
+HEADER_ORDER(entry_10, retro_save_entry, verdict, num_files);
+
+HEADER_ORDER(icon_1, retro_save_icon, pixels, width);
+HEADER_ORDER(icon_2, retro_save_icon, width, height);
+HEADER_ORDER(icon_3, retro_save_icon, height, frames);
+HEADER_ORDER(icon_4, retro_save_icon, frames, frame_ms);
+
+HEADER_ORDER(ei_1, retro_save_entry_interface, interface_version, entry_size);
+HEADER_ORDER(ei_2, retro_save_entry_interface, entry_size, list);
+HEADER_ORDER(ei_3, retro_save_entry_interface, list, get_icon);
+HEADER_ORDER(ei_4, retro_save_entry_interface, get_icon, export_begin);
+HEADER_ORDER(ei_5, retro_save_entry_interface, export_begin, export_file);
+HEADER_ORDER(ei_6, retro_save_entry_interface, export_file, export_step);
+HEADER_ORDER(ei_7, retro_save_entry_interface, export_step, import_begin);
+HEADER_ORDER(ei_8, retro_save_entry_interface, import_begin, import_file);
+HEADER_ORDER(ei_9, retro_save_entry_interface, import_file, import_step);
+HEADER_ORDER(ei_10, retro_save_entry_interface, import_step, transfer_end);
+HEADER_ORDER(ei_11, retro_save_entry_interface, transfer_end, remove);
 
 static const unsigned header_values[] = {
    RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_STORAGE_CORE_FOLDER,
@@ -221,6 +349,19 @@ static void RETRO_CALLCONV header_notify(unsigned event, unsigned item)
 {
    (void)event;
    (void)item;
+}
+
+static struct retro_save_issue header_issue;
+
+static unsigned RETRO_CALLCONV header_get_issues(
+      const struct retro_save_issue **issues)
+{
+   header_issue.item    = RETRO_SAVE_ISSUE_NO_ITEM;
+   header_issue.field   = RETRO_SAVE_FIELD_NONE;
+   header_issue.verdict = RETRO_SAVE_VERDICT_REFUSED;
+   header_issue.text    = "refused";
+   *issues              = &header_issue;
+   return 1;
 }
 
 static unsigned RETRO_CALLCONV header_request(unsigned item, unsigned op)
@@ -395,7 +536,7 @@ unsigned header_sum_values(void)
 
 void header_fill_frontend(struct retro_save_frontend_interface *fi)
 {
-   fi->interface_version = 1;
+   fi->interface_version = RETRO_SAVE_INTERFACE_VERSION;
    fi->instance          = RETRO_SAVE_INSTANCE_PRIMARY;
    fi->storage_kinds     = ~(uint64_t)0;
    fi->item_flags        = ~(uint64_t)0;
@@ -447,7 +588,7 @@ void header_fill_item(struct retro_save_item *item,
 void header_fill_interface(struct retro_save_interface *iface,
       const struct retro_save_item *items, unsigned num_items)
 {
-   header_entries.interface_version = 1;
+   header_entries.interface_version = RETRO_SAVE_INTERFACE_VERSION;
    header_entries.entry_size        = sizeof(struct retro_save_entry);
    header_entries.list              = header_list;
    header_entries.get_icon          = header_get_icon;
@@ -460,7 +601,7 @@ void header_fill_interface(struct retro_save_interface *iface,
    header_entries.transfer_end      = header_transfer_end;
    header_entries.remove            = header_remove;
 
-   iface->interface_version = 1;
+   iface->interface_version = RETRO_SAVE_INTERFACE_VERSION;
    iface->num_items         = num_items;
    iface->item_size         = sizeof(struct retro_save_item);
    iface->items             = items;
@@ -507,6 +648,7 @@ void header_store_rest(struct retro_save_frontend_interface *fi,
 {
    fi->get_path       = header_get_path;
    fi->notify         = header_notify;
+   fi->get_issues     = header_get_issues;
    segment->data      = NULL;
    segment->size      = 0;
    iface->legacy_load = header_legacy_load;
