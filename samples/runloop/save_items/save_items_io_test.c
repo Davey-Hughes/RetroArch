@@ -3945,6 +3945,165 @@ static void test_item_cut_noticed(void)
          "cut_noticed: shown twice");
 }
 
+/* An item whose copy fails at an unsynced save goes to its own held
+ * recovery file, replaced as its image changes, as save RAM's does. */
+static void test_item_held_unsynced(void)
+{
+   unsigned char file[12], other[16], first[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   wram[0] = 1;
+   memcpy(first, image(), sizeof(first));
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && holds(blk_srm, other, sizeof(other)) && recovered() == 1
+         && holding("cfg/recovery", first, sizeof(first)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "item_held_unsynced: not held, or not shown");
+   wram[0] = 2;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && holds(blk_srm, other, sizeof(other)) && recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "item_held_unsynced: not replaced, or shown again");
+   block_copies(false);
+   CHECK(     save_files() && holds(blk_srm, image(), 12)
+         && holding(BLK "/backups", other, sizeof(other)) == 1,
+         "item_held_unsynced: not written once copied");
+}
+
+/* The close's write goes to that held file too: no second file or
+ * notice. */
+static void test_item_held_close(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   wram[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && recovered() == 1,
+         "item_held_close: not held");
+   wram[0] = 2;
+   CHECK(     !save_files() && holds(blk_srm, other, sizeof(other))
+         && recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "item_held_close: a second file or notice");
+}
+
+/* Two items whose copies fail in one save: a held file each, one
+ * notice for both, and still two files as they change. */
+static void test_items_held_one_notice(void)
+{
+   unsigned char file[12], other[16], cfile[6], cother[8];
+   struct retro_save_item items[2];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(blk_srm, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   items[0] = buffer_item("srm", blk_srm);
+   items[1] = card_item("card", blk_flash);
+   register_items(items, 2);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(blk_srm, other, sizeof(other));
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   wram[0] = 1;
+   card[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && recovered() == 2
+         && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "items_held_one_notice: not held, or not one notice");
+   wram[0] = 2;
+   card[0] = 2;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && recovered() == 2
+         && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "items_held_one_notice: piled up, or shown again");
+   CHECK(     holds(blk_srm, other, sizeof(other))
+         && holds(blk_flash, cother, sizeof(cother)),
+         "items_held_one_notice: written without its copy");
+}
+
+/* A held file that cannot take a newer image: that image is only in
+ * memory, so its notice shows, though another item's held file was
+ * named in that save. */
+static void test_item_held_unwritable(void)
+{
+   unsigned char file[12], other[16], cfile[6], cother[8];
+   char held[PATH_MAX_LENGTH];
+   struct retro_save_item items[2];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(blk_srm, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   items[0] = buffer_item("srm", blk_srm);
+   items[1] = card_item("card", blk_flash);
+   register_items(items, 2);
+   event_load_save_files(false);
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   card[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, held,
+               sizeof(held)) == 1
+         && holds(held, card, sizeof(card))
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "item_held_unwritable: not held");
+   /* A folder in its place: it cannot be written over */
+   filestream_delete(held);
+   path_mkdir(held);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   wram[0] = 1;
+   card[0] = 2;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && holding("cfg/recovery", image(), 12) == 1
+         && holds(blk_srm, other, sizeof(other))
+         && holds(blk_flash, cother, sizeof(cother))
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2
+         && notices(MSG_SAVE_BACKUP_FAILED) == 1,
+         "item_held_unwritable: its image's notice not shown");
+   path_rmdir(held);
+}
+
 #ifdef HAVE_THREADS
 static void wait_requested(autosave_t *h)
 {
@@ -4081,6 +4240,60 @@ static void test_autosave_item(void)
       filestream_delete(srm_path);
       capture(h);
       CHECK(!exists(srm_path), "autosave_item: an unchanged image written");
+      autosave_deinit();
+   }
+}
+
+/* An item whose copy fails at its worker's check goes to its own held
+ * recovery file, replaced as the image changes and named once. */
+static void test_item_held_worker(void)
+{
+   unsigned char file[16], other[20], want[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(other, sizeof(other), 0xd0);
+   for (pass = 0; pass < 1; pass++)
+   {
+      size_t size = pass ? 16 : 12;
+
+      start();
+      path_mkdir(BLK);
+      put(blk_srm, file, size);
+      items[0] = buffer_item("srm", blk_srm);
+      if (pass)
+         items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      put(blk_srm, other, sizeof(other));
+      block_copies(true);
+      wram[0] = 1;
+      memcpy(want, image(), 12);
+      memcpy(want + 12, file + 12, 4);
+      capture(h);
+      capture(h);
+      CHECK(     holds(blk_srm, other, sizeof(other)) && recovered() == 1
+            && holding("cfg/recovery", want, size) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "item_held_worker: not held, or not shown");
+      wram[0] = 2;
+      memcpy(want, image(), 12);
+      capture(h);
+      capture(h);
+      CHECK(     holds(blk_srm, other, sizeof(other)) && recovered() == 1
+            && holding("cfg/recovery", want, size) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "item_held_worker: not replaced, or shown again");
+      block_copies(false);
+      capture(h);
+      capture(h);
+      CHECK(holds(blk_srm, image(), 12),
+            "item_held_worker: not written once copied");
       autosave_deinit();
    }
 }
@@ -4745,8 +4958,13 @@ int main(void)
    test_item_changed_elsewhere();
    test_item_flush_points();
    test_item_cut_noticed();
+   test_item_held_unsynced();
+   test_item_held_close();
+   test_items_held_one_notice();
+   test_item_held_unwritable();
 #ifdef HAVE_THREADS
    test_autosave_item();
+   test_item_held_worker();
    test_generation();
    test_generation_stuck();
    test_blob_autosave_unsaved();

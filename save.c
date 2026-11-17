@@ -613,10 +613,17 @@ static void save_file_rec_notice(const char *path, int place, bool log)
          log);
 }
 
+/* While a save of the files writes save items: the recovery file it
+ * last named, not shown again by that save, and whether it named a
+ * held file, which then names the others it holds. */
+static bool save_items_rec_once;
+static bool save_items_held_shown;
+static char *save_items_rec_shown;
+
 /* A copy that failed: with @held (the image went to the held file)
- * the file's folder once a session, unless a flush's image replaced it
- * and that flush's notice names it; else, once a session, that it
- * stays in memory. */
+ * the file's folder once a session and once a save of the files,
+ * unless a flush's image replaced it and that flush's notice names it;
+ * else, once a session, that it stays in memory. */
 static void save_file_backup_notice(struct save_file *f, const char *path,
       bool held, bool log)
 {
@@ -624,9 +631,13 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
    {
       if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
             && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
-               & SAVE_FILE_HELD_NOTICED))
+               & SAVE_FILE_HELD_NOTICED)
+            && !save_items_held_shown)
+      {
          save_file_rec_notice(path,
                (int)save_backups_place_of(f->held_path), log);
+         save_items_held_shown = save_items_rec_once;
+      }
    }
    else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
             & SAVE_FILE_BACKUP_NOTICED))
@@ -2149,11 +2160,6 @@ static bool content_load_ram_file(unsigned slot)
    return success;
 }
 
-/* While a save of the files writes save items: the recovery file it
- * last named, not shown again by that save. */
-static bool save_items_rec_once;
-static char *save_items_rec_shown;
-
 /* The image a close or flush write could not put in @path goes to a
  * recovery file, uncompressed; either way the user is told. An erase
  * leaves nothing to recover. False when it is lost. */
@@ -3501,6 +3507,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
                   copy, kept))
          ret = false;
    save_items_rec_once         = false;
+   save_items_held_shown       = false;
    free(save_items_rec_shown);
    save_items_rec_shown        = NULL;
    return ret;
