@@ -55,12 +55,24 @@ static void *io_test_items_realloc(void *ptr, size_t len)
 #ifdef HAVE_THREADS
 #include <rthreads/retro_eventcount.h>
 void test_commit_wait(retro_eventcount_t *ec, int key);
+bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
+      int64_t timeout_us);
+int64_t test_time_usec(void);
 #define retro_eventcount_commit_wait test_commit_wait
+#define retro_eventcount_commit_wait_timeout test_commit_wait_timeout
+#define cpu_features_get_time_usec test_time_usec
 #endif
 #include "../../../save.c"
 #undef filestream_atomic_in_place
 #undef filestream_write_file_atomic_synced
 #undef retro_eventcount_commit_wait
+#undef retro_eventcount_commit_wait_timeout
+#undef cpu_features_get_time_usec
+#ifdef HAVE_THREADS
+bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
+      int64_t timeout_us);
+retro_time_t cpu_features_get_time_usec(void);
+#endif
 bool filestream_atomic_in_place(const char *path);
 bool filestream_write_file_atomic_synced(const char *path, const void *data,
       int64_t size);
@@ -210,6 +222,14 @@ static video_driver_state_t video_st;
 video_driver_state_t *video_state_get_ptr(void)
 {
    return &video_st;
+}
+
+/* A frame the core ran at @fps, as runloop.c counts it */
+static void ran(double fps)
+{
+   runloop_st.core_frames++;
+   video_st.av_info.timing.fps = fps;
+   event_save_items_ran();
 }
 
 bool content_finish_tmp(const char *path, bool ok, bool sync)
@@ -2788,6 +2808,7 @@ static void test_orphan_recovered_unwritten(void)
 #ifdef HAVE_THREADS
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
+static bool serve_until_requested(autosave_t *h);
 #endif
 
 /* The close as runloop.c makes it: the image just before
@@ -3041,7 +3062,7 @@ static void test_snapshot_close_unthreaded(void)
       CHECK(save_files() && holds(srm_path, settled, 12),
             "close_unthreaded: the close's save");
       if (pass)
-         event_save_items_ran(60.0);
+         ran(60.0);
       snapshot_ready = false;
       wram[1]        = 2;
       event_save_items_unloading(true, false);
@@ -3760,6 +3781,9 @@ static char refused_temp[PATH_MAX_LENGTH];
 /* The worker's temporary, renamed (0), refused (1), held (2), let go
  * with the next held (3) or held once renamed (4) */
 static char worker_temp[PATH_MAX_LENGTH];
+/* The worker's renames of worker_temp while counted, refused ones too */
+static retro_atomic_int_t worker_renames  = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t renames_counted = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_held =
@@ -3813,6 +3837,9 @@ static int64_t RETRO_CALLCONV cutting_write(
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
 {
+   if (     retro_atomic_load_acquire_int(&renames_counted)
+         && string_is_equal(old_path, worker_temp))
+      retro_atomic_fetch_add_int(&worker_renames, 1);
    if (*refused_temp && string_is_equal(old_path, refused_temp))
       return -1;
    if (     retro_atomic_load_acquire_int(&worker_rename_mode) == 4
@@ -4923,6 +4950,25 @@ void test_commit_wait(retro_eventcount_t *ec, int key)
    retro_atomic_fetch_add_int(&wait_leaves, 1);
 }
 
+/* The settle lanes' clock, moved by the lane only while its workers
+ * wait for a check; each rest ends at once. Set while no worker runs. */
+static bool fake_clock;
+static int64_t fake_now;
+
+bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
+      int64_t timeout_us)
+{
+   if (!fake_clock)
+      return retro_eventcount_commit_wait_timeout(ec, key, timeout_us);
+   retro_eventcount_cancel_wait(ec);
+   return false;
+}
+
+int64_t test_time_usec(void)
+{
+   return fake_clock ? fake_now : cpu_features_get_time_usec();
+}
+
 /* Where a stalled run's worker is */
 static void tell_worker(autosave_t *h)
 {
@@ -4999,7 +5045,7 @@ static void core_frames(unsigned n, double fps)
    for (i = 0; i < n; i++)
    {
       event_save_items_fill(false);
-      event_save_items_ran(fps);
+      ran(fps);
       autosave_check();
    }
 }
@@ -5515,7 +5561,7 @@ static void test_snapshot_cap(void)
          && retro_atomic_load_acquire_int(&h->snapshot_requested),
          "cap: copied before 10 s of frames");
    event_save_items_fill(false);
-   event_save_items_ran(30.0);
+   ran(30.0);
    capture(h);
    CHECK(holds(srm_path, image(), 12), "cap: not copied at the cap");
    CHECK(logged('W', told) == 1 && !errors(), "cap: not logged once");
@@ -5532,7 +5578,7 @@ static void test_snapshot_cap(void)
    core_frames(1199, 120.0);
    CHECK(!holds(srm_path, image(), 12), "cap: copied early at 120 fps");
    event_save_items_fill(false);
-   event_save_items_ran(120.0);
+   ran(120.0);
    capture(h);
    CHECK(holds(srm_path, image(), 12) && logged('W', told) == 1,
          "cap: not copied at 120 fps, or logged again");
@@ -5561,6 +5607,338 @@ static void test_snapshot_cap(void)
          && holds(flash_path, "abcdef", 6) && !logged('W', told),
          "cap: a failed fill did not end the refusal");
    autosave_deinit();
+}
+
+/* Settle lanes: item 0, on disk, autosaved every @interval s on the
+ * lane's clock at 60 fps; SETTLE_BIG is one segment over 1 MiB. */
+#define SETTLE_GEN 1
+#define SETTLE_CAN 2
+#define SETTLE_BIG 4
+static unsigned char settle_big[(1 << 20) + 8];
+
+static autosave_t *settle_start(unsigned flags, unsigned interval)
+{
+   struct retro_save_item items[1];
+   start();
+   fake_clock       = true;
+   fake_now         = 1000000000;
+   use_generation   = (flags & SETTLE_GEN) != 0;
+   use_can_snapshot = (flags & SETTLE_CAN) != 0;
+   snapshot_ready   = true;
+   video_st.av_info.timing.fps = 60.0;
+   items[0] = buffer_item("srm", srm_path);
+   if (flags & SETTLE_BIG)
+   {
+      memset(settle_big, 0, sizeof(settle_big));
+      segs[0].data           = settle_big;
+      segs[0].size           = sizeof(settle_big);
+      items[0].num_segments = 1;
+      put(srm_path, settle_big, sizeof(settle_big));
+   }
+   else
+      put(srm_path, image(), 12);
+   register_items(items, 1);
+   event_load_save_files(false);
+   worker_rename(srm_path, 0);
+   retro_atomic_store_release_int(&renames_counted, 1);
+   CHECK(autosave_init(false, interval), "settle: autosave_init");
+   if (!save_item_files.files || !save_item_files.files[0].autosave)
+   {
+      CHECK(0, "settle: no item worker");
+      fake_clock = false;
+      return NULL;
+   }
+   wait_requested(save_item_files.files[0].autosave);
+   return save_item_files.files[0].autosave;
+}
+
+/* The worker's writes */
+static int writes(void)
+{
+   return retro_atomic_load_acquire_int(&worker_renames);
+}
+
+static void settle_end(void)
+{
+   autosave_deinit();
+   worker_rename(NULL, 0);
+   retro_atomic_store_release_int(&renames_counted, 0);
+   fake_clock = false;
+}
+
+/* The file holds item 0's memory */
+static bool settle_holds(bool big)
+{
+   static unsigned char buf[sizeof(settle_big) + 1];
+   size_t got;
+   FILE *f;
+   if (!big)
+      return holds(srm_path, image(), 12);
+   if (!(f = fopen(srm_path, "rb")))
+      return false;
+   got = fread(buf, 1, sizeof(buf), f);
+   fclose(f);
+   return     got == sizeof(settle_big)
+          && !memcmp(buf, settle_big, sizeof(settle_big));
+}
+
+/* A change, as the core writes it */
+static void settle_change(unsigned char v)
+{
+   wram[0]       = v;
+   settle_big[0] = v;
+   generation++;
+}
+
+/* A burst of changes, then quiet: one write, of the last image, at
+ * the first quiet check once 2 s of frames ran. With a generation the
+ * item is not copied to see it change, so one over 1 MiB settles too;
+ * without, it is copied each check and compared. */
+static void test_settle_burst(void)
+{
+   static const unsigned flags[3] = { SETTLE_GEN, 0,
+      SETTLE_GEN | SETTLE_BIG };
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool big = (flags[pass] & SETTLE_BIG) != 0;
+      autosave_t *h;
+      unsigned i;
+      int w;
+      if (!(h = settle_start(flags[pass], 1)))
+         return;
+      w = writes();
+      for (i = 1; i <= 3; i++)
+      {
+         settle_change((unsigned char)i);
+         runloop_st.core_frames += 30;
+         capture(h);
+      }
+      CHECK(writes() == w, "settle_burst: written mid-burst");
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(writes() == w + 1 && settle_holds(big),
+            "settle_burst: not one write of the last image");
+      capture(h);
+      capture(h);
+      CHECK(writes() == w + 1, "settle_burst: written again");
+      settle_end();
+   }
+}
+
+/* Not quiet while can_snapshot() says the game is saving, up to 10 s
+ * of its frames */
+static void test_settle_mid_save(void)
+{
+   const char *told = "while the game was still saving it";
+   autosave_t *h;
+   unsigned i;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   w              = writes();
+   snapshot_ready = false;
+   settle_change(1);
+   capture(h);
+   for (i = 0; i < 4; i++)
+   {
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+   }
+   CHECK(writes() == w, "settle_mid_save: written mid-save");
+   snapshot_ready = true;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+         "settle_mid_save: not written once the save finished");
+
+   snapshot_ready = false;
+   settle_change(2);
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES - 1;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1, "settle_mid_save: copied before the cap");
+   runloop_st.core_frames++;
+   capture(h);
+   capture(h);
+   CHECK(     writes() == w + 2 && holds(srm_path, image(), 12)
+         && logged('W', told) == 1,
+         "settle_mid_save: not copied at the cap, or not logged");
+   settle_end();
+}
+
+/* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
+ * and 100 at 50 Hz; a check with no frames run writes nothing. */
+static void test_settle_frames(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned gate = pass ? 100 : 120;
+      autosave_t *h;
+      unsigned i;
+      int w;
+      if (!(h = settle_start(SETTLE_GEN, 1)))
+         return;
+      video_st.av_info.timing.fps = pass ? 50.0 : 60.0;
+      w = writes();
+      settle_change(1);
+      capture(h);
+      for (i = 0; i < 5; i++)
+         capture(h);
+      CHECK(writes() == w, "settle_frames: written with no frames run");
+      runloop_st.core_frames += gate - 1;
+      capture(h);
+      capture(h);
+      CHECK(writes() == w, "settle_frames: written a frame early");
+      runloop_st.core_frames++;
+      capture(h);
+      capture(h);
+      CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+            pass ? "settle_frames: not written after 100 frames at 50 Hz"
+                 : "settle_frames: not written after 120 frames at 60 Hz");
+      settle_end();
+   }
+}
+
+/* A change at every check: one write per busy period, 60 s from the
+ * first change not yet written. */
+static void test_settle_busy(void)
+{
+   autosave_t *h;
+   unsigned i;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN, 1)))
+      return;
+   w = writes();
+   for (i = 0; i <= 61; i++)
+   {
+      settle_change((unsigned char)(i + 1));
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      if (i == 30 || i == 61)
+         capture(h);
+      if (i == 29 || i == 60)
+         CHECK(writes() == w + (i == 60),
+               "settle_busy: written before the busy period ended");
+      if (i == 30 || i == 61)
+         CHECK(writes() == w + 1 + (i == 61) && holds(srm_path, image(), 12),
+               "settle_busy: not written once a busy period");
+      fake_now += AUTOSAVE_SETTLE_USEC;
+   }
+   settle_end();
+}
+
+/* Saves that keep ending: three at once, then one per three
+ * intervals. */
+static void test_settle_cap(void)
+{
+   autosave_t *h;
+   unsigned i;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN, 1)))
+      return;
+   w = writes();
+   for (i = 1; i <= 4; i++)
+   {
+      settle_change((unsigned char)i);
+      capture(h);
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(writes() == w + (i < 4 ? (int)i : 3),
+            "settle_cap: a burst of three not written, or a fourth not "
+            "held");
+   }
+   fake_now += 2000000;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 3, "settle_cap: written before three intervals");
+   fake_now += 1000000;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 4 && holds(srm_path, image(), 12),
+         "settle_cap: not written after three intervals");
+   settle_end();
+}
+
+/* Today's rule, written at the first change, above 10 s, and for an
+ * item over 1 MiB with no generation; settling at 10 s. */
+static void test_settle_off(void)
+{
+   static const unsigned flags[3]    = { SETTLE_GEN, SETTLE_BIG,
+      SETTLE_GEN };
+   static const unsigned interval[3] = { 11, 1, 10 };
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool big = (flags[pass] & SETTLE_BIG) != 0;
+      autosave_t *h;
+      int w;
+      if (!(h = settle_start(flags[pass], interval[pass])))
+         return;
+      w = writes();
+      settle_change(1);
+      capture(h);
+      if (pass < 2)
+         CHECK(writes() == w + 1 && settle_holds(big),
+               pass ? "settle_off: over 1 MiB, not written at once"
+                    : "settle_off: above 10 s, not written at once");
+      else
+         CHECK(writes() == w, "settle_off: at 10 s, written at once");
+      settle_end();
+   }
+}
+
+/* A failed write is tried again an interval later, not at the next
+ * check. */
+static void test_settle_retry(void)
+{
+   autosave_t *h;
+   if (!(h = settle_start(SETTLE_GEN, 1)))
+      return;
+   worker_rename(srm_path, 1);
+   settle_change(1);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(!holds(srm_path, image(), 12), "settle_retry: the write not refused");
+   worker_rename(NULL, 0);
+   capture(h);
+   capture(h);
+   capture(h);
+   CHECK(!holds(srm_path, image(), 12),
+         "settle_retry: tried again before the interval");
+   fake_now += 1000000;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12),
+         "settle_retry: not tried again after the interval");
+   settle_end();
+}
+
+/* A flush of the image a settle wrote writes nothing more. */
+static void test_settle_flush(void)
+{
+   autosave_t *h;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN, 1)))
+      return;
+   w = writes();
+   settle_change(1);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+         "settle_flush: not written");
+   event_flush_save_files(true, false, 0);
+   CHECK(serve_until_requested(h), "settle_flush: the flush not taken");
+   CHECK(writes() == w + 1, "settle_flush: the flush wrote it again");
+   settle_end();
 }
 
 /* A registration from inside can_snapshot() is refused with one
@@ -9552,6 +9930,14 @@ int main(void)
    test_blob_autosave_unsaved();
    test_snapshot_wait();
    test_snapshot_cap();
+   test_settle_burst();
+   test_settle_mid_save();
+   test_settle_frames();
+   test_settle_busy();
+   test_settle_cap();
+   test_settle_off();
+   test_settle_retry();
+   test_settle_flush();
    test_snapshot_reregister();
    test_start_after_empty();
    test_start_retry();

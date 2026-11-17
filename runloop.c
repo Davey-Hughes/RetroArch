@@ -8198,7 +8198,7 @@ static bool display_menu_libretro(
       if (core_run())
       {
          runloop_st->core_frames++;
-         event_save_items_ran(video_st->av_info.timing.fps);
+         event_save_items_ran();
       }
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
@@ -10774,7 +10774,7 @@ int runloop_iterate(void)
    if (frame_advanced)
    {
       runloop_st->core_frames++;
-      event_save_items_ran(video_st->av_info.timing.fps);
+      event_save_items_ran();
    }
 
    runloop_load_deferred_auto_state();

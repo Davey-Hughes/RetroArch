@@ -700,6 +700,13 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 #define AUTOSAVE_SETTLE_FPS_MAX  1000.0
 #define AUTOSAVE_SETTLE_BURST    3
 
+/* What an item's worker asks of a check by the item's generation
+ * while it settles: whether it was quiet, a copy if it still is, or a
+ * copy. */
+#define AUTOSAVE_ASK_CHECK 0
+#define AUTOSAVE_ASK_QUIET 1
+#define AUTOSAVE_ASK_COPY  2
+
 /* Autosave support. */
 struct autosave_st
 {
@@ -707,10 +714,6 @@ struct autosave_st
    /* Item writers that left their item, until their workers end; room
     * for each live one is kept from its start */
    autosave_t **retired;
-   /* The core's frame rate and the frames it ran, from
-    * event_save_items_ran() */
-   double fps;
-   unsigned frames;
    unsigned num;
    unsigned num_retired;
    unsigned retired_cap;
@@ -745,7 +748,8 @@ struct autosave
    /* main_gen when flush_buf[i] and the snapshot were filled */
    int flush_gen[2];
    int snapshot_gen;
-   /* The core's frame count and rate when the snapshot was filled */
+   /* The core's frame count and rate when the snapshot was filled, or
+    * an item's check answered */
    double snapshot_fps;
    unsigned snapshot_frames;
    /* Worker only: main_gen of the last image written here */
@@ -785,10 +789,13 @@ struct autosave
    void *final;
    size_t final_size;
    size_t final_cap;
-   /* Main thread, items: the generation of the last snapshot, and the
-    * frame can_snapshot() began to say false */
+   /* Main thread, items: the generation of the last snapshot and of
+    * the last check, and the frame can_snapshot() began to say false */
    uint64_t generation;
+   uint64_t check_generation;
    unsigned refused_at;
+   /* AUTOSAVE_ASK_*: set with each request */
+   unsigned ask;
    /* The item's index; SAVE_ITEMS_NONE for a slot */
    unsigned item;
    /* Main thread only: retired, when to try a replacement again */
@@ -839,6 +846,10 @@ struct autosave
    /* Main thread, items */
    bool has_generation;
    bool refusing;
+   /* Set with the answer: a check by generation, not a copy, and
+    * whether the item was unchanged and could be copied */
+   bool checked;
+   bool check_quiet;
    /* The last snapshot was taken while can_snapshot() said true */
    bool settled;
    /* flush_buf[i] was taken while can_snapshot() said true */
@@ -1300,12 +1311,13 @@ static unsigned autosave_settle_frames(double fps)
  * once the core has run autosave_settle_frames() since it was first
  * seen, paid from credit (one write per 3 intervals, bursts of
  * AUTOSAVE_SETTLE_BURST), or @busy after it was first seen; a write
- * that failed an interval after it. */
+ * that failed an interval after it. A @checked item was answered by
+ * its generation only because it is not on disk. */
 static bool autosave_settled(autosave_t *save, struct autosave_settle *st,
-      bool changed, retro_time_t now, retro_time_t busy)
+      bool changed, bool checked, retro_time_t now, retro_time_t busy)
 {
    retro_time_t cost = (retro_time_t)save->interval * 3000000;
-   if (     !save->unwritten
+   if (     !checked && !save->unwritten
          && retro_atomic_load_acquire_int(&save->main_gen) == save->put_gen
          && save->snapshot_size == save->bufsize
          && !memcmp(save->buffer, save->snapshot, save->bufsize))
@@ -1345,17 +1357,12 @@ static void autosave_thread(void *data)
          (const uint8_t*)save->buffer, save->bufsize);
    bool prev_changed = false;
    retro_time_t busy = (retro_time_t)save->interval * 1000000;
-   retro_time_t rest = busy;
    struct autosave_settle st;
-   /* Save RAM only: an item's copy carries no frame count. */
-   bool settle       =    save->item == SAVE_ITEMS_NONE
-                       && save->bufsize <= AUTOSAVE_SETTLE_SIZE
-                       && save->interval
-                       && save->interval <= AUTOSAVE_SETTLE_INTERVAL;
+   bool settle       = false;
+   /* A due check's copy is asked for */
+   bool asked        = false;
    if (busy < AUTOSAVE_BUSY_USEC)
       busy = AUTOSAVE_BUSY_USEC;
-   if (settle)
-      rest = AUTOSAVE_SETTLE_USEC;
    st.since          = 0;
    st.credit         = (retro_time_t)save->interval * 3000000
       * AUTOSAVE_SETTLE_BURST;
@@ -1392,21 +1399,37 @@ static void autosave_thread(void *data)
       if (retro_atomic_load_acquire_int(&save->snapshot_requested))
          continue;
 
-      /* The snapshot remains ours until the next request. Settling,
-       * as autosave_settled() says; otherwise written at the first
-       * check after a quiet one, once it settles, or once per busy
-       * period while it keeps changing; one not yet on disk (a failed
-       * or dropped write) at once. */
+      /* The snapshot remains ours until the next request. Settling
+       * (by the item's generation, or a copy of 1 MiB or less), as
+       * autosave_settled() says; otherwise written at the first check
+       * after a quiet one, once it settles, or once per busy period
+       * while it keeps changing; one not yet on disk (a failed or
+       * dropped write) at once. */
       {
-         uint32_t crc     = encoding_crc32(0,
+         bool checked     = save->checked;
+         uint32_t crc     = checked ? prev_crc : encoding_crc32(0,
                (const uint8_t*)save->snapshot, save->snapshot_size);
-         bool changed     = crc != prev_crc;
+         bool changed     = checked ? !save->check_quiet : crc != prev_crc;
          retro_time_t now = cpu_features_get_time_usec();
-         bool due         = settle
-            ? autosave_settled(save, &st, changed, now, busy)
-            :    save->unwritten || !changed || !prev_changed
-              || now - save->last_write >= busy;
-         save->pending    = !due && (!settle || st.dirty);
+         bool due;
+         settle           =    save->interval
+                            && save->interval <= AUTOSAVE_SETTLE_INTERVAL
+                            && (   checked
+                                || save->snapshot_size <= AUTOSAVE_SETTLE_SIZE);
+         if (asked && !checked)
+            due = true;
+         else if (settle)
+            due = autosave_settled(save, &st, changed, checked, now, busy);
+         else
+            due =    save->unwritten || !changed || !prev_changed
+                  || now - save->last_write >= busy;
+         asked            = due && checked;
+         save->pending    = asked || (!due && (!settle || st.dirty));
+         /* A quiet check's copy holds what it saw. */
+         save->ask        = !asked ? AUTOSAVE_ASK_CHECK
+                          : changed ? AUTOSAVE_ASK_COPY : AUTOSAVE_ASK_QUIET;
+         if (asked)
+            continue;
          if (due)
          {
             autosave_put(save, save->snapshot, save->snapshot_size,
@@ -1434,7 +1457,9 @@ static void autosave_thread(void *data)
          if (autosave_quitting(save) || autosave_flush_waiting(save))
             retro_eventcount_cancel_wait(&save->ec);
          else
-            retro_eventcount_commit_wait_timeout(&save->ec, key, rest);
+            retro_eventcount_commit_wait_timeout(&save->ec, key, settle
+                  ? AUTOSAVE_SETTLE_USEC
+                  : (retro_time_t)save->interval * 1000000);
          autosave_take_flush(save);
       }
    }
@@ -1523,10 +1548,14 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->final_size            = 0;
    handle->final_cap             = 0;
    handle->generation            = 0;
+   handle->check_generation      = 0;
    handle->refused_at            = 0;
+   handle->ask                   = AUTOSAVE_ASK_CHECK;
    handle->item                  = item;
    handle->has_generation        = false;
    handle->refusing              = false;
+   handle->checked               = false;
+   handle->check_quiet           = false;
    handle->settled               = false;
    handle->flush_settled[0]      = false;
    handle->flush_settled[1]      = false;
@@ -3613,7 +3642,7 @@ bool event_save_items_fill_pending(void)
    return save_item_files.fill_pending;
 }
 
-void event_save_items_ran(double fps)
+void event_save_items_ran(void)
 {
    unsigned i;
    /* The game has moved on from what each file keeps. */
@@ -3624,10 +3653,6 @@ void event_save_items_ran(double fps)
       free(save_item_files.files[i].stopped);
       save_item_files.files[i].stopped   = NULL;
    }
-#ifdef HAVE_THREADS
-   autosave_state.fps = fps;
-   autosave_state.frames++;
-#endif
 }
 
 /* @data to @path, after the copies @f owes. With @drop, its last
@@ -4016,10 +4041,10 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
  * autosave copies anyway */
 #define AUTOSAVE_SETTLE_SECONDS 10
 
-/* Item writer @h's snapshot, at its worker's request. False when none
- * is taken at this check: unchanged by its generation, a grow not
- * filled yet, mid-save short of the cap, a blob over its max_size or
- * not saved, or no memory. */
+/* Item writer @h's snapshot, at its worker's request, or the check
+ * it asked for. False when neither is done at this check: unchanged by
+ * its generation, a grow not filled yet, mid-save short of the cap, a
+ * blob over its max_size or not saved, or no memory. */
 static bool autosave_fill_item(autosave_t *h)
 {
    size_t len;
@@ -4027,6 +4052,7 @@ static bool autosave_fill_item(autosave_t *h)
    const save_item_t *it;
    uint64_t generation         = 0;
    bool settled                = true;
+   bool ready                  = true;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
    if (!set || h->item >= save_item_files.num)
@@ -4045,24 +4071,42 @@ static bool autosave_fill_item(autosave_t *h)
    /* A grow waits for its fill from the tail at the frame start. */
    if (r->grow_from)
       return false;
-   /* Mid-save: asked again each check, copied anyway at the cap. */
+   /* Mid-save: taken as finished once it has said so to the cap */
    if (set->iface.can_snapshot)
    {
       if ((settled = save_items_can_snapshot(set, h->item)))
          h->refusing = false;
       else
       {
+         unsigned frames = runloop_state_get_ptr()->core_frames;
          if (!h->refusing)
          {
             h->refusing   = true;
-            h->refused_at = autosave_state.frames;
+            h->refused_at = frames;
          }
-         if (autosave_state.frames - h->refused_at
-               < (autosave_state.fps > 0.0 ? autosave_state.fps : 60.0)
-               * AUTOSAVE_SETTLE_SECONDS)
-            return false;
+         ready =    frames - h->refused_at
+                 >=   autosave_settle_frames(
+                        video_state_get_ptr()->av_info.timing.fps)
+                    * (AUTOSAVE_SETTLE_SECONDS * 1000000
+                       / AUTOSAVE_SETTLE_USEC);
       }
    }
+   /* Settling: answered by its generation, quiet when unchanged since
+    * the last check and ready; copied once its worker asks, only as
+    * that check saw it unless it asks for any copy. */
+   if (     h->has_generation && h->ask != AUTOSAVE_ASK_COPY
+         && h->interval && h->interval <= AUTOSAVE_SETTLE_INTERVAL
+         && (   h->ask == AUTOSAVE_ASK_CHECK || !ready
+             || generation != h->check_generation))
+   {
+      h->check_quiet      = ready && generation == h->check_generation;
+      h->check_generation = generation;
+      h->checked          = true;
+      return true;
+   }
+   /* Asked again each check */
+   if (!ready)
+      return false;
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
    {
       len = save_items_blob_size(set, h->item);
@@ -4118,6 +4162,8 @@ static bool autosave_fill_item(autosave_t *h)
    h->settled        = settled;
    h->snapshot_put   = false;
    h->snapshot_last  = true;
+   h->checked        = false;
+   h->check_generation = generation;
    if (!settled && !r->cap_told)
    {
       r->cap_told = true;
@@ -4143,7 +4189,9 @@ static void autosave_items_check(void)
       if (     !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || !autosave_fill_item(h))
          continue;
-      h->snapshot_gen = retro_atomic_load_relaxed_int(&h->main_gen);
+      h->snapshot_gen    = retro_atomic_load_relaxed_int(&h->main_gen);
+      h->snapshot_frames = runloop_state_get_ptr()->core_frames;
+      h->snapshot_fps    = video_state_get_ptr()->av_info.timing.fps;
       retro_atomic_store_release_int(&h->snapshot_requested, 0);
       retro_eventcount_notify(&h->ec);
    }
@@ -4208,10 +4256,11 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
    free(image);
    if (h)
    {
-      r->took_image     = false;
-      h->generation     = generation;
-      h->has_generation =    set->iface.get_generation != NULL
-                          && !r->generation_stuck;
+      r->took_image       = false;
+      h->generation       = generation;
+      h->check_generation = generation;
+      h->has_generation   =    set->iface.get_generation != NULL
+                            && !r->generation_stuck;
    }
    else if (len || set->iface.get_generation)
    {

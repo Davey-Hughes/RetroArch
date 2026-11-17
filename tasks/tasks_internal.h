@@ -603,8 +603,8 @@ void event_save_items_fill(bool is_sram_load_disabled);
 /* An item waits for that fill */
 bool event_save_items_fill_pending(void);
 
-/* After each frame the core ran, at its frame rate */
-void event_save_items_ran(double fps);
+/* After each frame the core ran */
+void event_save_items_ran(void);
 
 /* Just before retro_unload_game() */
 void event_save_items_unloading(bool is_sram_used, bool saves_off);
