@@ -3784,6 +3784,8 @@ static char worker_temp[PATH_MAX_LENGTH];
 /* The worker's renames of worker_temp while counted, refused ones too */
 static retro_atomic_int_t worker_renames  = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t renames_counted = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Those that landed, from the lane's start */
+static retro_atomic_int_t worker_puts     = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_held =
@@ -3837,6 +3839,7 @@ static int64_t RETRO_CALLCONV cutting_write(
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
 {
+   int ret;
    if (     retro_atomic_load_acquire_int(&renames_counted)
          && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_renames, 1);
@@ -3845,7 +3848,8 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
    if (     retro_atomic_load_acquire_int(&worker_rename_mode) == 4
          && string_is_equal(old_path, worker_temp))
    {
-      int ret = retro_vfs_file_rename_impl(old_path, new_path);
+      if (!(ret = retro_vfs_file_rename_impl(old_path, new_path)))
+         retro_atomic_fetch_add_int(&worker_puts, 1);
       retro_atomic_store_release_int(&worker_rename_held, 1);
       while (retro_atomic_load_acquire_int(&worker_rename_mode) == 4)
          retro_sleep(1);
@@ -3871,7 +3875,10 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
          retro_sleep(1);
       retro_atomic_store_release_int(&copy_rename_held, 0);
    }
-   return retro_vfs_file_rename_impl(old_path, new_path);
+   ret = retro_vfs_file_rename_impl(old_path, new_path);
+   if (!ret && string_is_equal(old_path, worker_temp))
+      retro_atomic_fetch_add_int(&worker_puts, 1);
+   return ret;
 }
 
 static void rename_vfs(void)
@@ -3912,6 +3919,7 @@ static void unhook_vfs(void)
    refused_temp[0] = '\0';
    if (!retro_atomic_load_acquire_int(&worker_rename_mode))
       worker_temp[0] = '\0';
+   retro_atomic_store_release_int(&worker_puts, 0);
    rename_vfs();
 }
 
@@ -5062,6 +5070,20 @@ static bool wait_holds(const char *path, const void *data, size_t len)
    return false;
 }
 
+/* @n of the worker's renames onto its file have landed. Polls no fopen
+ * of it, which can refuse such a rename on Windows. */
+static bool wait_puts(int n)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&worker_puts) >= n)
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
 static void wait_rename_held(void)
 {
    unsigned i;
@@ -6166,7 +6188,7 @@ static void test_item_writer_retired_at_set(void)
    CHECK(save_files() && !exists(srm_path),
          "retired_at_set: written beside its writer");
    retro_atomic_store_release_int(&worker_rename_mode, 0);
-   CHECK(wait_holds(srm_path, newer, 12),
+   CHECK(wait_puts(2) && holds(srm_path, newer, 12),
          "retired_at_set: the last image lost, or under an older one");
    retired_gone();
    worker_rename(NULL, 0);
@@ -6183,11 +6205,12 @@ static void test_item_worker_flush(void)
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
+   worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
    wram[0] = 1;
    event_flush_kept_save_files(true, false);
-   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+   CHECK(wait_puts(1) && holds(srm_path, image(), 12) && !saved(srm_path),
          "worker_flush: not written by the worker");
    autosave_deinit();
 }
@@ -6297,7 +6320,7 @@ static void test_retire_without_join(void)
          && !retro_atomic_load_acquire_int(&h->exited),
          "retire_without_join: not retired with its last image");
    retro_atomic_store_release_int(&worker_rename_mode, 0);
-   CHECK(wait_holds(srm_path, last, 12),
+   CHECK(wait_puts(2) && holds(srm_path, last, 12),
          "retire_without_join: the last image not written");
    retired_gone();
    worker_rename(NULL, 0);
@@ -6315,6 +6338,7 @@ static void test_retire_no_memory(void)
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
+   worker_rename(srm_path, 0);
    if (!start_autosave(false))
       return;
    wram[0] = 1;
@@ -6326,7 +6350,7 @@ static void test_retire_no_memory(void)
    CHECK(     autosave_state.num_retired == 1
          && !save_item_files.num_orphans,
          "retire_no_memory: not retired with its last image");
-   CHECK(wait_holds(srm_path, image(), 12),
+   CHECK(wait_puts(1) && holds(srm_path, image(), 12),
          "retire_no_memory: the last image lost");
    retired_gone();
    autosave_deinit();
@@ -6378,7 +6402,7 @@ static void test_retired_then_new_item(void)
    h->interval = 0;
    wram[1] = 5;
    capture(h);
-   CHECK(wait_holds(srm_path, image(), 12),
+   CHECK(wait_puts(2) && holds(srm_path, image(), 12),
          "retired_then_new: the new worker does not write");
    autosave_deinit();
 }
@@ -6447,12 +6471,13 @@ static void test_left_out_back_retired(void)
    items[0].label = "Battery";
    register_items(items, 1);
    event_load_save_files(false);
+   worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
    wram[0] = 1;
    memcpy(older, image(), sizeof(older));
    capture(h);
-   CHECK(wait_holds(srm_path, older, 12),
+   CHECK(wait_puts(1) && holds(srm_path, older, 12),
          "left_out_back_retired: not written");
    worker_rename(srm_path, 2);
    wram[0] = 2;
@@ -6557,10 +6582,11 @@ static void test_waiting_image(void)
    CHECK(     !memcmp(image(), want, sizeof(want))
          && !save_item_files.num_orphans,
          "waiting_image: not filled from the orphan");
+   worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
    capture(h);
-   CHECK(wait_holds(srm_path, want, 12) && !saved(srm_path),
+   CHECK(wait_puts(1) && holds(srm_path, want, 12) && !saved(srm_path),
          "waiting_image: the orphan's image not written by the worker");
    autosave_deinit();
 
@@ -8364,6 +8390,8 @@ static void test_type_change_uncopied(void)
       event_load_save_files(false);
       block_copies(true);
 #ifdef HAVE_THREADS
+      if (pass == 3)
+         worker_rename(blk_srm, 0);
       if (pass >= 2 && pass != 5 && !start_autosave(false))
          return;
 #endif
@@ -8375,7 +8403,7 @@ static void test_type_change_uncopied(void)
 #ifdef HAVE_THREADS
       /* Pass 3 fills from the file its retired writer has written */
       if (pass == 3)
-         CHECK(wait_holds(blk_srm, want, sizeof(want)),
+         CHECK(wait_puts(1) && holds(blk_srm, want, sizeof(want)),
                "type_change_uncopied: the last image not written");
 #endif
       event_save_items_fill(false);
@@ -8845,6 +8873,7 @@ static void test_item_flush_points_worker(void)
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
+   worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
    h->interval = 100;
@@ -8852,7 +8881,7 @@ static void test_item_flush_points_worker(void)
    autosave_unlock();
    wram[0] = 1;
    event_flush_kept_save_files(true, false);
-   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+   CHECK(wait_puts(1) && holds(srm_path, image(), 12) && !saved(srm_path),
          "flush_worker: not written by the resting worker");
    filestream_delete(srm_path);
    event_flush_kept_save_files(true, false);
@@ -8874,7 +8903,7 @@ static void test_item_flush_points_worker(void)
          && !exists(srm_path),
          "flush_worker: a failure shown twice, or a kept image recovered");
    event_flush_kept_save_files(true, false);
-   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+   CHECK(wait_puts(2) && holds(srm_path, image(), 12) && !saved(srm_path),
          "flush_worker: not written once it can be");
    autosave_deinit();
 }
@@ -8902,6 +8931,8 @@ static void test_state_load_backs_up_item_worker(void)
       items[0] = buffer_item("srm", srm_path);
       register_items(items, 1);
       event_load_save_files(false);
+      if (!in_place_srm)
+         worker_rename(srm_path, 0);
       if (!(h = start_autosave(false)))
          break;
       h->interval = 100;
@@ -8910,7 +8941,9 @@ static void test_state_load_backs_up_item_worker(void)
       wram[0] = 1;
       memcpy(pre, image(), sizeof(pre));
       event_flush_save_files(true, false, bsl);
-      CHECK(wait_holds(srm_path, pre, 12) && !saved(srm_path),
+      CHECK(     (in_place_srm ? wait_holds(srm_path, pre, 12)
+                  : wait_puts(1) && holds(srm_path, pre, 12))
+            && !saved(srm_path),
             "state_load_worker: not written by the resting worker");
       CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
             "state_load_worker: a copy before the load");
@@ -8918,7 +8951,8 @@ static void test_state_load_backs_up_item_worker(void)
       wait_requested(h);
       autosave_lock();
       autosave_unlock();
-      written = wait_holds(srm_path, image(), 12);
+      written = in_place_srm ? wait_holds(srm_path, image(), 12)
+         : wait_puts(2) && holds(srm_path, image(), 12);
       /* The worker logs its copy: the log is read once it is joined. */
       autosave_deinit();
       CHECK(written && !saved(srm_path),
@@ -9081,6 +9115,8 @@ static void test_item_no_room(void)
       register_items(items, 1);
       event_load_save_files(false);
 #ifdef HAVE_THREADS
+      if (pass)
+         worker_rename(path, 0);
       if (pass && !(h = start_autosave(false)))
       {
          deep_item_remove(path);
@@ -9094,7 +9130,7 @@ static void test_item_no_room(void)
       if (h)
       {
          capture(h);
-         CHECK(wait_holds(path, image(), 12) && !saved(path),
+         CHECK(wait_puts(1) && holds(path, image(), 12) && !saved(path),
                "no_room: not written by the worker");
          capture(h);
       }
