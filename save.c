@@ -3913,6 +3913,7 @@ static void autosave_items_check(void)
          continue;
       autosave_serve(h);
       save_file_check_notices(h->file, h->path, false);
+      save_item_told_type(h->file, h->path);
       if (     !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || !autosave_fill_item(h))
          continue;
@@ -3924,7 +3925,10 @@ static void autosave_items_check(void)
    {
       autosave_t *h = autosave_state.retired[i];
       if (retro_atomic_load_acquire_int(&h->exited))
+      {
+         save_item_told_type(h->file, h->path);
          autosave_free(h, false, NULL);
+      }
       else
          autosave_state.retired[k++] = h;
    }
@@ -4050,6 +4054,15 @@ static void autosave_items_start(bool fresh)
    }
 }
 
+/* Joined at the close: W13 for a copy made since its last check */
+static void autosave_item_free(autosave_t *h)
+{
+   struct save_file *f = h->file;
+   autosave_free(h, true, NULL);
+   if (f)
+      save_item_told_type(f, f->path);
+}
+
 /* At autosave_deinit(): every item writer, joined. */
 static void autosave_items_free(void)
 {
@@ -4057,11 +4070,11 @@ static void autosave_items_free(void)
    for (i = 0; i < save_item_files.num; i++)
    {
       if (save_item_files.files[i].autosave)
-         autosave_free(save_item_files.files[i].autosave, true, NULL);
+         autosave_item_free(save_item_files.files[i].autosave);
       save_item_files.files[i].autosave = NULL;
    }
    for (i = 0; i < autosave_state.num_retired; i++)
-      autosave_free(autosave_state.retired[i], true, NULL);
+      autosave_item_free(autosave_state.retired[i]);
    free(autosave_state.retired);
    autosave_state.retired     = NULL;
    autosave_state.num_retired = 0;

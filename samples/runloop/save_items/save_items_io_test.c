@@ -6186,7 +6186,339 @@ static void test_cut_owed_inside_copy(void)
    CHECK(!recovered() && !errors(), "cut_owed_inside_copy: an error");
    autosave_deinit();
 }
+
+/* Item 0's worker once every retired writer has ended */
+static autosave_t *wait_item_worker(void)
+{
+   unsigned i;
+   autosave_t *h = NULL;
+   for (i = 0; !(h = save_item_files.files[0].autosave) && i < 5000; i++)
+   {
+      autosave_check();
+      event_save_items_fill(false);
+      retro_sleep(1);
+   }
+   if (!h)
+      CHECK(0, "no item worker once the retired one ended");
+   else
+   {
+      wait_requested(h);
+      h->interval = 0;
+   }
+   return h;
+}
+
+/* test_type_change_copy_named with a worker: the copy it makes is
+ * named once, at the check after it (0), at its reap once the item
+ * leaves (1), or at the close (2). */
+static void test_type_change_copy_named_worker(void)
+{
+   static const unsigned char stale[4] = {9, 9, 9, 9};
+   unsigned char file[12];
+   char dir[PATH_MAX_LENGTH];
+   char line[2 * PATH_MAX_LENGTH];
+   struct retro_save_item items[2];
+   autosave_t *h;
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0x70);
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      put(srm_path, file, sizeof(file));
+      CHECK(save_backups_copy_image(srm_path, SAVE_BACKUP_CORE_CHANGED,
+               stale, sizeof(stale), true, NULL) == SAVE_BACKUP_MADE,
+            "copy_named_worker: no older copy");
+      items[0] = card_item("a", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0] = buffer_item("b", srm_path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] ^= 0xff;
+      capture(h);
+      CHECK(     holds(srm_path, image(), 12)
+            && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2
+            && holding(BACKUPS, file, sizeof(file)) == 1,
+            "copy_named_worker: not written after its copy");
+      CHECK(!notices(MSG_SAVE_ITEM_TYPE_CHANGED),
+            "copy_named_worker: named before a check");
+      if (pass == 0)
+         autosave_check();
+      else if (pass == 1)
+      {
+         items[1] = buffer_item("c", b_path);
+         register_items(items + 1, 1);
+         retired_gone();
+      }
+      else
+         autosave_deinit();
+      save_backups_place_dir(dir, sizeof(dir), srm_path,
+            SAVE_BACKUPS_PLACE_COPIES, true);
+      snprintf(line, sizeof(line), "%s|%s", srm_path, dir);
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+            && logged('W', line) == 1, "copy_named_worker: not named");
+      if (pass == 0)
+      {
+         wram[0] ^= 0xff;
+         capture(h);
+         capture(h);
+         autosave_check();
+         CHECK(     holds(srm_path, image(), 12)
+               && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+               "copy_named_worker: named twice");
+      }
+      if (pass < 2)
+         autosave_deinit();
+   }
+}
+
+/* test_type_change_waiting with workers: the fill reads the old type's
+ * last image from its retired writer. The new item's worker, started
+ * once that writer has ended, copies the file holding it before its
+ * first write and names the copy at the next check (0). Stopped before
+ * that write (1), or retired with the item leaving, after its reap (2)
+ * or at the close (3), it leaves the copy and its name to the save of
+ * the files. */
+static void test_type_change_waiting_worker(void)
+{
+   unsigned char want[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[2];
+   autosave_t *h;
+   unsigned pass;
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      start();
+      put(sav_path, image(), 12);
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(!memcmp(image(), want, sizeof(want)),
+            "type_change_waiting_worker: not filled from the last image");
+      if (!(h = wait_item_worker()))
+         return;
+      CHECK(holds(sav_path, want, sizeof(want)),
+            "type_change_waiting_worker: the last image not written");
+      wram[2] = 9;
+      if (pass == 0)
+      {
+         capture(h);
+         CHECK(holds(sav_path, image(), 12),
+               "type_change_waiting_worker: not written");
+         autosave_check();
+      }
+      else if (pass == 1)
+      {
+         autosave_deinit();
+         CHECK(save_files() && holds(sav_path, image(), 12),
+               "type_change_waiting_worker: not written once stopped");
+      }
+      else
+      {
+         /* Its image waits for its writer to end (D49). */
+         items[1] = buffer_item("c", b_path);
+         register_items(items + 1, 1);
+         if (pass == 2)
+            retired_gone();
+         else
+            autosave_deinit();
+         CHECK(     holds(sav_path, want, sizeof(want))
+               && !notices(MSG_SAVE_ITEM_TYPE_CHANGED),
+               "type_change_waiting_worker: written beside its writer");
+         CHECK(save_files() && holds(sav_path, image(), 12),
+               "type_change_waiting_worker: the last image not written");
+      }
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, newest,
+                    sizeof(newest)) == 1
+            && holds(newest, want, sizeof(want)),
+            "type_change_waiting_worker: the copy is not the last image");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+            && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+            && !recovered() && !errors(),
+            "type_change_waiting_worker: not named once");
+      if (pass == 0 || pass == 2)
+         autosave_deinit();
+   }
+}
+
+/* test_waiting_refused with autosave on: the blob's worker starts only
+ * once the refused image waiting at its file is written, so the blob's
+ * first write copies that image, not the older file. */
+static void test_waiting_refused_worker(void)
+{
+   unsigned char old[12];
+   unsigned char a[12];
+   struct retro_save_item items[2];
+   unsigned i;
+
+   start();
+   memset(old, 0x21, sizeof(old));
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(a, image(), sizeof(a));
+   register_items(NULL, 0);
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   CHECK(autosave_init(false, 1), "waiting_refused_worker: autosave_init");
+   for (i = 0; i < 3; i++)
+   {
+      autosave_check();
+      event_save_items_fill(false);
+   }
+   CHECK(     !save_item_files.files[0].autosave
+         && holds(sav_path, old, sizeof(old)),
+         "waiting_refused_worker: a worker beside the waiting image");
+   CHECK(save_files() && holds(sav_path, "keep", 4),
+         "waiting_refused_worker: the blob not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
+         && holding(BACKUPS, a, sizeof(a)) == 1,
+         "waiting_refused_worker: the copy is not the waiting image");
+   event_save_items_fill(false);
+   CHECK(save_item_files.files[0].autosave != NULL,
+         "waiting_refused_worker: no worker once it is written");
+   CHECK(     notices(MSG_SAVE_FILE_UNREADABLE) == 1 && !recovered()
+         && !errors(), "waiting_refused_worker: not shown once");
+   autosave_deinit();
+}
 #endif
+
+/* A type change's copy that cannot be made: the file is never written
+ * over, and each image that cannot be written goes to a recovery file.
+ * Passes: the save of the files (0); the leaving item's last image
+ * (1); with workers, the new item's worker, which cannot copy either,
+ * and holds its image, then the save of the files after the close's
+ * join writes it there (2); its last
+ * image once the item leaves, recovered by its writer and shown at the
+ * reap (3) or at the close (4); a worker started after the fill took
+ * the waiting image, once that image's own copy has failed (5). */
+static void test_type_change_uncopied(void)
+{
+   unsigned char old[12];
+   unsigned char want[12];
+   unsigned char last[12];
+   struct retro_save_item items[2];
+   unsigned pass;
+#ifdef HAVE_THREADS
+   autosave_t *h;
+   const unsigned passes = 6;
+#else
+   const unsigned passes = 2;
+#endif
+
+   memset(old, 0x21, sizeof(old));
+   for (pass = 0; pass < passes; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      put(blk_srm, old, sizeof(old));
+      items[0]        = buffer_item("a", blk_srm);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      block_copies(true);
+#ifdef HAVE_THREADS
+      if (pass >= 2 && pass != 5 && !start_autosave(false))
+         return;
+#endif
+      wram[1]         = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+#ifdef HAVE_THREADS
+      /* Pass 3 fills from the file its retired writer has written */
+      if (pass == 3)
+         CHECK(wait_holds(blk_srm, want, sizeof(want)),
+               "type_change_uncopied: the last image not written");
+#endif
+      event_save_items_fill(false);
+      CHECK(!memcmp(image(), want, sizeof(want)),
+            "type_change_uncopied: not filled from the last image");
+      if (pass != 5)
+         wram[2] = 9;
+      memcpy(last, image(), sizeof(last));
+      if (pass < 2)
+      {
+         if (pass)
+         {
+            items[1] = buffer_item("c", b_path);
+            register_items(items + 1, 1);
+         }
+         CHECK(!save_files() && holds(blk_srm, old, sizeof(old)),
+               "type_change_uncopied: written without its copy");
+         CHECK(     recovered() == 2
+               && holding("cfg/recovery", want, sizeof(want)) == 1
+               && holding("cfg/recovery", last, sizeof(last)) == 1
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+               "type_change_uncopied: an image not recovered");
+         continue;
+      }
+#ifdef HAVE_THREADS
+      /* Pass 5's worker starts beside the image kept to be copied
+       * (D26). */
+      if (!(h = pass == 5 ? start_autosave(false) : wait_item_worker()))
+         return;
+      capture(h);
+      capture(h);
+      CHECK(holds(blk_srm, pass == 5 ? old : want, 12),
+            "type_change_uncopied: the worker wrote without its copy");
+      if (pass == 3 || pass == 4)
+      {
+         /* Its image waits for its writer to end (D49). */
+         wram[3] = 7;
+         memcpy(last, image(), sizeof(last));
+         items[1] = buffer_item("c", b_path);
+         register_items(items + 1, 1);
+      }
+      if (pass == 3)
+      {
+         save_files();
+         /* Only the held file, which the retiring worker may have
+          * given its last image already */
+         CHECK(recovered() == 1,
+               "type_change_uncopied: written beside its writer");
+         retired_gone();
+      }
+      else
+         autosave_deinit();
+      CHECK(!save_files(), "type_change_uncopied: written");
+      if (pass == 3)
+         autosave_deinit();
+      CHECK(holds(blk_srm, pass == 5 ? old : want, 12),
+            "type_change_uncopied: written over without its copy");
+      CHECK(     holding("cfg/recovery", last, sizeof(last)) == 1
+            && holding("cfg/recovery", want, sizeof(want))
+               == (pass == 5 ? 1 : 0),
+            "type_change_uncopied: an image lost");
+      /* Pass 5: the kept image's copy and the item's write each fail,
+       * into the file the worker's check held its image in, named by
+       * that check and again by the close's save */
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == (pass == 5 ? 2u : 1u),
+            "type_change_uncopied: the recovery not shown once");
+#endif
+   }
+}
 
 int main(void)
 {
@@ -6336,7 +6668,11 @@ int main(void)
    test_given_back_autosave();
    test_given_back_reinit();
    test_cut_owed_inside_copy();
+   test_type_change_copy_named_worker();
+   test_type_change_waiting_worker();
+   test_waiting_refused_worker();
 #endif
+   test_type_change_uncopied();
 
    save_items_clear();
    event_save_items_deinit();
