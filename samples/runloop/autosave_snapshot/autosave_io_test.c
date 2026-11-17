@@ -3098,8 +3098,9 @@ static void lane_flush_zero_bytes(void)
    CHECK(!copies("backups", SAVE_BACKUP_UNSAVED, NULL, 0)
          && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
          "zero_bytes: an empty recovery file");
-   CHECK(notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 1,
-         "zero_bytes: not told as not saved");
+   CHECK(     notices(MSG_SAVE_WRITE_FAILED) == 1
+         && notices(MSG_SAVE_RAM_CUT_COPIED) == 1 && notice_num == 2,
+         "zero_bytes: not told as not saved, or the cut copy not shown");
    flush_lane_end();
 }
 
@@ -3325,7 +3326,8 @@ static void lane_suspend_race(void)
    wait_requested();
    CHECK(holds(SAVE, ram, BIG / 2) && written_in_order("BFCFH"),
          "suspend: an older image written over the resized save");
-   CHECK(!notice_num, "suspend: told");
+   CHECK(notice_num == 1 && notices(MSG_SAVE_RAM_CUT_COPIED) == 1,
+         "suspend: told, or the resized save's copy not shown");
    flush_lane_end();
 }
 
@@ -4025,10 +4027,10 @@ static void cut_paid_once(int mode)
          && holds(newest, disk, BIG),
          "cut paid once: not one copy, of the old save");
    CHECK(holds(SAVE, ram, 2048), "cut paid once: the memory not written");
-   CHECK(     !notice_num
+   CHECK(     notice_num == 1 && notices(MSG_SAVE_RAM_CUT_COPIED) == 1
          && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
          && !copies("backups", SAVE_BACKUP_UNSAVED, NULL, 0),
-         "cut paid once: a recovery file or notice");
+         "cut paid once: a recovery file, or not one notice of the copy");
    use_test_vfs(false);
    path_deinit_savefile();
    clean();
@@ -7016,6 +7018,7 @@ static void lane_cut_copy_old_core(void)
    CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
          "cut: another copy");
    CHECK(holds(SAVE, ram, 2048), "cut: not written after the copy");
+   CHECK(notices(MSG_SAVE_RAM_CUT_COPIED) == 1, "cut: not shown once");
    path_deinit_savefile();
 
    /* Erased to 0 bytes with the pointer kept (Genesis Plus GX) */

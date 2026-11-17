@@ -93,7 +93,8 @@ enum save_file_flags
    SAVE_FILE_WRITTEN_AFTER      = (1 << 14),
    SAVE_FILE_HELD_NOTICED       = (1 << 15),
    /* With BACKUP_FAILED: its image went to the held file */
-   SAVE_FILE_BACKUP_HELD        = (1 << 16)
+   SAVE_FILE_BACKUP_HELD        = (1 << 16),
+   SAVE_FILE_CUT_COPIED         = (1 << 17)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -131,6 +132,8 @@ struct save_file
    retro_atomic_int_t copy_place;
    /* 1 + the place of the last core-changed copy, 0 when none */
    retro_atomic_int_t type_place;
+   /* The place of the last cut copy (SAVE_FILE_CUT_COPIED) */
+   retro_atomic_int_t cut_place;
    /* enum save_file_held; held_path is named before MADE and never
     * changes after */
    retro_atomic_int_t held;
@@ -182,6 +185,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->rec_place, 0);
    retro_atomic_int_init(&f->copy_place, 0);
    retro_atomic_int_init(&f->type_place, 0);
+   retro_atomic_int_init(&f->cut_place, 0);
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
    f->held_path   = NULL;
    f->rec_crc     = 0;
@@ -481,6 +485,11 @@ static bool save_file_pay(struct save_file *f, const char *path,
       }
       if (r == SAVE_BACKUP_CORE_CHANGED && res == SAVE_BACKUP_MADE)
          retro_atomic_store_release_int(&f->type_place, (int)place + 1);
+      if (r == SAVE_BACKUP_CUT && res == SAVE_BACKUP_MADE)
+      {
+         retro_atomic_store_release_int(&f->cut_place, (int)place);
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CUT_COPIED);
+      }
       retro_atomic_fetch_and_int(&f->owed, ~(mark | (1 << r)));
    }
    return true;
@@ -1425,7 +1434,7 @@ static void save_file_check_notices(struct save_file *f, const char *path,
    const int raised = SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD
       | SAVE_FILE_WRITE_FAILED
       | SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_FLUSH_LOST
-      | SAVE_FILE_CHANGED_ELSEWHERE;
+      | SAVE_FILE_CHANGED_ELSEWHERE | SAVE_FILE_CUT_COPIED;
    if (     !f
          || !(retro_atomic_load_acquire_int(&f->flags) & raised))
       return;
@@ -1451,6 +1460,9 @@ static void save_file_check_notices(struct save_file *f, const char *path,
             retro_atomic_load_acquire_int(&f->rec_place), false, log);
    if (flags & SAVE_FILE_FLUSH_LOST)
       save_file_notice(MSG_SAVE_WRITE_FAILED, path, log);
+   if (flags & SAVE_FILE_CUT_COPIED)
+      save_file_place_notice(MSG_SAVE_RAM_CUT_COPIED, path,
+            retro_atomic_load_acquire_int(&f->cut_place), true, log);
 }
 
 /**
@@ -2251,6 +2263,12 @@ static bool content_save_image(struct save_file *f, const char *path,
             & SAVE_FILE_CHANGED_NOTICED))
       save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, path,
             retro_atomic_load_acquire_int(&f->copy_place), true, true);
+   /* W1: a shorter write, an old core's often */
+   if (     f
+         && (retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_CUT_COPIED)
+            & SAVE_FILE_CUT_COPIED))
+      save_file_place_notice(MSG_SAVE_RAM_CUT_COPIED, path,
+            retro_atomic_load_acquire_int(&f->cut_place), true, true);
 
    if (!sync)
       save_files_unsynced = true;
@@ -2993,7 +3011,11 @@ static bool content_fill_items(bool is_sram_load_disabled)
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
       if (is_sram_load_disabled)
+      {
+         if (path_is_valid(it->path))
+            save_file_owe(r->file, SAVE_BACKUP_NOT_LOADED);
          save_item_take_up(set, i, r);
+      }
       else
       {
          if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
@@ -3058,7 +3080,7 @@ void event_save_items_fill(bool is_sram_load_disabled)
  * owed. */
 static bool save_item_write(struct save_file *f, const char *path,
       const void *data, size_t len, size_t *drop, bool compress,
-      bool sync, bool rewrite, bool copy)
+      bool sync, bool rewrite, bool copy, bool kept)
 {
    int unpaid   = 0;
    bool changed = false;
@@ -3075,7 +3097,7 @@ static bool save_item_write(struct save_file *f, const char *path,
                "bytes stay.\n", path, (unsigned)*drop);
          retro_atomic_fetch_and_int(&f->owed, ~unpaid);
          ok    = content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-               compress, sync, rewrite, copy, false, false, NULL, true, NULL,
+               compress, sync, rewrite, copy, false, kept, NULL, true, NULL,
                NULL);
          save_file_owe(f, SAVE_BACKUP_CUT);
          *drop = 0;
@@ -3085,7 +3107,7 @@ static bool save_item_write(struct save_file *f, const char *path,
          *drop = 0;
    }
    return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-         compress, sync, rewrite, copy, false, false, NULL, true, NULL,
+         compress, sync, rewrite, copy, false, kept, NULL, true, NULL,
          NULL);
 }
 
@@ -3100,7 +3122,8 @@ static bool save_item_untouched(bool initial, uint32_t crc, size_t size,
 }
 
 static bool content_save_item_file(const save_items_set_t *set,
-      unsigned i, bool compress, bool sync, bool rewrite, bool copy)
+      unsigned i, bool compress, bool sync, bool rewrite, bool copy,
+      bool kept)
 {
    size_t len;
    void *data;
@@ -3146,7 +3169,8 @@ static bool content_save_item_file(const save_items_set_t *set,
    if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
       drop = it->tail_size;
    ok = save_item_write(r->file, it->path, data, len, &drop,
-         save_item_stored_encoded(it, compress), sync, rewrite, copy);
+         save_item_stored_encoded(it, compress), sync, rewrite, copy,
+         kept);
    if (it->type_changed)
       save_item_told_type(r->file, it->path);
    if (drop)
@@ -3207,7 +3231,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
                o->initial_size, o->path, o->data, o->len))
       {
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy);
+               &o->drop, o->encoded, sync, rewrite, copy, false);
          if (o->typed)
             save_item_told_type(o->file, o->path);
          if (!ok)
@@ -3235,7 +3259,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
 /* Writes the orphans, then every frontend-owned item that has been
  * filled: one still waiting for its fill would overwrite its file. */
 static bool content_save_items(bool compress, bool sync, bool rewrite,
-      bool copy)
+      bool copy, bool kept)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
@@ -3246,7 +3270,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
             && !content_save_item_file(set, i, compress, sync, rewrite,
-                  copy))
+                  copy, kept))
          ret = false;
    return ret;
 }
@@ -3560,7 +3584,7 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       return false;
    if (sync)
       save_files_unsynced = false;
-   if (!content_save_items(compress_files, sync, rewrite, copy))
+   if (!content_save_items(compress_files, sync, rewrite, copy, false))
       ret = false;
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
@@ -3584,7 +3608,10 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          || runloop_state_get_ptr()->save_load_hold)
       return;
    /* A departed item's last image first, never over a newer write */
-   content_save_orphans(kept, false, true);
+   if (kept)
+      content_save_items(compress_files, true, false, true, true);
+   else
+      content_save_orphans(false, false, true);
    save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
    {
@@ -3631,9 +3658,63 @@ void event_flush_kept_save_files(bool is_sram_used, bool compress_files)
    save_files_flush(is_sram_used, compress_files, 0, true);
 }
 
+/* Saves off: what ran first, NULL for a core that reports its memory
+ * later, which has nothing to compare with: any it reports is kept. */
+static void save_file_seed_rec(struct save_file *f, const void *data,
+      size_t len)
+{
+   f->rec_flags = SAVE_FILE_REC_RAN;
+   if (data)
+   {
+      f->rec_crc    = encoding_crc32(0, (const uint8_t*)data, len);
+      f->rec_flags |= SAVE_FILE_REC_CRC;
+   }
+}
+
+static void save_file_recover_away(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync)
+{
+   char *rec;
+   uint32_t crc = encoding_crc32(0, (const uint8_t*)data, len);
+   if (     (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
+         && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED)))
+      return;
+   if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   if (save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data, len,
+            sync))
+   {
+      if (!(f->rec_flags & SAVE_FILE_REC_CRC) || crc != f->rec_crc)
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+      f->rec_crc    = crc;
+      f->rec_flags |= SAVE_FILE_REC_CRC | SAVE_FILE_REC_KEPT;
+      if (sync)
+         f->rec_flags &= ~SAVE_FILE_REC_UNSYNCED;
+      else
+         f->rec_flags |= SAVE_FILE_REC_UNSYNCED;
+   }
+   else
+      f->rec_flags &= ~SAVE_FILE_REC_KEPT;
+   free(rec);
+}
+
+/* Item @i's file state while saves are off; NULL when it has none */
+static struct save_file *save_item_rec_file(const save_items_set_t *set,
+      unsigned i)
+{
+   struct save_item_file *r = &save_item_files.files[i];
+   if (     !r->taken_up
+         || !save_items_frontend_owned(&set->items[i]))
+      return NULL;
+   if (!r->file)
+      r->file = save_file_at(set->items[i].path);
+   return r->file;
+}
+
 void event_seed_recovered_save_files(void)
 {
    unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    if (!task_save_files)
       return;
    for (i = 0; i < task_save_files->size; i++)
@@ -3641,58 +3722,54 @@ void event_seed_recovered_save_files(void)
       struct ram_type ram;
       retro_ctx_memory_info_t mem_info;
       struct save_file *f = save_file_get(i);
+      if (!f || save_items_legacy_retired(task_save_files->elems[i].attr.i))
+         continue;
+      if (content_get_memory(&mem_info, &ram, i))
+         save_file_seed_rec(f, mem_info.data, mem_info.size);
+      else
+         save_file_seed_rec(f, NULL, 0);
+   }
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      size_t len;
+      void *image;
+      struct save_file *f = save_item_rec_file(set, i);
       if (!f)
          continue;
-      f->rec_flags = SAVE_FILE_REC_RAN;
-      /* A core that reports its memory later has nothing to compare
-       * with: any it reports is kept. */
-      if (content_get_memory(&mem_info, &ram, i))
-      {
-         f->rec_crc    = encoding_crc32(0, (const uint8_t*)mem_info.data,
-               mem_info.size);
-         f->rec_flags |= SAVE_FILE_REC_CRC;
-      }
+      image = save_item_image(set, i, &len);
+      save_file_seed_rec(f, image, len);
+      free(image);
    }
 }
 
 void event_recover_save_files(bool sync)
 {
    unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
       return;
    for (i = 0; i < task_save_files->size; i++)
    {
       struct ram_type ram;
       retro_ctx_memory_info_t mem_info;
-      char *rec;
-      uint32_t crc;
       struct save_file *f = save_file_get(i);
       /* Before the first frame nothing has run */
+      if (     f && (f->rec_flags & SAVE_FILE_REC_RAN)
+            && !save_items_legacy_retired(task_save_files->elems[i].attr.i)
+            && content_get_memory(&mem_info, &ram, i))
+         save_file_recover_away(f, task_save_files->elems[i].data,
+               mem_info.data, mem_info.size, sync);
+   }
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      size_t len;
+      void *image;
+      struct save_file *f = save_item_rec_file(set, i);
       if (     !f || !(f->rec_flags & SAVE_FILE_REC_RAN)
-            || !content_get_memory(&mem_info, &ram, i))
+            || !(image = save_item_image(set, i, &len)))
          continue;
-      crc = encoding_crc32(0, (const uint8_t*)mem_info.data, mem_info.size);
-      if (     (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
-            && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED)))
-         continue;
-      if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
-         continue;
-      if (save_backups_recover_away(rec, PATH_MAX_LENGTH,
-               task_save_files->elems[i].data, mem_info.data, mem_info.size,
-               sync))
-      {
-         if (!(f->rec_flags & SAVE_FILE_REC_CRC) || crc != f->rec_crc)
-            RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
-         f->rec_crc    = crc;
-         f->rec_flags |= SAVE_FILE_REC_CRC | SAVE_FILE_REC_KEPT;
-         if (sync)
-            f->rec_flags &= ~SAVE_FILE_REC_UNSYNCED;
-         else
-            f->rec_flags |= SAVE_FILE_REC_UNSYNCED;
-      }
-      else
-         f->rec_flags &= ~SAVE_FILE_REC_KEPT;
-      free(rec);
+      save_file_recover_away(f, set->items[i].path, image, len, sync);
+      free(image);
    }
 }
 
@@ -3772,6 +3849,11 @@ bool event_load_save_files(bool is_sram_load_disabled)
  * whatever it puts on disk is overwritten from core memory when the
  * content closes.
  *
+ * A registered save item's file, or a file inside a core folder it
+ * names that its patterns select, is owned while the item is
+ * registered, and after it leaves until its last image is written.
+ * While loading is held, only the files a core writes itself are.
+ *
  * The comparison ignores case on every platform. A false positive
  * costs nothing beyond leaving a file alone for one more round, while
  * a false negative is the data loss this exists to prevent.
@@ -3786,10 +3868,18 @@ bool content_savefile_is_live(const char *path)
    size_t i, _len;
    const char *state;
 
-   /* Held (save_load_hold): nothing was loaded, nothing writes them. */
-   if (     !task_save_files
-         || string_is_empty(path)
-         || runloop_state_get_ptr()->save_load_hold)
+   if (string_is_empty(path))
+      return false;
+   /* Held (save_load_hold): nothing was loaded, nothing writes them
+    * but the core its own files. */
+   if (runloop_state_get_ptr()->save_load_hold)
+      return save_items_core_written_live(path);
+   if (save_items_path_is_live(path))
+      return true;
+   for (i = 0; i < save_item_files.num_orphans; i++)
+      if (string_is_equal_noncase(save_item_files.orphans[i].path, path))
+         return true;
+   if (!task_save_files)
       return false;
 
    for (i = 0; i < task_save_files->size; i++)

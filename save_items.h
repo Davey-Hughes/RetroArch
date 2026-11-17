@@ -314,6 +314,10 @@ size_t save_items_grow_from_tail(unsigned i, size_t from);
  * patterns select. */
 bool save_items_path_is_live(const char *path);
 
+/* As save_items_path_is_live(), for the files the core writes itself:
+ * a core file, or a core folder or a file in it its patterns select. */
+bool save_items_core_written_live(const char *path);
+
 RETRO_END_DECLS
 
 #endif

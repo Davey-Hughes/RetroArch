@@ -12058,7 +12058,8 @@ bool runloop_save_dir_name_reserved(const char *name)
        || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
-/* Whether @dir has this content's save, or any of its states */
+/* Whether @dir has this content's save (its .srm or a save item's
+ * file named after it), or any of its states */
 static bool runloop_save_dir_has_saves(const char *dir, bool states)
 {
    size_t i, _len;
@@ -12074,7 +12075,24 @@ static bool runloop_save_dir_has_saves(const char *dir, bool states)
    if (!states)
    {
       strlcpy(path + _len, FILE_PATH_SRM_EXTENSION, sizeof(path) - _len);
-      return path_is_valid(path);
+      if (path_is_valid(path))
+         return true;
+      /* A save item's file named after the game: one extension, not a
+       * state's */
+      if (!(list = dir_list_new(dir, NULL, false, true, false, false)))
+         return false;
+      _len = strlen(name);
+      for (i = 0; i < list->size && !found; i++)
+      {
+         const char *ext = path_basename_nocompression(list->elems[i].data);
+         if (strncmp(ext, name, _len) || ext[_len] != '.')
+            continue;
+         ext  += _len + 1;
+         found = *ext && !strchr(ext, '.')
+            && strncmp(ext, "state", STRLEN_CONST("state"));
+      }
+      string_list_free(list);
+      return found;
    }
    _len += strlcpy(path + _len, FILE_PATH_STATE_EXTENSION,
          sizeof(path) - _len);

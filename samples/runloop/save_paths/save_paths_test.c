@@ -664,6 +664,36 @@ static void archive_member_old_folder(void)
    CHECK(path_mkdir(ROOT "/states"));
 }
 
+/* A save item's file named after the game (ROOT_FRONTEND) keeps the
+ * old folder in use as a .srm does; a state, a name with more than one
+ * extension and another game's file do not. */
+static void archive_member_old_folder_item(void)
+{
+   const char *member = ROOT "/roms/snes/pack.7z#Disks/Game.sfc";
+   rm_tree(ROOT "/saves");
+   rm_tree(ROOT "/states");
+   CHECK(path_mkdir(ROOT "/saves/Disks"));
+   CHECK(path_mkdir(ROOT "/states"));
+   strlcpy(cfg_saves, ROOT "/saves", sizeof(cfg_saves));
+   strlcpy(cfg_states, ROOT "/states", sizeof(cfg_states));
+
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.state", "x", 1));
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.flash.bak", "x", 1));
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game2.flash", "x", 1));
+   member_load(member, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/saves/snes/Game.srm"));
+
+   CHECK(filestream_write_file(ROOT "/saves/Disks/Game.flash", "x", 1));
+   member_load(member, false);
+   CHECK(same_path(runloop_state.name.savefile,
+            ROOT "/saves/Disks/Game.srm"));
+
+   rm_tree(ROOT "/saves");
+   rm_tree(ROOT "/states");
+   CHECK(path_mkdir(ROOT "/saves"));
+   CHECK(path_mkdir(ROOT "/states"));
+}
+
 static void member_load_beside(const char *content, bool by_content,
       bool per_core)
 {
@@ -1456,6 +1486,7 @@ int main(void)
    folder_check_each_load();
    archive_member_folder();
    archive_member_old_folder();
+   archive_member_old_folder_item();
    archive_member_old_folder_beside();
    archive_member_same_name();
    archive_member_name_beside();

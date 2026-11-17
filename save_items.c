@@ -2927,7 +2927,7 @@ size_t save_items_grow_from_tail(unsigned i, size_t from)
    return n;
 }
 
-bool save_items_path_is_live(const char *path)
+static bool save_items_live(const char *path, bool core_only)
 {
    unsigned i;
    char *buf                   = NULL;
@@ -2945,6 +2945,9 @@ bool save_items_path_is_live(const char *path)
       {
          case RETRO_SAVE_STORAGE_FRONTEND_BUFFER:
          case RETRO_SAVE_STORAGE_FRONTEND_BLOB:
+            if (core_only)
+               break;
+            /* fall through */
          case RETRO_SAVE_STORAGE_CORE_FILE:
             live = string_is_equal_case_insensitive(it->path, path);
             break;
@@ -2976,5 +2979,15 @@ bool save_items_path_is_live(const char *path)
    }
    free(buf);
    return live;
+}
+
+bool save_items_path_is_live(const char *path)
+{
+   return save_items_live(path, false);
+}
+
+bool save_items_core_written_live(const char *path)
+{
+   return save_items_live(path, true);
 }
 

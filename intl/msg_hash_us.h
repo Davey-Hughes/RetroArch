@@ -33850,6 +33850,10 @@ MSG_HASH(
    "The save type of \"%s\" changed; a copy is kept in \"%s\"."
    )
 MSG_HASH(
+   MSG_SAVE_RAM_CUT_COPIED,
+   "\"%s\" is longer than this core's save memory; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
    MSG_SAVE_ITEMS_REFUSED,
    "The core's save setup was refused; its saves may not be written."
    )

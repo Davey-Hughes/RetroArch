@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include <lists/dir_list.h>
+#include <vfs/vfs_implementation.h>
 
 /* Mallocs of fail_malloc_size bytes, save.c's callocs and reallocs
  * and save_items.c's reallocs fail while these are set. */
@@ -1919,7 +1921,7 @@ static void test_given_back_unsized(void)
 /* An item replacing save RAM that a later call leaves out keeps save
  * RAM retired until its last image is written; then save RAM's own
  * writer takes the file, with no copy and no notice. A menu flush
- * writes save RAM only once given back. Left out before its first
+ * writes the item, and save RAM only once given back. Left out before its first
  * fill, it gives save RAM back at once. */
 static void test_left_out_item_gives_back(void)
 {
@@ -1936,7 +1938,8 @@ static void test_left_out_item_gives_back(void)
    wram[0] = 1;
    memset(legacy_ram, 9, sizeof(legacy_ram));
    event_flush_kept_save_files(true, false);
-   CHECK(!exists(srm_path), "gives_back: save RAM flushed while retired");
+   CHECK(holds(srm_path, image(), 12),
+         "gives_back: save RAM flushed while retired, or the item not");
    save_files();
    memcpy(older, image(), sizeof(older));
    CHECK(holds(srm_path, older, sizeof(older)),
@@ -3221,6 +3224,590 @@ static void test_refused_before_fill(void)
          "refused_before_fill: written or shown wrong");
 }
 
+/* A write of @path fails while on: its temporary's name is a folder. */
+static void block_write(const char *path, bool on)
+{
+   char tmp[PATH_MAX_LENGTH];
+   filestream_atomic_temp_name(tmp, sizeof(tmp), path);
+   if (on)
+      path_mkdir(tmp);
+   else
+      path_rmdir(tmp);
+}
+
+static char refused_temp[PATH_MAX_LENGTH];
+static struct retro_vfs_interface rename_iface;
+
+static int RETRO_CALLCONV refusing_rename(const char *old_path,
+      const char *new_path)
+{
+   if (*refused_temp && string_is_equal(old_path, refused_temp))
+      return -1;
+   return retro_vfs_file_rename_impl(old_path, new_path);
+}
+
+/* @path's temporary is not renamed over it while set; NULL clears. */
+static void refuse_rename(const char *path)
+{
+   struct retro_vfs_interface_info info;
+   refused_temp[0] = '\0';
+   if (path)
+      filestream_atomic_temp_name(refused_temp, sizeof(refused_temp),
+            path);
+   memset(&rename_iface, 0, sizeof(rename_iface));
+   rename_iface.get_path     = retro_vfs_file_get_path_impl;
+   rename_iface.open         = retro_vfs_file_open_impl;
+   rename_iface.close        = retro_vfs_file_close_impl;
+   rename_iface.size         = retro_vfs_file_size_impl;
+   rename_iface.tell         = retro_vfs_file_tell_impl;
+   rename_iface.seek         = retro_vfs_file_seek_impl;
+   rename_iface.read         = retro_vfs_file_read_impl;
+   rename_iface.write        = retro_vfs_file_write_impl;
+   rename_iface.flush        = retro_vfs_file_flush_impl;
+   rename_iface.remove       = retro_vfs_file_remove_impl;
+   rename_iface.rename       = refusing_rename;
+   rename_iface.truncate     = retro_vfs_file_truncate_impl;
+   rename_iface.stat         = retro_vfs_stat_impl;
+   rename_iface.mkdir        = retro_vfs_mkdir_impl;
+   rename_iface.stat_64      = retro_vfs_stat_64_impl;
+   rename_iface.set_readonly = retro_vfs_set_readonly_impl;
+   rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
+   rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
+   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.iface                      = path ? &rename_iface : NULL;
+   filestream_vfs_init(&info);
+   path_vfs_init(&info);
+}
+
+static void upper(char *s)
+{
+   for (; *s; s++)
+      *s = (char)toupper((unsigned char)*s);
+}
+
+/* A core folder's files its patterns select are the core's; case is
+ * ignored, and a failed allocation answers yes. */
+static void test_ownership_patterns(void)
+{
+   static const char *const mcd[]  = { "*.mcd", NULL };
+   static const char *const skip[] = { "b*", NULL };
+   char mc[PATH_MAX_LENGTH], f[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_pathname_join(mc, dir_s, "mc", sizeof(mc));
+   memset(&items[0], 0, sizeof(items[0]));
+   items[0].id            = "cards";
+   items[0].path          = mc;
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   items[0].include       = mcd;
+   items[0].exclude       = skip;
+   register_items(items, 1);
+   CHECK(content_savefile_is_live(mc), "ownership_patterns: the folder");
+   fill_pathname_join(f, mc, "a.mcd", sizeof(f));
+   CHECK(content_savefile_is_live(f), "ownership_patterns: a selected file");
+   upper(f);
+   CHECK(content_savefile_is_live(f), "ownership_patterns: case not ignored");
+   fill_pathname_join(f, mc, "sub\\c.mcd", sizeof(f));
+   CHECK(content_savefile_is_live(f), "ownership_patterns: a subfolder's");
+   fill_pathname_join(f, mc, "a.sav", sizeof(f));
+   CHECK(!content_savefile_is_live(f), "ownership_patterns: not selected");
+   fill_pathname_join(f, mc, "b.mcd", sizeof(f));
+   CHECK(!content_savefile_is_live(f), "ownership_patterns: excluded");
+   fill_pathname_join(f, dir_s, "mcx", sizeof(f));
+   fill_pathname_join(f, f, "a.mcd", sizeof(f));
+   CHECK(!content_savefile_is_live(f), "ownership_patterns: a sibling");
+   fill_pathname_join(f, mc, "a.sav", sizeof(f));
+   fail_malloc_size = 2 * PATH_MAX_LENGTH;
+   CHECK(content_savefile_is_live(f),
+         "ownership_patterns: no memory to match, not owned");
+   fail_malloc_size = 0;
+   CHECK(!errors(), "ownership_patterns: an error");
+}
+
+/* Each kind of item owns its file; while the load is held only the
+ * files the core writes itself; an item that left owns its file until
+ * its last image is written or recovered. */
+static void test_ownership(void)
+{
+   char core_dat[PATH_MAX_LENGTH], card_dir[PATH_MAX_LENGTH];
+   char card_file[PATH_MAX_LENGTH], cardx[PATH_MAX_LENGTH];
+   char tmp_bin[PATH_MAX_LENGTH], srm_upper[PATH_MAX_LENGTH];
+   struct retro_save_item items[4];
+
+   start();
+   fill_pathname_join(core_dat, dir_s, "core.dat", sizeof(core_dat));
+   fill_pathname_join(card_dir, dir_s, "card", sizeof(card_dir));
+   fill_pathname_join(card_file, card_dir, "slot1.mcr", sizeof(card_file));
+   fill_pathname_join(cardx, dir_s, "cardx", sizeof(cardx));
+   fill_pathname_join(tmp_bin, dir_s, "tmp.bin", sizeof(tmp_bin));
+   strlcpy(srm_upper, srm_path, sizeof(srm_upper));
+   upper(srm_upper);
+   items[0] = buffer_item("srm", srm_path);
+   memset(&items[1], 0, sizeof(items[1]));
+   items[1].id            = "core";
+   items[1].path          = core_dat;
+   items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   items[2]         = items[1];
+   items[2].id      = "card";
+   items[2].path    = card_dir;
+   items[2].storage = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[3]         = items[1];
+   items[3].id      = "tmp";
+   items[3].path    = tmp_bin;
+   items[3].storage = RETRO_SAVE_STORAGE_NOT_PERSISTED;
+   register_items(items, 4);
+   CHECK(     content_savefile_is_live(srm_upper)
+         && content_savefile_is_live(core_dat)
+         && content_savefile_is_live(card_dir)
+         && content_savefile_is_live(card_file),
+         "ownership: an item's file not owned");
+   CHECK(     !content_savefile_is_live(cardx)
+         && !content_savefile_is_live(tmp_bin),
+         "ownership: a file no item keeps owned");
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+      | SAVE_LOAD_HOLD_PENDING;
+   CHECK(     !content_savefile_is_live(srm_path)
+         && content_savefile_is_live(core_dat)
+         && content_savefile_is_live(card_file),
+         "ownership: held, not only what the core writes itself");
+   runloop_st.save_load_hold = 0;
+   save_items_clear();
+   CHECK(!content_savefile_is_live(srm_path), "ownership: owned when gone");
+
+   start();
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   register_items(NULL, 0);
+   CHECK(     save_item_files.num_orphans == 1
+         && content_savefile_is_live(srm_upper),
+         "ownership: a departed item's file not owned");
+   CHECK(save_files() && holds(srm_path, image(), 12)
+         && !content_savefile_is_live(srm_path),
+         "ownership: owned after its last image was written");
+
+   start();
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 7;
+   register_items(NULL, 0);
+   block_write(srm_path, true);
+   CHECK(!save_files(), "ownership: a blocked write succeeded");
+   block_write(srm_path, false);
+   CHECK(     !content_savefile_is_live(srm_path)
+         && holding(BACKUPS, image(), 12) == 1,
+         "ownership: owned after its last image was recovered");
+}
+
+/* A blob the core refuses at load is kept until copied (unreadable);
+ * with no copy possible it is never written over, and each new image
+ * goes to a recovery file once. */
+static void test_refused(void)
+{
+   static const unsigned char old[4] = {7, 7, 7, 7};
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   put(flash_path, old, sizeof(old));
+   items[0]    = blob_item("flash", flash_path);
+   blob_refuse = true;
+   register_items(items, 1);
+   CHECK(     !event_load_save_files(false)
+         && notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+         "refused: not shown");
+   blob_refuse = false;
+   memset(blob_state, 3, 4);
+   blob_len    = 4;
+   CHECK(save_files() && holds(flash_path, blob_state, 4),
+         "refused: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, newest, sizeof(newest))
+               == 1
+         && holds(newest, old, 4), "refused: written over without a copy");
+
+   start();
+   path_mkdir(BLK);
+   block_copies(true);
+   put(blk_flash, old, sizeof(old));
+   items[0]    = blob_item("flash", blk_flash);
+   blob_refuse = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   blob_refuse = false;
+   memset(blob_state, 3, 4);
+   blob_len    = 4;
+   CHECK(     !save_files() && holds(blk_flash, old, 4)
+         && holding("cfg/recovery", blob_state, 4) == 1,
+         "refused: not recovered");
+   CHECK(     !save_files() && holding("cfg/recovery", blob_state, 4) == 1,
+         "refused: the same image recovered again");
+   blob_state[0] = 4;
+   CHECK(     !save_files() && holding("cfg/recovery", blob_state, 4) == 1
+         && holds(blk_flash, old, 4), "refused: a newer image not recovered");
+   block_copies(false);
+}
+
+/* Loading off: an item's file is copied (not-loaded) before the first
+ * write goes over it; with no file, nothing is copied. */
+static void test_noload_item_copied_first(void)
+{
+   unsigned char file[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x30);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(!event_load_save_files(true), "noload_item: loaded");
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "noload_item: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, newest, sizeof(newest))
+               == 1
+         && holds(newest, file, 16)
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "noload_item: written over without its copy");
+
+   start();
+   register_items(items, 1);
+   event_load_save_files(true);
+   wram[0] = 1;
+   CHECK(     save_files() && holds(srm_path, image(), 12)
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "noload_item: a copy of no file");
+}
+
+/* An rzip file that cannot be read: copied (unreadable) before the
+ * first write; with no copy possible the file stays and the image is
+ * recovered. */
+static void test_unreadable_file(void)
+{
+   unsigned char bad[32];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   memset(bad, 0, sizeof(bad));
+   memcpy(bad, "#RZIPv\001#", 8);
+   bad[10] = 1;    /* chunk size 65536 */
+   bad[12] = 16;   /* 16 bytes in all */
+   bad[20] = 8;    /* one chunk of 8 bytes, not deflate */
+   memset(bad + 24, 0xee, 8);
+
+   start();
+   put(srm_path, bad, sizeof(bad));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(     !event_load_save_files(false) && errors() == 1
+         && notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+         "unreadable: read, or not shown");
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "unreadable: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, newest, sizeof(newest))
+               == 1
+         && holds(newest, bad, sizeof(bad)),
+         "unreadable: written over without its copy");
+   wram[0] = 2;
+   CHECK(     save_files()
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "unreadable: copied again");
+
+   start();
+   path_mkdir(BLK);
+   block_copies(true);
+   put(blk_srm, bad, sizeof(bad));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(     !save_files() && holds(blk_srm, bad, sizeof(bad))
+         && holding("cfg/recovery", image(), 12) == 1,
+         "unreadable: the file or the image lost");
+   block_copies(false);
+   wram[0] = 2;
+   CHECK(save_files() && holds(blk_srm, image(), 12),
+         "unreadable: not written once it can be copied");
+   CHECK(     copies(BLK "/backups", SAVE_BACKUP_UNREADABLE, newest,
+               sizeof(newest)) == 1
+         && holds(newest, bad, sizeof(bad)),
+         "unreadable: no copy after the retry");
+}
+
+/* A write that fails leaves the file and keeps each image in a
+ * recovery file; each failure is logged (Part A's notice rule). */
+static void test_save_write_fails(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x40);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "write_fails: not loaded");
+   block_write(srm_path, true);
+   wram[0] = 1;
+   CHECK(!save_files(), "write_fails: written");
+   wram[0] = 2;
+   CHECK(!save_files(), "write_fails: written the second time");
+   block_write(srm_path, false);
+   CHECK(     holds(srm_path, file, sizeof(file))
+         && holding(BACKUPS, image(), 12) == 1 && errors() == 2
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+         "write_fails: the file changed, or an image lost or unlogged");
+}
+
+/* Registered at the content's load while it is held for a sync: frame
+ * starts fill nothing and nothing is written, so the file the sync
+ * fetches is the one read. */
+static void test_fill_waits_for_hold(void)
+{
+   static const unsigned char fetched[12] = {
+      5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 };
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   unsigned k;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+      | SAVE_LOAD_HOLD_PENDING;
+   register_items(items, 1);
+   for (k = 0; k < 5; k++)
+      event_save_items_fill(false);
+   CHECK(     !wram[0] && !save_item_files.files[0].taken_up
+         && !loaded_calls, "fill_waits_for_hold: filled while held");
+   CHECK(!save_files() && holds(srm_path, file, sizeof(file)),
+         "fill_waits_for_hold: written while held");
+   put(srm_path, fetched, sizeof(fetched));
+   runloop_st.save_load_hold = 0;
+   CHECK(event_load_save_files(false) && !memcmp(image(), fetched, 12),
+         "fill_waits_for_hold: the fetched file not read");
+   CHECK(     save_files() && holds(srm_path, fetched, sizeof(fetched))
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "fill_waits_for_hold: the fetched file written over");
+}
+
+/* Saves off (no folder): from the first frame on, each new image of an
+ * item goes to a recovery file once; the file is never written. */
+static void test_saves_off_item_recovered_once(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off: recovered before the first frame");
+   event_seed_recovered_save_files();
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off: an unchanged item recovered");
+   wram[0] = 2;
+   event_recover_save_files(true);
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && event_save_files_recovered(), "saves_off: not recovered");
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", image(), 12) == 1,
+         "saves_off: the same image recovered twice");
+   wram[0] = 3;
+   event_recover_save_files(true);
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && !exists(srm_path), "saves_off: a newer image lost, or written");
+
+   /* An item that retires save RAM: only its image is kept. */
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   wram[0] = 4;
+   event_recover_save_files(true);
+   CHECK(     recovered() == 1 && holding("cfg/recovery", image(), 12) == 1,
+         "saves_off: retired save RAM recovered as the item's file");
+}
+
+/* Unsaved progress newer than an item's file is announced once a load,
+ * with loading off too, and not once the item was written after it. */
+static void test_item_recovery_announced(void)
+{
+   unsigned char file[12];
+   char rec[PATH_MAX_LENGTH];
+   int64_t mtime = 0;
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x50);
+   put(srm_path, file, sizeof(file));
+   CHECK(     save_backups_recover(rec, sizeof(rec), srm_path, file,
+               sizeof(file), false)
+         && path_get_mtime(srm_path, &mtime)
+         && path_set_mtime(srm_path, mtime - 60),
+         "recovery_announced: no recovery file");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "recovery_announced: not announced");
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "recovery_announced: twice in one load");
+   relaunch();
+   register_items(items, 1);
+   event_load_save_files(true);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "recovery_announced: not announced with loading off");
+   wram[0] = 9;
+   CHECK(save_files(), "recovery_announced: not written");
+   relaunch();
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 0,
+         "recovery_announced: announced after the item was written");
+}
+
+/* An item blanked after a nonblank load: the file is copied (blanked)
+ * before the blank image goes over it. */
+static void test_blanked_item_copied(void)
+{
+   unsigned char file[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "blanked: not loaded");
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "blanked: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, newest, sizeof(newest))
+               == 1
+         && holds(newest, file, sizeof(file)),
+         "blanked: written over without its copy");
+}
+
+/* A refused rename keeps the old file whole; the image is recovered,
+ * and written at the next save. */
+static void test_item_write_keeps_old_on_failed_rename(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   refuse_rename(srm_path);
+   CHECK(!save_files(), "failed_rename: written");
+   refuse_rename(NULL);
+   CHECK(     holds(srm_path, file, sizeof(file))
+         && holding(BACKUPS, image(), 12) == 1 && errors() == 1,
+         "failed_rename: the old file not kept, or the image lost");
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "failed_rename: not written after");
+}
+
+/* A file changed outside RetroArch since the load is copied
+ * (changed-elsewhere) and shown once before the item goes over it. */
+static void test_item_changed_elsewhere(void)
+{
+   unsigned char file[12], other[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x80);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0x90);
+   put(srm_path, other, sizeof(other));
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "changed_elsewhere: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+               sizeof(newest)) == 1
+         && holds(newest, other, sizeof(other))
+         && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+         "changed_elsewhere: written over without its copy or notice");
+}
+
+/* The kept flushes (menu, pause, focus, suspend) write items; a failed
+ * one is shown once and recovers nothing: the image stays in memory. */
+static void test_item_flush_points(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0xa0);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   CHECK(holds(srm_path, image(), 12), "flush: the item not written");
+   block_write(srm_path, true);
+   wram[0] = 2;
+   event_flush_kept_save_files(true, false);
+   event_flush_kept_save_files(true, false);
+   block_write(srm_path, false);
+   CHECK(     notices(MSG_SAVE_WRITE_FAILED) == 1
+         && !holding(BACKUPS, image(), 12),
+         "flush: a failure shown twice, or a kept image recovered");
+   event_flush_kept_save_files(true, false);
+   CHECK(holds(srm_path, image(), 12), "flush: not written once it can be");
+}
+
+/* An EXACT_SIZE item shorter than its file: the file is copied (cut)
+ * and that is shown once, naming the folder (W1). */
+static void test_item_cut_noticed(void)
+{
+   unsigned char longer[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(longer, sizeof(longer), 1);
+   put(srm_path, longer, sizeof(longer));
+   items[0]       = buffer_item("srm", srm_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 0x77;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "cut_noticed: not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+         && holds(newest, longer, sizeof(longer))
+         && notices(MSG_SAVE_RAM_CUT_COPIED) == 1,
+         "cut_noticed: cut without its copy, or not shown");
+   wram[0] = 0x78;
+   CHECK(save_files() && notices(MSG_SAVE_RAM_CUT_COPIED) == 1,
+         "cut_noticed: shown twice");
+}
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -3310,6 +3897,20 @@ int main(void)
    test_orphan_no_memory_type_change();
    test_kept_move_type_change();
    test_refused_before_fill();
+   test_ownership_patterns();
+   test_ownership();
+   test_refused();
+   test_noload_item_copied_first();
+   test_unreadable_file();
+   test_save_write_fails();
+   test_fill_waits_for_hold();
+   test_saves_off_item_recovered_once();
+   test_item_recovery_announced();
+   test_blanked_item_copied();
+   test_item_write_keeps_old_on_failed_rename();
+   test_item_changed_elsewhere();
+   test_item_flush_points();
+   test_item_cut_noticed();
 
    save_items_clear();
    event_save_items_deinit();
