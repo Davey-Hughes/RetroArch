@@ -9115,13 +9115,14 @@ static void test_item_no_room(void)
       register_items(items, 1);
       event_load_save_files(false);
 #ifdef HAVE_THREADS
-      if (pass)
-         worker_rename(path, 0);
       if (pass && !(h = start_autosave(false)))
       {
          deep_item_remove(path);
          return;
       }
+      /* The worker's name for it: on Windows, not the path as given */
+      if (h)
+         worker_rename(h->path, 0);
 #endif
       fill_bytes(other, sizeof(other), 0x32);
       put(path, other, sizeof(other));
