@@ -3350,18 +3350,28 @@ static bool content_load_item_file(const save_items_set_t *set,
    if (!filestream_read_file(path, &buf, &rc))
 #endif
    {
-      RARCH_ERR("[SRAM] Could not read \"%s\".\n", path);
-      save_file_owe(file, SAVE_BACKUP_UNREADABLE);
-      if (     file
-            && !(retro_atomic_fetch_or_int(&file->flags,
-                  SAVE_FILE_UNREADABLE_NOTICED)
-               & SAVE_FILE_UNREADABLE_NOTICED))
-         save_file_notice(MSG_SAVE_FILE_UNREADABLE, path, true);
-      save_item_take_up(set, i, r);
-      return false;
+      /* rzip reads no header from an empty file */
+      if (!path_get_size(path))
+         rc = 0;
+      else
+      {
+         RARCH_ERR("[SRAM] Could not read \"%s\".\n", path);
+         save_file_owe(file, SAVE_BACKUP_UNREADABLE);
+         if (     file
+               && !(retro_atomic_fetch_or_int(&file->flags,
+                     SAVE_FILE_UNREADABLE_NOTICED)
+                  & SAVE_FILE_UNREADABLE_NOTICED))
+            save_file_notice(MSG_SAVE_FILE_UNREADABLE, path, true);
+         save_item_take_up(set, i, r);
+         return false;
+      }
    }
    if (rc <= 0)
+   {
+      /* What a write killed part-way leaves: loaded as if missing */
+      save_file_notice(MSG_SAVE_FILE_EMPTY, path, true);
       save_item_take_up(set, i, r);
+   }
    else
    {
       if (file)

@@ -4378,6 +4378,51 @@ static void test_item_recovery_announced(void)
          "recovery_announced: announced after the item was written");
 }
 
+/* An item's empty file counts as missing: told at a load, never
+ * unreadable. Pass 0 is 0 bytes, as a write killed part-way leaves
+ * it, and older than any recovery file; pass 1 is rzip's empty file,
+ * as dated as a written one. */
+static void test_item_empty_at_load(void)
+{
+   unsigned char file[12];
+   char rec[PATH_MAX_LENGTH];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      int64_t mtime = 0;
+      start();
+      if (pass)
+         CHECK(     rzipstream_write_file(srm_path, file, 0)
+               && path_get_size(srm_path) > 0,
+               "empty_at_load: no empty rzip file");
+      else
+         put(srm_path, "", 0);
+      fill_bytes(file, sizeof(file), 0x60);
+      CHECK(     save_backups_recover(rec, sizeof(rec), srm_path, file,
+                  sizeof(file), false)
+            && path_get_mtime(srm_path, &mtime)
+            && path_set_mtime(rec, mtime - 60),
+            "empty_at_load: no older recovery file");
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      CHECK(!event_load_save_files(false), "empty_at_load: loaded");
+      CHECK(     notices(MSG_SAVE_FILE_EMPTY) == 1
+            && !notices(MSG_SAVE_FILE_UNREADABLE),
+            "empty_at_load: not told once that it was empty");
+      CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == (unsigned)!pass
+            && notice_num == 2u - pass,
+            "empty_at_load: an older recovery file not announced");
+      wram[0] = 7;
+      CHECK(save_files() && holds(srm_path, image(), 12),
+            "empty_at_load: not written");
+      CHECK(     !copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0)
+            && !copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0),
+            "empty_at_load: copied before the write");
+   }
+}
+
 /* An item blanked after a nonblank load: the file is copied (blanked)
  * before the blank image goes over it. */
 static void test_blanked_item_copied(void)
@@ -9484,6 +9529,7 @@ int main(void)
    test_fill_waits_for_hold();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();
+   test_item_empty_at_load();
    test_blanked_item_copied();
    test_item_write_keeps_old_on_failed_rename();
    test_item_changed_elsewhere();
