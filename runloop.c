@@ -2393,7 +2393,7 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
 
 /* A refused registration, or the left-out item @name; the log has
  * the details while logging is on. */
-static void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(const char *name)
 {
    char msg[512];
    if (name)
@@ -4273,11 +4273,15 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          {
             if (save_items_take_refusal())
                runloop_save_items_notice(NULL);
+            /* A refused set ended the one before. */
+            if (save_items_state_get_ptr()->dropped)
+               event_save_items_registered();
             save_items_drop_previous();
             return false;
          }
          while ((left_out = save_items_take_left_out()))
             runloop_save_items_notice(left_out);
+         event_save_items_registered();
          save_items_drop_previous();
          break;
       }
@@ -6059,6 +6063,7 @@ static bool core_unload_game(void)
 
    calendar_time_clear();
 
+   event_save_items_deinit();
    save_items_clear();
 
    /* A staged switch keeps the device running until its driver stage
@@ -8602,6 +8607,8 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
+      event_save_items_fill(
+            (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
       runloop_st->in_core_frame = true;
       if (core_run())
          runloop_st->core_frames++;
@@ -11266,6 +11273,11 @@ int runloop_iterate(void)
          break;
    }
 
+   /* Before any retro_run() of this frame: run-ahead and preemptive
+    * frames call it without core_run(). */
+   event_save_items_fill(
+         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
+
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
       autosave_lock();
@@ -12697,7 +12709,46 @@ bool runloop_save_dir_name_reserved(const char *name)
        || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
-/* Whether @dir has this content's save, or any of its states */
+#ifdef HAVE_COMPRESSION
+/* Named after a game, never its save: cue sheets, soft patches, text,
+ * checksums, images and what RetroArch itself writes there */
+#define RUNLOOP_SAVE_DIR_COMPANIONS \
+      "cue|ips|bps|ups|xdelta|txt|nfo|pdf|xml|sfv|md5" \
+      "|png|jpg|jpeg|bmp|webp|tga|cht|lpl|ldci"
+
+/* @path, of extension @ext, is content or what comes with it */
+static bool runloop_save_dir_not_save(const char *path, const char *ext)
+{
+   return path_is_compressed_file(path)
+       || runloop_ext_is_content(ext,
+            path_get_extension(path_get(RARCH_PATH_CONTENT)),
+            runloop_state.system.info.valid_extensions)
+       || runloop_ext_is_content(ext, "m3u", RUNLOOP_SAVE_DIR_COMPANIONS);
+}
+#endif
+
+/* The extension of @path when it can be a save of the game @name, @_len
+ * long: its name and one extension, not a state's or a replay's */
+static const char *runloop_save_dir_save_ext(const char *path,
+      const char *name, size_t _len)
+{
+   const char *ext = path_basename_nocompression(path);
+   if (strncmp(ext, name, _len) || ext[_len] != '.')
+      return NULL;
+   ext += _len + 1;
+   if (     !*ext || strchr(ext, '.')
+         || !strncmp(ext, "state", STRLEN_CONST("state"))
+         || string_starts_with_case_insensitive(ext, "replay"))
+      return NULL;
+#ifdef HAVE_COMPRESSION
+   if (runloop_save_dir_not_save(path, ext))
+      return NULL;
+#endif
+   return ext;
+}
+
+/* Whether @dir has this content's save (its .srm or a save item's
+ * file named after it), or any of its states */
 static bool runloop_save_dir_has_saves(const char *dir, bool states)
 {
    size_t i, _len;
@@ -12713,7 +12764,18 @@ static bool runloop_save_dir_has_saves(const char *dir, bool states)
    if (!states)
    {
       strlcpy(path + _len, FILE_PATH_SRM_EXTENSION, sizeof(path) - _len);
-      return path_is_valid(path);
+      if (path_is_valid(path))
+         return true;
+      /* A save item's file named after the game: one extension, not a
+       * state's */
+      if (!(list = dir_list_new(dir, NULL, false, true, false, false)))
+         return false;
+      _len = strlen(name);
+      for (i = 0; i < list->size && !found; i++)
+         found = runloop_save_dir_save_ext(list->elems[i].data, name, _len)
+            != NULL;
+      string_list_free(list);
+      return found;
    }
    _len += strlcpy(path + _len, FILE_PATH_STATE_EXTENSION,
          sizeof(path) - _len);
@@ -12742,13 +12804,67 @@ static bool runloop_save_dir_has_saves(const char *dir, bool states)
    return found;
 }
 
+/* Whether @dir has the file @name.@ext, spelled as its file system
+ * tells names apart */
+static bool runloop_save_dir_has_ext(const char *dir, const char *name,
+      const char *ext)
+{
+   char path[PATH_MAX_LENGTH];
+   size_t _len = fill_pathname_join_special(path, dir, name, sizeof(path));
+   if (_len + 1 + strlen(ext) >= sizeof(path))
+      return false;
+   path[_len++] = '.';
+   strlcpy(path + _len, ext, sizeof(path) - _len);
+   return path_is_valid(path) && !path_is_directory(path);
+}
+
+/* Whether @s has a .srm, or a save of a kind old folder @dir has */
+static bool runloop_save_dir_same_kind(const char *s, const char *dir)
+{
+   size_t i, j, _len;
+   bool same = false;
+   struct string_list *olds, *news;
+   const char *name = path_basename_nocompression(
+         runloop_state.runtime_content_path_basename);
+   if (runloop_save_dir_has_ext(s, name, &FILE_PATH_SRM_EXTENSION[1]))
+      return true;
+   if (!(olds = dir_list_new(dir, NULL, false, true, false, false)))
+      return false;
+   if (!(news = dir_list_new(s, NULL, false, true, false, false)))
+   {
+      string_list_free(olds);
+      return false;
+   }
+   _len = strlen(name);
+   for (i = 0; i < news->size && !same; i++)
+   {
+      const char *ext = runloop_save_dir_save_ext(news->elems[i].data,
+            name, _len);
+      /* Any .srm left is a spelling that is never opened */
+      if (!ext || string_is_equal_case_insensitive(ext,
+               &FILE_PATH_SRM_EXTENSION[1]))
+         continue;
+      for (j = 0; j < olds->size && !same; j++)
+      {
+         const char *old = runloop_save_dir_save_ext(olds->elems[j].data,
+               name, _len);
+         same =    old && string_is_equal_case_insensitive(old, ext)
+               && runloop_save_dir_has_ext(s, name, old);
+      }
+   }
+   string_list_free(olds);
+   string_list_free(news);
+   return same;
+}
+
 /* An archive member's folders inside the archive were part of its
  * name: folders beside the content, and the last one named the folder
  * sorting by content made. @s, this root's folder now, becomes the
- * folder that name gave while it has the game's saves and @s has none,
- * or whenever it is there after a failed listing: it may be a kept
- * name's. A name that keeps them has no other place: the name without
- * them is another game's (or may be, past the archive cap). */
+ * folder that name gave while it has the game's saves and @s has no
+ * .srm and none of their kind, or whenever it is there after a failed
+ * listing: it may be a kept name's. A name that keeps them has no other
+ * place: the name without them is another game's (or may be, past the
+ * archive cap). */
 static void runloop_save_dir_old(char *s, size_t len,
       const char *root, bool in_content_dir, bool by_content,
       const char *core, bool states)
@@ -12770,7 +12886,9 @@ static void runloop_save_dir_old(char *s, size_t len,
          && path_is_directory(dir)
          && (     runloop_archive_unlisted
             || (   runloop_save_dir_has_saves(dir, states)
-               && !runloop_save_dir_has_saves(s, states))))
+               && !(states
+                  ? runloop_save_dir_has_saves(s, true)
+                  : runloop_save_dir_same_kind(s, dir)))))
       strlcpy(s, dir, len);
 }
 

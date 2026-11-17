@@ -223,6 +223,10 @@ bool save_items_legacy_retired(unsigned memory_type);
  * SAVE_ITEMS_NONE when none, or when the memory was retired already. */
 unsigned save_items_check_memory(unsigned memory_type, const char *path);
 
+/* A left-out item's last image reached its file: the memory it retired
+ * goes back to the frontend's own saving. */
+void save_items_unretire(unsigned memory_type);
+
 /* Whether the frontend loads and writes this item's file. */
 bool save_items_frontend_owned(const save_item_t *it);
 
@@ -309,6 +313,33 @@ size_t save_items_grow_from_tail(unsigned i, size_t from);
  * file, a core file, or a core folder or a file in it that its
  * patterns select. */
 bool save_items_path_is_live(const char *path);
+
+/* As save_items_path_is_live(), for the files the core writes itself:
+ * a core file, or a core folder or a file in it its patterns select. */
+bool save_items_core_written_live(const char *path);
+
+/* As save_items_core_written_live(), with names that differ by case
+ * different files where the filesystem keeps them apart. */
+bool save_items_core_written_file(const char *path);
+
+/* The type of what a save file holds. Main thread. */
+typedef struct save_items_held
+{
+   char *id;
+   char *format;
+   size_t size;
+   unsigned storage;
+   bool known;
+} save_items_held_t;
+
+/* @it would replace what @held says the file holds with another type */
+bool save_items_held_other(const save_items_held_t *held,
+      const save_item_t *it);
+/* The file holds @it's type, exactly. */
+void save_items_held_set(save_items_held_t *held, const save_item_t *it);
+/* @it, no other type by save_items_held_other(), takes the file. */
+void save_items_held_follow(save_items_held_t *held, const save_item_t *it);
+void save_items_held_free(save_items_held_t *held);
 
 RETRO_END_DECLS
 
