@@ -5789,6 +5789,317 @@ static void test_retired_take_refused(void)
       autosave_deinit();
    }
 }
+
+/* As test_given_back_unsized(), the item's last image written by its
+ * writer: save RAM's own autosave, started once it reports a size
+ * again, copies that image before its first write cuts the file. */
+static void test_given_back_unsized_worker(void)
+{
+   char newest[PATH_MAX_LENGTH];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   autosave_t *r;
+
+   start();
+   legacy_size = 4;
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   wram[0] = 1;
+   save_files();
+   wram[0] = 2;
+   memcpy(last, image(), sizeof(last));
+   no_ram = true;
+   register_items(NULL, 0);
+   retired_gone();
+   autosave_check();
+   CHECK(     holds(srm_path, last, sizeof(last))
+         && !autosave_state.list[0]
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "given_back_unsized_worker: the last image not written alone");
+   no_ram = false;
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   autosave_check();
+   if (!(r = autosave_state.list[0]))
+   {
+      CHECK(0, "given_back_unsized_worker: save RAM's autosave not started");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   capture(r);
+   CHECK(holds(srm_path, legacy_ram, 4),
+         "given_back_unsized_worker: save RAM not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+         && holds(newest, last, sizeof(last)),
+         "given_back_unsized_worker: the last image cut without a copy");
+   legacy_ram[0] = 10;
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   CHECK(     holds(srm_path, legacy_ram, 4)
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "given_back_unsized_worker: copied again");
+   autosave_deinit();
+}
+
+/* A departed item's file is owned while its writer, retired with the
+ * item's last image, is open, and not once that writer is freed. */
+static void test_ownership_retired(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   register_items(NULL, 0);
+   wait_rename_held();
+   CHECK(     !save_item_files.num_orphans
+         && autosave_state.num_retired == 1
+         && content_savefile_is_live(srm_path),
+         "ownership_retired: a retired writer's file not owned");
+   retired_release();
+   CHECK(!content_savefile_is_live(srm_path),
+         "ownership_retired: owned once its writer is freed");
+   autosave_deinit();
+}
+
+/* A twelve-byte item at the .srm in save RAM's place, written once by
+ * its worker (@older), then gone from the set while that worker is
+ * held renaming its last image (@last). Save RAM is as long. */
+static autosave_t *given_back_held(struct retro_save_item *items,
+      unsigned char *older, unsigned char *last)
+{
+   autosave_t *h;
+   start();
+   legacy_size = 12;
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return NULL;
+   wram[0] = 1;
+   memcpy(older, image(), 12);
+   capture(h);
+   worker_rename(srm_path, 2);
+   wram[0] = 2;
+   memcpy(last, image(), 12);
+   register_items(NULL, 0);
+   wait_rename_held();
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   if (!holds(srm_path, older, 12))
+   {
+      CHECK(0, "given_back_held: the older image not written");
+      retired_release();
+      autosave_deinit();
+      return NULL;
+   }
+   return h;
+}
+
+/* Save RAM given back while the item's writer still writes its last
+ * image: no save of the files writes it beside that writer, and the
+ * first one after the image has landed does. */
+static void test_given_back_held(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   unsigned i;
+
+   if (!given_back_held(items, older, last))
+      return;
+   for (i = 0; i < 3; i++)
+   {
+      save_files();
+      autosave_check();
+   }
+   CHECK(holds(srm_path, older, 12) && !autosave_state.list[0],
+         "given_back_held: save RAM written beside the item's writer");
+   retired_release();
+   CHECK(holds(srm_path, last, 12),
+         "given_back_held: the last image not written");
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "given_back_held: save RAM not written after");
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) && !errors(),
+         "given_back_held: copied, or an error");
+   autosave_deinit();
+}
+
+/* Save RAM's own autosave, off while an item held its place, starts
+ * once that item's last image has landed and writes its first copy,
+ * changed or not; it writes nothing while an item has the file again,
+ * or while that item's writer writes its last image. */
+static void test_given_back_autosave(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   unsigned char was[12];
+   struct retro_save_item items[1];
+   autosave_t *r;
+
+   if (!given_back_held(items, older, last))
+      return;
+   autosave_check();
+   CHECK(!autosave_state.list[0],
+         "given_back_autosave: started beside the item's writer");
+   retired_release();
+   autosave_check();
+   if (!(r = autosave_state.list[0]))
+   {
+      CHECK(0, "given_back_autosave: not started once given back");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   capture(r);
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "given_back_autosave: its first copy not written");
+   legacy_ram[0] = 8;
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "given_back_autosave: a change not written");
+   memcpy(was, legacy_ram, sizeof(was));
+
+   /* The item back in its place */
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_item_files.files[0].autosave && !memcmp(image(), was, 12),
+         "given_back_autosave: the item not back");
+   legacy_ram[0] = 7;
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   CHECK(holds(srm_path, was, 12),
+         "given_back_autosave: save RAM autosaved over the item's file");
+
+   /* Gone again, its writer held renaming its last image */
+   worker_rename(srm_path, 2);
+   wram[0] = 5;
+   memcpy(last, image(), 12);
+   register_items(NULL, 0);
+   wait_rename_held();
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   CHECK(holds(srm_path, was, 12),
+         "given_back_autosave: save RAM autosaved beside the item's writer");
+   retired_release();
+   CHECK(holds(srm_path, last, 12),
+         "given_back_autosave: the last image not written");
+   /* Busy: written once it settles */
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   CHECK(     holds(srm_path, legacy_ram, 12)
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !errors(),
+         "given_back_autosave: save RAM not written after");
+   autosave_deinit();
+}
+
+/* Autosave started again from the settings after save RAM was given
+ * back writes its first copy, changed or not, and nothing while a
+ * departed item's image still waits for the file: restarted once the
+ * item's writer has ended (pass 0), after save RAM's own autosave
+ * started (1), and while the item's last image waits with no writer
+ * (2). */
+static void test_given_back_reinit(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   autosave_t *r;
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      if (pass < 2)
+      {
+         if (!given_back_held(items, older, last))
+            return;
+         retired_release();
+      }
+      else
+      {
+         start();
+         legacy_size = 12;
+         path_init_savefile_rtc(srm_path);
+         items[0]               = buffer_item("srm", srm_path);
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+         register_items(items, 1);
+         event_load_save_files(false);
+         wram[0] = 1;
+         memcpy(older, image(), 12);
+         save_files();
+         wram[0] = 2;
+         memcpy(last, image(), 12);
+         register_items(NULL, 0);
+         memset(legacy_ram, 9, sizeof(legacy_ram));
+         CHECK(save_item_files.num_orphans == 1,
+               "given_back_reinit: the last image not waiting");
+      }
+      if (pass == 1)
+      {
+         autosave_check();
+         if ((r = autosave_state.list[0]))
+            wait_requested(r);
+         else
+            CHECK(0, "given_back_reinit: not started once given back");
+      }
+      autosave_deinit();
+      CHECK(autosave_init(false, 1), "given_back_reinit: autosave_init");
+      if (pass == 2)
+      {
+         if ((r = autosave_state.list[0]))
+         {
+            wait_requested(r);
+            r->interval = 0;
+            capture(r);
+         }
+         CHECK(holds(srm_path, older, 12),
+               "given_back_reinit: save RAM written before the waiting image");
+         save_files();
+         CHECK(     !save_item_files.num_orphans
+               && holds(srm_path, legacy_ram, 12),
+               "given_back_reinit: not written at the save of the files");
+         autosave_check();
+      }
+      else
+         CHECK(holds(srm_path, last, 12),
+               "given_back_reinit: the last image not written");
+      if (!(r = autosave_state.list[0]))
+      {
+         CHECK(0, "given_back_reinit: save RAM's autosave not started");
+         autosave_deinit();
+         continue;
+      }
+      wait_requested(r);
+      r->interval = 0;
+      capture(r);
+      CHECK(holds(srm_path, legacy_ram, 12),
+            "given_back_reinit: its first copy not written");
+      CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) && !errors(),
+            "given_back_reinit: copied, or an error");
+      autosave_deinit();
+   }
+}
 #endif
 
 int main(void)
@@ -5933,6 +6244,11 @@ int main(void)
    test_save_files_retired_copy();
    test_reap_before_fill();
    test_retired_take_refused();
+   test_given_back_unsized_worker();
+   test_ownership_retired();
+   test_given_back_held();
+   test_given_back_autosave();
+   test_given_back_reinit();
 #endif
 
    save_items_clear();

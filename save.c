@@ -721,7 +721,12 @@ struct autosave_st
    bool load_started;
    /* autosave_init()'s; 0 while autosave is off */
    unsigned interval;
+   /* Legacy memories an item gave back (1 << type), whose file it may
+    * have written: their first copy is written, changed or not */
+   unsigned given_back;
    bool compress;
+   /* Slot i, given back later, starts then */
+   bool *waits;
 };
 
 struct autosave
@@ -1767,10 +1772,44 @@ static void autosave_carry_drop(void)
    autosave_state.every     = false;
 }
 
+/* Slot @i's worker; with @unwritten, its first copy is written,
+ * changed or not. A waiting slot whose memory reports no size waits
+ * on. */
+static void autosave_start_slot(unsigned i, bool unwritten)
+{
+   retro_ctx_memory_info_t mem_info;
+   autosave_t *auto_st = NULL;
+
+   mem_info.id         = task_save_files->elems[i].attr.i;
+
+   core_get_memory(&mem_info);
+   content_mark_sized(i, &mem_info);
+
+   if (mem_info.size == 0)
+      return;
+
+   autosave_state.waits[i] = false;
+   if (!(auto_st = autosave_new(task_save_files->elems[i].data,
+         mem_info.data,
+         mem_info.size,
+         autosave_state.interval,
+         autosave_state.compress,
+         mem_info.id,
+         unwritten,
+         save_file_get(i))))
+   {
+      RARCH_WARN("[SRAM] %s\n", msg_hash_to_str(MSG_AUTOSAVE_FAILED));
+      return;
+   }
+
+   autosave_state.list[i] = auto_st;
+}
+
 bool autosave_init(bool compress_files, unsigned autosave_interval)
 {
    unsigned i;
    autosave_t **list          = NULL;
+   bool *waits                = NULL;
 
    if (     autosave_interval < 1
          || !task_save_files
@@ -1781,45 +1820,29 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
       autosave_carry_drop();
       return false;
    }
+   if (!(waits = (bool*)calloc(task_save_files->size, sizeof(*waits))))
+   {
+      free(list);
+      autosave_carry_drop();
+      return false;
+   }
 
    autosave_state.list     = list;
+   autosave_state.waits    = waits;
    autosave_state.num      = (unsigned)task_save_files->size;
    autosave_state.interval = autosave_interval;
    autosave_state.compress = compress_files;
 
    for (i = 0; i < task_save_files->size; i++)
    {
-      retro_ctx_memory_info_t mem_info;
-      autosave_t *auto_st = NULL;
-      const char *path    = task_save_files->elems[i].data;
-      unsigned    type    = task_save_files->elems[i].attr.i;
-
-      mem_info.id         = type;
-
+      unsigned type = task_save_files->elems[i].attr.i;
       if (save_item_slot_held(i))
-         continue;
-
-      core_get_memory(&mem_info);
-      content_mark_sized(i, &mem_info);
-
-      if (mem_info.size == 0)
-         continue;
-
-      if (!(auto_st = autosave_new(path,
-            mem_info.data,
-            mem_info.size,
-            autosave_interval,
-            compress_files,
-            type,
-               autosave_state.every
-            || (i < autosave_state.carry_num && autosave_state.carry[i]),
-            save_file_get(i))))
-      {
-         RARCH_WARN("[SRAM] %s\n", msg_hash_to_str(MSG_AUTOSAVE_FAILED));
-         continue;
-      }
-
-      autosave_state.list[i] = auto_st;
+         autosave_state.waits[i] = true;
+      else
+         autosave_start_slot(i,
+                  autosave_state.every
+               || (i < autosave_state.carry_num && autosave_state.carry[i])
+               || (type < 32 && (autosave_state.given_back & (1u << type))));
    }
 
    autosave_carry_drop();
@@ -1840,8 +1863,10 @@ static void autosave_deinit_slots(bool *carry)
    }
 
    free(autosave_state.list);
+   free(autosave_state.waits);
 
    autosave_state.list     = NULL;
+   autosave_state.waits    = NULL;
    autosave_state.num      = 0;
    autosave_state.interval = 0;
    autosave_items_free();
@@ -1885,7 +1910,14 @@ void autosave_check(void)
       retro_ctx_memory_info_t mem_info;
       autosave_t *handle = autosave_state.list[i];
       if (!handle)
+      {
+         /* Given back: once no other writer or waiting image has the
+          * file */
+         if (     autosave_state.waits[i] && task_save_files
+               && !save_item_slot_held(i))
+            autosave_start_slot(i, true);
          continue;
+      }
       /* A quitting worker takes its image back. */
       if (!autosave_quitting(handle))
          autosave_serve(handle);
@@ -1908,7 +1940,8 @@ void autosave_check(void)
       }
       /* The worker asked and is waiting: the snapshot is ours to fill
        * until the flag clears. */
-      if (!retro_atomic_load_acquire_int(&handle->snapshot_requested))
+      if (     !retro_atomic_load_acquire_int(&handle->snapshot_requested)
+            || (task_save_files && save_item_slot_held(i)))
          continue;
       /* A core may move or resize its memory at any time. */
       core_get_memory(&mem_info);
@@ -2824,6 +2857,7 @@ void event_save_items_deinit(void)
    unsigned i;
    for (i = 0; i < save_item_files.num; i++)
       autosave_item_retire(i);
+   autosave_state.given_back = 0;
 #endif
    free(save_item_files.files);
    save_item_orphans_free();
@@ -4067,9 +4101,6 @@ static void save_item_orphan_add(const save_item_t *it,
       (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
    o->copy_only    = false;
    o->typed        = it->type_changed;
-   if (     o->file
-         && len > (size_t)retro_atomic_load_acquire_size(&o->file->loaded))
-      retro_atomic_store_release_size(&o->file->loaded, len);
 }
 
 /* The legacy memory item @it of the last set retired, when @set leaves
@@ -4109,6 +4140,8 @@ static void save_item_file_close(const save_items_set_t *old,
 #ifdef HAVE_THREADS
    autosave_t *h              = r->autosave;
 
+   if (r->taken_up && it->item.legacy_memory < 32)
+      autosave_state.given_back |= 1u << it->item.legacy_memory;
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
    if (     h && !it->type_changed
@@ -4184,6 +4217,11 @@ static void save_item_file_close(const save_items_set_t *old,
    }
    if (!r->file)
       r->file = save_file_at(it->path);
+   /* A shorter write after it, as by the legacy memory it gives back,
+    * owes a copy of it ("cut"). */
+   if (     r->file
+         && len > (size_t)retro_atomic_load_acquire_size(&r->file->loaded))
+      retro_atomic_store_release_size(&r->file->loaded, len);
 #ifdef HAVE_THREADS
    if (image == room)
    {
@@ -4319,16 +4357,19 @@ void event_save_items_registered(void)
          save_item_files.fill_pending = true;
 }
 
-/* Slot @i is not the legacy writer's now: an item replaces its memory.
- * A memory reporting a size after the items were filled, at a file an
- * item keeps, is retired here (one writer). */
+/* Slot @i is not the legacy writer's now: an item replaces its memory,
+ * or one that left still writes its file or has an image waiting for
+ * it. A memory reporting a size after the items were filled, at a file
+ * an item keeps, is retired here (one writer). */
 static bool save_item_slot_held(unsigned i)
 {
    unsigned held;
    retro_ctx_memory_info_t mem;
    unsigned type    = task_save_files->elems[i].attr.i;
    const char *path = task_save_files->elems[i].data;
-   if (save_items_legacy_retired(type))
+   if (     save_items_legacy_retired(type)
+         || save_file_open(path)
+         || save_item_waiting(path))
       return true;
    if (     !save_item_files.loaded || save_item_files.fill_pending
          || !save_items_state_get_ptr()->current)
@@ -4662,6 +4703,11 @@ bool content_savefile_is_live(const char *path)
    for (i = 0; i < save_item_files.num_orphans; i++)
       if (string_is_equal_noncase(save_item_files.orphans[i].path, path))
          return true;
+#ifdef HAVE_THREADS
+   for (i = 0; i < autosave_state.num_retired; i++)
+      if (string_is_equal_noncase(autosave_state.retired[i]->path, path))
+         return true;
+#endif
    if (!task_save_files)
       return false;
 
