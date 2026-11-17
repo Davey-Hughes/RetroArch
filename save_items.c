@@ -2380,7 +2380,6 @@ bool save_items_check_reported(unsigned i, const bool *live)
    return true;
 }
 
-
 bool save_items_check(const struct retro_save_interface *iface,
       const char *core)
 {

@@ -36,14 +36,74 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 
 #include "runahead_secondary_env_fragment.c"
 
+static unsigned char sram[16];
+static unsigned char primary_ram[16];
+
+/* What the primary's registration left. */
+static const save_items_set_t *was_current;
+static const struct retro_save_issue *was_issues;
+static unsigned was_num_issues;
+
+/* The primary registers a set with one finding, which retires save
+ * RAM. */
+static void register_primary(void)
+{
+   const save_items_state_t *st = save_items_state_get_ptr();
+   struct save_items_paths p;
+   struct retro_save_interface iface;
+   struct retro_save_item item;
+   struct retro_save_segment seg;
+
+   memset(&p, 0, sizeof(p));
+   p.core                               = "Primary";
+   p.savefile                           = "/saves/Game.srm";
+   p.savefile_dir                       = "/saves";
+   p.save_root                          = "/saves";
+   p.system_dir                         = "/bios";
+   p.content                            = "/roms/Game.nes";
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = true;
+   p.legacy_live[RETRO_MEMORY_RTC]      = true;
+   seg.data = primary_ram;
+   seg.size = sizeof(primary_ram);
+   memset(&item, 0, sizeof(item));
+   item.id            = "srm";
+   item.path          = "srm";
+   item.storage       = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   item.segments      = &seg;
+   item.num_segments  = 1;
+   item.legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   item.write_timing  = RETRO_SAVE_WRITE_FRONTEND;
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = 1;
+   iface.num_items         = 1;
+   iface.item_size         = sizeof(item);
+   iface.items             = &item;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   was_current    = st->current;
+   was_issues     = st->issues;
+   was_num_issues = st->num_issues;
+   assert(was_current && was_issues && was_num_issues == 1);
+}
+
+/* The copy's calls left the primary's registration as it was. */
+static void primary_unchanged(void)
+{
+   const save_items_state_t *st = save_items_state_get_ptr();
+   assert(st->current == was_current && !st->previous);
+   assert(st->issues == was_issues && st->num_issues == was_num_issues);
+   assert(!st->refused && !st->dropped);
+   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+}
+
 int main(void)
 {
-   static unsigned char sram[16];
    struct retro_save_frontend_interface fi;
    struct retro_save_interface iface;
    struct retro_save_item item;
    struct retro_save_segment seg;
 
+   register_primary();
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
    fi.storage_kinds     =
@@ -66,9 +126,10 @@ int main(void)
    fi.interface_version = 0;
    assert(!runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
+   primary_unchanged();
 
-   /* The copy's registration is accepted and stored nowhere: save
-    * RAM stays the primary's to write. */
+   /* The copy's registration is accepted and stored nowhere: the
+    * primary's set stays as it is. */
    seg.data = sram;
    seg.size = sizeof(sram);
    memset(&item, 0, sizeof(item));
@@ -85,8 +146,7 @@ int main(void)
    iface.items             = &item;
    assert(runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface));
-   assert(!save_items_state_get_ptr()->current);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   primary_unchanged();
    assert(primary_calls == 0);
 
    /* A set the primary would refuse gets the same answer, and still
@@ -98,9 +158,7 @@ int main(void)
    item.id                 = NULL;
    assert(!runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface));
-   assert(!save_items_state_get_ptr()->current);
-   assert(!save_items_state_get_ptr()->refused);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   primary_unchanged();
    assert(primary_calls == 0);
 
    /* Anything else still reaches the frontend's handler. */
@@ -108,6 +166,7 @@ int main(void)
          RETRO_ENVIRONMENT_GET_CAN_DUPE, NULL));
    assert(primary_calls == 1);
 
+   save_items_clear();
    printf("runahead_secondary_env_test: OK\n");
    return 0;
 }
