@@ -559,10 +559,13 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    free(dir);
 }
 
-/* While a save of the files writes: the first file whose recovery it
+/* While a save of the files writes: the recovery file it last named,
+ * not shown again by that save, and the first file whose recovery it
  * names, told once it ends, for the files after it in that folder
  * too. */
 static unsigned save_files_rec_depth;
+static bool save_items_rec_once;
+static char *save_items_rec_shown;
 static char *save_files_rec_path;
 static char *save_files_rec_dir;
 static bool save_files_rec_more;
@@ -571,6 +574,7 @@ static bool save_files_rec_log;
 static void save_files_rec_begin(void)
 {
    save_files_rec_depth++;
+   save_items_rec_once = true;
 }
 
 static void save_files_rec_end(void)
@@ -583,10 +587,13 @@ static void save_files_rec_end(void)
             save_files_rec_path, save_files_rec_dir, save_files_rec_log);
    free(save_files_rec_path);
    free(save_files_rec_dir);
-   save_files_rec_path = NULL;
-   save_files_rec_dir  = NULL;
-   save_files_rec_more = false;
-   save_files_rec_log  = false;
+   save_files_rec_path  = NULL;
+   save_files_rec_dir   = NULL;
+   save_files_rec_more  = false;
+   save_files_rec_log   = false;
+   save_items_rec_once  = false;
+   free(save_items_rec_shown);
+   save_items_rec_shown = NULL;
 }
 
 /* MSG_SAVE_WRITE_RECOVERED for @path, its recovery at @place: in a save
@@ -621,17 +628,10 @@ static void save_file_rec_notice(const char *path, int place, bool log)
          log);
 }
 
-/* While a save of the files writes save items: the recovery file it
- * last named, not shown again by that save, and whether it named a
- * held file, which then names the others it holds. */
-static bool save_items_rec_once;
-static bool save_items_held_shown;
-static char *save_items_rec_shown;
-
 /* A copy that failed: with @held (the image went to the held file)
- * the file's folder once a session and once a save of the files,
- * unless a flush's image replaced it and that flush's notice names it;
- * else, once a session, that it stays in memory. */
+ * the file's folder once a session, unless a flush's image replaced it
+ * and that flush's notice names it; else, once a session, that it
+ * stays in memory. */
 static void save_file_backup_notice(struct save_file *f, const char *path,
       bool held, bool log)
 {
@@ -639,13 +639,9 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
    {
       if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
             && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
-               & SAVE_FILE_HELD_NOTICED)
-            && !save_items_held_shown)
-      {
+               & SAVE_FILE_HELD_NOTICED))
          save_file_rec_notice(path,
                (int)save_backups_place_of(f->held_path), log);
-         save_items_held_shown = save_items_rec_once;
-      }
    }
    else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
             & SAVE_FILE_BACKUP_NOTICED))
@@ -3992,7 +3988,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
    bool ret;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
-   save_items_rec_once         = true;
+   save_files_rec_begin();
    ret                         = content_save_orphans(sync, rewrite,
          copy, flush);
    for (i = 0; set && i < save_item_files.num; i++)
@@ -4001,10 +3997,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
             && !content_save_item_file(set, i, compress, sync, rewrite,
                   copy, flush, kept, owed))
          ret = false;
-   save_items_rec_once         = false;
-   save_items_held_shown       = false;
-   free(save_items_rec_shown);
-   save_items_rec_shown        = NULL;
+   save_files_rec_end();
    return ret;
 }
 
@@ -4687,10 +4680,10 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       return false;
    if (sync)
       save_files_unsynced = false;
+   save_files_rec_begin();
    if (!content_save_items(compress_files, sync, rewrite, copy, false,
             false, 0))
       ret = false;
-   save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
       if (     !save_item_slot_held(i)
             && !content_save_ram_file(i, compress_files, sync, rewrite,
@@ -4711,9 +4704,9 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          || !is_sram_used
          || runloop_state_get_ptr()->save_load_hold)
       return;
+   save_files_rec_begin();
    /* A departed item's last image first, never over a newer write */
    content_save_items(compress_files, kept, false, true, !kept, kept, owed);
-   save_files_rec_begin();
    for (i = 0; i < task_save_files->size; i++)
    {
       int bits;
@@ -4914,6 +4907,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
    if (     !task_save_files || !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)
       return;
+   save_files_rec_begin();
    if (is_sram_used)
    {
       save_files_unsynced = false;
@@ -4952,6 +4946,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
          free(data);
       }
    }
+   save_files_rec_end();
 }
 
 bool event_save_files_recovered(void)

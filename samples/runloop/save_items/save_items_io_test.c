@@ -4612,7 +4612,8 @@ static void test_items_held_one_notice(void)
          && recovered() == 2
          && holding("cfg/recovery", image(), 12) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1
-         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
          && !notices(MSG_SAVE_BACKUP_FAILED),
          "items_held_one_notice: not held, or not one notice");
    wram[0] = 2;
@@ -4621,7 +4622,8 @@ static void test_items_held_one_notice(void)
          && recovered() == 2
          && holding("cfg/recovery", image(), 12) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1
-         && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
          && !notices(MSG_SAVE_BACKUP_FAILED),
          "items_held_one_notice: piled up, or shown again");
    CHECK(     holds(blk_srm, other, sizeof(other))
@@ -4672,6 +4674,125 @@ static void test_item_held_unwritable(void)
          && notices(MSG_SAVE_WRITE_RECOVERED) == 2
          && notices(MSG_SAVE_BACKUP_FAILED) == 1,
          "item_held_unwritable: its image's notice not shown");
+   path_rmdir(held);
+}
+
+#define BLK_RAM BLK "/ram.srm"
+
+/* The file in @dir holding @data, in @s */
+static bool holder(const char *dir, const void *data, size_t len, char *s)
+{
+   size_t i;
+   bool found = false;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size && !found; i++)
+      if ((found = holds(list->elems[i].data, data, len)))
+         strlcpy(s, list->elems[i].data, PATH_MAX_LENGTH);
+   if (list)
+      string_list_free(list);
+   return found;
+}
+
+/* A held file named once: a state load's flush of that image lands in
+ * it with no second notice, for an item's file (pass 0) and for save
+ * RAM's (pass 1). */
+static void test_held_named_flush(void)
+{
+   unsigned char file[16], other[20], want[16];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(other, sizeof(other), 0xd0);
+   for (pass = 0; pass < 2; pass++)
+   {
+      const char *path = pass ? BLK_RAM : blk_srm;
+      size_t size      = pass ? 16 : 12;
+      start();
+      path_mkdir(BLK);
+      put(path, file, size);
+      if (pass)
+         path_init_savefile_rtc(BLK_RAM);
+      else
+      {
+         items[0] = buffer_item("srm", blk_srm);
+         register_items(items, 1);
+      }
+      event_load_save_files(false);
+      put(path, other, sizeof(other));
+      block_copies(true);
+      wram[0]       = 1;
+      legacy_ram[0] = 1;
+      memcpy(want, pass ? legacy_ram : image(), size);
+      CHECK(     !event_save_files(true, false, false, true, NULL)
+            && holds(path, other, sizeof(other)) && recovered() == 1
+            && holding("cfg/recovery", want, size) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "held_named_flush: not held, or not shown");
+      event_flush_save_files(true, false, 0);
+      CHECK(     holds(path, other, sizeof(other)) && recovered() == 1
+            && holding("cfg/recovery", want, size) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "held_named_flush: named again");
+      block_copies(false);
+   }
+}
+
+/* Save RAM's and an item's copies failing in one save: a held file
+ * each, one notice for both. Then save RAM's held file cannot take its
+ * newer image, only in memory: that shows, the other is not named
+ * again. */
+static void test_ram_item_held_one_notice(void)
+{
+   unsigned char file[16], other[20], cfile[6], cother[8];
+   char held[PATH_MAX_LENGTH], inner[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(BLK_RAM, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   path_init_savefile_rtc(BLK_RAM);
+   items[0] = card_item("card", blk_flash);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(BLK_RAM, other, sizeof(other));
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   legacy_ram[0] = 1;
+   card[0]       = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && recovered() == 2
+         && holding("cfg/recovery", legacy_ram, 16) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "ram_item_held_one_notice: not held, or not one notice");
+   if (!holder("cfg/recovery", legacy_ram, 16, held))
+      return;
+   /* A folder in its place, not empty: no rename can take it */
+   filestream_delete(held);
+   path_mkdir(held);
+   snprintf(inner, sizeof(inner), "%s/x", held);
+   put(inner, "x", 1);
+   legacy_ram[0] = 2;
+   card[0]       = 2;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && holds(BLK_RAM, other, sizeof(other))
+         && holds(blk_flash, cother, sizeof(cother))
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
+         && notices(MSG_SAVE_BACKUP_FAILED) == 1,
+         "ram_item_held_one_notice: its image's notice not shown, or named again");
+   filestream_delete(inner);
    path_rmdir(held);
 }
 
@@ -4869,6 +4990,136 @@ static void test_item_held_worker(void)
             "item_held_worker: not written once copied");
       autosave_deinit();
    }
+}
+
+/* A held file named by a check: a later check's newer image and the
+ * close's land in it with no second notice, for an item's file (pass
+ * 0) and save RAM's (pass 1). */
+static void test_held_named_close(void)
+{
+   unsigned char file[16], other[20];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(other, sizeof(other), 0xd0);
+   for (pass = 0; pass < 2; pass++)
+   {
+      const char *path    = pass ? BLK_RAM : blk_srm;
+      size_t size         = pass ? 16 : 12;
+      unsigned char *mem  = pass ? legacy_ram : wram;
+      start();
+      path_mkdir(BLK);
+      put(path, file, size);
+      if (pass)
+         path_init_savefile_rtc(BLK_RAM);
+      else
+      {
+         items[0] = buffer_item("srm", blk_srm);
+         register_items(items, 1);
+      }
+      event_load_save_files(false);
+      if (pass)
+      {
+         CHECK(autosave_init(false, 1), "held_named_close: autosave_init");
+         if (!(h = autosave_state.list[0]))
+         {
+            CHECK(0, "held_named_close: no save RAM worker");
+            autosave_deinit();
+            return;
+         }
+         wait_requested(h);
+         h->interval = 0;
+      }
+      else if (!(h = start_autosave(false)))
+         return;
+      put(path, other, sizeof(other));
+      block_copies(true);
+      mem[0] = 1;
+      capture(h);
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(     recovered() == 1
+            && holding("cfg/recovery", pass ? legacy_ram : image(), size)
+               == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "held_named_close: not held, or not shown");
+      mem[0] = 2;
+      capture(h);
+      capture(h);
+      CHECK(     recovered() == 1
+            && holding("cfg/recovery", pass ? legacy_ram : image(), size)
+               == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "held_named_close: named again at a check");
+      mem[0] = 3;
+      autosave_deinit();
+      CHECK(     !save_files() && holds(path, other, sizeof(other))
+            && recovered() == 1
+            && holding("cfg/recovery", pass ? legacy_ram : image(), size)
+               == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVES_WRITE_RECOVERED)
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "held_named_close: named again at the close");
+      block_copies(false);
+   }
+}
+
+/* Two items' workers whose copies fail at different checks: a notice
+ * each, each naming a new file. */
+static void test_items_held_two_checks(void)
+{
+   unsigned char file[12], other[16], cfile[6], cother[8];
+   struct retro_save_item items[2];
+   autosave_t *h0, *h1;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(blk_srm, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   items[0] = buffer_item("srm", blk_srm);
+   items[1] = card_item("card", blk_flash);
+   register_items(items, 2);
+   event_load_save_files(false);
+   if (!(h0 = start_autosave(false)))
+      return;
+   if (!(h1 = save_item_files.files[1].autosave))
+   {
+      CHECK(0, "items_held_two_checks: no second worker");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(h1);
+   h1->interval = 0;
+   fill_bytes(other, sizeof(other), 0xd0);
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(blk_srm, other, sizeof(other));
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   wram[0] = 1;
+   capture(h0);
+   capture(h0);
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "items_held_two_checks: the first not shown");
+   /* At rest, so its next check takes the change */
+   wait_requested(h1);
+   card[0] = 1;
+   capture(h1);
+   capture(h1);
+   CHECK(     recovered() == 2
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2
+         && !notices(MSG_SAVES_WRITE_RECOVERED),
+         "items_held_two_checks: the second not shown");
+   autosave_deinit();
+   block_copies(false);
 }
 
 /* With get_generation, an unchanged generation is an unchanged item:
@@ -8979,9 +9230,13 @@ int main(void)
    test_item_held_close();
    test_items_held_one_notice();
    test_item_held_unwritable();
+   test_held_named_flush();
+   test_ram_item_held_one_notice();
 #ifdef HAVE_THREADS
    test_autosave_item();
    test_item_held_worker();
+   test_held_named_close();
+   test_items_held_two_checks();
    test_generation();
    test_generation_stuck();
    test_blob_autosave_unsaved();
