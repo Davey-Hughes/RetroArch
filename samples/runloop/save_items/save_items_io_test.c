@@ -4195,6 +4195,13 @@ static void test_state_load_backs_up_item(void)
    CHECK(     holds(blk_srm, other, sizeof(other))
          && holding("cfg/recovery", pre, 12) == 1,
          "state_load_item: the image a load replaces not recovered");
+   /* An unsynced save that fails again lands in the held file. */
+   wram[0] = 5;
+   block_copies(true);
+   event_save_files(true, false, false, true, NULL);
+   block_copies(false);
+   CHECK(holding("cfg/recovery", pre, 12) == 1,
+         "state_load_item: the image a load replaces lost to a later save");
 }
 
 /* An EXACT_SIZE item shorter than its file: the file is copied (cut)
