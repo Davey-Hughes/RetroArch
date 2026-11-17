@@ -4943,6 +4943,106 @@ static void test_ram_item_held_one_notice(void)
    path_rmdir(held);
 }
 
+/* An item whose copy fails at an explicit save tells its caller the
+ * image is held; the next save, which writes, does not. */
+static void test_item_held_said(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   wram[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held() && !event_save_files_in_memory()
+         && holding("cfg/recovery", image(), 12) == 1,
+         "item_held_said: not said held");
+   block_copies(false);
+   wram[0] = 2;
+   CHECK(     save_files() && holds(blk_srm, image(), 12)
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "item_held_said: written and said held");
+}
+
+/* With nowhere to hold it, an item whose copy fails at an explicit
+ * save tells its caller the image is only in memory. */
+static void test_item_memory_said(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   wram[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held()
+         && holds(blk_srm, other, sizeof(other)) && !recovered(),
+         "item_memory_said: not said only in memory");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   block_copies(false);
+   wram[0] = 2;
+   CHECK(     save_files() && holds(blk_srm, image(), 12)
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "item_memory_said: written and said only in memory");
+}
+
+/* One explicit save that keeps save RAM's image only in memory (a
+ * shorter image would cut its held one) and holds an item's tells its
+ * caller both. */
+static void test_ram_memory_item_held_said(void)
+{
+   unsigned char file[16], other[20], cfile[6], cother[8];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(BLK_RAM, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   path_init_savefile_rtc(BLK_RAM);
+   items[0] = card_item("card", blk_flash);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(BLK_RAM, other, sizeof(other));
+   block_copies(true);
+   legacy_ram[0] = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held() && !event_save_files_in_memory()
+         && holding("cfg/recovery", legacy_ram, 16) == 1,
+         "ram_memory_item_held_said: save RAM not held");
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(blk_flash, cother, sizeof(cother));
+   legacy_size   = 8;
+   legacy_ram[0] = 2;
+   card[0]       = 1;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_held() && event_save_files_in_memory()
+         && holds(BLK_RAM, other, sizeof(other))
+         && holds(blk_flash, cother, sizeof(cother))
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "ram_memory_item_held_said: not said held and only in memory");
+   block_copies(false);
+}
+
 #ifdef HAVE_THREADS
 /* Entries to and returns from a worker's wait; wait_ec is notified at
  * each entry. */
@@ -9958,6 +10058,9 @@ int main(void)
    test_item_held_unwritable();
    test_held_named_flush();
    test_ram_item_held_one_notice();
+   test_item_held_said();
+   test_item_memory_said();
+   test_ram_memory_item_held_said();
 #ifdef HAVE_THREADS
    test_autosave_item();
    test_item_held_worker();
