@@ -1191,6 +1191,24 @@ static const char *save_items_reserved_in(const char *path,
    return save_items_reserved(path + strlen(dir) + 1);
 }
 
+/* A file in the directory the first @len characters of @path name is
+ * under @root, compared as save_backups.c compares its roots: case and
+ * all. @path[@len] is a separator. */
+static bool save_items_root_holds(const char *path, size_t len,
+      const char *root)
+{
+   size_t i;
+   if (!root || !*root)
+      return false;
+   for (i = 0; root[i]; i++)
+      if (     i > len
+            || (     root[i] != path[i]
+                  && !(PATH_CHAR_IS_SLASH(root[i])
+                     && PATH_CHAR_IS_SLASH(path[i]))))
+         return false;
+   return PATH_CHAR_IS_SLASH(root[i - 1]) || PATH_CHAR_IS_SLASH(path[i]);
+}
+
 /* @path is in the "backups" folder save_backups.c keeps beside a file
  * under none of its roots, which it picks as save_backups_dir() does:
  * the longest that holds the file, the system directory only with a
@@ -1221,7 +1239,7 @@ static bool save_items_backups_beside(const char *path)
    roots[2] = save_items_st.content_dir;
    roots[3] = save_items_st.system_dir;
    for (k = 0; k < ARRAY_SIZE(roots); k++)
-      if (     save_items_within(path, start, roots[k])
+      if (     save_items_root_holds(path, start, roots[k])
             && strlen(roots[k]) > root_len)
       {
          root_len = strlen(roots[k]);

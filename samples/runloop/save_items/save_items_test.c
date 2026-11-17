@@ -3087,6 +3087,32 @@ static void test_reserved_holding(void)
    register_fresh(items, 1, &p);
    assert(save_items_path_is_live("/bios/dc/backups/x.sav"));
 
+   /* A root holds a file only in its own case, as there */
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/Saves/cards");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/Saves/cards/x.sav"));
+   assert(!save_items_path_is_live("/Saves/cards/backups/x - 2026 - r.sav"));
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/BIOS/dc");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/BIOS/dc/x.bin"));
+   assert(!save_items_path_is_live("/BIOS/dc/backups/x - 2026 - r.bin"));
+
+   /* "/" holds every file; a root in the beside folder, none beside it */
+   p.state_root = "/";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/other");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/other/backups/x - 2026 - r.sav"));
+   p.state_root = "/st/states";
+   p.content    = "/roms/backups/Game.nes";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/roms");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/roms/x.sav"));
+   assert(!save_items_path_is_live("/roms/backups/x - 2026 - r.sav"));
+
    /* The save directory is no root of the frontend's: an archive
     * member in a folder of it, with saves in the content's directory,
     * or a save file given on the command line */
