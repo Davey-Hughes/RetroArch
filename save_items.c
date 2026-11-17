@@ -1192,11 +1192,17 @@ static const char *save_items_reserved_in(const char *path,
 }
 
 /* @path is in the "backups" folder save_backups.c keeps beside a file
- * under none of its roots. */
+ * under none of its roots, which it picks as save_backups_dir() does:
+ * the longest that holds the file, the system directory only with a
+ * save root. */
 static bool save_items_backups_beside(const char *path)
 {
+   unsigned k;
    size_t start;
-   size_t end = strlen(path);
+   size_t root_len = 0;
+   int which       = -1;
+   const char *roots[4];
+   size_t end      = strlen(path);
    while (end && path[end - 1] != '/' && path[end - 1] != '\\')
       end--;
    if (!end--)
@@ -1210,11 +1216,18 @@ static bool save_items_backups_beside(const char *path)
                SAVE_BACKUPS_DIR))
       return false;
    start--;
-   return   !save_items_within(path, start, save_items_st.save_dir)
-         && !save_items_within(path, start, save_items_st.savefile_dir)
-         && !save_items_within(path, start, save_items_st.state_dir)
-         && !save_items_within(path, start, save_items_st.content_dir)
-         && !save_items_within(path, start, save_items_st.system_dir);
+   roots[0] = save_items_st.save_dir;
+   roots[1] = save_items_st.state_dir;
+   roots[2] = save_items_st.content_dir;
+   roots[3] = save_items_st.system_dir;
+   for (k = 0; k < ARRAY_SIZE(roots); k++)
+      if (     save_items_within(path, start, roots[k])
+            && strlen(roots[k]) > root_len)
+      {
+         root_len = strlen(roots[k]);
+         which    = (int)k;
+      }
+   return which < 0 || (which == 3 && !roots[0]);
 }
 
 /* The folder the frontend keeps that @path is in, as save_backups.c

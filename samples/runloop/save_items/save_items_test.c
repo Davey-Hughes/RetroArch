@@ -3073,14 +3073,54 @@ static void test_reserved_holding(void)
    assert(!save_items_path_is_live("/other/backups/x - 2026 - r.sav"));
    assert(!save_items_path_is_live("/other/sub/BACKUPS/x.sav"));
    assert(save_items_path_is_live("/other/backups/sub/x.sav"));
+   assert(save_items_path_is_live("/other/backups2/x.sav"));
    items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/cards");
    items[0].include = folder_all;
    register_fresh(items, 1, &p);
    assert(save_items_path_is_live("/saves/cards/backups/x.sav"));
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves2");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/saves2/backups/x - 2026 - r.sav"));
    items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/bios/dc");
    items[0].include = folder_all;
    register_fresh(items, 1, &p);
    assert(save_items_path_is_live("/bios/dc/backups/x.sav"));
+
+   /* The save directory is no root of the frontend's: an archive
+    * member in a folder of it, with saves in the content's directory,
+    * or a save file given on the command line */
+   p.content      = "/roms/pack.7z#sub/Game.sfc";
+   p.savefile     = "/roms/Game.srm";
+   p.savefile_dir = "/roms";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_SAVE_DIR, "cards");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/roms/cards/a.sav"));
+   assert(!save_items_path_is_live("/roms/cards/backups/a - 2026 - r.sav"));
+   p = plain_paths();
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   p.savefile     = "/tmp/foo/Game.srm";
+   p.savefile_dir = "/tmp/foo";
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/tmp/foo/cards/backups/a - 2026 - r.sav"));
+
+   /* Nor is the system directory without a save root */
+   p.save_root = NULL;
+   p.content   = NULL;
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_SYSTEM_DIR, "dc");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/bios/dc/backups/vmu - 2026 - r.bin"));
+   p.state_root = "/st";
+   p.system_dir = "/st/bios";
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/st/bios/dc/backups/vmu - r.bin"));
+   p.system_dir = "/st";
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/st/dc/backups/x.bin"));
    save_items_clear();
 }
 
@@ -3110,6 +3150,10 @@ static void test_reserved_system_dir(void)
    register_fresh(items, 1, &p);
    assert(!cur()->items[0].left_out);
    assert(save_items_path_is_live("/saves/system/dc/vmu.bin"));
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_SYSTEM_DIR, "");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
 
    /* No save root: the content's directory is it */
    p = plain_paths();
