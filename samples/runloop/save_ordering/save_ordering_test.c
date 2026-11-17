@@ -919,8 +919,10 @@ static void lane_layout2(void)
    CHECK(file_holds(b, want, SRM_SIZE), "dropnow: the change lost");
    CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 0, 0), "dropnow: files");
    filestream_delete(b);
-   /* The new eep took the ended set's waiting image, and wrote it. */
+   /* The new eep took the ended set's waiting image, the load's: no
+    * file for an untouched buffer. */
    lane_file(c, "dropnow", "eep");
+   CHECK(!path_is_valid(c), "dropnow: a file for the untouched eep");
    filestream_delete(c);
    printf("[%s] dropnow\n", failures == before ? "ok" : "FAIL");
 
