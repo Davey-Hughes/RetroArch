@@ -12600,8 +12600,7 @@ enum runloop_save_root runloop_save_root_check(char *s, size_t len,
    return RUNLOOP_SAVE_ROOT_NONE;
 }
 
-/* Folder names the save root keeps for itself */
-static bool runloop_save_dir_name_reserved(const char *name)
+bool runloop_save_dir_name_reserved(const char *name)
 {
    return string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
        || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
@@ -12903,6 +12902,15 @@ void runloop_path_set_redirect(settings_t *settings,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE)))
 #endif
       {
+         /* A core folder right under a root takes no name the root
+          * keeps for itself, as a content folder does not */
+         bool core_reserved = runloop_save_dir_name_reserved(
+               sysinfo->library_name);
+         bool saves_by_core = sort_savefiles && (!core_reserved
+               || (sort_savefiles_by_content && *content_dir_name));
+         bool states_by_core = sort_savestates && (!core_reserved
+               || (sort_savestates_by_content && *content_dir_name));
+
          /* Per-core and/or per-content-directory saves, only
           * under a root that is there */
          if (     (sort_savefiles || sort_savefiles_by_content)
@@ -12918,7 +12926,7 @@ void runloop_path_set_redirect(settings_t *settings,
                      sizeof(new_savefile_dir));
 
             /* Append library_name to the save location */
-            if (sort_savefiles)
+            if (saves_by_core)
                fill_pathname_join(
                      new_savefile_dir,
                      new_savefile_dir,
@@ -12928,7 +12936,7 @@ void runloop_path_set_redirect(settings_t *settings,
             runloop_save_dir_old(new_savefile_dir,
                   sizeof(new_savefile_dir), intermediate_savefile_dir,
                   savefiles_in_content_dir, sort_savefiles_by_content,
-                  sort_savefiles ? sysinfo->library_name : NULL, false);
+                  saves_by_core ? sysinfo->library_name : NULL, false);
 
             /* If path doesn't exist, try to create it,
              * if everything fails revert to the original path. */
@@ -12957,12 +12965,12 @@ void runloop_path_set_redirect(settings_t *settings,
                   sizeof(new_savestate_dir),
                   (sort_savestates_by_content && *content_dir_name)
                   ? content_dir_name : NULL,
-                  sort_savestates ? sysinfo->library_name : NULL);
+                  states_by_core ? sysinfo->library_name : NULL);
 
             runloop_save_dir_old(new_savestate_dir,
                   sizeof(new_savestate_dir), intermediate_savestate_dir,
                   savestates_in_content_dir, sort_savestates_by_content,
-                  sort_savestates ? sysinfo->library_name : NULL, true);
+                  states_by_core ? sysinfo->library_name : NULL, true);
 
             /* If path doesn't exist, try to create it.
              * If everything fails, revert to the original path. */
