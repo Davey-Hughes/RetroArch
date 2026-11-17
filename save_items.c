@@ -121,7 +121,7 @@ static const struct retro_save_segment *save_items_segments_dup(
       const struct retro_save_segment *segments, unsigned num, bool *ok)
 {
    struct retro_save_segment *copy;
-   if (!segments || !num)
+   if (!segments || !num || num > SAVE_ITEMS_MAX_SEGMENTS)
       return NULL;
    if (!(copy = (struct retro_save_segment*)
          malloc(num * sizeof(*copy))))
@@ -206,6 +206,16 @@ static void save_items_read_item(struct retro_save_item *out,
 
 static bool save_items_safe_name(const char *s);
 static void save_items_tidy_path(char *s);
+
+/* @path as save_items_tidy_path() leaves it, in @buf of PATH_MAX_LENGTH;
+ * @path itself without @buf or room. */
+static const char *save_items_tidied(char *buf, const char *path)
+{
+   if (!buf || !path || strlcpy(buf, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+      return path;
+   save_items_tidy_path(buf);
+   return buf;
+}
 
 /* An id for a line; NULL only in a refused set. */
 static const char *save_items_id(const struct retro_save_item *item)
@@ -497,6 +507,18 @@ static bool save_items_names_root(const char *path)
    return true;
 }
 
+/* Folder @item is the directory of its own root, as "" and "x/.." are
+ * there. @buf, of PATH_MAX_LENGTH, is scratch. */
+static bool save_items_names_own_root(const struct retro_save_item *item,
+      char *buf)
+{
+   return   item->storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         && (   item->root == RETRO_SAVE_ROOT_CONTENT_DIR
+             || item->root == RETRO_SAVE_ROOT_SAVE_DIR
+             || item->root == RETRO_SAVE_ROOT_SYSTEM_DIR)
+         && save_items_names_root(save_items_tidied(buf, item->path));
+}
+
 /* @pattern matches every name: '*'s, and at most one '?', as no name
  * is empty. */
 static bool save_items_matches_all(const char *pattern)
@@ -641,6 +663,14 @@ static void save_items_check_item(save_items_check_t *c,
                   src->segments ? "0" : "NULL");
             break;
          }
+         if (src->num_segments > SAVE_ITEMS_MAX_SEGMENTS)
+         {
+            save_items_find(c, i, src, RETRO_SAVE_FIELD_NUM_SEGMENTS,
+                  RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                  "%u: more than %u segments is taken as garbage",
+                  src->num_segments, SAVE_ITEMS_MAX_SEGMENTS);
+            break;
+         }
          for (k = 0; k < src->num_segments; k++)
          {
             size_t size = src->segments[k].size;
@@ -695,6 +725,8 @@ static void save_items_check_item(save_items_check_t *c,
    {
       bool indexed         = false;
       const char *reserved = NULL;
+      char *buf            = (char*)malloc(PATH_MAX_LENGTH);
+      const char *tidied   = save_items_tidied(buf, src->path);
       switch (src->root)
       {
          case RETRO_SAVE_ROOT_FRONTEND:
@@ -719,7 +751,7 @@ static void save_items_check_item(save_items_check_t *c,
          case RETRO_SAVE_ROOT_SYSTEM_DIR:
             /* A folder may be the directory itself. */
             if (     src->storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-                  && save_items_names_root(src->path))
+                  && save_items_names_root(tidied))
             {
                save_items_check_root_folder(c, i, src);
                break;
@@ -752,12 +784,13 @@ static void save_items_check_item(save_items_check_t *c,
                "%u: no content is loaded at that index",
                src->content_index);
       if (     src->root == RETRO_SAVE_ROOT_SAVE_DIR
-            && (reserved = save_items_reserved(src->path)))
+            && (reserved = save_items_reserved(tidied)))
          save_items_find(c, i, src, RETRO_SAVE_FIELD_PATH,
                RETRO_SAVE_VERDICT_LEFT_OUT,
                "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
                "\"%s\": the save directory's \"%s\" folder is kept for "
                "the frontend's own files", src->path, reserved);
+      free(buf);
    }
 
    if (src->scope > RETRO_SAVE_SCOPE_OTHER_CONTENT)
@@ -989,8 +1022,11 @@ static char **save_items_resolve_legacy(const struct retro_save_item *item,
    named = *item;
    for (n = 0; item->legacy_paths[n]; n++)
    {
+      size_t len;
       named.path = item->legacy_paths[n];
-      if (save_items_name(buf, &named, paths) <= 0)
+      /* A cut name is another file. */
+      if (     !(len = save_items_name(buf, &named, paths))
+            || len >= PATH_MAX_LENGTH)
          continue;
       save_items_tidy_path(buf);
       if ((out[k] = strdup(buf)))
@@ -1124,15 +1160,16 @@ static bool save_items_selects(const save_item_t *f, const char *name,
    return !f->item.exclude || !save_items_match(f->item.exclude, name, buf);
 }
 
-/* Folder item @f holds @path: it is inside, and selected. */
-/* @path is in a folder the frontend keeps in the save directory. */
-static bool save_items_kept_folder(const char *path)
+/* The folder the frontend keeps in the save root that @path is in;
+ * NULL when none. */
+static const char *save_items_kept_folder(const char *path)
 {
    const char *dir = save_items_st.save_dir;
    return   dir && save_items_inside(path, dir)
-         && save_items_reserved(path + strlen(dir) + 1);
+         ? save_items_reserved(path + strlen(dir) + 1) : NULL;
 }
 
+/* Folder item @f holds @path: it is inside, and selected. */
 static bool save_items_holds(const save_item_t *f, const char *path,
       char *buf)
 {
@@ -1145,16 +1182,25 @@ static bool save_items_holds(const save_item_t *f, const char *path,
  * its own writes, then the autosave worker's. */
 static const char *const save_items_temps[] = { ".tmp", ".auto.tmp", NULL };
 
-/* Whether folder item @f holds @name, of @len characters, with one of
- * @ends added: then @name names that file. @buf as for
- * save_items_match(). */
+/* Whether @path is item @f's file, or its folder holds it. */
+static bool save_items_has_file(const save_item_t *f, const char *path,
+      char *buf)
+{
+   if (f->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER)
+      return save_items_holds(f, path, buf);
+   return string_is_equal_noncase(f->path, path);
+}
+
+/* Whether item @f has @name, of @len characters, with one of @ends
+ * added, as save_items_has_file() says: then @name names that file.
+ * @buf as for save_items_match(). */
 static bool save_items_holds_ends(const save_item_t *f, char *name,
       size_t len, const char *const *ends, char *buf)
 {
    for (; *ends; ends++)
       if (     strlcpy(name + len, *ends, PATH_MAX_LENGTH - len)
                < PATH_MAX_LENGTH - len
-            && save_items_holds(f, name, buf))
+            && save_items_has_file(f, name, buf))
          return true;
    return false;
 }
@@ -1246,7 +1292,6 @@ static void save_items_check_files(save_items_check_t *c,
             continue;
          }
          if (     fa && temp
-               && b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
                && save_items_holds_ends(b, temp,
                   strlcpy(temp, a->path, PATH_MAX_LENGTH),
                   save_items_temps, buf))
@@ -1254,9 +1299,10 @@ static void save_items_check_files(save_items_check_t *c,
             save_items_find(c, i, &a->item, RETRO_SAVE_FIELD_PATH,
                   RETRO_SAVE_VERDICT_LEFT_OUT,
                   "SET_SAVE_INTERFACE, \"Ownership\"",
-                  "\"%s\": the frontend writes it through \"%s\", inside "
-                  "the folder and patterns of item %u \"%s\", and a file "
-                  "has one writer", a->path, temp, j,
+                  "\"%s\": the frontend writes it through \"%s\", %s "
+                  "item %u \"%s\", and a file has one writer", a->path,
+                  temp, b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+                  ? "inside the folder and patterns of" : "the file of", j,
                   save_items_id(&b->item));
             a->left_out = true;
             continue;
@@ -1354,7 +1400,7 @@ static void save_items_check_legacy(save_items_check_t *c,
       {
          unsigned mem     = t ? RETRO_MEMORY_RTC : RETRO_MEMORY_SAVE_RAM;
          const char *name = names + t * PATH_MAX_LENGTH;
-         if (!string_is_equal(it->path, name))
+         if (!string_is_equal_noncase(it->path, name))
             continue;
          if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
             save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -1400,9 +1446,9 @@ static void save_items_check_legacy(save_items_check_t *c,
          unsigned n;
          const char *old = names
             + (mem == RETRO_MEMORY_RTC ? PATH_MAX_LENGTH : 0);
-         bool listed     = string_is_equal(it->path, old);
+         bool listed     = string_is_equal_noncase(it->path, old);
          for (n = 0; !listed && it->legacy && it->legacy[n]; n++)
-            listed = string_is_equal(it->legacy[n], old);
+            listed = string_is_equal_noncase(it->legacy[n], old);
          if (!listed)
             save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_LEGACY_PATHS,
                   RETRO_SAVE_VERDICT_IGNORED,
@@ -1548,6 +1594,47 @@ static void save_items_check_frontend_files(save_items_check_t *c,
    free(buf);
 }
 
+/* An item left out after it was counted on gives back the memory it
+ * retired: kept items at that memory's file, or folders holding it, are
+ * checked again until no more is left out. */
+static void save_items_check_given_back(save_items_check_t *c,
+      save_items_set_t *set, const struct save_items_paths *paths)
+{
+   unsigned i, t;
+   bool again  = true;
+   char *names = save_items_legacy_names(paths);
+   char *buf   = (char*)malloc(3 * PATH_MAX_LENGTH);
+   while (names && buf && again)
+   {
+      again = false;
+      for (i = 0; i < set->num_items; i++)
+      {
+         save_item_t *it = &set->items[i];
+         for (t = 0; t < 2 && !it->left_out && it->path; t++)
+         {
+            unsigned mem     = t ? RETRO_MEMORY_RTC : RETRO_MEMORY_SAVE_RAM;
+            const char *name = names + t * PATH_MAX_LENGTH;
+            if (save_items_memory_retired(set, mem))
+               continue;
+            if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+                  && save_items_holds_legacy(it, name, buf))
+               name = buf;
+            else if (!string_is_equal_noncase(it->path, name))
+               continue;
+            if (!paths->legacy_live[mem])
+               it->legacy_unreported |= 1 << mem;
+            else
+            {
+               save_items_leave_legacy(c, set, i, mem, name);
+               again = true;
+            }
+         }
+      }
+   }
+   free(names);
+   free(buf);
+}
+
 /* A frontend-owned item that resolved to no file: left out when its
  * name is too long; otherwise its directory or content is not known,
  * the user's setup rather than the core's mistake, so only logged. */
@@ -1588,18 +1675,42 @@ static void save_items_check_unnamed(save_items_check_t *c,
    free(buf);
 }
 
+/* A ".." at @*out takes back the component before it. At the root, or
+ * after a drive, it names that and is dropped. After "." or "..", or at
+ * the start of a relative path, it stays: false. */
+static bool save_items_tidy_up(const char *s, const char *root, char **out)
+{
+   char *end, *p;
+   if (*out == root)
+      return root > s;
+   end = *out - 1;
+   p   = end;
+   while (p > root && !PATH_CHAR_IS_SLASH(p[-1]))
+      p--;
+   if (     p == end
+         || (p[0] == '.' && (p + 1 == end || (p[1] == '.' && p + 2 == end))))
+      return false;
+   if (p != s || end[-1] != ':')
+      *out = p;
+   return true;
+}
+
 /* Drops "." components and doubled separators past a leading "//",
- * and a trailing separator, so one file has one spelling. */
+ * ".." with the component before it, and a trailing separator, so one
+ * file has one spelling. */
 static void save_items_tidy_path(char *s)
 {
-   char *in  = s;
-   char *out = s;
+   char *in   = s;
+   char *out  = s;
+   char *root;
+   bool named = *s != '\0';
    if (*in == '/' || *in == '\\')
    {
       *out++ = *in++;
       if (*in == '/' || *in == '\\')
          *out++ = *in++;
    }
+   root = out;
    while (*in)
    {
       bool sep = out > s && (out[-1] == '/' || out[-1] == '\\');
@@ -1609,11 +1720,23 @@ static void save_items_tidy_path(char *s)
          in += 2;
       else if (sep && in[0] == '.' && !in[1])
          in++;
+      else if (   in[0] == '.' && in[1] == '.'
+               && (!in[2] || PATH_CHAR_IS_SLASH(in[2]))
+               && (out == root || PATH_CHAR_IS_SLASH(out[-1]))
+               && save_items_tidy_up(s, root, &out))
+      {
+         in += 2;
+         while (*in == '/' || *in == '\\')
+            in++;
+      }
       else
          *out++ = *in++;
    }
    if (out > s + 1 && (out[-1] == '/' || out[-1] == '\\'))
       out--;
+   /* "x/.." names the directory it is in. */
+   if (out == s && named)
+      *out++ = '.';
    *out = '\0';
 }
 
@@ -1988,44 +2111,75 @@ static void save_items_summary(const char *core, const save_items_set_t *set,
    }
 }
 
-/* Keeps @dir, tidied and without a trailing separator, for
- * save_items_kept_folder(). */
-static void save_items_set_save_dir(const char *dir)
+/* @dir, or the directory of file @in when @dir is empty, tidied into
+ * @s of PATH_MAX_LENGTH; NULL when neither is known. */
+static char *save_items_dir(char *s, const char *dir, const char *in)
 {
-   size_t len;
-   free(save_items_st.save_dir);
-   save_items_st.save_dir = NULL;
-   if (string_is_empty(dir) || !(save_items_st.save_dir = strdup(dir)))
-      return;
-   save_items_tidy_path(save_items_st.save_dir);
-   len = strlen(save_items_st.save_dir);
-   while (len > 1 && PATH_CHAR_IS_SLASH(save_items_st.save_dir[len - 1]))
-      save_items_st.save_dir[--len] = '\0';
+   if (!s)
+      return NULL;
+   if (!string_is_empty(dir))
+      strlcpy(s, dir, PATH_MAX_LENGTH);
+   else if (!string_is_empty(in))
+      fill_pathname_basedir(s, in, PATH_MAX_LENGTH);
+   else
+      return NULL;
+   save_items_tidy_path(s);
+   return *s ? s : NULL;
 }
 
-/* Leaves out an item an absolute path puts in a folder the frontend
- * keeps in the save directory. */
+/* Keeps the save root for save_items_kept_folder(), as save_backups.c
+ * takes it: the content's directory when it is empty. */
+static void save_items_set_save_dir(const struct save_items_paths *paths)
+{
+   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   free(save_items_st.save_dir);
+   save_items_st.save_dir = NULL;
+   if (save_items_dir(dir, paths->save_root, paths->content))
+      save_items_st.save_dir = strdup(dir);
+   free(dir);
+}
+
+/* Leaves out an item whose file is in a folder the frontend keeps in
+ * the save root, or in the save directory, whatever its root. A folder
+ * at one of those two that is not the directory of its own root, as ""
+ * is, is checked as one there. */
 static void save_items_check_kept(save_items_check_t *c,
-      save_items_set_t *set)
+      save_items_set_t *set, const struct save_items_paths *paths)
 {
    unsigned i;
-   const char *dir = save_items_st.save_dir;
-   for (i = 0; dir && i < set->num_items; i++)
+   char *buf       = (char*)malloc(2 * PATH_MAX_LENGTH);
+   const char *dir = save_items_dir(buf, paths->savefile_dir, NULL);
+   for (i = 0; i < set->num_items; i++)
    {
-      const char *reserved;
-      save_item_t *it = &set->items[i];
-      if (     it->left_out || !it->path
-            || it->item.root != RETRO_SAVE_ROOT_ABSOLUTE
-            || !save_items_inside(it->path, dir)
-            || !(reserved = save_items_reserved(it->path + strlen(dir) + 1)))
+      save_item_t *it      = &set->items[i];
+      const char *reserved = NULL;
+      if (it->left_out || !it->path)
          continue;
-      save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-            RETRO_SAVE_VERDICT_LEFT_OUT,
-            "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
-            "\"%s\": the save directory's \"%s\" folder is kept for the "
-            "frontend's own files", it->item.path, reserved);
-      it->left_out = true;
+      if (     !(reserved = save_items_kept_folder(it->path))
+            && dir && save_items_inside(it->path, dir))
+         reserved = save_items_reserved(it->path + strlen(dir) + 1);
+      if (reserved)
+      {
+         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+               RETRO_SAVE_VERDICT_LEFT_OUT,
+               "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
+               "\"%s\": the save directory's \"%s\" folder is kept for "
+               "the frontend's own files", it->item.path, reserved);
+         it->left_out = true;
+      }
+      else if (buf
+            && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+            && (   string_is_equal_noncase(it->path, save_items_st.save_dir)
+                || string_is_equal_noncase(it->path, dir))
+            && !save_items_names_own_root(&it->item,
+                  buf + PATH_MAX_LENGTH))
+      {
+         c->left = false;
+         save_items_check_root_folder(c, i, &it->item);
+         it->left_out = c->left;
+      }
    }
+   free(buf);
 }
 
 bool save_items_register(const struct retro_save_interface *iface,
@@ -2090,13 +2244,14 @@ bool save_items_register(const struct retro_save_interface *iface,
       save_items_check_item(&c, iface, set, i, &src, paths);
    }
 
-   save_items_set_save_dir(paths->savefile_dir);
+   save_items_set_save_dir(paths);
    save_items_resolve_set(set, paths);
-   save_items_check_kept(&c, set);
+   save_items_check_kept(&c, set, paths);
    save_items_check_unnamed(&c, set, paths);
    save_items_check_files(&c, set, cur, paths);
    save_items_check_legacy(&c, set, paths);
    save_items_check_frontend_files(&c, set, paths);
+   save_items_check_given_back(&c, set, paths);
    for (i = 0; i < set->num_items; i++)
       if (!set->items[i].left_out && set->items[i].legacy_unreported)
       {
@@ -2138,7 +2293,8 @@ bool save_items_register(const struct retro_save_interface *iface,
                cur->items[j].next = i;
                /* Only a buffer keeps a tail: a blob leaves it in the
                 * replaced item's last image. */
-               if (     string_is_equal(set->items[i].path,
+               if (     set->items[i].path
+                     && string_is_equal(set->items[i].path,
                            cur->items[j].path)
                      && set->items[i].item.storage
                         == RETRO_SAVE_STORAGE_FRONTEND_BUFFER)

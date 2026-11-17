@@ -53,11 +53,15 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_UNLOAD_WRITES)
 #define SAVE_ITEMS_FEATURES RETRO_SAVE_FEATURE_LEGACY_LOAD
 
-/* The smallest retro_save_interface::item_size accepted. */
-#define SAVE_ITEMS_ITEM_MIN_SIZE sizeof(struct retro_save_item)
-/* Beyond these, item_size and num_items are taken as garbage. */
+/* The smallest retro_save_interface::item_size accepted: version 1's
+ * members, which a member appended later leaves where they are. */
+#define SAVE_ITEMS_ITEM_MIN_SIZE (offsetof(struct retro_save_item, \
+      num_segments) + sizeof(((struct retro_save_item*)0)->num_segments))
+/* Beyond these, item_size, num_items and num_segments are taken as
+ * garbage. */
 #define SAVE_ITEMS_ITEM_MAX_SIZE 4096
 #define SAVE_ITEMS_MAX_ITEMS 4096
+#define SAVE_ITEMS_MAX_SEGMENTS 4096
 
 typedef struct save_item
 {
@@ -139,8 +143,8 @@ typedef struct save_items_state
    bool thread_told;
    /* The core's name, for the lines save.c logs. */
    char *core;
-   /* The save directory, tidied: the folders the frontend keeps in it
-    * hold no item's files. NULL when not known. */
+   /* The save root, tidied: the folders the frontend keeps in it hold
+    * no item's files. NULL when not known. */
    char *save_dir;
    /* The blob_size, blob_save, get_generation or can_snapshot call in
     * progress, by name; NULL when none. */
@@ -158,6 +162,9 @@ struct save_items_paths
    const char *savefile;
    /* GET_SAVE_DIRECTORY. */
    const char *savefile_dir;
+   /* The save directory before sorting by core or content, which keeps
+    * the frontend's own folders; the content's directory when empty. */
+   const char *save_root;
    /* GET_SYSTEM_DIRECTORY. */
    const char *system_dir;
    /* The content path outside a subsystem session. */

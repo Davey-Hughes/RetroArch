@@ -113,6 +113,7 @@ static struct save_items_paths plain_paths(void)
    p.core                = "TestCore";
    p.savefile            = "/saves/Game.v1.2.srm";
    p.savefile_dir        = "/saves";
+   p.save_root           = "/saves";
    p.system_dir          = "/bios";
    p.content             = "/roms/nes/Game.v1.2.nes";
    p.savestate           = "/states/Game.v1.2.state";
@@ -1358,7 +1359,7 @@ static void test_rules(void)
          "is sizeof(struct retro_save_item) in the core's build, %lu or "
          "more and at most 4096. See libretro.h, retro_save_interface::"
          "item_size. Registration refused.",
-         (unsigned long)sizeof(struct retro_save_item));
+         (unsigned long)SAVE_ITEMS_ITEM_MIN_SIZE);
    expect_finding(&iface, false, RETRO_SAVE_ISSUE_NO_ITEM,
          RETRO_SAVE_FIELD_ITEM_SIZE, RETRO_SAVE_VERDICT_REFUSED, line);
    iface_of(&iface, items, 1);
@@ -1839,6 +1840,27 @@ static void test_summary(void)
    logs_clear();
    assert(save_items_register(&iface, &p));
    assert(logs_at('L') == 0);
+
+   /* A core-written item's flag asks nothing of the frontend: no line,
+    * and nothing ignored. */
+   items[0]               = clean_item("c");
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments      = NULL;
+   items[0].num_segments  = 0;
+   items[0].flags         = RETRO_SAVE_FLAG_DIFF_OF_CONTENT
+                          | RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   items[0].write_timing  = RETRO_SAVE_WRITE_UNKNOWN;
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "c.bin";
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   iface_of(&iface, items, 1);
+   save_items_clear();
+   logs_clear();
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   assert(logs_at('L') == 1 && logs_at('W') + logs_at('E') == 0);
+   assert(logged_once('L', "TestCore: save item 0 \"c\" (\"Battery RAM\"): "
+         "core file, file \"/saves/c.bin\"."));
    save_items_clear();
 }
 
@@ -1909,6 +1931,7 @@ static void test_reserved_folders(void)
  * the frontend keeps there, as cloud sync's walk does. */
 static void test_reserved_walk(void)
 {
+   static const char *const walk_all[] = { "*", NULL };
    struct retro_save_interface iface;
    struct retro_save_item items[1];
    struct save_items_paths p = plain_paths();
@@ -1925,6 +1948,7 @@ static void test_reserved_walk(void)
    items[0].base_hash     = NULL;
    items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
    items[0].path          = "/saves";
+   items[0].include       = walk_all;
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
    assert(save_items_register(&iface, &p));
@@ -2752,6 +2776,445 @@ static void test_issues_late_room(void)
    save_items_clear();
 }
 
+/* A buffer at @path under @root that replaces no memory. */
+static const char *const folder_all[] = { "*", NULL };
+
+static struct retro_save_item buffer_at(const char *id, unsigned root,
+      const char *path)
+{
+   struct retro_save_item it = clean_item(id);
+   it.root          = root;
+   it.path          = path;
+   it.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   return it;
+}
+
+/* A fresh content load of @n items with @p, registered. */
+static void register_fresh(const struct retro_save_item *items, unsigned n,
+      const struct save_items_paths *p)
+{
+   struct retro_save_interface iface;
+   iface_of(&iface, items, n);
+   save_items_clear();
+   logs_clear();
+   assert(save_items_register(&iface, p));
+}
+
+/* A finding of the last registration for item @i, with @verdict, whose
+ * text has @part. */
+static bool found(unsigned i, unsigned verdict, const char *part)
+{
+   unsigned k;
+   const save_items_state_t *st = save_items_state_get_ptr();
+   for (k = 0; k < st->num_issues; k++)
+      if (     st->issues[k].item == i && st->issues[k].verdict == verdict
+            && strstr(st->issues[k].text, part))
+         return true;
+   return false;
+}
+
+/* An item that resolved no file has no file to carry a tail or cut
+ * bytes over, nor has one left out for a segment without memory. */
+static void test_no_file_reregister(void)
+{
+   struct retro_save_segment bad[1];
+   struct retro_save_segment half[1];
+   struct retro_save_interface iface;
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   p.savefile = NULL;
+   p.content  = NULL;
+   bad[0].data  = NULL;
+   bad[0].size  = 64;
+   half[0].data = wram;
+   half[0].size = 32;
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_FRONTEND, "srm");
+   items[0].segments     = bad;
+   items[0].num_segments = 1;
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   items[0].segments = half;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].tail && !cur()->items[0].tail_size);
+   save_items_drop_previous();
+
+   /* Kept without a file, then cut. */
+   items[0].segments = segs;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   items[0].segments = half;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].tail && !cur()->items[0].tail_size);
+   save_items_clear();
+}
+
+/* ".." is taken back with the component before it, so each rule meets
+ * one spelling of a file. */
+static void test_dot_dot(void)
+{
+   static const char *const old[] = { "old/../Old.sav", NULL };
+   static const char *const paths[] = { "a/b/../../c.sav", "../x.sav",
+      "x/..y/z.sav", ".../z.sav", "a/./../b/.././c.sav", "/../x.sav",
+      "/saves/x/../../y.sav", "a/b/..", "../../../y.sav",
+      "../../backups/x.sav", "./../backups/x.sav" };
+   static const char *const want[]  = { "/saves/c.sav", "/x.sav",
+      "/saves/x/..y/z.sav", "/saves/.../z.sav", "/saves/c.sav", "/x.sav",
+      "/y.sav", "/saves/a", "/y.sav", "/backups/x.sav", "/backups/x.sav" };
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   unsigned k;
+
+   for (k = 0; k < ARRAY_SIZE(paths); k++)
+   {
+      items[0] = buffer_at("x", paths[k][0] == '/'
+            ? RETRO_SAVE_ROOT_ABSOLUTE : RETRO_SAVE_ROOT_SAVE_DIR, paths[k]);
+      register_fresh(items, 1, &p);
+      assert(!cur()->items[0].left_out);
+      assert(!strcmp(cur()->items[0].path, want[k]));
+   }
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   items[0].legacy_paths = old;
+   register_fresh(items, 1, &p);
+   assert(!strcmp(cur()->items[0].legacy[0], "/saves/Old.sav"));
+   /* A drive stays, as the root does. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE, "C:/../x.sav");
+   register_fresh(items, 1, &p);
+   assert(!strcmp(cur()->items[0].path, "C:/x.sav"));
+
+   /* Beside the live .srm. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x/../Game.v1.2.srm");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT,
+         "the file \"/saves/Game.v1.2.srm\" is where the frontend writes "
+         "RETRO_MEMORY_SAVE_RAM"));
+
+   /* Two items, one file. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "x/../a.sav");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && cur()->items[1].left_out);
+   assert(found(1, RETRO_SAVE_VERDICT_LEFT_OUT,
+         "\"/saves/a.sav\": the file of item 0 \"x\""));
+
+   /* A folder the frontend keeps, with the save directory known or
+    * not. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR,
+         "sub/../backups/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "\"sub/../backups/x.sav\": "
+         "the save directory's \"backups\" folder is kept"));
+   p.savefile_dir = NULL;
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   p.savefile_dir = "/saves";
+
+#ifdef _WIN32
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x\\..\\a.sav");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && cur()->items[1].left_out);
+#else
+   /* Elsewhere '\\' is part of a name. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x\\..\\a.sav");
+   register_fresh(items, 1, &p);
+   assert(!strcmp(cur()->items[0].path, "/saves/x\\..\\a.sav"));
+#endif
+   save_items_clear();
+}
+
+/* Wherever its root, an item's file is not in a folder the frontend
+ * keeps, nor in one the save directory keeps for it. */
+static void test_reserved_any_root(void)
+{
+   static const unsigned roots[] = { RETRO_SAVE_ROOT_SAVE_DIR,
+      RETRO_SAVE_ROOT_SYSTEM_DIR, RETRO_SAVE_ROOT_CONTENT_DIR };
+   static const char *const sorted[] = { "/saves/backups/x.sav",
+      "/saves/TestCore/nes/records/x.sav" };
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+   unsigned k;
+
+   for (k = 0; k < ARRAY_SIZE(roots); k++)
+   {
+      items[0] = buffer_at("x", roots[k], "/saves/Records/x.sav");
+      register_fresh(items, 1, &p);
+      assert(cur()->items[0].left_out);
+      assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "\"/saves/Records/x.sav\""
+            ": the save directory's \"records\" folder is kept"));
+   }
+   /* A system directory inside the save directory. */
+   p.system_dir = "/saves";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "system/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+
+   /* Sorted by core and by content: the frontend's folders stay in the
+    * save root, and the core's save directory keeps its own names. */
+   p = plain_paths();
+   p.savefile     = "/saves/TestCore/nes/Game.v1.2.srm";
+   p.savefile_dir = "/saves/TestCore/nes";
+   for (k = 0; k < ARRAY_SIZE(sorted); k++)
+   {
+      items[0] = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE, sorted[k]);
+      register_fresh(items, 1, &p);
+      assert(cur()->items[0].left_out);
+   }
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "../../cloud-sync/x");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "the save directory's "
+         "\"cloud-sync\" folder is kept"));
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "../backups/x.sav");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out
+         && !strcmp(cur()->items[0].path, "/saves/TestCore/backups/x.sav"));
+
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   items[0] = folder_item("all", RETRO_SAVE_ROOT_ABSOLUTE, "/saves");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(!save_items_path_is_live("/saves/backups/a.sav"));
+   assert(!save_items_path_is_live("/saves/System/a.sav"));
+   assert(save_items_path_is_live("/saves/TestCore/backups/a.sav"));
+   assert(save_items_check_memory(0x101, "/saves/records/a.sav")
+         == SAVE_ITEMS_NONE);
+
+   /* Saves beside the content: its directory is the root. */
+   p = plain_paths();
+   p.save_root = NULL;
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_CONTENT_DIR, "backups/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   save_items_clear();
+}
+
+/* A frontend-owned item's write temps are no other item's file. */
+static void test_write_temps(void)
+{
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "A.sav.tmp");
+   items[1].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].segments     = NULL;
+   items[1].num_segments = 0;
+   items[1].flags        = RETRO_SAVE_FLAG_DIFF_OF_CONTENT;
+   items[1].write_timing = RETRO_SAVE_WRITE_UNKNOWN;
+   register_fresh(items, 2, &p);
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "\"/saves/a.sav\": the "
+         "frontend writes it through \"/saves/a.sav.tmp\", the file of "
+         "item 1 \"y\", and a file has one writer"));
+
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav.auto.tmp");
+   register_fresh(items, 2, &p);
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+
+   /* Not a temp of its own. */
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav.bak");
+   register_fresh(items, 2, &p);
+   assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
+   save_items_clear();
+}
+
+/* An item left out after another was counted on: what it retired is
+ * given back, and each item that leaned on it is checked again. */
+static void test_given_back(void)
+{
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+
+   p.savestate = "/saves/cards/Game.v1.2.state";
+   items[0] = folder_item("cards", RETRO_SAVE_ROOT_SAVE_DIR, "cards");
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "Game.v1.2.srm");
+   register_fresh(items, 2, &p);
+   assert(cur()->items[0].left_out && cur()->items[1].left_out);
+   assert(found(1, RETRO_SAVE_VERDICT_LEFT_OUT, "is where the frontend "
+         "writes RETRO_MEMORY_SAVE_RAM"));
+   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+
+   /* A chain: the .srm item leans on the .rtc one, which leans on the
+    * folder. */
+   items[0] = buffer_at("srm", RETRO_SAVE_ROOT_SAVE_DIR, "Game.v1.2.srm");
+   items[1] = buffer_at("rtc", RETRO_SAVE_ROOT_SAVE_DIR, "Game.v1.2.rtc");
+   items[1].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[2] = folder_item("cards", RETRO_SAVE_ROOT_SAVE_DIR, "cards");
+   items[2].legacy_memory = RETRO_MEMORY_RTC;
+   register_fresh(items, 3, &p);
+   assert(cur()->items[0].left_out && cur()->items[1].left_out
+         && cur()->items[2].left_out);
+   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
+
+   /* Without the memory reported, the first fill checks it. */
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   register_fresh(items, 3, &p);
+   assert(!cur()->items[0].left_out && cur()->items[1].left_out);
+   assert(cur()->items[0].legacy_unreported == 1 << RETRO_MEMORY_SAVE_RAM);
+   save_items_clear();
+}
+
+/* A cut earlier name is another file, as a cut name is. */
+static void test_legacy_cut(void)
+{
+   static char name[PATH_MAX_LENGTH];
+   static const char *legacy[] = { name, "old.sav", NULL };
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   memset(name, 'a', sizeof(name) - 4);
+   name[sizeof(name) - 4] = '\0';
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   items[0].legacy_paths = legacy;
+   register_fresh(items, 1, &p);
+   assert(!strcmp(cur()->items[0].legacy[0], "/saves/old.sav"));
+   assert(!cur()->items[0].legacy[1]);
+   save_items_clear();
+}
+
+/* num_segments past the bound is garbage: never read. */
+static void test_segment_bound(void)
+{
+   static struct retro_save_segment many[4097];
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   many[0].data = wram;
+   many[0].size = sizeof(wram);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   items[0].segments     = many;
+   items[0].num_segments = 4096;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(cur()->items[0].item.num_segments == 4096);
+   items[0].num_segments = 4097;
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "num_segments = 4097: more "
+         "than 4096 segments is taken as garbage"));
+   assert(!cur()->items[0].item.segments);
+   save_items_clear();
+}
+
+/* A core built before a member was appended: its stride is version 1's
+ * members, without the padding a later header may add after them. */
+static void test_item_min_size(void)
+{
+   size_t v1 = offsetof(struct retro_save_item, num_segments)
+      + sizeof(unsigned);
+   static struct retro_save_item packed[2];
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   items[0] = clean_item("x");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "y.sav");
+   memcpy(packed, &items[0], v1);
+   memcpy((unsigned char*)packed + v1, &items[1], v1);
+   iface_of(&iface, items, 2);
+   iface.items     = packed;
+   iface.item_size = v1;
+   save_items_clear();
+   assert(save_items_register(&iface, &p));
+   assert(!strcmp(cur()->items[1].item.id, "y"));
+   assert(cur()->items[1].item.num_segments == 2);
+   iface.item_size = v1 - 1;
+   expect_refused(&iface);
+   save_items_clear();
+}
+
+/* Other spellings of a root directory are checked as "" is. */
+static void test_root_folder_spellings(void)
+{
+   static const char *const abs[] = { "/saves", "/Saves/", "/saves/x/.." };
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+   unsigned k;
+
+   for (k = 0; k < ARRAY_SIZE(abs); k++)
+   {
+      items[0] = folder_item("x", RETRO_SAVE_ROOT_ABSOLUTE, abs[k]);
+      register_fresh(items, 1, &p);
+      assert(cur()->items[0].left_out);
+      assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "a folder at the root "
+            "directory itself"));
+   }
+   items[0] = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "x/..");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "a folder at the root "
+         "directory itself"));
+   assert(save_items_state_get_ptr()->num_issues == 1);
+   items[0] = folder_item("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "../saves");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   /* "" is checked once. */
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   items[0] = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(save_items_state_get_ptr()->num_issues == 1);
+
+   /* The sorted save directory too, and every file there: warned. */
+   p.savefile     = "/saves/TestCore/Game.v1.2.srm";
+   p.savefile_dir = "/saves/TestCore";
+   items[0] = folder_item("x", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/TestCore");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_IGNORED, "it selects every file of "
+         "the root directory itself"));
+   assert(save_items_state_get_ptr()->num_issues == 1);
+   save_items_clear();
+}
+
+/* The .srm and .rtc names match as other files do, case aside. */
+static void test_legacy_case(void)
+{
+   static const char *const upper[] = { "GAME.v1.2.srm", NULL };
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "Game.v1.2.SRM");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   items[0] = clean_item("x");
+   items[0].storage   = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+   items[0].segments  = NULL;
+   items[0].flags     = 0;
+   items[0].base_hash = NULL;
+   items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path      = "game.V1.2.srm";
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_IGNORED, "the frontend writes "
+         "RETRO_MEMORY_SAVE_RAM raw there"));
+   assert(save_items_state_get_ptr()->num_issues == 1);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[0].legacy_paths  = upper;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   save_items_clear();
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -2790,6 +3253,16 @@ int main(void)
    test_folder_legacy_files();
    test_legacy_reported_late();
    test_issues_late_room();
+   test_no_file_reregister();
+   test_dot_dot();
+   test_reserved_any_root();
+   test_write_temps();
+   test_given_back();
+   test_legacy_cut();
+   test_segment_bound();
+   test_item_min_size();
+   test_root_folder_spellings();
+   test_legacy_case();
    printf("save_items_test: OK\n");
    return 0;
 }
