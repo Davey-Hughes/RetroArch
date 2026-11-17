@@ -6204,6 +6204,131 @@ static void test_given_back_reinit(void)
    }
 }
 
+/* A save of the files, synced and not, while the item's worker is
+ * held in the cut copy its own write owes: the main thread hands its
+ * write to that worker, which writes it after that copy, its end
+ * dropped, with no notice and no recovery file. */
+static void test_item_write_hands_to_worker(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16];
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      iram[0] = 0x78;
+      memcpy(want, image(), sizeof(want));
+      CHECK(     event_save_files(true, false, !pass, true, NULL)
+            && holds(sav_path, file, 16),
+            "item_write_hands_to_worker: not handed to the worker");
+      copy_rename(false);
+      wait_worker_done(h);
+      CHECK(holds(sav_path, want, 12),
+            "item_write_hands_to_worker: the handed image not last");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+            && holding(BACKUPS, file, 16) == 1,
+            "item_write_hands_to_worker: not one copy, of the old save");
+      CHECK(!recovered() && !notices(MSG_SAVE_BACKUP_FAILED),
+            "item_write_hands_to_worker: a recovery file or a notice");
+      autosave_deinit();
+   }
+}
+
+/* As item_write_hands_to_worker for an item with no end to drop,
+ * whose worker is held copying another program's write: the save of
+ * the files is handed to it through content_save_image(). */
+static void test_item_write_hands_to_worker_changed(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int64_t mtime = 0;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x80);
+   put(sav_path, file, sizeof(file));
+   CHECK(     path_get_mtime(sav_path, &mtime)
+         && path_set_mtime(sav_path, mtime - 60),
+         "hands_to_worker_changed: cannot age the file");
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0x90);
+   put(sav_path, other, sizeof(other));
+   copy_rename(true);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_copy_held();
+   wram[0] = 2;
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && holds(sav_path, other, 16),
+         "hands_to_worker_changed: not handed to the worker");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(     holds(sav_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0) == 1
+         && holding(BACKUPS, other, 16) == 1,
+         "hands_to_worker_changed: the handed image or its copy lost");
+   CHECK(!recovered() && !notices(MSG_SAVE_BACKUP_FAILED),
+         "hands_to_worker_changed: a recovery file or a notice");
+   autosave_deinit();
+}
+
+/* A save of the files whose cut copy cannot be made, an EXACT_SIZE
+ * item's worker idle: no claim, so the main thread writes it at once,
+ * its end kept, and says so; nothing is handed to the worker. */
+static void test_item_write_cut_unpaid_stays(void)
+{
+   unsigned char file[16];
+   unsigned char want[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x30);
+   put(blk_srm, file, sizeof(file));
+   items[0]       = buffer_item("a", blk_srm);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   iram[0] = 0x79;
+   memcpy(want, image(), 12);
+   memcpy(want + 12, file + 12, 4);
+   block_copies(true);
+   CHECK(     event_save_files(true, false, true, true, NULL)
+         && holds(blk_srm, want, sizeof(want))
+         && logged('W', "No copy of") == 1,
+         "cut_unpaid_stays: handed to the worker");
+   wait_worker_done(h);
+   block_copies(false);
+   CHECK(     holds(blk_srm, want, sizeof(want)) && !recovered()
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "cut_unpaid_stays: the end lost, or a notice");
+   autosave_deinit();
+}
+
 /* An EXACT_SIZE item's worker held in its cut copy while a reshape
  * owes cut again and an unsynced save of the files runs: the main
  * thread neither copies nor writes beside that copy, and the cut owed
@@ -7565,6 +7690,9 @@ int main(void)
    test_ownership_retired();
    test_given_back_held();
    test_cut_owed_during_claim();
+   test_item_write_hands_to_worker();
+   test_item_write_hands_to_worker_changed();
+   test_item_write_cut_unpaid_stays();
    test_given_back_autosave();
    test_given_back_reinit();
    test_cut_owed_inside_copy();

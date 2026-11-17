@@ -3537,7 +3537,7 @@ void event_save_items_ran(double fps)
 static bool save_item_write(struct save_file *f, const char *path,
       const void *data, size_t len, size_t *drop, bool compress,
       bool sync, bool rewrite, bool copy, bool kept, autosave_t *live,
-      autosave_t *own)
+      autosave_t *worker, autosave_t *own)
 {
    int unpaid   = 0;
    bool changed = false;
@@ -3546,6 +3546,19 @@ static bool save_item_write(struct save_file *f, const char *path,
       if (save_file_pay(f, path, data, len - *drop, copy, sync, false,
             &changed, &unpaid))
          len -= *drop;
+#ifdef HAVE_THREADS
+      /* Its worker is making a copy this write owes: it writes this
+       * image after it, and drops the end once the file is copied. */
+      else if (     copy && f && worker
+            && (retro_atomic_load_acquire_int(&f->owed)
+               & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
+      {
+         autosave_flush(worker, data, len, *drop, 0, false);
+         content_save_written();
+         *drop = 0;
+         return true;
+      }
+#endif
       else if (f && copy && unpaid == (1 << SAVE_BACKUP_CUT))
       {
          bool ok;
@@ -3554,8 +3567,8 @@ static bool save_item_write(struct save_file *f, const char *path,
                "bytes stay.\n", path, (unsigned)*drop);
          retro_atomic_fetch_and_int(&f->owed, ~unpaid);
          ok    = content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-               compress, sync, rewrite, copy, false, kept, live, true, NULL,
-               own);
+               compress, sync, rewrite, copy, false, kept, live, true,
+               worker, own);
          save_file_owe(f, SAVE_BACKUP_CUT);
          *drop = 0;
          return ok;
@@ -3564,7 +3577,7 @@ static bool save_item_write(struct save_file *f, const char *path,
          *drop = 0;
    }
    return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-         compress, sync, rewrite, copy, false, kept, live, true, NULL,
+         compress, sync, rewrite, copy, false, kept, live, true, worker,
          own);
 }
 
@@ -3600,6 +3613,7 @@ static bool content_save_item_file(const save_items_set_t *set,
    void *data;
    bool ok;
    autosave_t *live         = NULL;
+   autosave_t *worker       = NULL;
    size_t drop              = 0;
    const save_item_t *it    = &set->items[i];
    struct save_item_file *r = &save_item_files.files[i];
@@ -3664,10 +3678,12 @@ static bool content_save_item_file(const save_items_set_t *set,
       return true;
    }
    live = autosave_main_write_handle(r->autosave);
+   if (r->autosave && !autosave_quitting(r->autosave))
+      worker = r->autosave;
 #endif
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
-         kept, live, r->autosave);
+         kept, live, worker, r->autosave);
    if (it->type_changed)
       save_item_told_type(r->file, it->path);
    if (drop)
@@ -3733,7 +3749,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
                o->initial_size, o->path, o->data, o->len))
       {
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy, false, NULL,
+               &o->drop, o->encoded, sync, rewrite, copy, false, NULL, NULL,
                NULL);
          if (o->typed)
             save_item_told_type(o->file, o->path);
