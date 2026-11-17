@@ -129,6 +129,8 @@ struct save_file
     * change copy, for their notices */
    retro_atomic_int_t rec_place;
    retro_atomic_int_t copy_place;
+   /* 1 + the place of the last core-changed copy, 0 when none */
+   retro_atomic_int_t type_place;
    /* enum save_file_held; held_path is named before MADE and never
     * changes after */
    retro_atomic_int_t held;
@@ -179,6 +181,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->first_bsl, 0);
    retro_atomic_int_init(&f->rec_place, 0);
    retro_atomic_int_init(&f->copy_place, 0);
+   retro_atomic_int_init(&f->type_place, 0);
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
    f->held_path   = NULL;
    f->rec_crc     = 0;
@@ -476,6 +479,8 @@ static bool save_file_pay(struct save_file *f, const char *path,
          else
             retro_atomic_store_release_int(&f->copy_place, (int)place);
       }
+      if (r == SAVE_BACKUP_CORE_CHANGED && res == SAVE_BACKUP_MADE)
+         retro_atomic_store_release_int(&f->type_place, (int)place + 1);
       retro_atomic_fetch_and_int(&f->owed, ~(mark | (1 << r)));
    }
    return true;
@@ -2420,6 +2425,9 @@ struct save_item_file
     * logged. */
    bool blob_told;
    bool size_told;
+   /* Copies owed before its first write, put on its file at its fill
+    * (1 << enum save_backup_reason each) */
+   int owe;
    /* The legacy memories it names were checked at its first fill. */
    bool checked;
 };
@@ -2439,8 +2447,16 @@ struct save_item_orphan
    /* The legacy memory a left-out item retired, given back once this
     * is written */
    unsigned memory;
+   /* Copies the file owes once this is written (1 << enum
+    * save_backup_reason each) */
+   int owe_after;
    bool initial;
    bool encoded;
+   /* An item of another type took it: copied for the type change,
+    * never written */
+   bool copy_only;
+   /* Of an item that changed the file's type */
+   bool typed;
 };
 
 static struct save_item_files
@@ -2523,6 +2539,64 @@ static void save_item_take_up(const save_items_set_t *set, unsigned i,
                            : 0;
    r->initial_size = len;
    free(image);
+}
+
+/* The newest image still waiting for @path, which is newer than the
+ * file; NULL when none. */
+static struct save_item_orphan *save_item_waiting(const char *path)
+{
+   unsigned i;
+   for (i = save_item_files.num_orphans; i-- > 0; )
+      if (     !save_item_files.orphans[i].copy_only
+            && SAVE_PATH_EQUAL(save_item_files.orphans[i].path, path))
+         return &save_item_files.orphans[i];
+   return NULL;
+}
+
+/* An item filled from the newest image waiting for @path: that image
+ * and the older ones there are not written, their debts going to the
+ * file. With @typed (the item changed the file's type), the newest is
+ * kept to be copied for it instead, the file held until it is. */
+static void save_item_take_waiting(const char *path, bool typed)
+{
+   unsigned i, k;
+   struct save_item_orphan *newest = save_item_waiting(path);
+   for (i = k = 0; i < save_item_files.num_orphans; i++)
+   {
+      struct save_item_orphan *o = &save_item_files.orphans[i];
+      if (o == newest && typed)
+      {
+         if (!o->file)
+            o->file = save_file_at(o->path);
+         save_file_owe(o->file, SAVE_BACKUP_CORE_CHANGED);
+         o->copy_only  = true;
+         o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
+      }
+      else if (!o->copy_only && SAVE_PATH_EQUAL(o->path, path))
+      {
+         if (!o->file)
+            o->file = save_file_at(o->path);
+         save_file_owe_bits(o->file, o->owe_after);
+         save_items_unretire(o->memory);
+         free(o->path);
+         free(o->data);
+         continue;
+      }
+      save_item_files.orphans[k++] = *o;
+   }
+   save_item_files.num_orphans = k;
+}
+
+/* A core-changed copy of @path made for a type change is shown with
+ * its folder. */
+static void save_item_told_type(struct save_file *f, const char *path)
+{
+   int place;
+   if (!f || !(place = retro_atomic_load_acquire_int(&f->type_place)))
+      return;
+   retro_atomic_store_release_int(&f->type_place, 0);
+   save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, path, place - 1,
+         true, true);
 }
 
 static void save_item_blob_unsaved(const save_items_set_t *set,
@@ -2690,6 +2764,44 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
    return ok;
 }
 
+/* Fills item @i from @o, the newest image waiting for its file. A
+ * refused image is still written, and the file copied before the
+ * item's own write. A registration from blob_load() carries the record
+ * without the take. */
+static bool content_load_item_waiting(const save_items_set_t *set,
+      unsigned i, struct save_item_orphan *o)
+{
+   bool ok;
+   unsigned regs         = save_item_files.registrations;
+   size_t n              = (size_t)(o - save_item_files.orphans);
+   const save_item_t *it = &set->items[i];
+   bool typed            = it->type_changed;
+
+   if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+      ok = save_items_copy_in(set, i, o->data, o->len);
+   else
+   {
+      size_t len = save_items_size(set, i);
+      ok = save_items_copy_in(set, i, o->data, o->len);
+      save_item_keep_tail(i, it->path, o->data, o->len, len);
+   }
+   o = &save_item_files.orphans[n];
+   if (!ok)
+   {
+      o->owe_after |= 1 << SAVE_BACKUP_UNREADABLE;
+      if (!o->file)
+         o->file = save_file_at(o->path);
+      if (     o->file
+            && !(retro_atomic_fetch_or_int(&o->file->flags,
+                  SAVE_FILE_UNREADABLE_NOTICED)
+               & SAVE_FILE_UNREADABLE_NOTICED))
+         save_file_notice(MSG_SAVE_FILE_UNREADABLE, o->path, true);
+   }
+   else if (regs == save_item_files.registrations)
+      save_item_take_waiting(it->path, typed);
+   return ok;
+}
+
 /* Item @i's file read into it; rzip reads raw files too. A blob's
  * blob_load() may register again: nothing of @set or @r is used after
  * it. */
@@ -2702,7 +2814,10 @@ static bool content_load_item_file(const save_items_set_t *set,
    const save_item_t *it   = &set->items[i];
    struct save_file *file  = r->file;
    const char *path        = it->path;
+   struct save_item_orphan *o = save_item_waiting(path);
 
+   if (o)
+      return content_load_item_waiting(set, i, o);
    if (!path_is_valid(path))
       return content_load_item_legacy_names(set, i, r);
    save_item_check_forks(it);
@@ -2872,6 +2987,8 @@ static bool content_fill_items(bool is_sram_load_disabled)
       r->taken_up = true;
       if (!r->file)
          r->file = save_file_at(it->path);
+      save_file_owe_bits(r->file, r->owe);
+      r->owe = 0;
       save_file_keep_stat(r->file, it->path);
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
@@ -3030,6 +3147,8 @@ static bool content_save_item_file(const save_items_set_t *set,
       drop = it->tail_size;
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy);
+   if (it->type_changed)
+      save_item_told_type(r->file, it->path);
    if (drop)
       save_items_drop_tail(i);
    if (ok && sync)
@@ -3038,32 +3157,78 @@ static bool content_save_item_file(const save_items_set_t *set,
    return ok;
 }
 
+/* @o's image, taken by an item that changed its file's type, is
+ * copied for that change and never written there; when no copy can be
+ * made, it goes to a recovery file and the file stays owed one. */
+static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
+{
+   enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
+   enum save_backup_result res   = save_backups_copy_image_at(o->path,
+         SAVE_BACKUP_CORE_CHANGED, o->data, o->len, sync, NULL, &place);
+   if (res == SAVE_BACKUP_FAILED)
+   {
+      save_file_recover(o->file, o->path, o->data, o->len, sync);
+      save_file_owe(o->file, SAVE_BACKUP_CORE_CHANGED);
+      return;
+   }
+   if (o->file)
+      retro_atomic_fetch_and_int(&o->file->owed,
+            ~(1 << SAVE_BACKUP_CORE_CHANGED));
+   if (res == SAVE_BACKUP_MADE)
+   {
+      RARCH_LOG("[SRAM] Backed up \"%s\" (%s) before writing it.\n",
+            o->path, save_backups_reason_name(SAVE_BACKUP_CORE_CHANGED));
+      save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, o->path,
+            (int)place, true, true);
+   }
+}
+
 /* The last images of items that left, before anything else writes
- * their files. */
+ * their files. Without @copy, one to copy for a type change waits. */
 static bool content_save_orphans(bool sync, bool rewrite, bool copy)
 {
-   unsigned i;
+   unsigned i, k;
    bool ret = true;
-   for (i = 0; i < save_item_files.num_orphans; i++)
+   for (i = k = 0; i < save_item_files.num_orphans; i++)
    {
       struct save_item_orphan *o = &save_item_files.orphans[i];
       if (!o->file)
          o->file = save_file_at(o->path);
-      if (!save_item_untouched(o->initial, o->initial_crc,
+      if (o->copy_only)
+      {
+         if (!copy)
+         {
+            save_item_files.orphans[k++] = *o;
+            continue;
+         }
+         save_item_copy_taken(o, sync);
+      }
+      else if (!save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
       {
-         if (!save_item_write(o->file, o->path, o->data, o->len, &o->drop,
-                  o->encoded, sync, rewrite, copy))
+         bool ok = save_item_write(o->file, o->path, o->data, o->len,
+               &o->drop, o->encoded, sync, rewrite, copy);
+         if (o->typed)
+            save_item_told_type(o->file, o->path);
+         if (!ok)
          {
             ret = false;
+            save_file_owe_bits(o->file, o->owe_after);
+            free(o->path);
+            free(o->data);
             continue;
          }
          if (sync)
             save_file_keep_recovery_at(o->file, o->path);
       }
+      save_file_owe_bits(o->file, o->owe_after);
       save_items_unretire(o->memory);
+      free(o->path);
+      free(o->data);
    }
-   save_item_orphans_free();
+   save_item_files.num_orphans = k;
+   if (!k)
+      save_item_orphans_free();
    return ret;
 }
 
@@ -3123,11 +3288,14 @@ static void save_item_orphan_add(const save_item_t *it,
    o->len          = len;
    o->drop         = drop;
    o->memory       = memory;
+   o->owe_after    = 0;
    o->initial      = r->initial;
    o->initial_crc  = r->initial_crc;
    o->initial_size = r->initial_size;
    o->encoded      =
       (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
+   o->copy_only    = false;
+   o->typed        = it->type_changed;
    if (     o->file
          && len > (size_t)retro_atomic_load_acquire_size(&o->file->loaded))
       retro_atomic_store_release_size(&o->file->loaded, len);
@@ -3274,6 +3442,25 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
 }
 
+/* Item @it changed its file's type: the old type's newest image is
+ * copied before the new type is written there (core-changed). An image
+ * still waiting is written first, or copied when the fill takes it. */
+static void save_item_owe_type(const save_item_t *it,
+      struct save_item_file *r)
+{
+   struct save_item_orphan *o = save_item_waiting(it->path);
+   if (o)
+      o->owe_after |= 1 << SAVE_BACKUP_CORE_CHANGED;
+   else if (r->taken_up)
+   {
+      if (!r->file)
+         r->file = save_file_at(it->path);
+      save_file_owe(r->file, SAVE_BACKUP_CORE_CHANGED);
+   }
+   else
+      r->owe |= 1 << SAVE_BACKUP_CORE_CHANGED;
+}
+
 void event_save_items_registered(void)
 {
    unsigned i;
@@ -3311,6 +3498,10 @@ void event_save_items_registered(void)
    free(save_item_files.files);
    save_item_files.files = files;
    save_item_files.num   = files ? set->num_items : 0;
+   for (i = 0; i < save_item_files.num; i++)
+      if (     set->items[i].type_changed
+            && save_items_frontend_owned(&set->items[i]))
+         save_item_owe_type(&set->items[i], &save_item_files.files[i]);
 
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */

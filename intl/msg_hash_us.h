@@ -33846,6 +33846,10 @@ MSG_HASH(
    "The core could not convert \"%s\"; it is kept as it was."
    )
 MSG_HASH(
+   MSG_SAVE_ITEM_TYPE_CHANGED,
+   "The save type of \"%s\" changed; a copy is kept in \"%s\"."
+   )
+MSG_HASH(
    MSG_SAVE_ITEMS_REFUSED,
    "The core's save setup was refused; its saves may not be written."
    )
