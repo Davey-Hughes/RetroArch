@@ -28,6 +28,9 @@
  *  no content  unloading with no content running syncs at once, as
  *            before: nothing waits to be flushed.
  *  launch menu  the same for content launched from the menu.
+ *  launch menu items  the same for a core whose saves are save items
+ *            (save_ordering's save_core.so): not filled or told while
+ *            held, filled from the synced file before the core runs.
  *  close while held  closing content whose saves wait writes none.
  *  interval held  the timed auto state leaves .auto alone while held.
  *  rewind held  rewind starts from the loaded saves, not the held core.
@@ -391,6 +394,56 @@ static void lane_launch_menu(const char *core_path, const char *content_path)
    land_sync(core_path, synced);
    CHECK(sram_holds(core_path, synced), "the save was not loaded from the synced file");
    printf("[%s] launch menu\n", failures == before ? "ok" : "FAIL");
+}
+
+/* save_core.so's log */
+static const char *item_log(const char *item_core)
+{
+   const char *(*core_log)(void) = (const char *(*)(void))core_sym(
+         item_core, "save_core_log");
+   return core_log ? core_log() : "";
+}
+
+static void lane_launch_menu_items(const char *item_core,
+      const char *content_path)
+{
+   char told[32];
+   const char *at;
+   unsigned i, sum = 0, before = failures;
+   real_syncs = false;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_closed();
+   write_save(pre_sync);
+   start_sync();
+   CHECK(launch_from_menu(item_core, content_path),
+         "items: the content did not load");
+   CHECK(!strstr(item_log(item_core), "loaded"),
+         "items: filled or told while the startup sync ran");
+   CHECK(!content_savefile_is_live(srm_path),
+         "items: a save that waits for the sync is the core's");
+   CHECK(run_held(item_core, 30) < 50000,
+         "items: a frame took 50 ms or more while held");
+   CHECK(     !strstr(item_log(item_core), "loaded")
+         && !strstr(item_log(item_core), "\nrun\n"),
+         "items: filled, told or run while held");
+   write_save(synced);
+   end_sync();
+   for (i = 0; i < 120 && !strstr(item_log(item_core), "\nrun\n"); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   /* The srm item's 48 bytes, summed when it is told */
+   for (i = 0; i < 48; i++)
+      sum += synced[i];
+   snprintf(told, sizeof(told), "\nloaded 0 %u\n", sum);
+   at = strstr(item_log(item_core), told);
+   CHECK(at != NULL, "items: not filled from the synced file");
+   CHECK(at && strstr(at, "\nrun\n"),
+         "items: the core ran before its items were told");
+   CHECK(content_savefile_is_live(srm_path),
+         "items: the loaded item's file is not the core's");
+   printf("[%s] launch menu items\n", failures == before ? "ok" : "FAIL");
 }
 
 static void lane_close_while_held(const char *core_path, const char *content_path)
@@ -831,6 +884,7 @@ int main(int argc, char *argv[])
    char cfg_path[512];
    char content_path[512];
    char core_path[1024];
+   char item_core[1024];
    char cmd[700];
    char dir[400];
    char *rarch_argv[8];
@@ -854,6 +908,9 @@ int main(int argc, char *argv[])
       else
          return 1;
    }
+
+   fill_pathname_basedir(item_core, core_path, sizeof(item_core));
+   strlcat(item_core, "save_core.so", sizeof(item_core));
 
    snprintf(dir, sizeof(dir), "/tmp/cloudsync_unload_%ld", (long)getpid());
    snprintf(cmd, sizeof(cmd), "mkdir -p %s", dir);
@@ -932,6 +989,7 @@ int main(int argc, char *argv[])
    lane_unload(core_path);
    lane_no_content();
    lane_launch_menu(core_path, content_path);
+   lane_launch_menu_items(item_core, content_path);
    lane_close_while_held(core_path, content_path);
    lane_launch_paused(core_path, content_path);
    lane_interval_held(core_path, content_path);

@@ -1319,6 +1319,37 @@ def lane_archive_member_old_folder(args, n):
     return r, failures
 
 
+def lane_archive_member_old_folder_item(args, n):
+    """archive_member_old_folder for a core whose saves are save items
+    (save_ordering's save_core): the old folder holding only one
+    item's file (game.eep) keeps it in use, and the item written after
+    retro_unload_game() at the quit (srm, UNLOAD_WRITES) goes there."""
+    r = Run(args.run_dir, 'archive_member_old_folder_item-%d' % n)
+    failures = []
+    r.content.unlink()
+    pack = r.dir / 'pack.zip'
+    with zipfile.ZipFile(pack, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('Disks/game.bin', bytes(16))
+    r.content = '%s#Disks/game.bin' % pack
+    old = r.saves / 'Disks'
+    old.mkdir()
+    eep = pattern(35, 8)
+    (old / 'game.eep').write_bytes(eep)
+    cfg = r.config(sort_savefiles_by_content_enable='true')
+    r.start(argparse.Namespace(**dict(vars(args), core=args.item_core)),
+            cfg, 60, r.env())
+    rc = r.wait(60)
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    srm = old / 'game.srm'
+    check(failures, srm.is_file() and srm.read_bytes() == b'\x5a' + bytes(47),
+          'the unload\'s save not written to %s' % srm)
+    check(failures, (old / 'game.eep').read_bytes() == eep,
+          '%s changed' % (old / 'game.eep'))
+    new = r.saves / r.dir.name
+    check(failures, not new.exists(), 'made %s' % new)
+    return r, failures
+
+
 def lane_archive_member_same_name(args, n):
     """Members of one archive with one name in different folders
     keep their folders, each with its own save: beside the archive and
@@ -1906,6 +1937,7 @@ LANES = {
     'relative_config_no_folder': lane_relative_config_no_folder,
     'relative_default_config': lane_relative_default_config,
     'archive_member_old_folder': lane_archive_member_old_folder,
+    'archive_member_old_folder_item': lane_archive_member_old_folder_item,
     'archive_member_same_name': lane_archive_member_same_name,
     'archive_member_same_name_7z': lane_archive_member_same_name_7z,
     'quit_after_held_state': lane_quit_after_held_state,
@@ -1931,7 +1963,8 @@ POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
                'folder_off_unchanged', 'relative_default_config',
-               'archive_member_same_name_7z'} | set(HELD_LANES)
+               'archive_member_same_name_7z',
+               'archive_member_old_folder_item'} | set(HELD_LANES)
 
 
 def main():
@@ -1941,6 +1974,7 @@ def main():
     p.add_argument('--core', type=Path, default=HERE / (
         'save_e2e_core.dll' if WINDOWS else 'save_e2e_core.so'))
     p.add_argument('--shim', type=Path, default=HERE / 'stall_shim.so')
+    p.add_argument('--item-core', type=Path, default=HERE / 'save_core.so')
     p.add_argument('--lane', action='append', choices=sorted(LANES))
     p.add_argument('--runs', type=int, default=1)
     p.add_argument('--frames', type=int, default=0,
@@ -1951,12 +1985,15 @@ def main():
     args.retroarch = args.retroarch.resolve()
     args.core = args.core.resolve()
     args.shim = args.shim.resolve()
+    args.item_core = args.item_core.resolve()
     args.run_dir = args.run_dir.resolve()
     lanes = [l for l in args.lane or sorted(LANES)
              if l not in (POSIX_LANES if WINDOWS else WINDOWS_LANES)]
     need = [args.retroarch, args.core]
     if set(HELD_LANES) & set(lanes):
         need.append(args.shim)
+    if 'archive_member_old_folder_item' in lanes:
+        need.append(args.item_core)
     for f in need:
         if not f.exists():
             p.error('%s not found' % f)

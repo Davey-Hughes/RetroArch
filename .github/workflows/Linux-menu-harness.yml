@@ -210,7 +210,9 @@ jobs:
           # menu reaches a frame or more later.  The real retroarch.c,
           # a core with save RAM, and task_push_cloud_sync wrapped at
           # link time to record what the save file held when the sync
-          # was asked for.  No server is contacted.
+          # was asked for.  No server is contacted.  With a core whose
+          # saves are save items, none is filled while the startup sync
+          # runs, and the synced file fills them before the core runs.
           #
           # Shares the non-Qt build made above.
           samples/runloop/cloudsync_unload/build.sh
@@ -294,6 +296,7 @@ jobs:
           # RetroArch started in, also for the default config file and
           # one named without a folder; an archive member sorted by
           # content keeps the save in the folder it was sorted to before,
+          # also when that folder holds only a save item's file,
           # and members with one name in two folders keep their folders,
           # in a zip and in a 7z;
           # a quit, Unload Core or another content's load writes the auto
@@ -325,6 +328,7 @@ jobs:
              --lane relative_config_no_folder \
              --lane relative_default_config \
              --lane archive_member_old_folder \
+             --lane archive_member_old_folder_item \
              --lane archive_member_same_name \
              --lane archive_member_same_name_7z \
              --lane quit_after_held_state --lane unload_after_held_state \
