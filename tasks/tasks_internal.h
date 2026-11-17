@@ -606,6 +606,13 @@ bool event_save_items_fill_pending(void);
 /* After each frame the core ran, at its frame rate */
 void event_save_items_ran(double fps);
 
+/* Just before retro_unload_game() */
+void event_save_items_unloading(bool is_sram_used, bool saves_off);
+
+/* After retro_unload_game(), before event_save_items_deinit() */
+void event_save_items_final(bool is_sram_used, bool compress_files,
+      bool saves_off);
+
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);
 

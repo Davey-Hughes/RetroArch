@@ -2786,6 +2786,10 @@ struct save_item_file
    /* Filled from an image not on disk yet: its worker starts with it
     * unwritten. */
    bool took_image;
+   /* Its image just before retro_unload_game(), for the final write */
+   void *unload;
+   size_t unload_size;
+   bool unloading;
 };
 
 /* The last image of an item that left the set or its file, written at
@@ -2861,10 +2865,15 @@ static void save_item_orphans_free(void)
 
 void event_save_items_deinit(void)
 {
-#ifdef HAVE_THREADS
    unsigned i;
    for (i = 0; i < save_item_files.num; i++)
+   {
+#ifdef HAVE_THREADS
       autosave_item_retire(i);
+#endif
+      free(save_item_files.files[i].unload);
+   }
+#ifdef HAVE_THREADS
    autosave_state.given_back = 0;
 #endif
    free(save_item_files.files);
@@ -3634,14 +3643,55 @@ static void save_item_check_generation(const save_items_set_t *set,
 }
 #endif
 
-/* @flush: a state load replaces the image next. @owed is owed once it
- * is written. */
-static bool content_save_item_file(const save_items_set_t *set,
-      unsigned i, bool compress, bool sync, bool rewrite, bool copy,
-      bool flush, bool kept, int owed)
+/* Item @i's image for its next write: false when it cannot be taken,
+ * true with *data NULL when it has none. */
+static bool save_item_take(const save_items_set_t *set, unsigned i,
+      void **data, size_t *len)
 {
-   size_t len;
-   void *data;
+   const save_item_t *it    = &set->items[i];
+   struct save_item_file *r = &save_item_files.files[i];
+   bool blob                =
+      it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+
+   if (r->grow_from)
+      save_item_fill_grow(i);
+   if (!r->file)
+      r->file = save_file_at(it->path);
+   *len  = blob ? save_items_blob_size(set, i) : save_items_size(set, i);
+   /* A blob over its max_size is never written. */
+   *data = *len && !(blob && it->item.max_size && *len > it->item.max_size)
+      ? malloc(*len) : NULL;
+   if (!*data)
+   {
+      if (!*len)
+         return true;
+      save_item_blob_unsaved(set, i, *len, true);
+      RARCH_ERR("[SRAM] %s \"%s\".\n",
+            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      return false;
+   }
+   memset(*data, 0, *len);
+   if (!save_items_copy_out(set, i, *data, *len))
+   {
+      save_item_blob_unsaved(set, i, *len, false);
+      RARCH_ERR("[SRAM] %s \"%s\".\n",
+            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      free(*data);
+      *data = NULL;
+      return false;
+   }
+#ifdef HAVE_THREADS
+   save_item_check_generation(set, i, *data, *len);
+#endif
+   return true;
+}
+
+/* Writes item @i's image @data and frees it. @flush: a state load
+ * replaces the image next. @owed is owed once it is written. */
+static bool save_item_put(const save_items_set_t *set, unsigned i,
+      void *data, size_t len, bool compress, bool sync, bool rewrite,
+      bool copy, bool flush, bool kept, int owed)
+{
    bool ok;
    autosave_t *live         = NULL;
    autosave_t *worker       = NULL;
@@ -3654,35 +3704,6 @@ static bool content_save_item_file(const save_items_set_t *set,
    autosave_t *writer       = save_file_writer(it->path);
 #endif
 
-   if (r->grow_from)
-      save_item_fill_grow(i);
-   if (!r->file)
-      r->file = save_file_at(it->path);
-   len  = blob ? save_items_blob_size(set, i) : save_items_size(set, i);
-   /* A blob over its max_size is never written. */
-   data = len && !(blob && it->item.max_size && len > it->item.max_size)
-      ? malloc(len) : NULL;
-   if (!data)
-   {
-      if (!len)
-         return true;
-      save_item_blob_unsaved(set, i, len, true);
-      RARCH_ERR("[SRAM] %s \"%s\".\n",
-            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
-      return false;
-   }
-   memset(data, 0, len);
-   if (!save_items_copy_out(set, i, data, len))
-   {
-      save_item_blob_unsaved(set, i, len, false);
-      RARCH_ERR("[SRAM] %s \"%s\".\n",
-            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
-      free(data);
-      return false;
-   }
-#ifdef HAVE_THREADS
-   save_item_check_generation(set, i, data, len);
-#endif
    if (save_item_untouched(r->initial, r->initial_crc, r->initial_size,
             it->path, data, len))
    {
@@ -3734,6 +3755,18 @@ static bool content_save_item_file(const save_items_set_t *set,
       save_file_keep_recovery_at(r->file, it->path);
    free(data);
    return ok;
+}
+
+static bool content_save_item_file(const save_items_set_t *set,
+      unsigned i, bool compress, bool sync, bool rewrite, bool copy,
+      bool flush, bool kept, int owed)
+{
+   size_t len;
+   void *data;
+   if (!save_item_take(set, i, &data, &len))
+      return false;
+   return !data || save_item_put(set, i, data, len, compress, sync,
+         rewrite, copy, flush, kept, owed);
 }
 
 /* @o's image, taken by an item that changed its file's type, is
@@ -4421,6 +4454,7 @@ void event_save_items_registered(void)
       else
       {
          save_item_file_close(old, i, set);
+         free(save_item_files.files[i].unload);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
 #endif
@@ -4679,6 +4713,80 @@ void event_recover_save_files(bool sync)
          continue;
       save_file_recover_away(f, set->items[i].path, image, len, sync);
       free(image);
+   }
+}
+
+/* Just before retro_unload_game(): each frontend-owned item's image
+ * for the final write, as the core may free its buffers while
+ * unloading. One flagged UNLOAD_WRITES is taken after it instead. */
+void event_save_items_unloading(bool is_sram_used, bool saves_off)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   if (     !task_save_files || !(is_sram_used || saves_off)
+         || runloop_state_get_ptr()->save_load_hold)
+      return;
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      if (     !r->taken_up
+            || !save_items_frontend_owned(&set->items[i])
+            || (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+         continue;
+      r->unloading = true;
+      save_item_take(set, i, &r->unload, &r->unload_size);
+   }
+}
+
+/* After retro_unload_game(): the session's last write, synced, the
+ * workers stopped first. Nothing while held; a recovery file for each
+ * image while saves are off. */
+void event_save_items_final(bool is_sram_used, bool compress_files,
+      bool saves_off)
+{
+   unsigned i;
+   bool rewrite                = save_files_unsynced;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+#ifdef HAVE_THREADS
+   autosave_items_free();
+#endif
+   if (     !task_save_files || !(is_sram_used || saves_off)
+         || runloop_state_get_ptr()->save_load_hold)
+      return;
+   if (is_sram_used)
+   {
+      save_files_unsynced = false;
+      content_save_orphans(true, rewrite, true, false);
+   }
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      void *data               = r->unload;
+      size_t len               = r->unload_size;
+      r->unload                = NULL;
+      if (!r->unloading)
+      {
+         if (     !r->taken_up
+               || !save_items_frontend_owned(&set->items[i])
+               || !(set->items[i].item.flags
+                  & RETRO_SAVE_FLAG_UNLOAD_WRITES)
+               || !save_item_take(set, i, &data, &len))
+            continue;
+      }
+      r->unloading = false;
+      if (!data)
+         continue;
+      if (is_sram_used)
+         save_item_put(set, i, data, len, compress_files, true, rewrite,
+               true, false, false, 0);
+      else
+      {
+         struct save_file *f = save_item_rec_file(set, i);
+         if (f && (f->rec_flags & SAVE_FILE_REC_RAN))
+            save_file_recover_away(f, set->items[i].path, data, len,
+                  true);
+         free(data);
+      }
    }
 }
 

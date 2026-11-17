@@ -51,9 +51,13 @@ static void *io_test_items_realloc(void *ptr, size_t len)
 #define calloc io_test_calloc
 #define realloc io_test_save_realloc
 #define filestream_atomic_in_place test_atomic_in_place
+#define filestream_write_file_atomic_synced test_write_atomic_synced
 #include "../../../save.c"
 #undef filestream_atomic_in_place
+#undef filestream_write_file_atomic_synced
 bool filestream_atomic_in_place(const char *path);
+bool filestream_write_file_atomic_synced(const char *path, const void *data,
+      int64_t size);
 #undef calloc
 #undef realloc
 #define realloc io_test_items_realloc
@@ -809,6 +813,21 @@ static unsigned saved(const char *path)
    char line[PATH_MAX_LENGTH + 16];
    snprintf(line, sizeof(line), "Saving \"%s\"", path);
    return logged('I', line);
+}
+
+/* Whole files written synced, the workers' included */
+static retro_atomic_int_t synced_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+bool test_write_atomic_synced(const char *path, const void *data,
+      int64_t size)
+{
+   retro_atomic_fetch_add_seq_cst_int(&synced_writes, 1);
+   return filestream_write_file_atomic_synced(path, data, size);
+}
+
+static int syncs(void)
+{
+   return retro_atomic_load_acquire_int(&synced_writes);
 }
 
 static unsigned errors(void)
@@ -2752,6 +2771,233 @@ static void test_orphan_recovered_unwritten(void)
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
 #endif
+
+/* The close as runloop.c makes it: the image just before
+ * retro_unload_game(), written after it, so a buffer the core frees
+ * while unloading is never read; an item flagged UNLOAD_WRITES is
+ * taken after it, so an emulated power-off reaches its file. */
+static void test_final_write(void)
+{
+   unsigned char before[12], file[12], other[16], want[12];
+   struct retro_save_item items[1];
+   unsigned writes;
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "final_write: the close's save");
+   /* A state task ends after the close's save. */
+   wram[0] = 2;
+   memcpy(before, image(), sizeof(before));
+   event_save_items_unloading(true, false);
+   /* retro_unload_game() */
+   wram[0] = 3;
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, before, 12),
+         "final_write: not the image before the unload");
+   event_save_items_deinit();
+   CHECK(!save_item_files.num && !save_item_files.files,
+         "final_write: records kept after the close");
+
+   start();
+   items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   save_files();
+   event_save_items_unloading(true, false);
+   wram[0] = 4;
+   iram[0] = 5;
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12),
+         "final_write: an UNLOAD_WRITES item's power-off lost");
+   event_save_items_deinit();
+
+   /* Unchanged since the close's save: not written again. */
+   for (writes = 0; writes < 2; writes++)
+   {
+      unsigned n;
+      start();
+      items[0].flags = writes ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 1;
+      save_files();
+      n = saved(srm_path);
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(saved(srm_path) == n, "final_write: an unchanged image written");
+      event_save_items_deinit();
+   }
+
+   /* Save RAM not in use, saves on: nothing. */
+   start();
+   items[0].flags = 0;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   event_save_items_unloading(false, false);
+   event_save_items_final(false, false, false);
+   CHECK(!exists(srm_path) && !recovered(),
+         "final_write: written with save RAM not in use");
+   event_save_items_deinit();
+
+#ifdef HAVE_THREADS
+   /* Its worker is stopped first: one writer for the file. */
+   start();
+   register_items(items, 1);
+   event_load_save_files(false);
+   start_autosave(false);
+   wram[0] = 6;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(     !save_item_files.files[0].autosave
+         && !autosave_state.num_retired && holds(srm_path, image(), 12),
+         "final_write: written beside its worker");
+   event_save_items_deinit();
+   autosave_deinit();
+#endif
+
+   /* A departed item's image whose copy cannot be made: recovered. */
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   wram[0] = 7;
+   memcpy(want, image(), sizeof(want));
+   register_items(NULL, 0);
+   block_copies(true);
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   block_copies(false);
+   CHECK(     !save_item_files.num_orphans
+         && holds(blk_srm, other, sizeof(other))
+         && holding("cfg/recovery", want, sizeof(want)) == 1,
+         "final_write: a departed item's image dropped");
+   event_save_items_deinit();
+
+   /* A SET from inside retro_unload_game(): the item leaves as an
+    * orphan with its image then; the one taken before is freed. */
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 8;
+   event_save_items_unloading(true, false);
+   wram[0] = 9;
+   register_items(NULL, 0);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12) && !save_item_files.num_orphans,
+         "final_write: an item left inside the unload not written");
+   event_save_items_deinit();
+}
+
+/* The final write is synced: a change, and bytes an unsynced save
+ * left, unchanged or not, are written synced (R18). */
+static void test_final_write_synced(void)
+{
+   struct retro_save_item items[1];
+   unsigned pass;
+   int n;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 1;
+      /* An explicit save, unsynced; then the close's, synced */
+      CHECK(event_save_files(true, false, false, true, NULL),
+            "final_write_synced: the unsynced save");
+      if (pass == 2)
+         save_files();
+      if (pass == 1)
+         wram[0] = 2;
+      n = syncs();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(syncs() == n + (pass < 2) && holds(srm_path, image(), 12),
+            pass == 0 ? "final_write_synced: unsynced bytes not synced"
+            : pass == 1 ? "final_write_synced: a change not synced"
+            : "final_write_synced: synced bytes written again");
+      event_save_items_deinit();
+   }
+}
+
+/* Held (a sync still fetching): the final write writes and recovers
+ * nothing, saves on or off (R3). */
+static void test_close_while_held_writes_nothing(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[2];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      fill_bytes(file, sizeof(file), 0x40);
+      put(srm_path, file, sizeof(file));
+      items[0]       = buffer_item("srm", srm_path);
+      items[1]       = card_item("card", card_path);
+      items[1].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 2);
+      event_load_save_files(false);
+      event_seed_recovered_save_files();
+      wram[0] = 1;
+      card[0] = 2;
+      runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+         | SAVE_LOAD_HOLD_PENDING;
+      event_save_items_unloading(!pass, pass == 1);
+      card[0] = 3;
+      event_save_items_final(!pass, false, pass == 1);
+      runloop_st.save_load_hold = 0;
+      CHECK(     holds(srm_path, file, sizeof(file)) && !exists(card_path)
+            && !recovered(),
+            pass ? "close_while_held: recovered while held"
+                 : "close_while_held: written while held");
+      event_save_items_deinit();
+   }
+}
+
+/* Saves off: the final image goes to a recovery file, never the item's
+ * file; an UNLOAD_WRITES item's is the one after the unload (R4). */
+static void test_final_write_saves_off(void)
+{
+   unsigned char before[12];
+   struct retro_save_item items[2];
+
+   start();
+   items[0]       = buffer_item("srm", srm_path);
+   items[1]       = card_item("card", card_path);
+   items[1].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 2);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   wram[0] = 1;
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", image(), 12) == 1,
+         "final_write_saves_off: the close's recovery");
+   wram[0] = 2;
+   memcpy(before, image(), sizeof(before));
+   event_save_items_unloading(false, true);
+   wram[0] = 3;
+   card[0] = 4;
+   event_save_items_final(false, false, true);
+   CHECK(     holding("cfg/recovery", before, 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && !exists(srm_path) && !exists(card_path),
+         "final_write_saves_off: the last images not recovered");
+   event_save_items_deinit();
+}
 
 /* The core gives no image to write: logged at each save of the files,
  * the file as it was, nothing copied or recovered. */
@@ -7991,6 +8237,10 @@ int main(void)
    test_orphan_no_memory();
    test_orphan_waits_for_copy();
    test_orphan_recovered_unwritten();
+   test_final_write();
+   test_final_write_synced();
+   test_close_while_held_writes_nothing();
+   test_final_write_saves_off();
    test_save_no_image();
    test_close_unfilled();
    test_type_change_copy_named();
