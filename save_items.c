@@ -476,7 +476,7 @@ static bool save_items_check_call(save_items_check_t *c,
    if (!iface->interface_version)
       save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
             RETRO_SAVE_FIELD_INTERFACE_VERSION, RETRO_SAVE_VERDICT_REFUSED,
-            NULL, "0: it is the version the core was written for, 1 or "
+            NULL, "0: it is the version the core was built for, 1 or "
             "more");
    if (iface->request && !iface->get_result)
       save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,

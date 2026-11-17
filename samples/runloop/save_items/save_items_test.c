@@ -1344,7 +1344,7 @@ static void test_rules(void)
    expect_finding(&iface, false, RETRO_SAVE_ISSUE_NO_ITEM,
          RETRO_SAVE_FIELD_INTERFACE_VERSION, RETRO_SAVE_VERDICT_REFUSED,
          "save registration: interface_version = 0: it is the version the "
-         "core was written for, 1 or more. See libretro.h, "
+         "core was built for, 1 or more. See libretro.h, "
          "retro_save_interface::interface_version. Registration refused.");
    iface_of(&iface, items, 1);
    iface.num_items = SAVE_ITEMS_MAX_ITEMS + 1;
