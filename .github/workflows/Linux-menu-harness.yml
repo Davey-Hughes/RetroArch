@@ -217,6 +217,26 @@ jobs:
           ./samples/runloop/cloudsync_unload/cloudsync_unload_test
           make -C samples/runloop/cloudsync_unload clean
 
+      - name: Build and run save_ordering_test
+        shell: bash
+        run: |
+          set -eu
+          # A core's save items are filled before loaded() and the
+          # first retro_run(), and written after retro_unload_game()
+          # and before retro_deinit(), on a close, a content switch
+          # and a quit. The second run has save.c and runloop.c, which
+          # hold the close and the save writers, built with the
+          # sanitizers: nothing may read a save file's record or an
+          # item's buffer after the close frees it.
+          #
+          # Shares the non-Qt build made above.
+          samples/runloop/save_ordering/build.sh
+          ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
+          SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
+          ASAN_OPTIONS=detect_leaks=0 \
+            ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
+          make -C samples/runloop/save_ordering clean
+
       - name: Build and run save_backups_test
         shell: bash
         run: |
