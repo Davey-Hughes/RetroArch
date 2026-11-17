@@ -476,6 +476,52 @@ static void lane_savestate_thumbnail_reserved(void)
    stub_playlist_entry_set(NULL, NULL);
 }
 
+/* An archive member's own folders are left out of where its states go,
+ * as a load leaves them out. */
+static void lane_savestate_thumbnail_archive(void)
+{
+   static const struct
+   {
+      const char *dir;
+      const char *entry;
+      int         by_core;
+      int         by_content;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 0, 1,
+         "./roms/Game.state.png", "the archive's folder, not the member's" },
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 1, 1,
+         "./roms/snes9x/Game.state.png", "and the core's under it" },
+      { ".", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
+         "./Game.state.png", "unsorted, the member's name" },
+      { "./no-such-state-folder", "/roms/pack.7z#Disks/Game.sfc", 0, 0,
+         "/roms/Game.state.png", "beside the archive" },
+      { ".", "/roms/pack.7z#Game.sfc", 0, 1,
+         "./roms/Game.state.png", "a member at the archive's top" }
+   };
+   char     path[512];
+   unsigned i;
+
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok;
+      stub_dir_savestate_set(cases[i].dir);
+      ok =    stub_playlist_entry_set("", cases[i].entry)
+           && stub_savestate_sort_set("snes9x", cases[i].by_core,
+                 cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored", 0);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
 #define SET_STILLS 5
 static void lane_still_sets(void)
 {
@@ -1355,6 +1401,7 @@ int main(int argc, char **argv)
    }
    lane_savestate_thumbnail_path();
    lane_savestate_thumbnail_reserved();
+   lane_savestate_thumbnail_archive();
    lane_still_sets();
    for (i = 1; i < argc; i++)
       run(argv[i], argv[i], 1);

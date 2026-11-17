@@ -3584,10 +3584,13 @@ void gfx_savestate_thumbnail_get_path(
          if ((delim = (char*)path_get_archive_delim(new_path)))
          {
             *delim = '\0';
+            /* As a load names it: without the member's own folders */
             if (!runloop_st->system.info.block_extract)
             {
                path_basedir(new_path);
-               fill_pathname_dir(new_path, entry->path, "", PATH_MAX_LENGTH);
+               fill_pathname_dir(new_path,
+                     path_basename_nocompression(entry->path), "",
+                     PATH_MAX_LENGTH);
             }
          }
          path_remove_extension(new_path);
