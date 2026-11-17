@@ -1695,9 +1695,10 @@ bool save_items_get_frontend_interface(
 {
    if (!fi)
       return true;
-   if (fi->interface_version > SAVE_ITEMS_INTERFACE_VERSION)
+   if (!fi->interface_version)
       return false;
-   fi->interface_version = SAVE_ITEMS_INTERFACE_VERSION;
+   if (fi->interface_version > SAVE_ITEMS_INTERFACE_VERSION)
+      fi->interface_version = SAVE_ITEMS_INTERFACE_VERSION;
    fi->instance          = instance;
    fi->storage_kinds    &= SAVE_ITEMS_STORAGE_KINDS;
    fi->item_flags       &= SAVE_ITEMS_ITEM_FLAGS;

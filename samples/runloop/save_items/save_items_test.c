@@ -169,9 +169,15 @@ static void test_negotiate(void)
          RETRO_SAVE_INSTANCE_PRIMARY));
 
    header_fill_frontend(&fi);
-   fi.interface_version = 2;
+   fi.interface_version = 0;
    assert(!save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_PRIMARY));
+
+   header_fill_frontend(&fi);
+   fi.interface_version = 2;
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY));
+   assert(fi.interface_version == 1);
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
