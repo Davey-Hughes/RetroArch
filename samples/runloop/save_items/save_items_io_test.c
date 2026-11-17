@@ -3358,7 +3358,7 @@ static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
-/* Renames into the copies' folder held while set */
+/* One rename into the copies' folder held while set */
 static bool copy_hooked;
 static retro_atomic_int_t copy_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -3403,9 +3403,9 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       retro_atomic_store_release_int(&worker_rename_held, 0);
    }
    if (     retro_atomic_load_acquire_int(&copy_rename_mode)
-         && strstr(new_path, BACKUPS))
+         && strstr(new_path, BACKUPS)
+         && retro_atomic_cas_int(&copy_rename_held, 0, 1))
    {
-      retro_atomic_store_release_int(&copy_rename_held, 1);
       while (retro_atomic_load_acquire_int(&copy_rename_mode))
          retro_sleep(1);
       retro_atomic_store_release_int(&copy_rename_held, 0);
@@ -3471,8 +3471,9 @@ static void worker_rename(const char *path, int mode)
 #endif
 
 #ifdef HAVE_THREADS
-/* A copy's rename into the copies' folder held while @on. Set while
- * the workers wait; letting go leaves the VFS as it is. */
+/* One copy's rename into the copies' folder held while @on; the others
+ * pass. Set while the workers wait; letting go leaves the VFS as it
+ * is. */
 static void copy_rename(bool on)
 {
    retro_atomic_store_release_int(&copy_rename_mode, on ? 1 : 0);
@@ -6203,6 +6204,52 @@ static void test_given_back_reinit(void)
    }
 }
 
+/* An EXACT_SIZE item's worker held in its cut copy while a reshape
+ * owes cut again and an unsynced save of the files runs: the main
+ * thread neither copies nor writes beside that copy, and the cut owed
+ * meanwhile outlives it, paid by the next write's copy. */
+static void test_cut_owed_during_claim(void)
+{
+   unsigned char file[16];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(sav_path, file, sizeof(file));
+   items[0]       = buffer_item("a", sav_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   copy_rename(true);
+   iram[0] = 0x77;
+   memcpy(want, image(), sizeof(want));
+   autosave_lock();
+   autosave_unlock();
+   wait_copy_held();
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     holds(sav_path, file, 16)
+         && !copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0),
+         "cut_owed_during_claim: copied or written beside the copy");
+   copy_rename(false);
+   wait_worker_done(h);
+   capture(h);
+   capture(h);
+   CHECK(holds(sav_path, want, 8),
+         "cut_owed_during_claim: the second cut not written");
+   CHECK(     logged('I', "(cut) before writing it") == 2
+         && copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1
+         && holding(BACKUPS, file, 16) == 1,
+         "cut_owed_during_claim: the cut owed meanwhile not paid once");
+   CHECK(!recovered(), "cut_owed_during_claim: a recovery file");
+   autosave_deinit();
+}
+
 /* A cut owed again while the worker makes the file's cut copy, held
  * in that copy's rename, is not paid by it: the worker's next write
  * makes a copy of its own, of the image this one wrote. */
@@ -7517,6 +7564,7 @@ int main(void)
    test_given_back_unsized_worker();
    test_ownership_retired();
    test_given_back_held();
+   test_cut_owed_during_claim();
    test_given_back_autosave();
    test_given_back_reinit();
    test_cut_owed_inside_copy();

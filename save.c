@@ -214,20 +214,20 @@ static struct save_file *save_file_get(unsigned slot)
    return save_file_slots[slot];
 }
 
-/* owed: 1 << reason; while a reason's copy is made, also its mark,
- * 1 << (reason + SAVE_FILE_PAYING). A debt raised meanwhile clears the
- * mark first, so that copy does not pay it. */
-#define SAVE_FILE_PAYING 16
-#define SAVE_FILE_OWED   ((1 << SAVE_FILE_PAYING) - 1)
+/* owed: 1 << reason while owed. The claim before its copy moves it to
+ * its mark, 1 << (reason + SAVE_FILE_PAYING), until the copy ends, so
+ * a debt raised meanwhile is owed after it. SAVE_FILE_OWED: owed or
+ * being paid. */
+#define SAVE_FILE_PAYING  16
+#define SAVE_FILE_REASONS ((1 << SAVE_BACKUP_REASON_LAST) - 1)
+#define SAVE_FILE_OWED    (SAVE_FILE_REASONS \
+      | (SAVE_FILE_REASONS << SAVE_FILE_PAYING))
 
 /* @bits: 1 << enum save_backup_reason each */
 static void save_file_owe_bits(struct save_file *f, int bits)
 {
    if (f && bits)
-   {
-      retro_atomic_fetch_and_int(&f->owed, ~(bits << SAVE_FILE_PAYING));
       retro_atomic_fetch_or_int(&f->owed, bits);
-   }
 }
 
 static void save_file_owe(struct save_file *f,
@@ -254,8 +254,7 @@ static void save_file_owe_once(struct save_file *f,
       if (owed & seen)
          return;
    } while (!retro_atomic_cas_int(&f->owed, owed,
-            (owed & ~(1 << (reason + SAVE_FILE_PAYING)))
-            | seen | (1 << reason)));
+            owed | seen | (1 << reason)));
 }
 
 /* @path's size and mtime in one word, so either thread reads or keeps
@@ -426,6 +425,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
       save_file_owe_once(f, SAVE_BACKUP_CUT, SAVE_FILE_OWED_CUT_SEEN);
    if (!(owed = retro_atomic_load_acquire_int(&f->owed) & SAVE_FILE_OWED))
       return true;
+   owed = (owed | (owed >> SAVE_FILE_PAYING)) & SAVE_FILE_REASONS;
    if (!copy)
    {
       if (unpaid)
@@ -446,7 +446,8 @@ static bool save_file_pay(struct save_file *f, const char *path,
       {
          now = retro_atomic_load_acquire_int(&f->owed);
          if (     !(now & (1 << r)) || (now & mark)
-               || retro_atomic_cas_int(&f->owed, now, now | mark))
+               || retro_atomic_cas_int(&f->owed, now,
+                  (now | mark) & ~(1 << r)))
             break;
       }
       if (now & mark)
@@ -457,10 +458,11 @@ static bool save_file_pay(struct save_file *f, const char *path,
             sync, save_file_seq(f, r, &seq), &place);
       if (res == SAVE_BACKUP_FAILED)
       {
+         retro_atomic_fetch_or_int(&f->owed, 1 << r);
          retro_atomic_fetch_and_int(&f->owed, ~mark);
          if (unpaid)
             *unpaid = retro_atomic_load_acquire_int(&f->owed)
-                  & SAVE_FILE_OWED;
+                  & SAVE_FILE_REASONS;
          if (!hold)
          {
             RARCH_WARN("[SRAM] Couldn't back up \"%s\" (%s) before "
@@ -496,14 +498,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
          retro_atomic_store_release_int(&f->cut_place, (int)place);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CUT_COPIED);
       }
-      for (;;)
-      {
-         now = retro_atomic_load_acquire_int(&f->owed);
-         if (     !(now & mark)
-               || retro_atomic_cas_int(&f->owed, now,
-                  now & ~(mark | (1 << r))))
-            break;
-      }
+      retro_atomic_fetch_and_int(&f->owed, ~mark);
    }
    return true;
 }
