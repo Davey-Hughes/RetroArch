@@ -5548,6 +5548,247 @@ static void test_copy_then_cut(void)
          "copy_then_cut: not cut once copied");
    autosave_deinit();
 }
+
+static void wait_exited(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&h->exited))
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "the retired writer did not end");
+}
+
+/* A retired writer whose last image's copy cannot be made leaves that
+ * debt on its file: the image goes to a recovery file once, and the
+ * next writer of the file, an item registered there after the writer
+ * ended, makes the copy before it writes; until then the file is
+ * kept. That item's worker starts once the writer is reaped. */
+static void test_retired_copy_passes(void)
+{
+   unsigned char old[12];
+   unsigned char ext[16];
+   unsigned char last[12];
+   unsigned char want[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   memset(old, 0x21, sizeof(old));
+   memset(ext, 0x5a, sizeof(ext));
+   put(blk_srm, old, sizeof(old));
+   items[0] = buffer_item("a", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   block_copies(true);
+   /* Another program writes the file; then the item leaves. */
+   put(blk_srm, ext, sizeof(ext));
+   wram[0] = 1;
+   memcpy(last, image(), sizeof(last));
+   register_items(NULL, 0);
+   wait_exited(h);
+   CHECK(     holds(blk_srm, ext, sizeof(ext))
+         && holding("cfg/recovery", last, sizeof(last)) == 1,
+         "retired_copy_passes: the last image not recovered");
+   /* Registered again before the reap */
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(image(), ext, 12),
+         "retired_copy_passes: not filled from the file");
+   CHECK(!save_item_files.files[0].autosave,
+         "retired_copy_passes: a worker beside the retired writer");
+   wram[1] = 2;
+   memcpy(want, image(), 12);
+   memcpy(want + 12, ext + 12, 4);
+   CHECK(!save_files() && holds(blk_srm, ext, sizeof(ext)),
+         "retired_copy_passes: written over without its copy");
+   CHECK(     holding("cfg/recovery", want, sizeof(want)) == 1
+         && recovered() == 2,
+         "retired_copy_passes: not recovered once each");
+   autosave_check();
+   CHECK(!autosave_state.num_retired, "retired_copy_passes: not reaped");
+   event_save_items_fill(false);
+   CHECK(save_item_files.files[0].autosave != NULL,
+         "retired_copy_passes: no worker once reaped");
+   block_copies(false);
+   wram[2] = want[2] = 3;
+   CHECK(save_files() && holds(blk_srm, want, sizeof(want)),
+         "retired_copy_passes: not written once copied");
+   CHECK(     copies(BLK "/backups", SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                 sizeof(newest)) == 1
+         && holds(newest, ext, sizeof(ext)) && recovered() == 2,
+         "retired_copy_passes: the copy is not the file it kept");
+   autosave_deinit();
+}
+
+/* A save of the files while a retired writer writes its last image,
+ * after the copy that image owed, writes nothing beside it: the copy
+ * holds the file before that image, and the newer image is written at
+ * the next save of the files, with no second copy. */
+static void test_save_files_retired_copy(void)
+{
+   unsigned char old[12];
+   unsigned char zero[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   memset(old, 0x21, sizeof(old));
+   memset(zero, 0, sizeof(zero));
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   /* The core blanks its save, and the item leaves: its last image
+    * owes a blanked copy and is held in its rename. */
+   worker_rename(sav_path, 2);
+   wram[0] = 1;
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   register_items(NULL, 0);
+   wait_rename_held();
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(image(), zero, sizeof(zero)),
+         "save_files_retired_copy: not filled from the last image");
+   wram[1] = 7;
+   CHECK(save_files() && holds(sav_path, old, sizeof(old)),
+         "save_files_retired_copy: written beside its writer");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, newest, sizeof(newest))
+            == 1
+         && holds(newest, old, sizeof(old)),
+         "save_files_retired_copy: the copy is not the file before");
+   retired_release();
+   CHECK(holds(sav_path, zero, sizeof(zero)),
+         "save_files_retired_copy: the last image not written");
+   CHECK(save_files() && holds(sav_path, image(), 12),
+         "save_files_retired_copy: the newer image not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && !recovered() && !errors(),
+         "save_files_retired_copy: copied again, recovered or an error");
+   autosave_deinit();
+}
+
+/* A registration from retro_run() is reaped before the next fill: the
+ * retired writer's last image, whose copy failed, is in a recovery
+ * file of its own, and the new item, filled from the file, recovers
+ * its own failed write to another. */
+static void test_reap_before_fill(void)
+{
+   unsigned char old[12];
+   unsigned char ext[16];
+   unsigned char last[12];
+   unsigned char want[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   memset(old, 0x21, sizeof(old));
+   memset(ext, 0x5a, sizeof(ext));
+   put(blk_srm, old, sizeof(old));
+   items[0] = buffer_item("a", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   block_copies(true);
+   put(blk_srm, ext, sizeof(ext));
+   wram[0] = 1;
+   memcpy(last, image(), sizeof(last));
+   /* Another item at the file in its place */
+   items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   register_items(items, 1);
+   wait_exited(h);
+   autosave_check();
+   CHECK(!autosave_state.num_retired, "reap_before_fill: not reaped");
+   event_save_items_fill(false);
+   CHECK(!memcmp(image(), ext, 12),
+         "reap_before_fill: not filled from the file");
+   wram[3] = 7;
+   memcpy(want, image(), 12);
+   memcpy(want + 12, ext + 12, 4);
+   autosave_deinit();
+   CHECK(!save_files() && holds(blk_srm, ext, sizeof(ext)),
+         "reap_before_fill: written over without its copy");
+   CHECK(     holding("cfg/recovery", last, sizeof(last)) == 1
+         && holding("cfg/recovery", want, sizeof(want)) == 1
+         && recovered() == 2,
+         "reap_before_fill: an image not in a recovery file of its own");
+}
+
+/* A blob at the file refuses a retired writer's last image, which then
+ * owes its copy; with copies failing, that image and the blob's own
+ * failed write each reach a recovery file of their own, and the file
+ * keeps the write before. Pass 1 registers again from inside
+ * blob_load(). */
+static void test_retired_take_refused(void)
+{
+   unsigned char old[12];
+   unsigned char held[12];
+   unsigned char zero[12];
+   struct retro_save_item items[1];
+   struct retro_save_item blob;
+   unsigned pass;
+
+   memset(old, 0x21, sizeof(old));
+   memset(zero, 0, sizeof(zero));
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      put(blk_srm, old, sizeof(old));
+      items[0] = buffer_item("a", blk_srm);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      /* An earlier write held in its rename; the core then blanks its
+       * save and the blob takes the file. */
+      worker_rename(blk_srm, 2);
+      wram[0] = 1;
+      memcpy(held, image(), sizeof(held));
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      memset(wram, 0, sizeof(wram));
+      memset(iram, 0, sizeof(iram));
+      block_copies(true);
+      blob = blob_item("c", blk_srm);
+      register_items(&blob, 1);
+      memcpy(blob_state, "keep", 4);
+      blob_len    = 4;
+      blob_refuse = true;
+      if (pass)
+      {
+         blob_reregister = true;
+         rereg_items     = &blob;
+         rereg_n         = 1;
+      }
+      event_save_items_fill(false);
+      CHECK(blob_len == 4 && !memcmp(blob_state, "keep", 4),
+            "retired_take_refused: the blob took the last image");
+      blob_refuse = false;
+      retired_release();
+      CHECK(     holds(blk_srm, held, sizeof(held))
+            && holding("cfg/recovery", zero, sizeof(zero)) == 1,
+            "retired_take_refused: the last image not recovered");
+      CHECK(!save_files() && holds(blk_srm, held, sizeof(held)),
+            "retired_take_refused: written over without its copy");
+      CHECK(     holding("cfg/recovery", "keep", 4) == 1
+            && recovered() == 2,
+            "retired_take_refused: an image not in a recovery file of its own");
+      autosave_deinit();
+   }
+}
 #endif
 
 int main(void)
@@ -5688,6 +5929,10 @@ int main(void)
    test_flag_change_tail_worker();
    test_copy_owed_again();
    test_copy_then_cut();
+   test_retired_copy_passes();
+   test_save_files_retired_copy();
+   test_reap_before_fill();
+   test_retired_take_refused();
 #endif
 
    save_items_clear();
