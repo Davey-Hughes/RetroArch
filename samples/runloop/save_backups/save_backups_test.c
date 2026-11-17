@@ -111,7 +111,7 @@ static int test_dir_sync(const char *dir)
    return retro_vfs_dir_sync_impl(dir);
 }
 
-static bool list_fails, list_reversed;
+static bool list_fails, list_reversed, list_makes;
 
 /* A folder listing that fails, as an opendir() refused or OOM; or
  * comes in the other order */
@@ -125,6 +125,9 @@ static struct string_list *test_dir_list_new(const char *dir,
       return NULL;
    l = dir_list_new(dir, ext, include_dirs, include_hidden,
          include_compressed, recursive);
+   /* Another writer's first copy makes the folder meanwhile */
+   if (list_makes && !l)
+      path_mkdir(dir);
    for (i = 0; list_reversed && l && i < l->size / 2; i++)
    {
       struct string_list_elem e    = l->elems[i];
@@ -1584,6 +1587,23 @@ static void backup_list_failed(void)
          "c"));
 }
 
+/* A folder another writer makes while this one lists holds none of
+ * this file's copies: the copy is made. */
+static void backup_list_made_meanwhile(void)
+{
+   save_backups_set_roots(ROOT "/meanwhile", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   set_time(9, 0, 0);
+   list_makes = true;
+   CHECK(save_backups_copy_image(ROOT "/meanwhile/Game.srm",
+         SAVE_BACKUP_BEFORE_STATE_LOAD, "a", 1, true, NULL)
+         == SAVE_BACKUP_MADE);
+   list_makes = false;
+   CHECK(holds(ROOT "/meanwhile/backups/"
+         "Game - 2026-11-03 09-00-00 - 0001-kqmz - Snes9x - before-state-load.srm",
+         "a"));
+}
+
 /* A game as long as the limit leaves stays whole: the name keeps room
  * for the widest number and the longest reason, no more. */
 static void backup_name_room(void)
@@ -2474,6 +2494,7 @@ int main(void)
    backup_number_cap();
    retention_at_cap();
    backup_list_failed();
+   backup_list_made_meanwhile();
    backup_name_room();
 #ifdef SAVE_BACKUPS_PATH_MAX
    backup_deep();

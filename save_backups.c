@@ -805,6 +805,7 @@ static bool save_backups_list_copies(struct save_backups_copies *c,
    size_t i, j;
    time_t now;
    struct tm tm_;
+   bool there;
 
    memset(c, 0, sizeof(*c));
    c->newest = (size_t)-1;
@@ -827,6 +828,8 @@ static bool save_backups_list_copies(struct save_backups_copies *c,
       return false;
    save_backups_device_get(c->device);
 
+   /* Before the listing: another writer may make it meanwhile. */
+   there = path_is_directory(dir);
    if ((c->list = dir_list_new(dir, NULL, false, true, false, false))
          && c->list->size)
    {
@@ -837,7 +840,7 @@ static bool save_backups_list_copies(struct save_backups_copies *c,
          return false;
    }
    /* Not listed, the copy's number would be a guess */
-   else if (!c->list && path_is_directory(dir))
+   else if (!c->list && there)
       return false;
    for (i = 0; c->names && i < c->list->size; i++)
    {
