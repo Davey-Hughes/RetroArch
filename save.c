@@ -671,9 +671,14 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
  * itself: the image is dropped unless already being written, and the
  * worker owes nothing for it. */
 #define AUTOSAVE_FLUSH_PAID (1 << 27)
+/* final_state: the main thread puts a newer image in its place. */
+#define AUTOSAVE_FLUSH_NEWEST (1 << 26)
+/* final_state: the worker writes the file no more; the main thread
+ * does. */
+#define AUTOSAVE_FLUSH_CLOSED (1 << 24)
 #define AUTOSAVE_FLUSH_BITS \
    (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT | AUTOSAVE_FLUSH_KEPT \
-    | AUTOSAVE_FLUSH_PAID)
+    | AUTOSAVE_FLUSH_PAID | AUTOSAVE_FLUSH_NEWEST | AUTOSAVE_FLUSH_CLOSED)
 
 /* A save that changes at every check is written at most this often. */
 #ifndef AUTOSAVE_BUSY_USEC
@@ -760,6 +765,12 @@ struct autosave
    size_t flush_size[2];
    size_t flush_cap[2];
    size_t handoff_len;
+   /* An item writer's last image, written after its flushes once it
+    * quits; its room is kept from its start, so a SET never
+    * allocates. */
+   void *final;
+   size_t final_size;
+   size_t final_cap;
    /* Main thread, items: the generation of the last snapshot, and the
     * frame can_snapshot() began to say false */
    uint64_t generation;
@@ -794,6 +805,10 @@ struct autosave
    retro_atomic_int_t own_stat;
    retro_atomic_int_t own_seq;
    retro_atomic_int_t handoff; /* AUTOSAVE_HANDOFF_*, 0 when none */
+   /* FULL while final waits, with what is owed once it is written; OUT
+    * while the worker writes it, NEWEST while the main thread replaces
+    * it, CLOSED once the worker writes no more */
+   retro_atomic_int_t final_state;
    retro_atomic_int_t quit;
    /* The worker's last store: the handle is the main thread's after it */
    retro_atomic_int_t exited;
@@ -1160,6 +1175,37 @@ static bool autosave_take_flush(autosave_t *save)
    return true;
 }
 
+/* At the quit, after the flushes: writes the last image, or a newer
+ * one handed over, then owes what came with it; once none waits,
+ * closes the slot. False until closed. */
+static bool autosave_take_final(autosave_t *save)
+{
+   int w = retro_atomic_load_acquire_int(&save->final_state);
+   if (w & AUTOSAVE_FLUSH_NEWEST)
+   {
+      /* The main thread fills it and notifies. */
+      int key = retro_eventcount_prepare_wait(&save->ec);
+      if (     retro_atomic_load_acquire_int(&save->final_state)
+            & AUTOSAVE_FLUSH_NEWEST)
+         retro_eventcount_commit_wait(&save->ec, key);
+      else
+         retro_eventcount_cancel_wait(&save->ec);
+      return false;
+   }
+   if (!(w & AUTOSAVE_FLUSH_FULL))
+      return retro_atomic_cas_int(&save->final_state, w,
+            AUTOSAVE_FLUSH_CLOSED);
+   if (retro_atomic_cas_int(&save->final_state, w, w | AUTOSAVE_FLUSH_OUT))
+   {
+      autosave_put(save, save->final, save->final_size,
+            retro_atomic_load_acquire_int(&save->main_gen), true);
+      save_file_owe_bits(save->file,
+            retro_atomic_exchange_int(&save->final_state, 0)
+            & ~AUTOSAVE_FLUSH_BITS);
+   }
+   return false;
+}
+
 /* Something for the worker: its copy, a flush, or quit. */
 static bool autosave_woken(autosave_t *save)
 {
@@ -1335,6 +1381,8 @@ static void autosave_thread(void *data)
    /* Handed over before the quit: no later check has these. */
    while (autosave_take_flush(save))
       ;
+   while (!autosave_take_final(save))
+      ;
 
    retro_atomic_store_release_int(&save->exited, 1);
 }
@@ -1381,6 +1429,7 @@ static autosave_t *autosave_new_writer(const char *path,
    retro_atomic_int_init(&handle->own_stat, 0);
    retro_atomic_int_init(&handle->own_seq, 0);
    retro_atomic_int_init(&handle->handoff, 0);
+   retro_atomic_int_init(&handle->final_state, 0);
    handle->flush_owed[0]         = 0;
    handle->flush_owed[1]         = 0;
    handle->flush_gen[0]          = 0;
@@ -1405,6 +1454,8 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_cap[0]          = len;
    handle->flush_cap[1]          = len;
    handle->handoff_len           = 0;
+   handle->final_size            = 0;
+   handle->final_cap             = 0;
    handle->generation            = 0;
    handle->refused_at            = 0;
    handle->item                  = item;
@@ -1421,6 +1472,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->snapshot              = NULL;
    handle->flush_buf[0]          = NULL;
    handle->flush_buf[1]          = NULL;
+   handle->final                 = NULL;
    handle->prev                  = NULL;
    handle->thread                = NULL;
 
@@ -1475,7 +1527,11 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->snapshot              = malloc(len ? len : 1);
    handle->flush_buf[0]          = malloc(len ? len : 1);
    handle->flush_buf[1]          = malloc(len ? len : 1);
-   if (handle->snapshot && handle->flush_buf[0] && handle->flush_buf[1])
+   if (     item != SAVE_ITEMS_NONE
+         && (handle->final = malloc(len ? len : 1)))
+      handle->final_cap          = len;
+   if (     handle->snapshot && handle->flush_buf[0] && handle->flush_buf[1]
+         && (item == SAVE_ITEMS_NONE || handle->final))
       handle->ec_inited          = retro_eventcount_init(&handle->ec);
 
    if (     !handle->snapshot || !handle->flush_buf[0]
@@ -1484,6 +1540,7 @@ static autosave_t *autosave_new_writer(const char *path,
       free(handle->snapshot);
       free(handle->flush_buf[0]);
       free(handle->flush_buf[1]);
+      free(handle->final);
       if (handle->ec_inited)
          retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
@@ -1500,6 +1557,7 @@ static autosave_t *autosave_new_writer(const char *path,
       free(handle->snapshot);
       free(handle->flush_buf[0]);
       free(handle->flush_buf[1]);
+      free(handle->final);
       retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
       free(handle->path);
@@ -1593,6 +1651,7 @@ static void autosave_free(autosave_t *handle, bool log, bool *carry)
    free(handle->snapshot);
    free(handle->flush_buf[0]);
    free(handle->flush_buf[1]);
+   free(handle->final);
    retro_eventcount_free(&handle->ec);
 
    if (handle->buffer)
@@ -1917,6 +1976,61 @@ static void autosave_flush(autosave_t *handle, const void *data,
          break;
    }
    retro_eventcount_notify(&handle->ec);
+}
+
+/* Main thread: @data takes the place of retired writer @h's last
+ * image, or follows it once written; @owed is owed once it is. Copies;
+ * never waits. 1 when handed; -1 while the last image is being
+ * written or is owed a copy of itself: the next save of the files
+ * hands it again; 0 once the writer has closed: the main thread
+ * writes the file itself. */
+static int autosave_hand(autosave_t *h, const void *data, size_t len,
+      int owed)
+{
+   int w;
+   do
+   {
+      w = retro_atomic_load_acquire_int(&h->final_state);
+      if (w & AUTOSAVE_FLUSH_CLOSED)
+         return 0;
+      if (w & (AUTOSAVE_FLUSH_OUT | ~AUTOSAVE_FLUSH_BITS))
+         return -1;
+   } while (!retro_atomic_cas_int(&h->final_state, w,
+            AUTOSAVE_FLUSH_NEWEST));
+   if (len > h->final_cap)
+   {
+      void *grown = realloc(h->final, len);
+      if (!grown)
+      {
+         retro_atomic_store_release_int(&h->final_state, w);
+         retro_eventcount_notify(&h->ec);
+         return -1;
+      }
+      h->final     = grown;
+      h->final_cap = len;
+   }
+   memcpy(h->final, data, len);
+   h->final_size = len;
+   retro_atomic_store_release_int(&h->final_state,
+         AUTOSAVE_FLUSH_FULL | owed);
+   retro_eventcount_notify(&h->ec);
+   return 1;
+}
+
+/* @owed, owed once retired writer @h's last image is written; at once
+ * when none waits. */
+static void autosave_owe_final(autosave_t *h, int owed)
+{
+   int w;
+   do
+   {
+      w = retro_atomic_load_acquire_int(&h->final_state);
+      if (!(w & AUTOSAVE_FLUSH_FULL))
+      {
+         save_file_owe_bits(h->file, owed);
+         return;
+      }
+   } while (!retro_atomic_cas_int(&h->final_state, w, w | owed));
 }
 
 /* Main thread, before it writes slot @i itself: an image the worker
@@ -2590,6 +2704,9 @@ struct save_item_file
    bool generation_stuck;
    /* Copied while can_snapshot() said false, and logged */
    bool cap_told;
+   /* Filled from an image not on disk yet: its worker starts with it
+    * unwritten. */
+   bool took_image;
 };
 
 /* The last image of an item that left the set or its file, written at
@@ -2704,6 +2821,24 @@ static void save_item_take_up(const save_items_set_t *set, unsigned i,
                            : 0;
    r->initial_size = len;
    free(image);
+}
+
+/* @path's retired item writer not yet freed, or NULL: it alone writes
+ * the file until it has closed. */
+static autosave_t *save_file_writer(const char *path)
+{
+#ifdef HAVE_THREADS
+   unsigned i;
+   for (i = 0; i < autosave_state.num_retired; i++)
+      if (SAVE_PATH_EQUAL(autosave_state.retired[i]->path, path))
+         return autosave_state.retired[i];
+#endif
+   return NULL;
+}
+
+static bool save_file_open(const char *path)
+{
+   return save_file_writer(path) != NULL;
 }
 
 /* The newest image still waiting for @path, which is newer than the
@@ -2983,10 +3118,46 @@ static bool content_load_item_waiting(const save_items_set_t *set,
          r->initial_crc  = o->initial_crc;
          r->initial_size = o->initial_size;
       }
+      else
+         r->took_image   = true;
       save_item_take_waiting(it->path, typed);
    }
    return ok;
 }
+
+#ifdef HAVE_THREADS
+/* Item @i filled from the last image @h, its file's retired writer,
+ * still writes: the newest. One the item refuses is copied
+ * (unreadable) once written, before the item's own write. */
+static bool content_load_item_final(const save_items_set_t *set,
+      unsigned i, autosave_t *h)
+{
+   bool ok;
+   unsigned regs         = save_item_files.registrations;
+   const save_item_t *it = &set->items[i];
+
+   if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+      ok = save_items_copy_in(set, i, h->final, h->final_size);
+   else
+   {
+      size_t len = save_items_size(set, i);
+      ok = save_items_copy_in(set, i, h->final, h->final_size);
+      save_item_keep_tail(i, it->path, h->final, h->final_size, len);
+   }
+   if (!ok)
+   {
+      autosave_owe_final(h, 1 << SAVE_BACKUP_UNREADABLE);
+      if (     h->file
+            && !(retro_atomic_fetch_or_int(&h->file->flags,
+                  SAVE_FILE_UNREADABLE_NOTICED)
+               & SAVE_FILE_UNREADABLE_NOTICED))
+         save_file_notice(MSG_SAVE_FILE_UNREADABLE, h->path, true);
+   }
+   else if (regs == save_item_files.registrations)
+      save_item_files.files[i].took_image = true;
+   return ok;
+}
+#endif
 
 /* Item @i's file read into it; rzip reads raw files too. A blob's
  * blob_load() may register again: nothing of @set or @r is used after
@@ -3001,9 +3172,19 @@ static bool content_load_item_file(const save_items_set_t *set,
    struct save_file *file  = r->file;
    const char *path        = it->path;
    struct save_item_orphan *o = save_item_waiting(path);
+#ifdef HAVE_THREADS
+   unsigned regs           = save_item_files.registrations;
+   autosave_t *w           = save_file_writer(path);
+#endif
 
    if (o)
       return content_load_item_waiting(set, i, o);
+#ifdef HAVE_THREADS
+   if (     w
+         && (retro_atomic_load_acquire_int(&w->final_state)
+            & AUTOSAVE_FLUSH_FULL))
+      return content_load_item_final(set, i, w);
+#endif
    if (!path_is_valid(path))
       return content_load_item_legacy_names(set, i, r);
    save_item_check_forks(it);
@@ -3057,6 +3238,11 @@ static bool content_load_item_file(const save_items_set_t *set,
       }
    }
    free(buf);
+#ifdef HAVE_THREADS
+   /* Its retired writer's last image, landed: as content_load_item_final() */
+   if (ok && w && regs == save_item_files.registrations)
+      save_item_files.files[i].took_image = true;
+#endif
    return ok;
 }
 
@@ -3255,19 +3441,6 @@ void event_save_items_ran(double fps)
 #endif
 }
 
-/* A retired item writer of @path has not ended: it alone writes the
- * file until then. */
-static bool save_item_writer_open(const char *path)
-{
-#ifdef HAVE_THREADS
-   unsigned i;
-   for (i = 0; i < autosave_state.num_retired; i++)
-      if (SAVE_PATH_EQUAL(autosave_state.retired[i]->path, path))
-         return true;
-#endif
-   return false;
-}
-
 /* @data to @path, after the copies @f owes. With @drop, its last
  * *@drop bytes go once the file is copied for the cut; while that copy
  * fails they are written too, *@drop becomes 0, and the copy stays
@@ -3343,9 +3516,10 @@ static bool content_save_item_file(const save_items_set_t *set,
    struct save_item_file *r = &save_item_files.files[i];
    bool blob                =
       it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+#ifdef HAVE_THREADS
+   autosave_t *writer       = save_file_writer(it->path);
+#endif
 
-   if (save_item_writer_open(it->path))
-      return true;
    if (r->grow_from)
       save_item_fill_grow(i);
    if (!r->file)
@@ -3382,6 +3556,12 @@ static bool content_save_item_file(const save_items_set_t *set,
       return true;
    }
 #ifdef HAVE_THREADS
+   /* Its file's retired writer writes it after what it holds. */
+   if (writer && autosave_hand(writer, data, len, 0))
+   {
+      free(data);
+      return true;
+   }
    /* Memory that stays as it is: its worker writes it. */
    if (kept && r->autosave && !autosave_quitting(r->autosave))
    {
@@ -3444,7 +3624,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy)
       struct save_item_orphan *o = &save_item_files.orphans[i];
       if (!o->file)
          o->file = save_file_at(o->path);
-      if (save_item_writer_open(o->path))
+      if (save_file_open(o->path))
       {
          save_item_files.orphans[k++] = *o;
          continue;
@@ -3586,6 +3766,16 @@ static bool autosave_fill_item(autosave_t *h)
       h->snapshot     = grown;
       h->snapshot_cap = len;
    }
+   /* Room for its last image, so a SET never allocates */
+   if (len > h->final_cap)
+   {
+      void *grown = realloc(h->final, len);
+      if (grown)
+      {
+         h->final     = grown;
+         h->final_cap = len;
+      }
+   }
    /* A short blob_save() leaves zeros, not an older image. */
    memset(h->snapshot, 0, len);
    if (!save_items_copy_out(set, h->item, h->snapshot, len))
@@ -3614,8 +3804,8 @@ static bool autosave_fill_item(autosave_t *h)
    return true;
 }
 
-/* Each item writer's request, then the retired ones: each ends once
- * idle, with nothing more to write, and is freed once it has. */
+/* Each item writer's request; then each retired one is freed once
+ * it has ended, its notices shown. */
 static void autosave_items_check(void)
 {
    unsigned i, k;
@@ -3637,27 +3827,16 @@ static void autosave_items_check(void)
    {
       autosave_t *h = autosave_state.retired[i];
       if (retro_atomic_load_acquire_int(&h->exited))
-      {
          autosave_free(h, false, NULL);
-         continue;
-      }
-      if (!autosave_quitting(h))
-      {
-         autosave_serve(h);
-         if (     retro_atomic_load_acquire_int(&h->snapshot_requested)
-               && !autosave_flush_waiting(h))
-         {
-            retro_atomic_store_release_int(&h->quit, 1);
-            retro_eventcount_notify(&h->ec);
-         }
-      }
-      autosave_state.retired[k++] = h;
+      else
+         autosave_state.retired[k++] = h;
    }
    autosave_state.num_retired = k;
 }
 
-/* Item @i's writer leaves it: its file is the writer's until it ends.
- * Never allocates: its room was kept at its start. */
+/* Item @i's writer leaves it: it writes what it holds, then the last
+ * image save_item_file_close() gave it, and ends; the file is its own
+ * until then. Never allocates: its room was kept at its start. */
 static void autosave_item_retire(unsigned i)
 {
    autosave_t *h = save_item_files.files[i].autosave;
@@ -3665,7 +3844,7 @@ static void autosave_item_retire(unsigned i)
       return;
    save_item_files.files[i].autosave = NULL;
    autosave_state.retired[autosave_state.num_retired++] = h;
-   /* Out of its rest: it asks, and ends at the next check. */
+   retro_atomic_store_release_int(&h->quit, 1);
    retro_eventcount_notify(&h->ec);
 }
 
@@ -3694,7 +3873,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
             autosave_state.interval,
             save_item_stored_encoded(it, autosave_state.compress),
             SAVE_ITEMS_NONE, i,
-               r->start_failed
+               r->start_failed || r->took_image
             || (r->initial
                && (len != r->initial_size || crc != r->initial_crc)),
             r->file);
@@ -3702,6 +3881,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
    free(image);
    if (h)
    {
+      r->took_image     = false;
       h->generation     = generation;
       h->has_generation =    set->iface.get_generation != NULL
                           && !r->generation_stuck;
@@ -3748,7 +3928,7 @@ static void autosave_items_start(bool fresh)
             || !r->taken_up
             || !save_items_frontend_owned(it)
             || filestream_atomic_in_place(it->path)
-            || save_item_writer_open(it->path)
+            || save_file_open(it->path)
             || save_item_waiting(it->path))
          continue;
       if (     r->start_failed
@@ -3866,14 +4046,29 @@ static void save_item_file_close(const save_items_set_t *old,
 {
    unsigned k;
    void *image                = NULL;
+   void *room                 = NULL;
    const unsigned char *taken = NULL;
    size_t len                 = 0;
    size_t took                = 0;
    size_t drop                = 0;
+   size_t room_cap            = 0;
    const save_item_t *it      = &old->items[i];
    struct save_item_file *r   = &save_item_files.files[i];
    bool keep                  = r->taken_up
       && save_items_frontend_owned(it);
+#ifdef HAVE_THREADS
+   autosave_t *h              = r->autosave;
+
+   /* Its writer's room, unless a memory or a type change waits on the
+    * image's write */
+   if (     h && !it->type_changed
+         && save_item_left_out_memory(it, set)
+            == RETRO_SAVE_NO_LEGACY_MEMORY)
+   {
+      room     = h->final;
+      room_cap = h->final_cap;
+   }
+#endif
 
    if (r == save_item_files.filling)
    {
@@ -3905,12 +4100,13 @@ static void save_item_file_close(const save_items_set_t *old,
     * SET_SAVE_INTERFACE. */
    if (     keep
          && (len = save_items_size(old, i) + took)
-         && (image = malloc(len)))
+         && (image = len <= room_cap ? room : malloc(len)))
    {
       memset(image, 0, len);
       if (!save_items_copy_out(old, i, image, len - took))
       {
-         free(image);
+         if (image != room)
+            free(image);
          image = NULL;
       }
    }
@@ -3938,6 +4134,14 @@ static void save_item_file_close(const save_items_set_t *old,
    }
    if (!r->file)
       r->file = save_file_at(it->path);
+#ifdef HAVE_THREADS
+   if (image == room)
+   {
+      h->final_size = len;
+      retro_atomic_store_release_int(&h->final_state, AUTOSAVE_FLUSH_FULL);
+      return;
+   }
+#endif
    save_item_orphan_add(it, r, image, len, drop,
          save_item_left_out_memory(it, set));
 }
@@ -4040,10 +4244,10 @@ void event_save_items_registered(void)
       }
       else
       {
+         save_item_file_close(old, i, set);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
 #endif
-         save_item_file_close(old, i, set);
       }
    }
    free(save_item_files.files);
