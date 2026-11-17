@@ -135,38 +135,75 @@ struct save_file
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
    unsigned rec_flags;          /* enum save_file_rec_flags */
+   char *path;                  /* main thread */
+   struct save_file *next;      /* main thread */
 };
 
-static struct save_file *save_files = NULL;
-static size_t save_files_num        = 0;
+typedef struct autosave autosave_t;
 
-/* Main thread: made at the first use after the list is built, kept
- * until path_deinit_savefile(). */
+/* Every file's state, by path; each slot's, by slot */
+static struct save_file *save_file_list   = NULL;
+static struct save_file **save_file_slots = NULL;
+static size_t save_file_slots_num         = 0;
+
+/* Where file systems usually ignore case, two spellings of a name are
+ * one file. */
+#if defined(_WIN32) || defined(__APPLE__)
+#define SAVE_PATH_EQUAL(a, b) string_is_equal_noncase(a, b)
+#else
+#define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
+#endif
+
+/* Main thread: @path's state, made at its first use and kept until
+ * path_deinit_savefile(); never moved, as workers hold it. */
+static struct save_file *save_file_at(const char *path)
+{
+   struct save_file *f;
+   if (!path)
+      return NULL;
+   for (f = save_file_list; f; f = f->next)
+      if (SAVE_PATH_EQUAL(f->path, path))
+         return f;
+   if (!(f = (struct save_file*)malloc(sizeof(*f))))
+      return NULL;
+   if (!(f->path = strdup(path)))
+   {
+      free(f);
+      return NULL;
+   }
+   retro_atomic_size_init(&f->loaded, 0);
+   retro_atomic_int_init(&f->owed, 0);
+   retro_atomic_int_init(&f->flags, 0);
+   retro_atomic_int_init(&f->stat, 0);
+   retro_atomic_int_init(&f->first_bsl, 0);
+   retro_atomic_int_init(&f->rec_place, 0);
+   retro_atomic_int_init(&f->copy_place, 0);
+   retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
+   f->held_path   = NULL;
+   f->rec_crc     = 0;
+   f->rec_flags   = 0;
+   f->next        = save_file_list;
+   save_file_list = f;
+   return f;
+}
+
+/* Main thread: slot @slot's file state; the slots are the list's at
+ * the first use after it is built. */
 static struct save_file *save_file_get(unsigned slot)
 {
-   if (!save_files && task_save_files && task_save_files->size)
+   if (!save_file_slots && task_save_files && task_save_files->size)
    {
-      size_t i;
-      if (!(save_files = (struct save_file*)malloc(
-            task_save_files->size * sizeof(*save_files))))
+      if (!(save_file_slots = (struct save_file**)calloc(
+            task_save_files->size, sizeof(*save_file_slots))))
          return NULL;
-      save_files_num = task_save_files->size;
-      for (i = 0; i < save_files_num; i++)
-      {
-         retro_atomic_size_init(&save_files[i].loaded, 0);
-         retro_atomic_int_init(&save_files[i].owed, 0);
-         retro_atomic_int_init(&save_files[i].flags, 0);
-         retro_atomic_int_init(&save_files[i].stat, 0);
-         retro_atomic_int_init(&save_files[i].first_bsl, 0);
-         retro_atomic_int_init(&save_files[i].rec_place, 0);
-         retro_atomic_int_init(&save_files[i].copy_place, 0);
-         retro_atomic_int_init(&save_files[i].held, SAVE_FILE_HELD_NONE);
-         save_files[i].held_path = NULL;
-         save_files[i].rec_crc   = 0;
-         save_files[i].rec_flags = 0;
-      }
+      save_file_slots_num = task_save_files->size;
    }
-   return slot < save_files_num ? &save_files[slot] : NULL;
+   if (slot >= save_file_slots_num)
+      return NULL;
+   if (!save_file_slots[slot])
+      save_file_slots[slot] = save_file_at(
+            task_save_files->elems[slot].data);
+   return save_file_slots[slot];
 }
 
 static void save_file_owe(struct save_file *f,
@@ -619,8 +656,6 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 #define AUTOSAVE_SETTLE_FRAMES   120
 #define AUTOSAVE_SETTLE_FPS_MAX  1000.0
 #define AUTOSAVE_SETTLE_BURST    3
-
-typedef struct autosave autosave_t;
 
 /* Autosave support. */
 struct autosave_st
@@ -1810,13 +1845,13 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
    return true;
 }
 
-/* The file holds @mem_info's memory now: the worker writes it again
+/* The file holds @data now: the worker writes it again
  * after what may land later. */
-static void autosave_main_written(autosave_t *handle,
-      const retro_ctx_memory_info_t *mem_info)
+static void autosave_main_written(autosave_t *handle, const void *data,
+      size_t len)
 {
-   if (handle && mem_info->size == handle->bufsize)
-      autosave_flush(handle, mem_info->data, 0, true);
+   if (handle && len == handle->bufsize)
+      autosave_flush(handle, data, 0, true);
 }
 
 /* Slot @i's live worker, or NULL; its memory in @mem_info. */
@@ -1835,19 +1870,17 @@ static autosave_t *autosave_flushable(unsigned i,
    return handle;
 }
 
-/* Main thread: save_file_differs() for slot @i's save @path, less its
- * workers' own writes. One renamed in has the stat its worker set
+/* Main thread: save_file_differs() for @path, less the own writes of
+ * its workers, @list and those before it. One renamed in has the stat its worker set
  * before the rename; one in place has its stat only after, so none
  * counts while one writes or since one kept its stat. Nor while a
  * worker sets one: it may be hiding the last. */
-static bool autosave_file_changed(unsigned i, struct save_file *f,
+static bool autosave_file_changed(autosave_t *list, struct save_file *f,
       const char *path)
 {
    int stat, now;
    unsigned seq       = 0;
    bool in_place      = filestream_atomic_in_place(path);
-   autosave_t *list   = i < autosave_state.num
-      ? autosave_state.list[i] : NULL;
    autosave_t *handle;
    for (handle = list; handle; handle = handle->prev)
       seq += (unsigned)retro_atomic_load_seq_cst_int(&handle->own_seq);
@@ -2011,12 +2044,11 @@ static bool save_file_recover(struct save_file *f, const char *path,
 
 /* Unsaved progress from an earlier session newer than the save, once a
  * session. */
-static void save_file_check_recovery(unsigned slot)
+static void save_file_check_recovery_at(struct save_file *f,
+      const char *path)
 {
    char *rec;
    int64_t mtime       = INT64_MIN;
-   struct save_file *f = save_file_get(slot);
-   const char *path    = task_save_files->elems[slot].data;
    if (     !f
          || string_is_empty(path)
          || (retro_atomic_load_acquire_int(&f->flags)
@@ -2036,16 +2068,21 @@ static void save_file_check_recovery(unsigned slot)
    free(rec);
 }
 
+static void save_file_check_recovery(unsigned slot)
+{
+   save_file_check_recovery_at(save_file_get(slot),
+         task_save_files->elems[slot].data);
+}
+
 /* A recovery file this session made stays newer than the save the
  * session wrote after it (SAVE_FILE_WRITTEN_AFTER): the next load
  * announces it. */
-static void save_file_keep_recovery(unsigned slot)
+static void save_file_keep_recovery_at(struct save_file *f,
+      const char *path)
 {
    char *rec;
    int64_t saved       = 0;
    int64_t made        = 0;
-   struct save_file *f = save_file_get(slot);
-   const char *path    = task_save_files->elems[slot].data;
    if (     !f
          || !(retro_atomic_load_acquire_int(&f->flags)
             & SAVE_FILE_WRITTEN_AFTER)
@@ -2059,6 +2096,217 @@ static void save_file_keep_recovery(unsigned slot)
          && made <= saved)
       path_set_mtime(rec, saved + 2);
    free(rec);
+}
+
+static void save_file_keep_recovery(unsigned slot)
+{
+   save_file_keep_recovery_at(save_file_get(slot),
+         task_save_files->elems[slot].data);
+}
+
+/**
+ * content_save_image:
+ * @f                : @path's state
+ * @type             : @path's memory type, for the log
+ * @data             : the image, @len bytes
+ * @live             : @path's live worker, told of a write, or NULL
+ * @paid             : false when a state load's image in a slot could
+ *                     not be backed up: the file stays as it is
+ * @worker           : @path's worker, given the write while it makes a
+ *                     copy the write owes, or NULL
+ * @own              : @path's workers, whose own writes are no change
+ *
+ * The rest as content_save_ram_file(), for an image of @path.
+ */
+static bool content_save_image(struct save_file *f, const char *path,
+      unsigned type, const void *data, size_t len, bool compress,
+      bool sync, bool rewrite, bool copy, bool flush, bool kept,
+      autosave_t *live, bool paid, autosave_t *worker, autosave_t *own)
+{
+   bool changed;
+
+   /* Quick check: if the file already exists and matches
+    * current memory contents, skip the write entirely.
+    * This is the common case when autosave has been running. */
+   if (   path && *path
+       && !rewrite
+       &&  path_is_valid(path))
+   {
+      /* Compared in place rather than slurped, in both lanes.  The
+       * old path allocated a second copy of the whole save file
+       * purely to memcmp it and free it, and checked the size only
+       * after the read had already happened - so a save that had
+       * changed size, the one case where the answer is knowable for
+       * free, still paid a full-size allocation and a full-file read
+       * (a full decompress, in the compressed lane).  Cores with
+       * megabytes of save RAM paid that on every save, against a
+       * memory budget that on the handheld targets is the scarce
+       * resource.
+       *
+       * Size first, then compare without owning a copy, stopping at
+       * the first differing byte - which is the case that goes on to
+       * write. */
+#if defined(HAVE_COMPRESSION)
+      /* rzip refuses a 0-byte file. */
+      if (     (!len && !path_get_size(path))
+            || rzipstream_matches_buf(path, data,
+               len))
+#else
+      if (filestream_matches_buf(path, data,
+               len))
+#endif
+      {
+         RARCH_LOG("[SRAM] %s \"%s\" (unchanged, skipping write).\n",
+               msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
+               path);
+#ifdef HAVE_THREADS
+         autosave_main_written(live, data, len);
+#endif
+         return true;
+      }
+   }
+
+#ifdef HAVE_THREADS
+   changed = autosave_file_changed(own, f, path);
+#else
+   changed = save_file_differs(f, path);
+#endif
+   if (changed)
+      save_file_owe(f, SAVE_BACKUP_CHANGED_ELSEWHERE);
+   if (     !paid
+         || !save_file_pay(f, path, data, len,
+               copy, sync, kept || (!sync && !flush), &changed))
+   {
+#ifdef HAVE_THREADS
+      /* The worker is making a copy this write owes: it writes this
+       * memory after it. */
+      if (     paid && copy && f && worker
+            && (retro_atomic_load_acquire_int(&f->owed)
+               & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING)))
+      {
+         autosave_flush(worker, data, 0, false);
+         content_save_written();
+         return true;
+      }
+#endif
+      if (rewrite)
+         save_files_unsynced = true;
+      if (!copy)
+      {
+         RARCH_LOG("[SRAM] \"%s\" is written once it is backed up.\n",
+               path);
+         return false;
+      }
+      /* The image stays in memory and in the session's recovery file */
+      if (kept || (!sync && !flush))
+      {
+         if (f)
+         {
+            bool held = (retro_atomic_fetch_and_int(&f->flags,
+                     ~(SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD))
+                  & SAVE_FILE_BACKUP_HELD) != 0;
+            save_file_backup_notice(f, path, held, true);
+            if (held)
+               save_files_held = true;
+            else
+               save_files_in_memory = true;
+         }
+         return false;
+      }
+      if (!len)
+         RARCH_WARN("[SRAM] \"%s\" not emptied: it could not be "
+               "backed up.\n", path);
+      /* At a close: into the session's recovery file, named already */
+      if (     !flush && f
+            && save_file_hold(f, path, data, len, sync, false))
+      {
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", f->held_path);
+         return false;
+      }
+      if (     !save_file_recover(f, path, data, len, sync)
+            && f)
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
+      return false;
+   }
+
+   if (     changed
+         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CHANGED_NOTICED)
+            & SAVE_FILE_CHANGED_NOTICED))
+      save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, path,
+            retro_atomic_load_acquire_int(&f->copy_place), true, true);
+
+   if (!sync)
+      save_files_unsynced = true;
+
+   RARCH_LOG("[SRAM] %s #%u %s \"%s\".\n",
+         msg_hash_to_str(MSG_SAVING_RAM_TYPE),
+         type,
+         msg_hash_to_str(MSG_TO),
+         path);
+
+   /* Write via a temporary file, so a crash or power loss mid-save
+    * leaves the previous save intact instead of a truncated one; in
+    * place where there is no rename (filestream_atomic_in_place()). */
+   {
+      bool written;
+      char *target   = (char*)malloc(PATH_MAX_LENGTH);
+      const char *to = target
+         && content_write_target(target, PATH_MAX_LENGTH, path)
+         ? target : path;
+#if defined(HAVE_COMPRESSION)
+      if (compress)
+      {
+         char tmp_path[PATH_MAX_LENGTH];
+         if (filestream_atomic_in_place(path))
+            written = rzipstream_write_file(path, data, len);
+         else
+            written =    filestream_atomic_temp_name(tmp_path,
+                           sizeof(tmp_path), to)
+                      && content_finish_tmp(to, rzipstream_write_file(
+                           tmp_path, data, len), sync);
+      }
+      else
+#endif
+         written = sync
+            ? filestream_write_file_atomic_synced(
+                  to, data, len)
+            : filestream_write_file_atomic(
+                  to, data, len);
+      free(target);
+      if (!written)
+         goto fail;
+   }
+
+   save_file_keep_stat(f, path);
+   content_save_written();
+#ifdef HAVE_THREADS
+   autosave_main_written(live, data, len);
+#endif
+   RARCH_LOG("[SRAM] %s \"%s\".\n",
+         msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
+         path);
+
+   return true;
+
+fail:
+   /* What a write in place left is no other program's */
+   if (filestream_atomic_in_place(path))
+      save_file_keep(f, save_file_stat(path), false);
+   if (rewrite)
+      save_files_unsynced = true;
+   RARCH_ERR("[SRAM] %s.\n",
+         msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM));
+   if (kept)
+   {
+      if (     f
+            && !(retro_atomic_fetch_or_int(&f->flags,
+                  SAVE_FILE_WRITE_NOTICED)
+               & SAVE_FILE_WRITE_NOTICED))
+         save_file_notice(MSG_SAVE_WRITE_FAILED, path, true);
+      return false;
+   }
+   save_file_recover(f, path, data, len, sync);
+   return false;
 }
 
 /**
@@ -2084,10 +2332,12 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
    struct save_file *f;
-   bool changed;
-   bool paid = true;
+   autosave_t *handle = NULL;
+   autosave_t *worker = NULL;
+   autosave_t *own    = NULL;
+   bool paid          = true;
 #ifdef HAVE_THREADS
-   autosave_t *handle;
+   retro_ctx_memory_info_t worker_mem;
 #endif
 
    /* Memory that had a size this session and reports 0 bytes, its
@@ -2124,195 +2374,14 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    }
    else if ((handle = autosave_main_write(slot)) && copy)
       paid = autosave_main_pay(handle, sync);
+   worker = autosave_flushable(slot, &worker_mem);
+   if (slot < autosave_state.num)
+      own = autosave_state.list[slot];
 #endif
 
-   /* Quick check: if the file already exists and matches
-    * current memory contents, skip the write entirely.
-    * This is the common case when autosave has been running. */
-   if (   ram.path && *ram.path
-       && !rewrite
-       &&  path_is_valid(ram.path))
-   {
-      /* Compared in place rather than slurped, in both lanes.  The
-       * old path allocated a second copy of the whole save file
-       * purely to memcmp it and free it, and checked the size only
-       * after the read had already happened - so a save that had
-       * changed size, the one case where the answer is knowable for
-       * free, still paid a full-size allocation and a full-file read
-       * (a full decompress, in the compressed lane).  Cores with
-       * megabytes of save RAM paid that on every save, against a
-       * memory budget that on the handheld targets is the scarce
-       * resource.
-       *
-       * Size first, then compare without owning a copy, stopping at
-       * the first differing byte - which is the case that goes on to
-       * write. */
-#if defined(HAVE_COMPRESSION)
-      /* rzip refuses a 0-byte file. */
-      if (     (!mem_info.size && !path_get_size(ram.path))
-            || rzipstream_matches_buf(ram.path, mem_info.data,
-               mem_info.size))
-#else
-      if (filestream_matches_buf(ram.path, mem_info.data,
-               mem_info.size))
-#endif
-      {
-         RARCH_LOG("[SRAM] %s \"%s\" (unchanged, skipping write).\n",
-               msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
-               ram.path);
-#ifdef HAVE_THREADS
-         autosave_main_written(handle, &mem_info);
-#endif
-         return true;
-      }
-   }
-
-#ifdef HAVE_THREADS
-   changed = autosave_file_changed(slot, f, ram.path);
-#else
-   changed = save_file_differs(f, ram.path);
-#endif
-   if (changed)
-      save_file_owe(f, SAVE_BACKUP_CHANGED_ELSEWHERE);
-   if (     !paid
-         || !save_file_pay(f, ram.path, mem_info.data, mem_info.size,
-               copy, sync, kept || (!sync && !flush), &changed))
-   {
-#ifdef HAVE_THREADS
-      retro_ctx_memory_info_t live;
-      /* The worker is making a copy this write owes: it writes this
-       * memory after it. */
-      if (     paid && copy && f
-            && (retro_atomic_load_acquire_int(&f->owed)
-               & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING))
-            && (handle = autosave_flushable(slot, &live)))
-      {
-         autosave_flush(handle, live.data, 0, false);
-         content_save_written();
-         return true;
-      }
-#endif
-      if (rewrite)
-         save_files_unsynced = true;
-      if (!copy)
-      {
-         RARCH_LOG("[SRAM] \"%s\" is written once it is backed up.\n",
-               ram.path);
-         return false;
-      }
-      /* The image stays in memory and in the session's recovery file */
-      if (kept || (!sync && !flush))
-      {
-         if (f)
-         {
-            bool held = (retro_atomic_fetch_and_int(&f->flags,
-                     ~(SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD))
-                  & SAVE_FILE_BACKUP_HELD) != 0;
-            save_file_backup_notice(f, ram.path, held, true);
-            if (held)
-               save_files_held = true;
-            else
-               save_files_in_memory = true;
-         }
-         return false;
-      }
-      if (!mem_info.size)
-         RARCH_WARN("[SRAM] \"%s\" not emptied: it could not be "
-               "backed up.\n", ram.path);
-      /* At a close: into the session's recovery file, named already */
-      if (     !flush && f
-            && save_file_hold(f, ram.path, mem_info.data, mem_info.size,
-               sync, false))
-      {
-         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", f->held_path);
-         return false;
-      }
-      if (     !save_file_recover(f, ram.path, mem_info.data,
-               mem_info.size, sync)
-            && f)
-         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
-      return false;
-   }
-
-   if (     changed
-         && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CHANGED_NOTICED)
-            & SAVE_FILE_CHANGED_NOTICED))
-      save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, ram.path,
-            retro_atomic_load_acquire_int(&f->copy_place), true, true);
-
-   if (!sync)
-      save_files_unsynced = true;
-
-   RARCH_LOG("[SRAM] %s #%u %s \"%s\".\n",
-         msg_hash_to_str(MSG_SAVING_RAM_TYPE),
-         ram.type,
-         msg_hash_to_str(MSG_TO),
-         ram.path);
-
-   /* Write via a temporary file, so a crash or power loss mid-save
-    * leaves the previous save intact instead of a truncated one; in
-    * place where there is no rename (filestream_atomic_in_place()). */
-   {
-      bool written;
-      char *target   = (char*)malloc(PATH_MAX_LENGTH);
-      const char *to = target
-         && content_write_target(target, PATH_MAX_LENGTH, ram.path)
-         ? target : ram.path;
-#if defined(HAVE_COMPRESSION)
-      if (compress)
-      {
-         char tmp_path[PATH_MAX_LENGTH];
-         if (filestream_atomic_in_place(ram.path))
-            written = rzipstream_write_file(ram.path, mem_info.data,
-                  mem_info.size);
-         else
-            written =    filestream_atomic_temp_name(tmp_path,
-                           sizeof(tmp_path), to)
-                      && content_finish_tmp(to, rzipstream_write_file(
-                           tmp_path, mem_info.data, mem_info.size), sync);
-      }
-      else
-#endif
-         written = sync
-            ? filestream_write_file_atomic_synced(
-                  to, mem_info.data, mem_info.size)
-            : filestream_write_file_atomic(
-                  to, mem_info.data, mem_info.size);
-      free(target);
-      if (!written)
-         goto fail;
-   }
-
-   save_file_keep_stat(f, ram.path);
-   content_save_written();
-#ifdef HAVE_THREADS
-   autosave_main_written(handle, &mem_info);
-#endif
-   RARCH_LOG("[SRAM] %s \"%s\".\n",
-         msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
-         ram.path);
-
-   return true;
-
-fail:
-   /* What a write in place left is no other program's */
-   if (filestream_atomic_in_place(ram.path))
-      save_file_keep(f, save_file_stat(ram.path), false);
-   if (rewrite)
-      save_files_unsynced = true;
-   RARCH_ERR("[SRAM] %s.\n",
-         msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM));
-   if (kept)
-   {
-      if (     f
-            && !(retro_atomic_fetch_or_int(&f->flags,
-                  SAVE_FILE_WRITE_NOTICED)
-               & SAVE_FILE_WRITE_NOTICED))
-         save_file_notice(MSG_SAVE_WRITE_FAILED, ram.path, true);
-      return false;
-   }
-   save_file_recover(f, ram.path, mem_info.data, mem_info.size, sync);
-   return false;
+   return content_save_image(f, ram.path, ram.type, mem_info.data,
+         mem_info.size, compress, sync, rewrite, copy, flush, kept, handle,
+         paid, worker, own);
 }
 
 bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
@@ -2459,9 +2528,9 @@ void event_recover_save_files(bool sync)
 
 bool event_save_files_recovered(void)
 {
-   size_t i;
-   for (i = 0; i < save_files_num; i++)
-      if (save_files[i].rec_flags & SAVE_FILE_REC_KEPT)
+   struct save_file *f;
+   for (f = save_file_list; f; f = f->next)
+      if (f->rec_flags & SAVE_FILE_REC_KEPT)
          return true;
    return false;
 }
@@ -2583,15 +2652,20 @@ static unsigned content_state_fetch_count  = 0;
 
 void path_deinit_savefile(void)
 {
-   size_t i;
    if (task_save_files)
       string_list_free(task_save_files);
    task_save_files = NULL;
-   for (i = 0; i < save_files_num; i++)
-      free(save_files[i].held_path);
-   free(save_files);
-   save_files      = NULL;
-   save_files_num  = 0;
+   while (save_file_list)
+   {
+      struct save_file *next = save_file_list->next;
+      free(save_file_list->held_path);
+      free(save_file_list->path);
+      free(save_file_list);
+      save_file_list = next;
+   }
+   free(save_file_slots);
+   save_file_slots     = NULL;
+   save_file_slots_num = 0;
    content_savefile_lifetimes++;
 }
 
