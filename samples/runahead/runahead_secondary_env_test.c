@@ -55,10 +55,15 @@ int main(void)
    assert(fi.storage_kinds
          == RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER));
 
-   /* A probe and a version too new, answered as for the primary. */
+   /* A probe, a later version and version 0, answered as for the
+    * primary. */
    assert(runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, NULL));
    fi.interface_version = 2;
+   assert(runloop_environment_secondary_core_hook(
+         RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
+   assert(fi.interface_version == 1);
+   fi.interface_version = 0;
    assert(!runloop_environment_secondary_core_hook(
          RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
 
