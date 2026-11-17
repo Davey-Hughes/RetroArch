@@ -97,7 +97,8 @@ static const char *const save_backups_reasons[SAVE_BACKUP_REASON_LAST] =
    "unsaved",
    "replaced",
    "deleted",
-   "previous-session"
+   "previous-session",
+   "mid-save"
 };
 
 static char *save_backups_roots[SAVE_BACKUPS_ROOT_LAST];
@@ -882,15 +883,39 @@ static void save_backups_free_copies(struct save_backups_copies *c)
    free(c->field);
 }
 
+/* Set for each name being written, by its hash. A writer passes over a
+ * name another holds, and never waits for it. */
+#define SAVE_BACKUPS_CLAIMS 64
+static retro_atomic_int_t save_backups_claims[SAVE_BACKUPS_CLAIMS];
+
+/* The claim on name @s, whatever its case; -1 when another holds it */
+static int save_backups_claim(const char *s)
+{
+   uint32_t hash = 5381;
+   for (; *s; s++)
+      hash = hash * 33 + (unsigned char)TOLOWER(*s);
+   hash %= SAVE_BACKUPS_CLAIMS;
+   return retro_atomic_cas_int(&save_backups_claims[hash], 0, 1)
+      ? (int)hash : -1;
+}
+
+void save_backups_unclaim(int claim)
+{
+   if (claim >= 0)
+      retro_atomic_store_release_int(&save_backups_claims[claim], 0);
+}
+
 /* A free name in @dir for a copy for @reason into @s, the folder made,
- * its number in *@seq. With none left, the last again: its time orders
- * it among those. *@no_room: no name fits. */
+ * its number in *@seq, *@claim held until the name is on the disk. With
+ * none left, the last again: its time orders it among those. *@no_room:
+ * no name fits. */
 static bool save_backups_free_name(char *s, size_t len, const char *dir,
       const struct save_backups_copies *c, enum save_backup_reason reason,
-      unsigned *seq, bool *no_room)
+      unsigned *seq, bool *no_room, int *claim)
 {
    size_t _len, name_off;
    unsigned i;
+   *claim = -1;
    if (!path_mkdir(dir))
       return false;
    name_off = fill_pathname_join(s, dir, "", len);
@@ -921,17 +946,23 @@ static bool save_backups_free_name(char *s, size_t len, const char *dir,
                > SAVE_BACKUPS_PATH_MAX)
          break;
 #endif
-      if (!path_is_valid(s))
+      /* Claimed before the look: a writer done with it has it on the disk */
+      if ((*claim = save_backups_claim(s)) >= 0)
       {
-         bool writing;
-         memcpy(s + name_len, ".tmp", SAVE_BACKUPS_TEMP_LEN + 1);
-         writing     = path_is_valid(s);
-         s[name_len] = '\0';
-         if (!writing)
+         if (!path_is_valid(s))
          {
-            *seq = number;
-            return true;
+            bool writing;
+            memcpy(s + name_len, ".tmp", SAVE_BACKUPS_TEMP_LEN + 1);
+            writing     = path_is_valid(s);
+            s[name_len] = '\0';
+            if (!writing)
+            {
+               *seq = number;
+               return true;
+            }
          }
+         save_backups_unclaim(*claim);
+         *claim = -1;
       }
       if (number == SAVE_BACKUPS_SEQ_MAX)
          return false;
@@ -953,6 +984,7 @@ static bool save_backups_retained(const struct save_backups_copies *c,
          || reason == SAVE_BACKUP_REPLACED
          || reason == SAVE_BACKUP_DELETED
          || reason == SAVE_BACKUP_PREVIOUS_SESSION
+         || reason == SAVE_BACKUP_MID_SAVE
          || (  reason == SAVE_BACKUP_NOT_LOADED
             && string_is_equal(c->ext, ".state.auto")));
 }
@@ -1009,6 +1041,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    enum save_backup_result result = SAVE_BACKUP_FAILED;
    unsigned keep                  = seq ? *seq : 0;
    unsigned made                  = 0;
+   int claim                      = -1;
 
    s[0] = '\0';
    if (!save_backups_list_copies(&c, dir, path, core))
@@ -1029,7 +1062,8 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       goto end;
    }
 
-   if (!save_backups_free_name(s, len, dir, &c, reason, &made, no_room))
+   if (!save_backups_free_name(s, len, dir, &c, reason, &made, no_room,
+            &claim))
       goto end;
    made = save_backups_record(made, c.stamp);
 
@@ -1058,6 +1092,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       *unpruned = true;
 
 end:
+   save_backups_unclaim(claim);
    if (result != SAVE_BACKUP_MADE && result != SAVE_BACKUP_COPY_OWED)
       s[0] = '\0';
    else if (seq)
@@ -1068,13 +1103,15 @@ end:
 
 enum save_backup_result save_backups_name_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason)
+      enum save_backup_reason reason, int *claim)
 {
    unsigned seq;
    struct save_backups_copies c;
    enum save_backup_result result = SAVE_BACKUP_FAILED;
+   *claim = -1;
    if (     save_backups_list_copies(&c, dir, path, core)
-         && save_backups_free_name(s, len, dir, &c, reason, &seq, NULL))
+         && save_backups_free_name(s, len, dir, &c, reason, &seq, NULL,
+            claim))
       result = SAVE_BACKUP_MADE;
    else
       s[0] = '\0';
@@ -1294,13 +1331,15 @@ static bool save_backups_no_room(const char *dir, const char *path,
 {
    unsigned seq;
    struct save_backups_copies c;
+   int claim    = -1;
    bool no_room = false;
    char *s      = (char*)malloc(PATH_MAX_LENGTH);
    if (!s)
       return false;
    if (save_backups_list_copies(&c, dir, path, core))
       save_backups_free_name(s, PATH_MAX_LENGTH, dir, &c, reason, &seq,
-            &no_room);
+            &no_room, &claim);
+   save_backups_unclaim(claim);
    save_backups_free_copies(&c);
    free(s);
    return no_room;
@@ -1421,16 +1460,22 @@ size_t save_backups_place_dir(char *s, size_t len, const char *path,
          SAVE_BACKUPS_RECOVERY_DIR, len);
 }
 
-/* Whether the newest recovery file of @path, its path in @s, holds
- * @data. @sync: it may not have been synced when written, so it is now,
- * and false if that fails. */
+static size_t save_backups_find_mine(char *s, size_t len,
+      const char *path, int64_t mtime, save_backups_mine_t mine,
+      void *mine_data);
+
+/* Whether the newest recovery file of @path that @mine takes (any
+ * without), its path in @s, holds @data. @sync: it may not have been
+ * synced when written, so it is now, and false if that fails. */
 static bool save_backups_recovered(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool beside)
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
 {
    bool ok;
    char *dir;
    RFILE *file;
-   if (     !save_backups_find_recovery(s, len, path, INT64_MIN)
+   if (     !save_backups_find_mine(s, len, path, INT64_MIN, mine,
+               mine_data)
          || !filestream_matches_buf(s, data, data_len))
       return false;
    /* Newer than the save again, so it is announced. Away from a missing
@@ -1457,13 +1502,20 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
 }
 
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool beside)
+      const void *data, size_t data_len, bool sync, bool beside, bool fresh,
+      bool *existing, save_backups_mine_t mine, void *mine_data)
 {
    unsigned i;
    char *dir;
    bool made = false;
-   if (save_backups_recovered(s, len, path, data, data_len, sync, beside))
+   if (     !fresh
+         && save_backups_recovered(s, len, path, data, data_len, sync, beside,
+            mine, mine_data))
+   {
+      if (existing)
+         *existing = true;
       return strlen(s);
+   }
    s[0] = '\0';
    if (!(dir = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
@@ -1491,20 +1543,45 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
 size_t save_backups_recover(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
-   return save_backups_recover_in(s, len, path, data, data_len, sync, true);
+   return save_backups_recover_in(s, len, path, data, data_len, sync, true,
+         false, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
-   return save_backups_recover_in(s, len, path, data, data_len, sync, false);
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         false, NULL, NULL, NULL);
+}
+
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing)
+{
+   *existing = false;
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         false, existing, NULL, NULL);
+}
+
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         true, NULL, NULL, NULL);
+}
+
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, beside,
+         false, NULL, mine, mine_data);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.
  * Times may be whole seconds: on a tie, the later name. */
 static void save_backups_newest_unsaved(char *s, size_t len,
       const char *dir, const char *base, const char *field, const char *ext,
-      int64_t *newest)
+      int64_t *newest, save_backups_mine_t mine, void *mine_data)
 {
    size_t i;
    bool mark;
@@ -1521,6 +1598,7 @@ static void save_backups_newest_unsaved(char *s, size_t len,
       if (     save_backups_of(path_basename_nocompression(file), &name,
                   base, game_len, mark, ext)
             && name.reason == SAVE_BACKUP_UNSAVED
+            && (!mine || mine(file, mine_data))
             && path_get_mtime(file, &t)
             && (t > *newest
                || (  t == *newest && *s
@@ -1535,8 +1613,9 @@ static void save_backups_newest_unsaved(char *s, size_t len,
       string_list_free(list);
 }
 
-size_t save_backups_find_recovery(char *s, size_t len, const char *path,
-      int64_t mtime)
+static size_t save_backups_find_mine(char *s, size_t len,
+      const char *path, int64_t mtime, save_backups_mine_t mine,
+      void *mine_data)
 {
    unsigned i;
    char *dir        = (char*)malloc(PATH_MAX_LENGTH);
@@ -1549,7 +1628,7 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
    {
       if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
          save_backups_newest_unsaved(s, len, dir, base, field, ext,
-               &mtime);
+               &mtime, mine, mine_data);
       for (i = SAVE_BACKUPS_ROOT_CONFIG; i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
       {
          if (!save_backups_roots[i])
@@ -1557,12 +1636,74 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
          fill_pathname_join(dir, save_backups_roots[i],
                SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
          save_backups_newest_unsaved(s, len, dir, base, field, ext,
-               &mtime);
+               &mtime, mine, mine_data);
       }
    }
    free(dir);
    free(field);
    return strlen(s);
+}
+
+size_t save_backups_find_recovery(char *s, size_t len, const char *path,
+      int64_t mtime)
+{
+   return save_backups_find_mine(s, len, path, mtime, NULL, NULL);
+}
+
+/* Recovery files of games @a and @b in @dir begin alike */
+static bool save_backups_alike_in(const char *dir, const char *a,
+      const char *b, const char *field)
+{
+   size_t i, na, nb;
+   bool ma, mb;
+   long units     = save_backups_dir_units(dir);
+   const char *ea = save_backups_ext(a);
+   const char *eb = save_backups_ext(b);
+   na             = save_backups_game_fit(units, a, (size_t)(ea - a), field,
+         ea, &ma);
+   nb             = save_backups_game_fit(units, b, (size_t)(eb - b), field,
+         eb, &mb);
+   if (na + ma != nb + mb)
+      return false;
+   for (i = 0; i < na + ma; i++)
+      if (     (i < na ? a[i] : SAVE_BACKUPS_CUT_MARK)
+            != (i < nb ? b[i] : SAVE_BACKUPS_CUT_MARK))
+         return false;
+   return true;
+}
+
+bool save_backups_recovery_alike(const char *a, const char *b)
+{
+   unsigned i;
+   bool alike     = false;
+   char *dir      = NULL;
+   char *field    = NULL;
+   const char *ba = path_basename_nocompression(a);
+   const char *bb = path_basename_nocompression(b);
+   if (     !string_is_equal(save_backups_ext(ba), save_backups_ext(bb))
+         || !(dir = (char*)malloc(2 * PATH_MAX_LENGTH))
+         || !(field = save_backups_core_field(
+               save_backups_roots[SAVE_BACKUPS_ROOT_CORE])))
+   {
+      free(dir);
+      return false;
+   }
+   if (     save_backups_dir(dir, PATH_MAX_LENGTH, a)
+         && save_backups_dir(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH, b)
+         && string_is_equal(dir, dir + PATH_MAX_LENGTH))
+      alike = save_backups_alike_in(dir, ba, bb, field);
+   for (i = SAVE_BACKUPS_ROOT_CONFIG;
+         !alike && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
+   {
+      if (!save_backups_roots[i])
+         continue;
+      fill_pathname_join(dir, save_backups_roots[i],
+            SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
+      alike = save_backups_alike_in(dir, ba, bb, field);
+   }
+   free(dir);
+   free(field);
+   return alike;
 }
 
 enum save_folders_key
