@@ -52,9 +52,15 @@ static void *io_test_items_realloc(void *ptr, size_t len)
 #define realloc io_test_save_realloc
 #define filestream_atomic_in_place test_atomic_in_place
 #define filestream_write_file_atomic_synced test_write_atomic_synced
+#ifdef HAVE_THREADS
+#include <rthreads/retro_eventcount.h>
+void test_commit_wait(retro_eventcount_t *ec, int key);
+#define retro_eventcount_commit_wait test_commit_wait
+#endif
 #include "../../../save.c"
 #undef filestream_atomic_in_place
 #undef filestream_write_file_atomic_synced
+#undef retro_eventcount_commit_wait
 bool filestream_atomic_in_place(const char *path);
 bool filestream_write_file_atomic_synced(const char *path, const void *data,
       int64_t size);
@@ -621,9 +627,12 @@ static void relaunch(void)
    path_init_savefile_new();
 }
 
+static void unhook_vfs(void);
+
 /* As relaunch(), with no file left from an earlier lane */
 static void start(void)
 {
+   unhook_vfs();
    clear_dir(BACKUPS);
    clear_dir(BLK "/backups");
    /* A file there blocks the folder's copies (block_copies()). */
@@ -822,6 +831,15 @@ bool test_write_atomic_synced(const char *path, const void *data,
       int64_t size)
 {
    retro_atomic_fetch_add_seq_cst_int(&synced_writes, 1);
+   if (test_atomic_in_place(path) && !filestream_atomic_in_place(path))
+   {
+      RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      bool ok  = f && filestream_write(f, data, size) == size;
+      if (f && filestream_close(f) != 0)
+         ok = false;
+      return ok;
+   }
    return filestream_write_file_atomic_synced(path, data, size);
 }
 
@@ -3739,8 +3757,8 @@ static void block_write(const char *path, bool on)
 }
 
 static char refused_temp[PATH_MAX_LENGTH];
-/* The worker's temporary, renamed (0), refused (1), held (2) or let
- * go with the next held (3) */
+/* The worker's temporary, renamed (0), refused (1), held (2), let go
+ * with the next held (3) or held once renamed (4) */
 static char worker_temp[PATH_MAX_LENGTH];
 static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -3753,6 +3771,10 @@ static retro_atomic_int_t copy_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t copy_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Writes to srm_path itself (in place) cut at half and failed while
+ * set */
+static bool write_hooked;
+static retro_atomic_int_t short_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* An open of srm_path itself for writing (in place) held while set */
 static bool open_hooked;
 static retro_atomic_int_t open_hold_mode =
@@ -3776,11 +3798,33 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
    return retro_vfs_file_open_impl(path, mode, hints);
 }
 
+static int64_t RETRO_CALLCONV cutting_write(
+      struct retro_vfs_file_handle *h, const void *s, uint64_t len)
+{
+   if (     retro_atomic_load_acquire_int(&short_writes)
+         && string_is_equal(retro_vfs_file_get_path_impl(h), srm_path))
+   {
+      retro_vfs_file_write_impl(h, s, len / 2);
+      return -1;
+   }
+   return retro_vfs_file_write_impl(h, s, len);
+}
+
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
 {
    if (*refused_temp && string_is_equal(old_path, refused_temp))
       return -1;
+   if (     retro_atomic_load_acquire_int(&worker_rename_mode) == 4
+         && string_is_equal(old_path, worker_temp))
+   {
+      int ret = retro_vfs_file_rename_impl(old_path, new_path);
+      retro_atomic_store_release_int(&worker_rename_held, 1);
+      while (retro_atomic_load_acquire_int(&worker_rename_mode) == 4)
+         retro_sleep(1);
+      retro_atomic_store_release_int(&worker_rename_held, 0);
+      return ret;
+   }
    if (     retro_atomic_load_acquire_int(&worker_rename_mode)
          && string_is_equal(old_path, worker_temp))
    {
@@ -3814,7 +3858,7 @@ static void rename_vfs(void)
    rename_iface.tell         = retro_vfs_file_tell_impl;
    rename_iface.seek         = retro_vfs_file_seek_impl;
    rename_iface.read         = retro_vfs_file_read_impl;
-   rename_iface.write        = retro_vfs_file_write_impl;
+   rename_iface.write        = cutting_write;
    rename_iface.flush        = retro_vfs_file_flush_impl;
    rename_iface.remove       = retro_vfs_file_remove_impl;
    rename_iface.rename       = refusing_rename;
@@ -3827,9 +3871,32 @@ static void rename_vfs(void)
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
-      ? &rename_iface : NULL;
+      || write_hooked ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
+}
+
+/* A lane starts on the built-in VFS: earlier lanes' hooks let go */
+static void unhook_vfs(void)
+{
+   copy_hooked     = false;
+   open_hooked     = false;
+   write_hooked    = false;
+   refused_temp[0] = '\0';
+   if (!retro_atomic_load_acquire_int(&worker_rename_mode))
+      worker_temp[0] = '\0';
+   rename_vfs();
+}
+
+/* srm_path's writes in place cut while @on */
+static void short_write(bool on)
+{
+   retro_atomic_store_release_int(&short_writes, on ? 1 : 0);
+   if (on && !write_hooked)
+   {
+      write_hooked = true;
+      rename_vfs();
+   }
 }
 
 /* @path's temporary is not renamed over it while set; NULL clears. */
@@ -3843,8 +3910,8 @@ static void refuse_rename(const char *path)
 }
 
 #ifdef HAVE_THREADS
-/* @path's worker temporary: its rename refused (@mode 1) or held
- * until the mode changes (2). Set while the workers wait. NULL lets
+/* @path's worker temporary: its rename refused (@mode 1), or held
+ * until the mode changes, before it (2) or after it (4). Set while the workers wait. NULL lets
  * go at any time: the name, unread at mode 0, and the VFS stay. */
 static void worker_rename(const char *path, int mode)
 {
@@ -4797,16 +4864,61 @@ static void test_ram_item_held_one_notice(void)
 }
 
 #ifdef HAVE_THREADS
+/* Entries to and returns from a worker's wait; wait_ec is notified at
+ * each entry. */
+static retro_atomic_int_t wait_entries = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t wait_leaves  = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_eventcount_t wait_ec;
+
+void test_commit_wait(retro_eventcount_t *ec, int key)
+{
+   retro_atomic_fetch_add_int(&wait_entries, 1);
+   retro_eventcount_notify(&wait_ec);
+   retro_eventcount_commit_wait(ec, key);
+   retro_atomic_fetch_add_int(&wait_leaves, 1);
+}
+
+/* Where a stalled run's worker is */
+static void tell_worker(autosave_t *h)
+{
+   fprintf(stderr, "   worker %s; asked %d, handoff %d, flush %#x %#x, "
+         "committing %d, main_gen %d, quit %d, exited %d\n",
+         retro_atomic_load_acquire_int(&wait_entries)
+         != retro_atomic_load_acquire_int(&wait_leaves)
+         ? "in a wait" : "in no wait",
+         retro_atomic_load_acquire_int(&h->snapshot_requested),
+         retro_atomic_load_acquire_int(&h->handoff),
+         (unsigned)retro_atomic_load_acquire_int(&h->flush[0]),
+         (unsigned)retro_atomic_load_acquire_int(&h->flush[1]),
+         retro_atomic_load_acquire_int(&h->committing),
+         retro_atomic_load_acquire_int(&h->main_gen),
+         retro_atomic_load_acquire_int(&h->quit),
+         retro_atomic_load_acquire_int(&h->exited));
+}
+
+/* The worker asks before it waits, so its wait's entry wakes this
+ * however busy the machine is. The bound only ends a stalled run: a
+ * minute with no worker wait at all. */
 static void wait_requested(autosave_t *h)
 {
-   unsigned i;
-   for (i = 0; i < 5000; i++)
+   unsigned idle = 0;
+   while (!retro_atomic_load_acquire_int(&h->snapshot_requested))
    {
+      int key = retro_eventcount_prepare_wait(&wait_ec);
       if (retro_atomic_load_acquire_int(&h->snapshot_requested))
+      {
+         retro_eventcount_cancel_wait(&wait_ec);
          return;
-      retro_sleep(1);
+      }
+      if (retro_eventcount_commit_wait_timeout(&wait_ec, key, 1000000))
+         idle = 0;
+      else if (++idle >= 60)
+      {
+         CHECK(0, "snapshot request timed out");
+         tell_worker(h);
+         return;
+      }
    }
-   CHECK(0, "snapshot request timed out");
 }
 
 /* One check: the worker copies, writes if it differs, and asks again. */
@@ -7971,13 +8083,15 @@ static bool wait_parked(autosave_t *h)
 }
 
 /* The frame loop's checks until @h asks again: each image it hands
- * over meanwhile is served. */
+ * over meanwhile is served. It asks before it takes a flush: until
+ * that is written too. */
 static bool serve_until_requested(autosave_t *h)
 {
    unsigned i;
    for (i = 0; i < 5000; i++)
    {
-      if (retro_atomic_load_acquire_int(&h->snapshot_requested))
+      if (     retro_atomic_load_acquire_int(&h->snapshot_requested)
+            && !autosave_flush_waiting(h))
          return true;
       autosave_check();
       retro_sleep(1);
@@ -8138,6 +8252,152 @@ static void test_item_changed_elsewhere_worker(void)
    autosave_deinit();
 }
 
+/* The main thread's write while the worker has renamed its write in
+ * but not yet kept its stat: the worker's write is its own (pass 0),
+ * another program's write after it is copied and told (1). */
+static void test_item_main_write_landed(void)
+{
+   unsigned char file[12], other[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      int64_t mtime = 0;
+      start();
+      fill_bytes(file, sizeof(file), 0x80);
+      fill_bytes(other, sizeof(other), 0x90);
+      put(srm_path, file, sizeof(file));
+      /* Aged: the worker's write changes its stat. */
+      CHECK(     path_get_mtime(srm_path, &mtime)
+            && path_set_mtime(srm_path, mtime - 60),
+            "main_write_landed: cannot age the file");
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(srm_path, 4);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      if (pass)
+      {
+         put(srm_path, other, sizeof(other));
+         CHECK(     path_get_mtime(srm_path, &mtime)
+               && path_set_mtime(srm_path, mtime + 4),
+               "main_write_landed: cannot date the other write");
+      }
+      wram[0] = 2;
+      CHECK(save_files() && holds(srm_path, image(), 12),
+            "main_write_landed: the save of the files not written");
+      worker_rename(NULL, 0);
+      wait_worker_done(h);
+      if (pass)
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                     sizeof(newest)) == 1
+               && holds(newest, other, sizeof(other))
+               && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+               "main_write_landed: another program's write not told");
+      else
+         CHECK(     !copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+               && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+               "main_write_landed: the worker's write taken for another "
+               "program's");
+      autosave_deinit();
+   }
+}
+#endif
+
+/* A write in place that fails part-way, by the worker (passes 0, 1) or
+ * the main thread (2, 3): its image is recovered, and the next write
+ * takes what it left for its own, not another program's. Once another
+ * program writes the file after it (1, 3), that is copied and told. */
+static void test_item_in_place_failed_then(void)
+{
+   unsigned char file[12], other[16], m1[12];
+   char rec[PATH_MAX_LENGTH], newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      int64_t mtime = 0;
+#ifdef HAVE_THREADS
+      autosave_t *h = NULL;
+#else
+      if (pass < 2)
+         continue;
+#endif
+      start();
+      fill_bytes(file, sizeof(file), 0x80);
+      fill_bytes(other, sizeof(other), 0x90);
+      put(srm_path, file, sizeof(file));
+      CHECK(     path_get_mtime(srm_path, &mtime)
+            && path_set_mtime(srm_path, mtime - 60),
+            "in_place_failed: cannot age the file");
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      in_place_srm = true;
+#ifdef HAVE_THREADS
+      if (pass < 2 && !(h = start_autosave(false)))
+      {
+         in_place_srm = false;
+         return;
+      }
+#endif
+      short_write(true);
+      wram[0] = 1;
+      memcpy(m1, image(), sizeof(m1));
+      save_files();
+#ifdef HAVE_THREADS
+      if (h)
+         wait_worker_done(h);
+#endif
+      short_write(false);
+      if (pass & 1)
+      {
+         put(srm_path, other, sizeof(other));
+         CHECK(     path_get_mtime(srm_path, &mtime)
+               && path_set_mtime(srm_path, mtime + 4),
+               "in_place_failed: cannot date the other write");
+      }
+      wram[0] = 2;
+      save_files();
+#ifdef HAVE_THREADS
+      /* Its flags shown at the next check */
+      if (h)
+      {
+         wait_worker_done(h);
+         capture(h);
+      }
+#endif
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+            && holds(rec, m1, sizeof(m1))
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "in_place_failed: the image not recovered, or not told");
+      CHECK(holds(srm_path, image(), 12), "in_place_failed: not written");
+      if (pass & 1)
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+                     sizeof(newest)) == 1
+               && holds(newest, other, sizeof(other))
+               && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1,
+               "in_place_failed: another program's write not told");
+      else
+         CHECK(     !copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+               && !notices(MSG_SAVE_CHANGED_ELSEWHERE),
+               "in_place_failed: what it left taken for another program's");
+#ifdef HAVE_THREADS
+      if (h)
+         autosave_deinit();
+#endif
+      in_place_srm = false;
+   }
+}
+
+#ifdef HAVE_THREADS
 /* Past any flush the worker has taken */
 static void wait_flushed(autosave_t *h)
 {
@@ -9108,6 +9368,10 @@ static void test_snapshot_close_refused_retired(void)
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
+#ifdef HAVE_THREADS
+   if (!retro_eventcount_init(&wait_ec))
+      return 2;
+#endif
    strlcpy(cwd, ".", sizeof(cwd));
    path_resolve_realpath(cwd, sizeof(cwd), false);
    fill_pathname_join(dir_s, cwd, DIR_S, sizeof(dir_s));
@@ -9296,6 +9560,7 @@ int main(void)
    test_item_long_name();
    test_item_worker_failed_rename();
    test_item_changed_elsewhere_worker();
+   test_item_main_write_landed();
    test_item_flush_points_worker();
    test_state_load_backs_up_item_worker();
    test_state_load_backs_up_item_retired();
@@ -9308,6 +9573,7 @@ int main(void)
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
 #endif
+   test_item_in_place_failed_then();
    test_item_no_room();
 
    save_items_clear();
