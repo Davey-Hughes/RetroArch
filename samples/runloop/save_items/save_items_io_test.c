@@ -9120,9 +9120,10 @@ static void test_item_no_room(void)
          deep_item_remove(path);
          return;
       }
-      /* The worker's name for it: on Windows, not the path as given */
+      /* The worker renames onto its resolved target: on Windows, with
+       * backslashes only, not the path as given */
       if (h)
-         worker_rename(h->path, 0);
+         worker_rename(h->target, 0);
 #endif
       fill_bytes(other, sizeof(other), 0x32);
       put(path, other, sizeof(other));
