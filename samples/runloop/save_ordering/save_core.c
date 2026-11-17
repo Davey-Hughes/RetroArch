@@ -219,10 +219,18 @@ static void register_items(unsigned n)
       items[1].id           = "srm";
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
-         || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire"))
+         || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
+         || !strcmp(mode, "roots"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
+   }
+   /* roots: the item beside the content. */
+   if (!strcmp(mode, "roots"))
+   {
+      items[0].root          = RETRO_SAVE_ROOT_CONTENT_DIR;
+      items[0].path          = "roots.sav";
+      items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    }
    if (!strcmp(mode, "tpakmove"))
    {
@@ -493,6 +501,12 @@ bool retro_load_game(const struct retro_game_info *game)
    {
       front = fi;
       register_items(2);
+      /* roots: the type changes before the content's folders are set. */
+      if (!strcmp(mode, "roots"))
+      {
+         moved = 1;
+         register_items(2);
+      }
    }
    return environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 }
