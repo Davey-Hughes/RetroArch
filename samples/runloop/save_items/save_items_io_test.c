@@ -2673,6 +2673,11 @@ static void test_orphan_no_memory(void)
          "orphan_no_memory: written later, or an error");
 }
 
+#ifdef HAVE_THREADS
+static autosave_t *start_autosave(bool compress);
+static void capture(autosave_t *h);
+#endif
+
 /* The core gives no image to write: logged at each save of the files,
  * the file as it was, nothing copied or recovered. */
 static void test_save_no_image(void)
@@ -2880,26 +2885,50 @@ static void test_waiting_refused(void)
 
 /* An untouched item with no file, its set refused and registered again
  * at once: the new item takes the waiting image, the load's, and writes
- * no file. One changed byte writes it, and so does a change before the
- * refusal. */
+ * no file; with a worker (pass 1), neither does its first check. One
+ * changed byte writes it, and so does a change before the refusal. */
 static void test_waiting_untouched(void)
 {
    struct retro_save_item items[1];
+   unsigned pass;
+#ifdef HAVE_THREADS
+   autosave_t *h;
+   const unsigned passes = 2;
+#else
+   const unsigned passes = 1;
+#endif
 
-   start();
-   items[0] = buffer_item("srm", srm_path);
-   register_items(items, 1);
-   event_load_save_files(false);
-   register_items(NULL, 0);
-   register_items(items, 1);
-   event_save_items_fill(false);
-   CHECK(!save_item_files.num_orphans,
-         "waiting_untouched: the waiting image not taken");
-   CHECK(save_files() && !exists(srm_path),
-         "waiting_untouched: a file for an untouched buffer");
-   wram[1] = 0x44;
-   CHECK(save_files() && holds(srm_path, image(), 12),
-         "waiting_untouched: the change not written");
+   for (pass = 0; pass < passes; pass++)
+   {
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      register_items(NULL, 0);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(!save_item_files.num_orphans,
+            "waiting_untouched: the waiting image not taken");
+#ifdef HAVE_THREADS
+      if (pass)
+      {
+         if (!(h = start_autosave(false)))
+            return;
+         capture(h);
+         CHECK(!exists(srm_path),
+               "waiting_untouched: written at the worker's first check");
+      }
+#endif
+      CHECK(save_files() && !exists(srm_path),
+            "waiting_untouched: a file for an untouched buffer");
+      wram[1] = 0x44;
+      CHECK(save_files() && holds(srm_path, image(), 12),
+            "waiting_untouched: the change not written");
+#ifdef HAVE_THREADS
+      if (pass)
+         autosave_deinit();
+#endif
+   }
 
    start();
    items[0] = buffer_item("srm", srm_path);
