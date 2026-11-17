@@ -25,6 +25,15 @@
 #include <string.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define lane_mkdir(d) _mkdir(d)
+#define lane_rmdir(d) _rmdir(d)
+#else
+#include <unistd.h>
+#define lane_mkdir(d) mkdir(d, 0755)
+#define lane_rmdir(d) rmdir(d)
+#endif
 
 #include "harness.h"
 #include "../../../gfx/gfx_thumbnail.h"
@@ -517,6 +526,79 @@ static void lane_savestate_thumbnail_archive(void)
          printf("      savestate thumbnail path: %s\n", path);
       check("savestate path", cases[i].what, ok);
    }
+   stub_savestate_sort_set(NULL, 0, 0);
+   stub_dir_savestate_set(NULL);
+   stub_playlist_entry_set(NULL, NULL);
+}
+
+/* A load keeps an archive member's own folders when its name without
+ * them is another game's: a slot's state is looked for where they are
+ * left out, then where they are kept. */
+static void lane_savestate_thumbnail_kept(void)
+{
+   /* Bit k: made[k] is there */
+   static const char *const made[] = { "ss_thumb_d/Game.state",
+      "ss_thumb_k/Game.state", "ss_thumb_k/Game.state2",
+      "ss_thumb_k/Game.state.auto", "ss_thumb_d/ss_thumb_k/Game.state" };
+   static const struct
+   {
+      const char *dir;
+      unsigned    files;
+      int         by_content;
+      int         slot;
+      const char *expect;
+      const char *what;
+   } cases[] = {
+      { ".", 1, 1, 0, "./ss_thumb_d/Game.state.png",
+         "a state where the folders are left out" },
+      { ".", 2, 1, 0, "./ss_thumb_k/Game.state.png",
+         "a state where they are kept" },
+      { ".", 3, 1, 0, "./ss_thumb_d/Game.state.png",
+         "both: where they are left out" },
+      { ".", 0, 1, 0, "./ss_thumb_d/Game.state.png",
+         "neither: where they are left out" },
+      { ".", 2, 1, 2, "./ss_thumb_d/Game.state2.png",
+         "another slot's state does not count" },
+      { ".", 4, 1, 2, "./ss_thumb_k/Game.state2.png",
+         "the slot's own" },
+      { ".", 8, 1, -1, "./ss_thumb_k/Game.state.auto.png",
+         "the auto state's" },
+      { "./no-such-state-folder", 16, 0, 0,
+         "ss_thumb_d/ss_thumb_k/Game.state.png", "beside the archive" }
+   };
+   char     path[512];
+   unsigned i, k;
+
+   lane_mkdir("ss_thumb_d");
+   lane_mkdir("ss_thumb_k");
+   lane_mkdir("ss_thumb_d/ss_thumb_k");
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok;
+      for (k = 0; k < sizeof(made) / sizeof(made[0]); k++)
+      {
+         FILE *f;
+         remove(made[k]);
+         if ((cases[i].files & (1u << k)) && (f = fopen(made[k], "wb")))
+            fclose(f);
+      }
+      stub_dir_savestate_set(cases[i].dir);
+      ok =    stub_playlist_entry_set("",
+                 "ss_thumb_d/pack.7z#ss_thumb_k/Game.sfc")
+           && stub_savestate_sort_set("snes9x", 0, cases[i].by_content);
+      path[0] = '\0';
+      if (ok)
+         gfx_savestate_thumbnail_get_path(path, sizeof(path), "ignored",
+               cases[i].slot);
+      if (!(ok = ok && !strcmp(path, cases[i].expect)))
+         printf("      savestate thumbnail path: %s\n", path);
+      check("savestate path", cases[i].what, ok);
+   }
+   for (k = 0; k < sizeof(made) / sizeof(made[0]); k++)
+      remove(made[k]);
+   lane_rmdir("ss_thumb_d/ss_thumb_k");
+   lane_rmdir("ss_thumb_k");
+   lane_rmdir("ss_thumb_d");
    stub_savestate_sort_set(NULL, 0, 0);
    stub_dir_savestate_set(NULL);
    stub_playlist_entry_set(NULL, NULL);
@@ -1402,6 +1484,7 @@ int main(int argc, char **argv)
    lane_savestate_thumbnail_path();
    lane_savestate_thumbnail_reserved();
    lane_savestate_thumbnail_archive();
+   lane_savestate_thumbnail_kept();
    lane_still_sets();
    for (i = 1; i < argc; i++)
       run(argv[i], argv[i], 1);
