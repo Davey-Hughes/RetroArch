@@ -7073,6 +7073,165 @@ static void test_item_long_name(void)
 }
 #endif
 
+#ifdef HAVE_THREADS
+/* A worker whose rename fails (test_item_write_keeps_old_on_failed_rename
+ * with a worker): the file keeps its old contents, no temporary is
+ * left, and the image, still in memory, is not recovered but written
+ * at the next check once it can be. */
+static void test_item_worker_failed_rename(void)
+{
+   char tmp[PATH_MAX_LENGTH];
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   strlcpy(tmp, srm_path, sizeof(tmp));
+   strlcat(tmp, AUTOSAVE_TMP_SUFFIX, sizeof(tmp));
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   capture(h);
+   CHECK(holds(srm_path, file, sizeof(file)) && !exists(tmp),
+         "worker_failed_rename: the old file not kept, or a temporary left");
+   CHECK(!recovered() && !holding(BACKUPS, image(), 12),
+         "worker_failed_rename: an image still in memory recovered");
+   worker_rename(NULL, 0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12) && !saved(srm_path),
+         "worker_failed_rename: not written by the worker after");
+   autosave_deinit();
+}
+
+/* With a worker (test_item_changed_elsewhere's worker half): its own
+ * writes are never taken for another program's; another program's
+ * write is copied (changed-elsewhere) before the worker goes over it,
+ * each time, and shown once a session. */
+static void test_item_changed_elsewhere_worker(void)
+{
+   unsigned char file[12], other[16];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int64_t mtime = 0;
+   start();
+   fill_bytes(file, sizeof(file), 0x80);
+   put(srm_path, file, sizeof(file));
+   /* Aged: the worker's own writes change its mtime. */
+   CHECK(     path_get_mtime(srm_path, &mtime)
+         && path_set_mtime(srm_path, mtime - 60),
+         "changed_worker: cannot age the file");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   capture(h);
+   wram[0] = 2;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "changed_worker: an own write lost");
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !notice_num,
+         "changed_worker: an own write copied or shown");
+   fill_bytes(other, sizeof(other), 0x90);
+   put(srm_path, other, sizeof(other));
+   wram[0] = 3;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12) && !saved(srm_path),
+         "changed_worker: not written by the worker");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
+               sizeof(newest)) == 1
+         && holds(newest, other, sizeof(other))
+         && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1,
+         "changed_worker: written over without its copy, or not shown once");
+   put(srm_path, other, 8);
+   wram[0] = 4;
+   capture(h);
+   capture(h);
+   /* dir_list_new() does not sort: each copy by what it holds */
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0) == 2
+         && holding(BACKUPS, other, 8) == 1
+         && holding(BACKUPS, other, sizeof(other)) == 1
+         && notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1,
+         "changed_worker: a second change not copied, or shown again");
+   wram[0] = 5;
+   capture(h);
+   capture(h);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
+         && notice_num == 1,
+         "changed_worker: an own write after it copied or shown");
+   autosave_deinit();
+}
+
+/* Past any flush the worker has taken */
+static void wait_flushed(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; autosave_flush_waiting(h) && i < 5000; i++)
+      retro_sleep(1);
+   CHECK(i < 5000, "a flush not taken");
+}
+
+/* test_item_flush_points with a worker resting a long interval: the
+ * kept flushes hand the item to it, which writes a changed one at once
+ * and not an unchanged one. A failed one is shown once and recovers
+ * nothing: the image stays in memory, written once it can be. */
+static void test_item_flush_points_worker(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   fill_bytes(file, sizeof(file), 0xa0);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   h->interval = 100;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+         "flush_worker: not written by the resting worker");
+   filestream_delete(srm_path);
+   event_flush_kept_save_files(true, false);
+   wait_flushed(h);
+   CHECK(!exists(srm_path), "flush_worker: an unchanged image written");
+   worker_rename(srm_path, 1);
+   wram[0] = 2;
+   /* The check's notice pass alone: a full check would hand the
+    * worker a copy to write once the rename is let go. */
+   event_flush_kept_save_files(true, false);
+   wait_flushed(h);
+   save_file_check_notices(h->file, h->path, false);
+   event_flush_kept_save_files(true, false);
+   wait_flushed(h);
+   save_file_check_notices(h->file, h->path, false);
+   worker_rename(NULL, 0);
+   CHECK(     notices(MSG_SAVE_WRITE_FAILED) == 1
+         && !recovered() && !holding(BACKUPS, image(), 12)
+         && !exists(srm_path),
+         "flush_worker: a failure shown twice, or a kept image recovered");
+   event_flush_kept_save_files(true, false);
+   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+         "flush_worker: not written once it can be");
+   autosave_deinit();
+}
+#endif
+
 #if defined(_WIN32) && !defined(_XBOX)
 /* save_backups.c's MAX_PATH, in the full path */
 static long deep_item_want(const char *dir, size_t len)
@@ -7377,6 +7536,9 @@ int main(void)
 #ifdef HAVE_THREADS
    test_item_in_place_worker();
    test_item_long_name();
+   test_item_worker_failed_rename();
+   test_item_changed_elsewhere_worker();
+   test_item_flush_points_worker();
 #endif
    test_item_no_room();
 
