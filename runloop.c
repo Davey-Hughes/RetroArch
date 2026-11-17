@@ -8186,7 +8186,10 @@ static bool display_menu_libretro(
             (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
       runloop_st->in_core_frame = true;
       if (core_run())
+      {
          runloop_st->core_frames++;
+         event_save_items_ran(video_st->av_info.timing.fps);
+      }
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
@@ -10759,7 +10762,10 @@ int runloop_iterate(void)
    }
    runloop_st->in_core_frame = false;
    if (frame_advanced)
+   {
       runloop_st->core_frames++;
+      event_save_items_ran(video_st->av_info.timing.fps);
+   }
 
    runloop_load_deferred_auto_state();
 

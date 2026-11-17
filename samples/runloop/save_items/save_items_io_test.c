@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
+#include <retro_timers.h>
 
 /* Mallocs of fail_malloc_size bytes, save.c's callocs and reallocs
  * and save_items.c's reallocs fail while these are set. */
@@ -323,8 +324,9 @@ static unsigned blob_sizes;
 static unsigned blob_saves;
 
 /* Registrations from inside the core's callbacks */
-#define REREG_SIZE 1
-#define REREG_SAVE 2
+#define REREG_SIZE     1
+#define REREG_SAVE     2
+#define REREG_SNAPSHOT 4
 static const struct retro_save_item *rereg_items;
 static unsigned rereg_n;
 static unsigned rereg_inside;
@@ -343,6 +345,12 @@ static size_t legacy_last_len;
 static bool legacy_reregister;
 static bool loaded_reregister;
 static unsigned loaded_in_set;
+/* get_generation()'s answer when used; can_snapshot()'s, and its calls */
+static uint64_t generation;
+static bool use_generation;
+static bool use_can_snapshot;
+static bool snapshot_ready;
+static unsigned snapshot_calls;
 
 static bool set_items(const struct retro_save_item *items, unsigned n,
       bool tell);
@@ -397,6 +405,20 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
    memcpy(blob_state, buf, len);
    blob_len = len;
    return true;
+}
+
+static uint64_t RETRO_CALLCONV item_generation(unsigned item)
+{
+   (void)item;
+   return generation;
+}
+
+static bool RETRO_CALLCONV item_can_snapshot(unsigned item)
+{
+   (void)item;
+   snapshot_calls++;
+   reregister_inside(REREG_SNAPSHOT);
+   return snapshot_ready;
 }
 
 /* What the core sees when told its buffer is filled */
@@ -500,6 +522,8 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    iface.blob_load         = blob_load;
    iface.loaded            = item_loaded;
    iface.legacy_load       = use_legacy_load ? item_legacy_load : NULL;
+   iface.get_generation    = use_generation ? item_generation : NULL;
+   iface.can_snapshot      = use_can_snapshot ? item_can_snapshot : NULL;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
@@ -543,6 +567,11 @@ static void relaunch(void)
    legacy_reregister   = false;
    loaded_reregister   = false;
    loaded_in_set       = 0;
+   generation          = 0;
+   use_generation      = false;
+   use_can_snapshot    = false;
+   snapshot_ready      = true;
+   snapshot_calls      = 0;
    notice_num     = 0;
    log_num        = 0;
    loaded_calls   = 0;
@@ -3307,6 +3336,12 @@ static void block_write(const char *path, bool on)
 }
 
 static char refused_temp[PATH_MAX_LENGTH];
+/* The worker's temporary, renamed (0), refused (1) or held (2) */
+static char worker_temp[PATH_MAX_LENGTH];
+static retro_atomic_int_t worker_rename_mode =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t worker_rename_held =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
 static struct retro_vfs_interface rename_iface;
 
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
@@ -3314,17 +3349,21 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
 {
    if (*refused_temp && string_is_equal(old_path, refused_temp))
       return -1;
+   if (*worker_temp && string_is_equal(old_path, worker_temp))
+   {
+      if (retro_atomic_load_acquire_int(&worker_rename_mode) == 1)
+         return -1;
+      retro_atomic_store_release_int(&worker_rename_held, 1);
+      while (retro_atomic_load_acquire_int(&worker_rename_mode) == 2)
+         retro_sleep(1);
+      retro_atomic_store_release_int(&worker_rename_held, 0);
+   }
    return retro_vfs_file_rename_impl(old_path, new_path);
 }
 
-/* @path's temporary is not renamed over it while set; NULL clears. */
-static void refuse_rename(const char *path)
+static void rename_vfs(void)
 {
    struct retro_vfs_interface_info info;
-   refused_temp[0] = '\0';
-   if (path)
-      filestream_atomic_temp_name(refused_temp, sizeof(refused_temp),
-            path);
    memset(&rename_iface, 0, sizeof(rename_iface));
    rename_iface.get_path     = retro_vfs_file_get_path_impl;
    rename_iface.open         = retro_vfs_file_open_impl;
@@ -3345,10 +3384,37 @@ static void refuse_rename(const char *path)
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
-   info.iface                      = path ? &rename_iface : NULL;
+   info.iface = *refused_temp || *worker_temp ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
 }
+
+/* @path's temporary is not renamed over it while set; NULL clears. */
+static void refuse_rename(const char *path)
+{
+   refused_temp[0] = '\0';
+   if (path)
+      filestream_atomic_temp_name(refused_temp, sizeof(refused_temp),
+            path);
+   rename_vfs();
+}
+
+#ifdef HAVE_THREADS
+/* @path's worker temporary: its rename refused (@mode 1) or held
+ * until the mode changes (2); NULL clears. Set while the worker
+ * waits. */
+static void worker_rename(const char *path, int mode)
+{
+   worker_temp[0] = '\0';
+   if (path)
+   {
+      strlcpy(worker_temp, path, sizeof(worker_temp));
+      strlcat(worker_temp, AUTOSAVE_TMP_SUFFIX, sizeof(worker_temp));
+   }
+   retro_atomic_store_release_int(&worker_rename_mode, mode);
+   rename_vfs();
+}
+#endif
 
 static void upper(char *s)
 {
@@ -3879,6 +3945,701 @@ static void test_item_cut_noticed(void)
          "cut_noticed: shown twice");
 }
 
+#ifdef HAVE_THREADS
+static void wait_requested(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&h->snapshot_requested))
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "snapshot request timed out");
+}
+
+/* One check: the worker copies, writes if it differs, and asks again. */
+static void capture(autosave_t *h)
+{
+   autosave_lock();
+   autosave_unlock();
+   wait_requested(h);
+}
+
+/* Autosave on, item 0's worker waiting for its first copy; no rest
+ * between rounds. NULL, failed, when it has none. */
+static autosave_t *start_autosave(bool compress)
+{
+   autosave_t *h;
+   CHECK(autosave_init(compress, 1), "autosave_init");
+   if (!(h = save_item_files.files ? save_item_files.files[0].autosave
+                                   : NULL))
+   {
+      CHECK(0, "no item worker");
+      return NULL;
+   }
+   /* Read at the rest, after the first copy's publish */
+   wait_requested(h);
+   h->interval = 0;
+   return h;
+}
+
+/* @n frames in which the core ran, at @fps */
+static void core_frames(unsigned n, double fps)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      event_save_items_fill(false);
+      event_save_items_ran(fps);
+      autosave_check();
+   }
+}
+
+static bool wait_holds(const char *path, const void *data, size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (holds(path, data, len))
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
+static void wait_rename_held(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&worker_rename_held))
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "the worker's rename not reached");
+}
+
+/* Past its held rename, with no flush left to write, and asking */
+static void wait_worker_done(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (     !retro_atomic_load_acquire_int(&worker_rename_held)
+            && !autosave_flush_waiting(h))
+         break;
+      retro_sleep(1);
+   }
+   CHECK(i < 5000, "the worker did not finish");
+   wait_requested(h);
+}
+
+/* The checks of the frame loop until every retired writer has ended */
+static void retired_gone(void)
+{
+   unsigned i;
+   for (i = 0; autosave_state.num_retired && i < 5000; i++)
+   {
+      autosave_check();
+      retro_sleep(1);
+   }
+   CHECK(!autosave_state.num_retired, "a retired writer did not end");
+}
+
+/* The worker writes a changed item whole through its own temporary:
+ * compressed only when the item lets the frontend transform it; an
+ * untouched or unchanged one is not written. */
+static void test_autosave_item(void)
+{
+   char tmp[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+   strlcpy(tmp, srm_path, sizeof(tmp));
+   strlcat(tmp, AUTOSAVE_TMP_SUFFIX, sizeof(tmp));
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      if (pass)
+         items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(true)))
+         return;
+      capture(h);
+      CHECK(!exists(srm_path), "autosave_item: an untouched item written");
+      wram[1] = 5;
+      iram[0] = 6;
+      capture(h);
+      CHECK(     reads_as(srm_path, image(), 12)
+            && is_rzip(srm_path) == (pass == 1),
+            "autosave_item: not written, or encoded against its flags");
+      CHECK(!exists(tmp) && !saved(srm_path),
+            "autosave_item: a temporary left, or the main thread wrote");
+      filestream_delete(srm_path);
+      capture(h);
+      CHECK(!exists(srm_path), "autosave_item: an unchanged image written");
+      autosave_deinit();
+   }
+}
+
+/* With get_generation, an unchanged generation is an unchanged item:
+ * no copy, unless the last one failed or waits to settle. */
+static void test_generation(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_generation = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   CHECK(!exists(srm_path), "generation: copied with it unchanged");
+
+   worker_rename(srm_path, 1);
+   generation++;
+   capture(h);
+   CHECK(!exists(srm_path), "generation: a refused rename");
+   worker_rename(NULL, 0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "generation: a failed write lost");
+
+   wram[0] = 2;
+   generation++;
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "generation: not written");
+   /* A change right after a change waits to settle. */
+   wram[0] = 3;
+   generation++;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "generation: a settling copy lost");
+   filestream_delete(srm_path);
+   capture(h);
+   CHECK(!exists(srm_path), "generation: written again unchanged");
+   autosave_deinit();
+}
+
+/* A generation that stood still while the bytes changed is caught at
+ * a save of the files, logged once and not trusted again. */
+static void test_generation_stuck(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_generation = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   CHECK(!exists(srm_path), "stuck: copied with it unchanged");
+   CHECK(save_files() && holds(srm_path, image(), 12), "stuck: not saved");
+   CHECK(logged('W', "save item 0 \"srm\": get_generation = 0: it did not "
+            "change while the bytes did. See libretro.h, "
+            "retro_save_get_generation_t. Autosave now copies the item "
+            "every interval.") == 1, "stuck: not logged once");
+   wram[0] = 2;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "stuck: the generation still trusted");
+   CHECK(save_files() && logged('W', "did not change while") == 1,
+         "stuck: logged again");
+   autosave_deinit();
+
+   start();
+   use_generation = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   capture(h);
+   CHECK(save_files() && !logged('W', "did not change while"),
+         "stuck: an unchanged item caught");
+   autosave_deinit();
+}
+
+/* A blob over its max_size, or whose blob_save() fails, is logged once
+ * and not saved, with no notice; a short blob_save() leaves zeros. */
+static void test_blob_autosave_unsaved(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   items[0]          = blob_item("flash", flash_path);
+   items[0].max_size = 8;
+   memcpy(blob_state, "abcdef", 6);
+   blob_len = 6;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   memcpy(blob_state, "toolong!!", 9);
+   blob_len = 9;
+   capture(h);
+   capture(h);
+   CHECK(logged('W', "\"flash\": blob_size = 9: over its max_size 8. See "
+            "libretro.h, retro_save_item::max_size.") == 1,
+         "blob_unsaved: over max_size not logged once");
+   CHECK(!exists(flash_path) && !notice_num, "blob_unsaved: saved or shown");
+   autosave_deinit();
+
+   start();
+   items[0].max_size = 0;
+   memcpy(blob_state, "abcdef", 6);
+   blob_len = 6;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   blob_fail_save = true;
+   blob_state[0]  = 'z';
+   capture(h);
+   capture(h);
+   CHECK(logged('W', "\"flash\": blob_save = false for 6 bytes.") == 1,
+         "blob_unsaved: a failed blob_save not logged once");
+   CHECK(!exists(flash_path) && !notice_num, "blob_unsaved: saved or shown");
+   blob_fail_save = false;
+   capture(h);
+   CHECK(holds(flash_path, "zbcdef", 6), "blob_unsaved: not saved after");
+   blob_short    = 2;
+   blob_state[0] = 'y';
+   capture(h);
+   capture(h);
+   CHECK(holds(flash_path, "yb\0\0\0\0", 6),
+         "blob_unsaved: a short blob_save kept an older image");
+   autosave_deinit();
+}
+
+/* can_snapshot() false: the copy waits, asked again each check, and is
+ * made at the first true; the file never holds what it refused. Asked
+ * only once the generation moved. Pass 1: a blob, never saved while
+ * refused. */
+static void test_snapshot_wait(void)
+{
+   struct retro_save_item items[1];
+   unsigned char done[12];
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      const char *path = pass ? flash_path : srm_path;
+      size_t len       = pass ? 6 : 12;
+      unsigned saves;
+      start();
+      use_generation   = true;
+      use_can_snapshot = true;
+      if (pass)
+      {
+         items[0] = blob_item("flash", path);
+         put(path, "abcdef", 6);
+      }
+      else
+         items[0] = buffer_item("srm", path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      capture(h);
+      CHECK(!snapshot_calls, "wait: asked with the generation unchanged");
+      wram[0]       = 1;
+      blob_state[0] = 'b';
+      generation++;
+      capture(h);
+      memcpy(done, pass ? blob_state : image(), len);
+      CHECK(snapshot_calls == 1 && holds(path, done, len),
+            "wait: a finished save not written");
+
+      snapshot_ready = false;
+      saves          = blob_saves;
+      wram[0]        = 2;
+      blob_state[0]  = 'c';
+      generation++;
+      autosave_check();
+      CHECK(     snapshot_calls == 2
+            && retro_atomic_load_acquire_int(&h->snapshot_requested),
+            "wait: copied mid-save");
+      wram[1]       = 3;
+      blob_state[1] = 'd';
+      generation++;
+      event_save_items_fill(false);
+      autosave_check();
+      CHECK(snapshot_calls == 3 && blob_saves == saves,
+            "wait: not asked again, or saved while refused");
+      CHECK(holds(path, done, len), "wait: the file is not the finished save");
+
+      /* Copied at the first true, written once it settles */
+      snapshot_ready = true;
+      event_save_items_fill(false);
+      capture(h);
+      capture(h);
+      CHECK(     snapshot_calls == 5
+            && holds(path, pass ? blob_state : image(), len),
+            "wait: not copied at the first true");
+      CHECK(!errors() && !logged('W', "still saving"), "wait: logged");
+      autosave_deinit();
+   }
+}
+
+/* can_snapshot() false for good: copied anyway once 10 s of frames
+ * the core ran have passed at its rate, logged once. Frames it did not
+ * run do not count; a later interval waits afresh. */
+static void test_snapshot_cap(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned i;
+   const char *told = "while the game was still saving it";
+   start();
+   use_can_snapshot = true;
+   snapshot_ready   = false;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   autosave_check();
+   for (i = 0; i < 2 * 300; i++)
+      autosave_check();
+   /* Held by netplay: the frame starts, retro_run() does not. */
+   for (i = 0; i < 2 * 300; i++)
+   {
+      event_save_items_fill(false);
+      autosave_check();
+   }
+   core_frames(299, 30.0);
+   CHECK(     !exists(srm_path)
+         && retro_atomic_load_acquire_int(&h->snapshot_requested),
+         "cap: copied before 10 s of frames");
+   event_save_items_fill(false);
+   event_save_items_ran(30.0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "cap: not copied at the cap");
+   CHECK(logged('W', told) == 1 && !errors(), "cap: not logged once");
+
+   snapshot_ready = true;
+   wram[0]        = 2;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "cap: a true answer waited");
+
+   snapshot_ready = false;
+   wram[0]        = 3;
+   autosave_check();
+   core_frames(1199, 120.0);
+   CHECK(!holds(srm_path, image(), 12), "cap: copied early at 120 fps");
+   event_save_items_fill(false);
+   event_save_items_ran(120.0);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12) && logged('W', told) == 1,
+         "cap: not copied at 120 fps, or logged again");
+   autosave_deinit();
+
+   /* A true answer whose fill fails ends the refusal. */
+   start();
+   use_can_snapshot = true;
+   snapshot_ready   = false;
+   items[0] = blob_item("flash", flash_path);
+   put(flash_path, "abcdef", 6);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   blob_state[0] = 'b';
+   autosave_check();
+   core_frames(299, 30.0);
+   snapshot_ready = true;
+   blob_len       = 0;
+   core_frames(1, 30.0);
+   snapshot_ready = false;
+   blob_len       = 6;
+   core_frames(1, 30.0);
+   CHECK(     retro_atomic_load_acquire_int(&h->snapshot_requested)
+         && holds(flash_path, "abcdef", 6) && !logged('W', told),
+         "cap: a failed fill did not end the refusal");
+   autosave_deinit();
+}
+
+/* A registration from inside can_snapshot() is refused with one
+ * error; the copy that asked goes on. */
+static void test_snapshot_reregister(void)
+{
+   struct retro_save_item items[1];
+   struct retro_save_item other[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   other[0] = buffer_item("b", b_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0]      = 1;
+   rereg_items  = other;
+   rereg_n      = 1;
+   rereg_inside = REREG_SNAPSHOT;
+   capture(h);
+   CHECK(!rereg_inside && rereg_refusals == 1, "snap_rereg: not refused");
+   CHECK(errors() == 1 && logged('E', "can_snapshot"),
+         "snap_rereg: not one error");
+   CHECK(save_items_state_get_ptr()->current->num_items == 1,
+         "snap_rereg: the set changed");
+   CHECK(holds(srm_path, image(), 12) && !exists(b_path),
+         "snap_rereg: the copy did not go on");
+   autosave_deinit();
+}
+
+static struct retro_save_item flash_blob(void)
+{
+   return blob_item("flash", flash_path);
+}
+
+/* An item empty at autosave_init() gets its worker at the frame start
+ * after a registration gives it bytes, never inside the call. */
+static void test_start_after_empty(void)
+{
+   struct retro_save_item items[1];
+   start();
+   items[0]       = flash_blob();
+   use_generation = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "start_empty: autosave_init");
+   CHECK(!save_item_files.files[0].autosave, "start_empty: an empty worker");
+   memcpy(blob_state, "data", 4);
+   blob_len = 4;
+   register_items(items, 1);
+   CHECK(!core_calls_in_set && !save_item_files.files[0].autosave,
+         "start_empty: started inside the call");
+   event_save_items_fill(false);
+   CHECK(save_item_files.files[0].autosave != NULL,
+         "start_empty: not started at the frame start");
+   autosave_deinit();
+}
+
+/* A worker that could not start is tried again when the generation
+ * moves, or at the next registration; never every frame for an
+ * unchanged item. Pass 1: no get_generation. */
+static void test_start_retry(void)
+{
+   struct retro_save_item items[1];
+   unsigned pass, i, saves;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      items[0]       = flash_blob();
+      use_generation = !pass;
+      memcpy(blob_state, "data", 4);
+      blob_len       = 4;
+      register_items(items, 1);
+      event_load_save_files(false);
+      blob_fail_save = true;
+      saves          = blob_saves;
+      CHECK(autosave_init(false, 1), "start_retry: autosave_init");
+      CHECK(     !save_item_files.files[0].autosave
+            && blob_saves == saves + 1, "start_retry: not tried once");
+      CHECK(logged('W', msg_hash_to_str(MSG_AUTOSAVE_FAILED)) == 1,
+            "start_retry: not logged once");
+      for (i = 0; i < 3; i++)
+         event_save_items_fill(false);
+      CHECK(blob_saves == saves + 1, "start_retry: tried every frame");
+      generation++;
+      event_save_items_fill(false);
+      event_save_items_fill(false);
+      CHECK(blob_saves == saves + (pass ? 1 : 2),
+            "start_retry: not tried once the generation moved");
+      blob_fail_save = false;
+      register_items(items, 1);
+      CHECK(!core_calls_in_set && !save_item_files.files[0].autosave,
+            "start_retry: started inside the call");
+      event_save_items_fill(false);
+      CHECK(save_item_files.files[0].autosave != NULL,
+            "start_retry: not tried after the registration");
+      autosave_deinit();
+   }
+}
+
+/* An item empty when filled is tried again once its generation moves;
+ * without get_generation, at every frame start. */
+static void test_empty_retry(void)
+{
+   struct retro_save_item items[1];
+   unsigned pass, i, sizes;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      items[0]       = flash_blob();
+      use_generation = !pass;
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(autosave_init(false, 1), "empty_retry: autosave_init");
+      CHECK(!save_item_files.files[0].autosave, "empty_retry: a worker");
+      sizes = blob_sizes;
+      for (i = 0; i < 3; i++)
+         event_save_items_fill(false);
+      CHECK(blob_sizes == sizes + (pass ? 3 : 0),
+            "empty_retry: not as often as it may change");
+      generation++;
+      event_save_items_fill(false);
+      event_save_items_fill(false);
+      CHECK(blob_sizes == sizes + (pass ? 5 : 1),
+            "empty_retry: not once the generation moved");
+      memcpy(blob_state, "data", 4);
+      blob_len = 4;
+      generation++;
+      event_save_items_fill(false);
+      CHECK(save_item_files.files[0].autosave != NULL,
+            "empty_retry: not started once it has bytes");
+      autosave_deinit();
+   }
+}
+
+/* A settings change gives a worker that could not start a try. */
+static void test_start_retry_settings(void)
+{
+   struct retro_save_item items[1];
+   unsigned pass, saves;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      items[0]       = flash_blob();
+      use_generation = !pass;
+      memcpy(blob_state, "data", 4);
+      blob_len       = 4;
+      register_items(items, 1);
+      event_load_save_files(false);
+      blob_fail_save = true;
+      CHECK(autosave_init(false, 1), "retry_settings: autosave_init");
+      saves = blob_saves;
+      autosave_deinit();
+      CHECK(autosave_init(false, 2), "retry_settings: autosave_init");
+      CHECK(blob_saves == saves + 1, "retry_settings: not tried again");
+      event_save_items_fill(false);
+      CHECK(     blob_saves == saves + 1
+            && !save_item_files.files[0].autosave,
+            "retry_settings: tried at the frame start");
+      blob_fail_save = false;
+      autosave_deinit();
+      CHECK(autosave_init(false, 1), "retry_settings: autosave_init");
+      CHECK(save_item_files.files[0].autosave != NULL,
+            "retry_settings: not started");
+      autosave_deinit();
+   }
+}
+
+/* A save of the files while the worker renames an older image: that
+ * image lands, then the newer one again, before the worker asks. */
+static void test_item_save_files_mid_worker_write(void)
+{
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(save_files() && holds(srm_path, newer, 12),
+         "mid_worker: not saved");
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   wait_worker_done(h);
+   worker_rename(NULL, 0);
+   CHECK(holds(srm_path, newer, 12), "mid_worker: the older image last");
+   autosave_deinit();
+}
+
+/* An item leaving while its worker renames: the worker alone writes
+ * the file until it has ended; then its last image is written. */
+static void test_item_writer_retired_at_set(void)
+{
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   memcpy(newer, image(), sizeof(newer));
+   register_items(NULL, 0);
+   CHECK(     autosave_state.num_retired == 1
+         && save_item_files.num_orphans == 1,
+         "retired_at_set: the writer or the last image not kept");
+   CHECK(save_files() && !exists(srm_path),
+         "retired_at_set: written beside its writer");
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   retired_gone();
+   worker_rename(NULL, 0);
+   CHECK(save_files() && holds(srm_path, newer, 12),
+         "retired_at_set: the last image lost, or under an older one");
+   autosave_deinit();
+}
+
+/* A menu or pause flush hands an item to its worker. */
+static void test_item_worker_flush(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   CHECK(wait_holds(srm_path, image(), 12) && !saved(srm_path),
+         "worker_flush: not written by the worker");
+   autosave_deinit();
+}
+
+/* Save RAM reporting a size only after the fill, at an item's file:
+ * autosave starts no writer of its own for it (P1-c). */
+static void test_late_memory_no_worker(void)
+{
+   struct retro_save_item items[1];
+   start();
+   path_init_savefile_rtc(srm_path);
+   set_savefile = srm_path;
+   items[0]     = buffer_item("srm", srm_path);
+   no_ram       = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "late_memory: retired before it reported");
+   no_ram = false;
+   CHECK(autosave_init(false, 1), "late_memory: autosave_init");
+   CHECK(!autosave_state.list[0], "late_memory: a save RAM worker");
+   CHECK(logged('W', "reported only now") == 1, "late_memory: not logged");
+   autosave_deinit();
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -3984,6 +4745,23 @@ int main(void)
    test_item_changed_elsewhere();
    test_item_flush_points();
    test_item_cut_noticed();
+#ifdef HAVE_THREADS
+   test_autosave_item();
+   test_generation();
+   test_generation_stuck();
+   test_blob_autosave_unsaved();
+   test_snapshot_wait();
+   test_snapshot_cap();
+   test_snapshot_reregister();
+   test_start_after_empty();
+   test_start_retry();
+   test_empty_retry();
+   test_start_retry_settings();
+   test_item_save_files_mid_worker_write();
+   test_item_writer_retired_at_set();
+   test_item_worker_flush();
+   test_late_memory_no_worker();
+#endif
 
    save_items_clear();
    event_save_items_deinit();

@@ -600,6 +600,9 @@ void event_save_items_registered(void);
 /* At each frame start: items added or grown since are filled */
 void event_save_items_fill(bool is_sram_load_disabled);
 
+/* After each frame the core ran, at its frame rate */
+void event_save_items_ran(double fps);
+
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);
 
