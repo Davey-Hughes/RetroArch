@@ -3739,7 +3739,8 @@ static void block_write(const char *path, bool on)
 }
 
 static char refused_temp[PATH_MAX_LENGTH];
-/* The worker's temporary, renamed (0), refused (1) or held (2) */
+/* The worker's temporary, renamed (0), refused (1), held (2) or let
+ * go with the next held (3) */
 static char worker_temp[PATH_MAX_LENGTH];
 static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -3789,6 +3790,7 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       while (retro_atomic_load_acquire_int(&worker_rename_mode) == 2)
          retro_sleep(1);
       retro_atomic_store_release_int(&worker_rename_held, 0);
+      retro_atomic_cas_int(&worker_rename_mode, 3, 2);
    }
    if (     retro_atomic_load_acquire_int(&copy_rename_mode)
          && strstr(new_path, backups_dir)
@@ -8733,6 +8735,20 @@ static void test_snapshot_close_handed_worker(void)
 /* A settled save of the files handed to its file's retired writer,
  * the item with no live worker: the close keeps the image the retired
  * writer wrote. */
+/* The held rename let go; the worker's next one held */
+static void worker_rename_next(void)
+{
+   unsigned i;
+   retro_atomic_store_release_int(&worker_rename_mode, 3);
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&worker_rename_mode) == 2)
+         break;
+      retro_sleep(1);
+   }
+   wait_rename_held();
+}
+
 static void test_snapshot_close_handed_retired(void)
 {
    unsigned char newer[12];
@@ -8771,6 +8787,70 @@ static void test_snapshot_close_handed_retired(void)
          && logged('I', KEPT) == 1,
          "close_handed_retired: the handed image not kept");
    event_save_items_deinit();
+}
+
+/* A hand the retired writer refuses, its last image still being
+ * written. Pass 0: the close while the game is saving writes the
+ * refused image, not the memory; pass 1, nothing settled: the memory. */
+static void test_snapshot_close_refused_retired(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char newer[12];
+      unsigned char refused[12];
+      unsigned char mid[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(srm_path, 2);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      wram[0] = 2;
+      register_items(NULL, 0);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      snapshot_ready = !pass;
+      wram[0]        = 3;
+      memcpy(newer, image(), sizeof(newer));
+      CHECK(save_files() && !exists(srm_path),
+            "close_refused_retired: written beside its writer");
+      worker_rename_next();
+      wram[0] = 4;
+      memcpy(refused, image(), sizeof(refused));
+      CHECK(     save_files() && !holds(srm_path, newer, 12)
+            && !saved(srm_path),
+            "close_refused_retired: written beside its writer");
+      snapshot_ready = false;
+      wram[0]        = 5;
+      memcpy(mid, image(), sizeof(mid));
+      retired_release();
+      CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
+            && !save_item_files.files[0].autosave,
+            "close_refused_retired: the second hand taken");
+      autosave_deinit();
+      close_items();
+      if (pass)
+         CHECK(holds(srm_path, mid, 12),
+               "close_refused_retired: an unsettled refused image written");
+      else
+      {
+         CHECK(!holds(srm_path, mid, 12),
+               "close_refused_retired: mid-save memory over the finished image");
+         CHECK(holds(srm_path, refused, 12),
+               "close_refused_retired: the refused image not written");
+      }
+      event_save_items_deinit();
+   }
 }
 #endif
 
@@ -8971,6 +9051,7 @@ int main(void)
    test_snapshot_close_reissue_failed();
    test_snapshot_close_handed_worker();
    test_snapshot_close_handed_retired();
+   test_snapshot_close_refused_retired();
 #endif
    test_item_no_room();
 

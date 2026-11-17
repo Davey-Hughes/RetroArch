@@ -2831,8 +2831,9 @@ struct save_item_file
     * can_snapshot() said true; kept since then, and said so */
    bool settled;
    bool kept_told;
-   /* Its stopped worker's settled snapshot, not written: the close
-    * writes it */
+   /* A settled image not written, its stopped worker's or one its
+    * retired writer refused: the next save writes it while the game
+    * still saves */
    void *stopped;
    size_t stopped_size;
 };
@@ -3783,6 +3784,14 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       if (handed)
       {
          r->settled = handed > 0 && settled;
+         /* Refused: the next save writes it if the game still saves */
+         if (handed < 0 && settled && !flush)
+         {
+            free(r->stopped);
+            r->stopped      = data;
+            r->stopped_size = len;
+            return true;
+         }
          free(data);
          return true;
       }
