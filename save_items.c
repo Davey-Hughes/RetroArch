@@ -1174,6 +1174,18 @@ static bool save_items_within(const char *path, size_t len,
          && (n == len || path[n] == '/' || path[n] == '\\');
 }
 
+/* What follows folder @dir in @path; NULL when @path is not inside
+ * it. A root such as "/" ends in its separator. */
+static const char *save_items_rest(const char *path, const char *dir)
+{
+   size_t len = strlen(dir);
+   if (!len || !string_starts_with_case_insensitive(path, dir))
+      return NULL;
+   if (dir[len - 1] == '/' || dir[len - 1] == '\\')
+      return path + len;
+   return (path[len] == '/' || path[len] == '\\') ? path + len + 1 : NULL;
+}
+
 /* The folder save_items_reserved() names that @path, inside @dir, is
  * in; NULL when none, or when the system directory is in that folder
  * and holds @path: its copies go where the system directory's do. */
@@ -1181,14 +1193,15 @@ static const char *save_items_reserved_in(const char *path,
       const char *dir)
 {
    const char *sys = save_items_st.system_dir;
-   if (!dir || !save_items_inside(path, dir))
+   const char *rest;
+   if (!dir || !(rest = save_items_rest(path, dir)))
       return NULL;
-   if (     sys && save_items_inside(sys, dir)
-         && string_is_equal(save_items_reserved(sys + strlen(dir) + 1),
+   if (     sys
+         && string_is_equal(save_items_reserved(save_items_rest(sys, dir)),
                SAVE_BACKUPS_SYSTEM_DIR)
          && save_items_within(path, strlen(path), sys))
       return NULL;
-   return save_items_reserved(path + strlen(dir) + 1);
+   return save_items_reserved(rest);
 }
 
 /* A file in the directory the first @len characters of @path name is

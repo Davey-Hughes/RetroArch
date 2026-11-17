@@ -3147,6 +3147,25 @@ static void test_reserved_holding(void)
    p.system_dir = "/st";
    register_fresh(items, 1, &p);
    assert(save_items_path_is_live("/st/dc/backups/x.bin"));
+
+   /* Roots of "/" */
+   p = plain_paths();
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   p.state_root                         = "/";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/backups");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/backups/x - 2026 - r.sav"));
+   assert(!save_items_path_is_live("/backups/other/x - 2026 - r.sav"));
+   p.state_root = "/states";
+   p.content    = "/Game.nes";
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/backups/x - 2026 - r.sav"));
+   p.save_root  = "/";
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
    save_items_clear();
 }
 
