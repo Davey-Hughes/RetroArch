@@ -9280,7 +9280,10 @@ static bool display_menu_libretro(
       if (!core_run())
          runloop_st->menu_core_skipped = true;
       else
+      {
          runloop_st->core_frames++;
+         event_save_items_ran(video_st->av_info.timing.fps);
+      }
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
@@ -12301,7 +12304,10 @@ int runloop_iterate(void)
    }
    runloop_st->in_core_frame = false;
    if (frame_advanced)
+   {
       runloop_st->core_frames++;
+      event_save_items_ran(video_st->av_info.timing.fps);
+   }
 
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
