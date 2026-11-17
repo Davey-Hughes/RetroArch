@@ -3348,6 +3348,9 @@ static bool content_fill_items(bool is_sram_load_disabled)
    {
       struct save_item_file *r = &save_item_files.files[i];
       const save_item_t *it    = &set->items[i];
+#ifdef HAVE_THREADS
+      autosave_t *w;
+#endif
       if (r->grow_from)
       {
          save_item_fill_grow(i);
@@ -3359,7 +3362,13 @@ static bool content_fill_items(bool is_sram_load_disabled)
       r->taken_up = true;
       if (!r->file)
          r->file = save_file_at(it->path);
-      save_file_owe_bits(r->file, r->owe);
+#ifdef HAVE_THREADS
+      /* After the old type's last image its retired writer holds */
+      if (r->owe && (w = save_file_writer(it->path)))
+         autosave_owe_final(w, r->owe);
+      else
+#endif
+         save_file_owe_bits(r->file, r->owe);
       r->owe = 0;
       save_file_keep_stat(r->file, it->path);
       save_file_check_recovery_at(r->file, it->path);

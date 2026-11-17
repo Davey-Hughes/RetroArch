@@ -5317,6 +5317,61 @@ static void test_waiting_other_spelling(void)
       autosave_deinit();
    }
 }
+
+/* Another format at a file whose retired writer has not taken the old
+ * type's last image: that image is written, then copied before the new
+ * type's first write. A save of the files before it is written (pass
+ * 1) waits behind it. */
+static void test_retired_type_change(void)
+{
+   unsigned char old[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   memset(old, 0x21, sizeof(old));
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      put(sav_path, old, sizeof(old));
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      /* An older image held in its rename: the last waits untaken */
+      worker_rename(sav_path, 2);
+      wram[1] = 0x45;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      wram[1] = 0x46;
+      memcpy(last, image(), sizeof(last));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
+            && !memcmp(image(), last, sizeof(last)),
+            "retired_type_change: not filled from the last image");
+      wram[2] = 9;
+      if (pass)
+         CHECK(save_files() && holds(sav_path, old, sizeof(old)),
+               "retired_type_change: written beside its writer");
+      retired_release();
+      CHECK(holds(sav_path, last, sizeof(last)),
+            "retired_type_change: the last image not written");
+      CHECK(save_files() && holds(sav_path, image(), 12),
+            "retired_type_change: not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BACKUPS, last, sizeof(last)) == 1,
+            "retired_type_change: the copy is not the last image");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1 && !recovered()
+            && !errors(), "retired_type_change: not shown once");
+      autosave_deinit();
+   }
+}
 #endif
 
 int main(void)
@@ -5453,6 +5508,7 @@ int main(void)
    test_retired_other_spelling();
    test_waiting_image();
    test_waiting_other_spelling();
+   test_retired_type_change();
 #endif
 
    save_items_clear();
