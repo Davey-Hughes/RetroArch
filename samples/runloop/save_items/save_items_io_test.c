@@ -3388,6 +3388,7 @@ static retro_atomic_int_t worker_rename_mode =
 static retro_atomic_int_t worker_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 /* One rename into the copies' folder held while set */
+static char backups_dir[PATH_MAX_LENGTH];
 static bool copy_hooked;
 static retro_atomic_int_t copy_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -3432,7 +3433,7 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       retro_atomic_store_release_int(&worker_rename_held, 0);
    }
    if (     retro_atomic_load_acquire_int(&copy_rename_mode)
-         && strstr(new_path, BACKUPS)
+         && strstr(new_path, backups_dir)
          && retro_atomic_cas_int(&copy_rename_held, 0, 1))
    {
       while (retro_atomic_load_acquire_int(&copy_rename_mode))
@@ -7654,6 +7655,7 @@ int main(void)
       return 1;
    }
    fill_pathname_join(srm_path, dir_s, "game.srm", sizeof(srm_path));
+   fill_pathname_join(backups_dir, dir_s, "backups", sizeof(backups_dir));
    fill_pathname_join(flash_path, dir_s, "game.flash", sizeof(flash_path));
    fill_pathname_join(card_path, dir_s, "card.bin", sizeof(card_path));
    fill_pathname_join(cart_path, dir_s, "cart.sav", sizeof(cart_path));
