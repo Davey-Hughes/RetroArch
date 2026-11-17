@@ -2039,6 +2039,11 @@ static bool content_load_ram_file(unsigned slot)
    return success;
 }
 
+/* While a save of the files writes save items: the recovery file it
+ * last named, not shown again by that save. */
+static bool save_items_rec_once;
+static char *save_items_rec_shown;
+
 /* The image a close or flush write could not put in @path goes to a
  * recovery file, uncompressed; either way the user is told. An erase
  * leaves nothing to recover. False when it is lost. */
@@ -2060,10 +2065,18 @@ static bool save_file_recover(struct save_file *f, const char *path,
                   & SAVE_FILE_HELD_NOTICED);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
       }
-      if (!named)
+      if (     !named
+            && (   !save_items_rec_shown
+                || !string_is_equal(rec, save_items_rec_shown)))
          save_file_rec_notice(path, save_backups_place_of(rec), true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       made = true;
+      if (save_items_rec_once)
+      {
+         free(save_items_rec_shown);
+         save_items_rec_shown = rec;
+         rec                  = NULL;
+      }
    }
    else
       save_file_notice(MSG_SAVE_WRITE_FAILED, path, true);
@@ -3273,16 +3286,21 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
       bool copy, bool kept)
 {
    unsigned i;
+   bool ret;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
-   bool ret                    = content_save_orphans(sync, rewrite,
-         copy);
 
+   save_items_rec_once         = true;
+   ret                         = content_save_orphans(sync, rewrite,
+         copy);
    for (i = 0; set && i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
             && !content_save_item_file(set, i, compress, sync, rewrite,
                   copy, kept))
          ret = false;
+   save_items_rec_once         = false;
+   free(save_items_rec_shown);
+   save_items_rec_shown        = NULL;
    return ret;
 }
 

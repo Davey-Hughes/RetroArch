@@ -3056,6 +3056,42 @@ static void test_type_change_no_memory(void)
          "type_no_memory: not shown once");
 }
 
+/* A type change's copy that cannot be made, the item unchanged since
+ * its fill: the kept image's copy and the item's write each fail into
+ * one recovery file, shown once by that save; the next save shows it
+ * again. */
+static void test_type_change_uncopied_once(void)
+{
+   unsigned char old[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+
+   memset(old, 0x21, sizeof(old));
+   start();
+   path_mkdir(BLK);
+   put(blk_srm, old, sizeof(old));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   block_copies(true);
+   wram[1]         = 0x44;
+   memcpy(want, image(), sizeof(want));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!save_files() && holds(blk_srm, old, sizeof(old)),
+         "uncopied_once: written without its copy");
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", want, sizeof(want)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "uncopied_once: not one recovery file shown once");
+   CHECK(     !save_files() && recovered() == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+         "uncopied_once: the next save not shown");
+}
+
 /* No memory to keep a type change's item that leaves: its image goes
  * to a recovery file at once, and the old type's image it took is
  * still copied, or recovered with no copy possible (pass 1). */
@@ -3930,6 +3966,7 @@ int main(void)
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();
+   test_type_change_uncopied_once();
    test_orphan_no_memory_type_change();
    test_kept_move_type_change();
    test_refused_before_fill();
