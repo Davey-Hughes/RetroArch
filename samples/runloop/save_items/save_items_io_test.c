@@ -5507,6 +5507,83 @@ static void test_retired_type_change(void)
    }
 }
 
+/* @h's held rename let go and its thread ended; it stays retired
+ * until the next check frees it. */
+static void writer_ended(autosave_t *h)
+{
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   sthread_join(h->thread);
+   h->thread = NULL;
+   worker_rename(NULL, 0);
+}
+
+/* Two type changes while the oldest type's retired writer still
+ * writes its last image (pass 0), has written it and not yet been
+ * freed (pass 1), or has been freed (pass 2): the middle type's image
+ * waits to be copied, and the file owes a copy of the oldest. Once the
+ * writer is freed, a save copies the middle image, then the file,
+ * each named, before it writes the newest. */
+static void test_two_type_changes_retired(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char a1[12];
+      unsigned char b1[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(sav_path, 2);
+      wram[1] = 0x44;
+      memcpy(a1, image(), sizeof(a1));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      wait_rename_held();
+      event_save_items_fill(false);
+      wram[2] = 9;
+      memcpy(b1, image(), sizeof(b1));
+      if (pass)
+         writer_ended(h);
+      if (pass == 2)
+         retired_gone();
+      items[0].id     = "c";
+      items[0].format = "core:c";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].copy_only,
+            "two_changes_retired: the middle image not kept to copy");
+      wram[3] = 5;
+      if (!pass)
+      {
+         CHECK(     save_files() && save_item_files.num_orphans == 1
+               && autosave_state.num_retired == 1,
+               "two_changes_retired: copied or written beside the writer");
+         writer_ended(h);
+      }
+      autosave_deinit();
+      CHECK(holds(sav_path, a1, sizeof(a1)),
+            "two_changes_retired: the oldest type's last image not written");
+      CHECK(     save_files() && !save_item_files.num_orphans
+            && holds(sav_path, image(), 12),
+            "two_changes_retired: newest not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2
+            && holding(BACKUPS, a1, sizeof(a1)) == 1
+            && holding(BACKUPS, b1, sizeof(b1)) == 1,
+            "two_changes_retired: an old type's image not copied");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 2 && !recovered()
+            && !errors(), "two_changes_retired: a copy not named once");
+   }
+}
+
 /* test_flag_change_tail with a worker: its writes and its last image
  * keep the end, renamed before the successor's fill reads the file
  * (pass 0), or taken by that fill while the worker still writes it
@@ -7708,6 +7785,7 @@ int main(void)
    test_waiting_image();
    test_waiting_other_spelling();
    test_retired_type_change();
+   test_two_type_changes_retired();
    test_flag_change_tail_worker();
    test_copy_owed_again();
    test_copy_then_cut();

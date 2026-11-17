@@ -2933,10 +2933,31 @@ static struct save_item_orphan *save_item_waiting(const char *path)
    return NULL;
 }
 
+/* @path owes core-changed for a type it holds, or that a retired
+ * writer's last image puts there: owed again after a copy-only image's
+ * copy. An older type's image still to be copied knows it. */
+static bool save_file_owes_type(struct save_file *f, const char *path)
+{
+   unsigned i;
+   int type = 1 << SAVE_BACKUP_CORE_CHANGED;
+#ifdef HAVE_THREADS
+   autosave_t *w = save_file_writer(path);
+   int state     = w ? retro_atomic_load_acquire_int(&w->final_state) : 0;
+   if ((state & AUTOSAVE_FLUSH_FULL) && (state & type))
+      return true;
+#endif
+   for (i = 0; i < save_item_files.num_orphans; i++)
+      if (     save_item_files.orphans[i].copy_only
+            && SAVE_PATH_EQUAL(save_item_files.orphans[i].path, path))
+         return (save_item_files.orphans[i].owe_after & type) != 0;
+   return f && (retro_atomic_load_acquire_int(&f->owed) & type);
+}
+
 /* An item filled from the newest image waiting for @path: that image
  * and the older ones there are not written, their debts going to the
  * file. With @typed (the item changed the file's type), the newest is
- * kept to be copied for it instead, the file held until it is. */
+ * kept to be copied for it instead, the file held until it is, then
+ * owing what it did. */
 static void save_item_take_waiting(const char *path, bool typed)
 {
    unsigned i, k;
@@ -2948,9 +2969,12 @@ static void save_item_take_waiting(const char *path, bool typed)
       {
          if (!o->file)
             o->file = save_file_at(o->path);
+         if (save_file_owes_type(o->file, o->path))
+            o->owe_after |= 1 << SAVE_BACKUP_CORE_CHANGED;
+         else
+            o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
          save_file_owe(o->file, SAVE_BACKUP_CORE_CHANGED);
          o->copy_only  = true;
-         o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
       }
       else if (!o->copy_only && SAVE_PATH_EQUAL(o->path, path))
       {
