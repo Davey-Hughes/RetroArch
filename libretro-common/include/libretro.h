@@ -3801,7 +3801,11 @@ struct retro_hw_shared_context_interface
  *   the item's own file it leaves the item as it was. \c loaded is called
  *   whether or not a file was read. A core may register again from inside
  *   \c loaded or \c legacy_load; an item that keeps its \c id and file is
- *   not filled again unless it grows over kept bytes.
+ *   not filled again unless it grows over kept bytes. Register items in
+ *   \c retro_load_game: the frontend fills them before a state it loads
+ *   automatically with the content. An item registered later may be filled
+ *   from its file after that state, so its contents come from the file, not
+ *   the state.
  * - Ordering at unload. The frontend takes the image of each frontend-owned
  *   item it writes for the last time just before \c retro_unload_game, and
  *   writes it after \c retro_unload_game returns. For an item with

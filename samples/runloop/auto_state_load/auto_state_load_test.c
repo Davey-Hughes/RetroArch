@@ -436,8 +436,9 @@ static void item_frame(void)
 }
 
 /* An item the core registers inside a frame is filled from its file at
- * the next frame start: the deferred auto-load waits that one frame, so
- * the state goes over the filled item. */
+ * the next frame start: the deferred auto-load waits while a fill is
+ * pending, ten frames at most from the frame it could load in, so the
+ * state goes over the filled item. */
 static void test_auto_state_item_fill(void)
 {
    unsigned i;
@@ -486,18 +487,50 @@ static void test_auto_state_item_fill(void)
    item_frame();
    assert(fills == 3 && loads == 1 && loads_unfilled == 0);
 
-   /* registering every frame: one frame's wait, then loaded */
+   /* registering for three frames: loaded after the third fill */
+   reset(1, true);
+   register_first = 1;
+   register_last  = 3;
+   runloop_content_saves_ready(&runloop_state);
+   for (i = 0; i < 3; i++)
+      item_frame();
+   assert(loads == 0 && runloop_state.auto_state_load_pending);
+   item_frame();
+   assert(fills == 3 && loads == 1 && loads_unfilled == 0);
+
+   /* registering every frame: loaded ten frames after the one it could
+    * load in, a fill still pending */
    reset(1, true);
    register_first = 1;
    register_last  = (unsigned)-1;
    runloop_content_saves_ready(&runloop_state);
+   for (i = 0; i < 10; i++)
+      item_frame();
+   assert(loads == 0 && runloop_state.auto_state_load_pending);
    item_frame();
-   assert(loads == 0);
-   item_frame();
-   assert(fills == 1 && loads == 1 && loads_unfilled == 1);
+   assert(fills == 10 && loads == 1 && loads_unfilled == 1);
    for (i = 0; i < 3; i++)
       item_frame();
    assert(loads == 1);
+   /* the next content waits again */
+   runloop_reset_auto_state_load(&runloop_state);
+   register_first = register_last = runs + 1;
+   runloop_content_saves_ready(&runloop_state);
+   item_frame();
+   assert(loads == 1);
+   item_frame();
+   assert(loads == 2 && loads_unfilled == 1);
+
+   /* serialization ready from the third frame: the ten count from there */
+   reset(3, true);
+   register_first = 1;
+   register_last  = (unsigned)-1;
+   runloop_content_saves_ready(&runloop_state);
+   for (i = 0; i < 12; i++)
+      item_frame();
+   assert(loads == 0);
+   item_frame();
+   assert(loads == 1 && loads_unfilled == 1);
 
 #ifdef HAVE_CHEEVOS
    /* hardcore from the frame it waited: refused, saves go ahead */
