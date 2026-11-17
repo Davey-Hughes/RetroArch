@@ -765,6 +765,11 @@ struct autosave
    size_t flush_size[2];
    size_t flush_cap[2];
    size_t handoff_len;
+   /* An EXACT_SIZE item's end, past each image's own bytes: dropped
+    * once its file is copied for the cut */
+   size_t snapshot_drop;
+   size_t flush_drop[2];
+   size_t final_drop;
    /* An item writer's last image, written after its flushes once it
     * quits; its room is kept from its start, so a SET never
     * allocates. */
@@ -1046,7 +1051,9 @@ static void autosave_keep_stat(autosave_t *save, int seq, int gen,
 }
 
 /* Writes @image, taken at main_gen @gen, unless it is the last one
- * written, making the copies the file owes first. On failure the last
+ * written, making the copies the file owes first; its last @drop bytes
+ * go once the file is copied for the cut, and are written while that
+ * copy fails. On failure the last
  * written image stays as it was and unwritten stays set, so the next
  * check writes; a @flush image the main thread has not backed up goes
  * to a recovery file. Any other image older than the main thread's
@@ -1054,10 +1061,12 @@ static void autosave_keep_stat(autosave_t *save, int seq, int gen,
  * thread backed up for that write. Memory erased to 0 bytes empties a
  * save, but makes none. */
 static void autosave_put(autosave_t *save, const void *image, size_t len,
-      int gen, bool flush)
+      size_t drop, int gen, bool flush)
 {
    bool changed;
    bool paid;
+   int unpaid = 0;
+   bool recut = false;
    if (     save->unwritten && !len
          && !path_is_valid(save->path))
    {
@@ -1067,8 +1076,9 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
    /* The main thread wrote the file since: buffer is not what it holds. */
    if (retro_atomic_load_acquire_int(&save->main_gen) != save->put_gen)
       save->unwritten = true;
-   if (     !save->unwritten && len == save->bufsize
-         && !memcmp(save->buffer, image, len))
+   if (     !save->unwritten
+         && (len == save->bufsize || len - drop == save->bufsize)
+         && !memcmp(save->buffer, image, save->bufsize))
       return;
    save->unwritten = true;
    changed         = save_file_differs(save->file, save->path);
@@ -1081,8 +1091,25 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
    }
    if (changed)
       save_file_owe(save->file, SAVE_BACKUP_CHANGED_ELSEWHERE);
-   if ((paid = save_file_pay(save->file, save->path, image, len,
-            true, true, !flush, &changed, NULL)))
+   if (!drop)
+      paid = save_file_pay(save->file, save->path, image, len,
+            true, true, !flush,
+            &changed, NULL);
+   else if ((paid = save_file_pay(save->file, save->path, image,
+               len - drop, true, true, false, &changed, &unpaid)))
+      len -= drop;
+   else if (unpaid == (1 << SAVE_BACKUP_CUT))
+   {
+      retro_atomic_fetch_and_int(&save->file->owed, ~unpaid);
+      retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED);
+      paid  = true;
+      recut = true;
+   }
+   else if (unpaid && !flush)
+      retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED
+            | (save_file_hold(save->file, save->path, image, len, true,
+                  true) ? SAVE_FILE_BACKUP_HELD : 0));
+   if (paid)
    {
       bool dropped;
       bool written = false;
@@ -1113,6 +1140,8 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       if (!dropped)
          autosave_keep_stat(save, own_seq, own_gen, written);
       retro_atomic_store_release_int(&save->committing, 0);
+      if (recut)
+         save_file_owe(save->file, SAVE_BACKUP_CUT);
       if (dropped)
          return;
       if (written)
@@ -1163,7 +1192,8 @@ static bool autosave_take_flush(autosave_t *save)
    /* Backed up already: the main thread writes the file itself. */
    if (!(w & AUTOSAVE_FLUSH_PAID))
       autosave_put(save, save->flush_buf[slot], save->flush_size[slot],
-            save->flush_gen[slot], !(w & AUTOSAVE_FLUSH_KEPT));
+            save->flush_drop[slot], save->flush_gen[slot],
+            !(w & AUTOSAVE_FLUSH_KEPT));
    /* Owed before the slot empties: a main write that finds it empty
     * makes them from the file. */
    if (!(retro_atomic_load_acquire_int(&save->flush[slot])
@@ -1197,7 +1227,7 @@ static bool autosave_take_final(autosave_t *save)
             AUTOSAVE_FLUSH_CLOSED);
    if (retro_atomic_cas_int(&save->final_state, w, w | AUTOSAVE_FLUSH_OUT))
    {
-      autosave_put(save, save->final, save->final_size,
+      autosave_put(save, save->final, save->final_size, save->final_drop,
             retro_atomic_load_acquire_int(&save->main_gen), true);
       save_file_owe_bits(save->file,
             retro_atomic_exchange_int(&save->final_state, 0)
@@ -1351,7 +1381,7 @@ static void autosave_thread(void *data)
          if (due)
          {
             autosave_put(save, save->snapshot, save->snapshot_size,
-                  save->snapshot_gen, false);
+                  save->snapshot_drop, save->snapshot_gen, false);
             if (!save->unwritten)
                st.dirty = false;
             st.retry     = now + (retro_time_t)save->interval * 1000000;
@@ -1454,6 +1484,10 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_cap[0]          = len;
    handle->flush_cap[1]          = len;
    handle->handoff_len           = 0;
+   handle->snapshot_drop         = 0;
+   handle->flush_drop[0]         = 0;
+   handle->flush_drop[1]         = 0;
+   handle->final_drop            = 0;
    handle->final_size            = 0;
    handle->final_cap             = 0;
    handle->generation            = 0;
@@ -1910,7 +1944,7 @@ void autosave_unlock(void)
 
 /* False with no room for @len bytes: @owed goes to the file. */
 static bool autosave_fill(autosave_t *handle, unsigned slot,
-      const void *data, size_t len, int owed, bool kept)
+      const void *data, size_t len, size_t drop, int owed, bool kept)
 {
    if (len > handle->flush_cap[slot])
    {
@@ -1925,6 +1959,7 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
    }
    memcpy(handle->flush_buf[slot], data, len);
    handle->flush_size[slot] = len;
+   handle->flush_drop[slot] = drop;
    handle->flush_owed[slot] = owed;
    handle->flush_gen[slot]  = retro_atomic_load_relaxed_int(
          &handle->main_gen);
@@ -1934,15 +1969,16 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
    return true;
 }
 
-/* Hands @data to the worker of @handle to write after any flush out
- * and before any later image, then @owed. A @kept image is of memory
+/* Hands @data, less its last @drop bytes once copied for the cut, to
+ * the worker of @handle to write after any flush out and before any
+ * later image, then @owed. A @kept image is of memory
  * that stays as it is. Either replaces a kept or backed up image the
  * worker has not taken from the slot filled last. With both slots out
  * otherwise, only @owed is added, to the one filled last; a kept image
  * is left out, as the worker asks for a copy once they are written.
  * Copies; never waits. */
 static void autosave_flush(autosave_t *handle, const void *data,
-      size_t len, int owed, bool kept)
+      size_t len, size_t drop, int owed, bool kept)
 {
    unsigned fill = handle->flush_fill;
    for (;;)
@@ -1954,7 +1990,7 @@ static void autosave_flush(autosave_t *handle, const void *data,
          /* Fails only when the worker has just taken it. */
          if (!retro_atomic_cas_int(&handle->flush[!fill], w, 0))
             continue;
-         autosave_fill(handle, !fill, data, len,
+         autosave_fill(handle, !fill, data, len, drop,
                owed | ((w & AUTOSAVE_FLUSH_PAID)
                   ? 0 : handle->flush_owed[!fill])
                | (w & ~AUTOSAVE_FLUSH_BITS), kept);
@@ -1963,7 +1999,7 @@ static void autosave_flush(autosave_t *handle, const void *data,
       if (!(retro_atomic_load_acquire_int(&handle->flush[fill])
             & AUTOSAVE_FLUSH_FULL))
       {
-         if (autosave_fill(handle, fill, data, len, owed, kept))
+         if (autosave_fill(handle, fill, data, len, drop, owed, kept))
             handle->flush_fill = !fill;
          break;
       }
@@ -1979,13 +2015,14 @@ static void autosave_flush(autosave_t *handle, const void *data,
 }
 
 /* Main thread: @data takes the place of retired writer @h's last
- * image, or follows it once written; @owed is owed once it is. Copies;
+ * image, or follows it once written, less its last @drop bytes once
+ * copied for the cut; @owed is owed once it is. Copies;
  * never waits. 1 when handed; -1 while the last image is being
  * written or is owed a copy of itself: the next save of the files
  * hands it again; 0 once the writer has closed: the main thread
  * writes the file itself. */
 static int autosave_hand(autosave_t *h, const void *data, size_t len,
-      int owed)
+      size_t drop, int owed)
 {
    int w;
    do
@@ -2011,6 +2048,7 @@ static int autosave_hand(autosave_t *h, const void *data, size_t len,
    }
    memcpy(h->final, data, len);
    h->final_size = len;
+   h->final_drop = drop;
    retro_atomic_store_release_int(&h->final_state,
          AUTOSAVE_FLUSH_FULL | owed);
    retro_eventcount_notify(&h->ec);
@@ -2115,7 +2153,7 @@ static void autosave_main_written(autosave_t *handle, const void *data,
 {
    if (     handle
          && (handle->item != SAVE_ITEMS_NONE || len == handle->bufsize))
-      autosave_flush(handle, data, len, 0, true);
+      autosave_flush(handle, data, len, 0, 0, true);
 }
 
 /* Slot @i's live worker, or NULL; its memory in @mem_info. */
@@ -2456,7 +2494,7 @@ static bool content_save_image(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING)))
       {
-         autosave_flush(worker, data, len, 0, false);
+         autosave_flush(worker, data, len, 0, 0, false);
          content_save_written();
          return true;
       }
@@ -2638,7 +2676,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       retro_ctx_memory_info_t live;
       if ((handle = autosave_flushable(slot, &live)))
       {
-         autosave_flush(handle, live.data, live.size, 0, false);
+         autosave_flush(handle, live.data, live.size, 0, 0, false);
          content_save_written();
          return true;
       }
@@ -3564,9 +3602,11 @@ static bool content_save_item_file(const save_items_set_t *set,
       free(data);
       return true;
    }
+   if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
+      drop = it->tail_size;
 #ifdef HAVE_THREADS
    /* Its file's retired writer writes it after what it holds. */
-   if (writer && autosave_hand(writer, data, len, 0))
+   if (writer && autosave_hand(writer, data, len, drop, 0))
    {
       free(data);
       return true;
@@ -3574,15 +3614,13 @@ static bool content_save_item_file(const save_items_set_t *set,
    /* Memory that stays as it is: its worker writes it. */
    if (kept && r->autosave && !autosave_quitting(r->autosave))
    {
-      autosave_flush(r->autosave, data, len, 0, true);
+      autosave_flush(r->autosave, data, len, drop, 0, true);
       content_save_written();
       free(data);
       return true;
    }
    live = autosave_main_write_handle(r->autosave);
 #endif
-   if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
-      drop = it->tail_size;
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
          kept, live, r->autosave);
@@ -3799,6 +3837,9 @@ static bool autosave_fill_item(autosave_t *h)
       r->copy_crc_size = len;
    }
    h->snapshot_size  = len;
+   h->snapshot_drop  =    it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
+                       && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+                       ? it->tail_size : 0;
    h->generation     = generation;
    h->has_generation =    set->iface.get_generation != NULL
                        && !r->generation_stuck;
@@ -4147,6 +4188,7 @@ static void save_item_file_close(const save_items_set_t *old,
    if (image == room)
    {
       h->final_size = len;
+      h->final_drop = drop;
       retro_atomic_store_release_int(&h->final_state, AUTOSAVE_FLUSH_FULL);
       return;
    }
@@ -4373,7 +4415,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
 #ifdef HAVE_THREADS
       if (handle)
       {
-         autosave_flush(handle, mem_info.data, mem_info.size, bits,
+         autosave_flush(handle, mem_info.data, mem_info.size, 0, bits,
                kept);
          content_save_written();
          continue;

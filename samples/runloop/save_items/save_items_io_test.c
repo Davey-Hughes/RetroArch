@@ -4247,7 +4247,9 @@ static void test_autosave_item(void)
 }
 
 /* An item whose copy fails at its worker's check goes to its own held
- * recovery file, replaced as the image changes and named once. */
+ * recovery file, replaced as the image changes and named once;
+ * an EXACT_SIZE item's (pass 1) with the end it writes while its cut
+ * is not copied. */
 static void test_item_held_worker(void)
 {
    unsigned char file[16], other[20], want[16];
@@ -4257,7 +4259,7 @@ static void test_item_held_worker(void)
 
    fill_bytes(file, sizeof(file), 0xb0);
    fill_bytes(other, sizeof(other), 0xd0);
-   for (pass = 0; pass < 1; pass++)
+   for (pass = 0; pass < 2; pass++)
    {
       size_t size = pass ? 16 : 12;
 
@@ -5372,6 +5374,180 @@ static void test_retired_type_change(void)
       autosave_deinit();
    }
 }
+
+/* test_flag_change_tail with a worker: its writes and its last image
+ * keep the end, renamed before the successor's fill reads the file
+ * (pass 0), or taken by that fill while the worker still writes it
+ * (pass 1). */
+static void test_flag_change_tail_worker(void)
+{
+   unsigned char file[16];
+   unsigned char want[16];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0xa0);
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      start();
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      CHECK(event_load_save_files(false), "flag_tail_worker: not loaded");
+      if (!(h = start_autosave(false)))
+         return;
+      memcpy(want, file, sizeof(want));
+      wram[0] = want[0] = 1;
+      capture(h);
+      CHECK(holds(srm_path, want, 16),
+            "flag_tail_worker: the worker dropped the end");
+      wram[2] = want[2] = 3;
+      if (pass)
+         worker_rename(srm_path, 2);
+      items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+      register_items(items, 1);
+      CHECK(     autosave_state.num_retired == 1
+            && !save_item_files.num_orphans,
+            "flag_tail_worker: no last image for its writer");
+      if (pass)
+      {
+         wait_rename_held();
+         event_save_items_fill(false);
+         CHECK(!memcmp(image(), want, 12),
+               "flag_tail_worker: not filled from the last image");
+      }
+      retired_release();
+      CHECK(holds(srm_path, want, 16),
+            "flag_tail_worker: the last image lost the end");
+      event_save_items_fill(false);
+      memcpy(want, image(), 12);
+      wram[1] = want[1] = 2;
+      CHECK(save_files() && holds(srm_path, want, 16),
+            "flag_tail_worker: the successor lost the end");
+      CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) && !errors(),
+            "flag_tail_worker: a copy or an error");
+      autosave_deinit();
+   }
+}
+
+/* An EXACT_SIZE item's worker drops the end once the file is copied
+ * for the cut. A cut owed while it writes gets its own copy once that
+ * write lands, at its next check (pass 0) or by the last image of the
+ * item leaving (pass 1): the first copy predates it. */
+static void test_copy_owed_again(void)
+{
+   unsigned char file[16];
+   unsigned char want[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0x20);
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      start();
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      /* Held renaming its first write, made after the cut's copy */
+      worker_rename(sav_path, 2);
+      iram[0] = 0x77;
+      memcpy(want, image(), sizeof(want));
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+            && holds(newest, file, 16),
+            "copy_owed_again: the end dropped without its copy");
+      items[0].num_segments = 1;
+      register_items(items, 1);
+      if (pass)
+      {
+         register_items(NULL, 0);
+         retired_release();
+      }
+      else
+      {
+         retro_atomic_store_release_int(&worker_rename_mode, 0);
+         wait_worker_done(h);
+         worker_rename(NULL, 0);
+         CHECK(holds(sav_path, want, 12),
+               "copy_owed_again: the first write lost");
+         capture(h);
+         capture(h);
+      }
+      CHECK(holds(sav_path, want, 8),
+            "copy_owed_again: the second cut not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 2
+            && holding(BACKUPS, want, 12) == 1,
+            "copy_owed_again: the second cut without its own copy");
+      CHECK(!recovered() && !errors(), "copy_owed_again: an error");
+      autosave_deinit();
+   }
+}
+
+/* After the copy a type change owed, a cut whose copy fails keeps the
+ * end in the worker too, as SAVE_FILES does: the progress lands and
+ * the copy stays owed until it can be made. */
+static void test_copy_then_cut(void)
+{
+   unsigned char file[12];
+   unsigned char want[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x30);
+   put(blk_flash, file, sizeof(file));
+   items[0]        = buffer_item("a", blk_flash);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   items[0].flags  = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] ^= 0xff;
+   capture(h);
+   capture(h);
+   CHECK(     copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, newest,
+                 sizeof(newest)) == 1
+         && holds(newest, file, 12) && holds(blk_flash, image(), 12),
+         "copy_then_cut: not written after the type change's copy");
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   clear_dir(BLK "/backups");
+   path_rmdir(BLK "/backups");
+   block_copies(true);
+   wram[1] ^= 0xff;
+   memcpy(want, image(), sizeof(want));
+   capture(h);
+   capture(h);
+   CHECK(holds(blk_flash, want, 12),
+         "copy_then_cut: the progress lost while the cut's copy fails");
+   CHECK(!recovered() && !errors(), "copy_then_cut: recovered or an error");
+   block_copies(false);
+   wram[2] ^= 0xff;
+   capture(h);
+   capture(h);
+   CHECK(     holds(blk_flash, image(), 8)
+         && copies(BLK "/backups", SAVE_BACKUP_CUT, newest, sizeof(newest))
+            == 1
+         && holds(newest, want, 12),
+         "copy_then_cut: not cut once copied");
+   autosave_deinit();
+}
 #endif
 
 int main(void)
@@ -5509,6 +5685,9 @@ int main(void)
    test_waiting_image();
    test_waiting_other_spelling();
    test_retired_type_change();
+   test_flag_change_tail_worker();
+   test_copy_owed_again();
+   test_copy_then_cut();
 #endif
 
    save_items_clear();
