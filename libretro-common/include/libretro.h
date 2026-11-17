@@ -3764,7 +3764,8 @@ struct retro_hw_shared_context_interface
  *   or not, the next \c retro_load_game, or \c retro_deinit, whichever comes
  *   first; for an item without \c RETRO_SAVE_FLAG_UNLOAD_WRITES, until
  *   \c retro_unload_game at the latest. A core re-registers before it frees,
- *   replaces or clears a buffer, except one it frees while unloading.
+ *   replaces or clears a buffer, except the buffer of an item without
+ *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES, which it may free while unloading.
  * - Threads. Every callback in both directions runs on the core's thread. The
  *   frontend calls the core's callbacks, and reads buffers, only between core
  *   calls and never while one of its own calls into the core is in progress,
@@ -3785,8 +3786,8 @@ struct retro_hw_shared_context_interface
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
- *   it syncs saves; it does not replace a core-written item's file
- *   meanwhile, as the core may have read it in \c retro_load_game. It calls
+ *   it syncs saves; it replaces a core-written item's file only as Ownership
+ *   allows, as the core may have read it in \c retro_load_game. It calls
  *   \c loaded again after every reload or restore.
  *   An item that a later registration adds, or moves to another file, is
  *   filled and told the same way after that call returns, before the next
@@ -3827,10 +3828,11 @@ struct retro_hw_shared_context_interface
  *   the frontend warns before the load that the item will be rolled back.
  * - Instances. A frontend that runs a second instance of the core (run-ahead)
  *   answers that instance's \c GET_SAVE_FRONTEND_INTERFACE with
- *   \c instance set to \c RETRO_SAVE_INSTANCE_SECONDARY and accepts its
- *   registration without acting on it. A secondary instance persists nothing:
- *   it never writes a core-written item, never runs an unload finalisation
- *   that writes, and its buffers are never filled or written by the frontend.
+ *   \c instance set to \c RETRO_SAVE_INSTANCE_SECONDARY and answers its
+ *   registration as it would the primary's, without acting on it. A
+ *   secondary instance persists nothing: it never writes a core-written
+ *   item, never runs an unload finalisation that writes, and its buffers are
+ *   never filled or written by the frontend.
  *   Its \c legacy_load is never called; its state arrives through
  *   \c retro_unserialize.
  * - Netplay. A frontend may ask the core, through \c redirect, to write a
@@ -3838,9 +3840,9 @@ struct retro_hw_shared_context_interface
  *   may refuse. A redirect ends at \c retro_unload_game and nothing written
  *   there is copied back.
  * - In content. A \c RETRO_SAVE_STORAGE_IN_CONTENT item is the content file
- *   itself. The frontend may copy it but never writes it, and restores a copy
- *   only while the content is closed. Content loaded from inside an archive
- *   is described only.
+ *   itself. The frontend may copy it, and writes it only to restore a copy
+ *   while the content is closed. Content loaded from inside an archive is
+ *   described only.
  * - Cross-core compatibility. Adopting this interface never changes the
  *   bytes, size, layout or name of a file the core already writes, or that
  *   the frontend already writes for it. Memory the core never persisted
@@ -7491,8 +7493,6 @@ struct retro_netpacket_callback
    const char* protocol_version; /* Optional - if not NULL will be used instead of core version to decide if communication is compatible */
 };
 
-/* ---- Save items ------------------------------------------------------ */
-
 /** @defgroup RETRO_SAVE Save items
  * @{
  */
@@ -7534,7 +7534,8 @@ enum retro_save_storage
    RETRO_SAVE_STORAGE_DUMMY           = INT_MAX
 };
 
-/** Bit for a storage kind in \c retro_save_frontend_interface::storage_kinds. */
+/** Bit for a storage kind in
+ * \c retro_save_frontend_interface::storage_kinds. */
 #define RETRO_SAVE_STORAGE_BIT(s) ((uint64_t)1 << (s))
 
 /** How many games an item belongs to. */
@@ -7593,7 +7594,8 @@ enum retro_save_root
    RETRO_SAVE_ROOT_CONTENT_DIR  = 3,
 
    /** The content file itself, for \c RETRO_SAVE_STORAGE_IN_CONTENT only;
-    * \c path is ignored. A frontend never writes it. */
+    * \c path is ignored. A frontend writes it only to restore a copy while
+    * the content is closed. */
    RETRO_SAVE_ROOT_CONTENT_FILE = 4,
 
    /** \c path is absolute, chosen by the core (an ini setting, for example). */
@@ -7638,7 +7640,8 @@ enum retro_save_state_relation
    /** The item is not in states; a load leaves it alone. */
    RETRO_SAVE_STATE_NOT_IN_STATE     = 1,
 
-   /** A load replaces the bytes in memory; the file follows at the next write. */
+   /** A load replaces the bytes in memory; the file follows at the next
+    * write. */
    RETRO_SAVE_STATE_LOAD_OVERWRITES  = 2,
 
    /** A load rewrites the file during \c retro_unserialize. */
@@ -7787,9 +7790,10 @@ struct retro_save_item
     * files, as that directory also holds files the core does not write:
     * other games' saves, the frontend's \c .srm, \c .rtc, savestates,
     * replays and disk index and their write temps, BIOS files. A game
-    * that saves beside its data files uses \c RETRO_SAVE_ROOT_CONTENT_DIR,
-    * \c path "" and include { "*.sav", NULL }. A core that owns a whole
-    * directory names a subfolder instead.
+    * that saves beside its data files, in a directory of its own, uses
+    * \c RETRO_SAVE_ROOT_CONTENT_DIR, \c path "" and include
+    * { "*.sav", NULL }. A core that owns a whole directory names a
+    * subfolder instead.
     */
    const char *const *include;
 
@@ -8037,7 +8041,8 @@ enum retro_save_field
 /** \c retro_save_issue::item for a finding about the call as a whole. */
 #define RETRO_SAVE_ISSUE_NO_ITEM 0xffffffffu
 
-/** One finding of a \c SET_SAVE_INTERFACE call. */
+/** One finding of a \c SET_SAVE_INTERFACE call. This struct never changes
+ * size; a later version adds a new struct and callback instead. */
 struct retro_save_issue
 {
    /** Index into the item array, or \c RETRO_SAVE_ISSUE_NO_ITEM. */
@@ -8081,7 +8086,8 @@ struct retro_save_frontend_interface
     * Out: the kinds supported. */
    uint64_t storage_kinds;
 
-   /** In: the \c RETRO_SAVE_FLAG_* bits the core uses. Out: those understood. */
+   /** In: the \c RETRO_SAVE_FLAG_* bits the core uses.
+    * Out: those understood. */
    uint64_t item_flags;
 
    /** In/out: \c RETRO_SAVE_FEATURE_*. */
@@ -8198,8 +8204,6 @@ struct retro_save_interface
    const struct retro_save_entry_interface *entries;
 };
 
-/* ---- Entries ---- */
-
 /** What kind of save an entry is. */
 enum retro_save_entry_kind
 {
@@ -8280,7 +8284,8 @@ struct retro_save_entry
    unsigned num_files;
 };
 
-/** An entry's icon, as the core renders it. */
+/** An entry's icon, as the core renders it. This struct never changes size;
+ * a later version adds a new struct and callback instead. */
 struct retro_save_icon
 {
    /** XRGB8888, \c frames frames stacked vertically; core-owned until the

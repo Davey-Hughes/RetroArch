@@ -1,14 +1,17 @@
 /* Built as C89 with -pedantic -Werror: names every member, value and
  * callback type of the save interface, and pins each value and the order
- * of each struct's members, so the header stays C89 and none of them
- * move. */
+ * and spacing of each struct's members, so the header stays C89. A
+ * widened member can still pass. */
 #include <stddef.h>
 
 #include <libretro.h>
 
 #define HEADER_CHECK(name, cond) typedef char header_##name[(cond) ? 1 : -1]
+/* a is before b, with no room between them for a member as large as b. */
 #define HEADER_ORDER(name, type, a, b) HEADER_CHECK(name, \
-      offsetof(struct type, a) < offsetof(struct type, b))
+      offsetof(struct type, a) < offsetof(struct type, b) \
+      && offsetof(struct type, b) - offsetof(struct type, a) \
+         < sizeof(((struct type *)0)->a) + sizeof(((struct type *)0)->b))
 
 HEADER_CHECK(interface_version, RETRO_SAVE_INTERFACE_VERSION == 1);
 
