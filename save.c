@@ -2570,7 +2570,8 @@ static bool content_save_image(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (((1 << SAVE_BACKUP_REASON_LAST) - 1) << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, 0, 0, false, false);
+         autosave_flush(worker, data, len, 0, 0, false,
+               worker->wrote_settled);
          content_save_written();
          return true;
       }
@@ -3645,7 +3646,8 @@ static bool save_item_write(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, *drop, 0, false, false);
+         autosave_flush(worker, data, len, *drop, 0, false,
+               worker->wrote_settled);
          content_save_written();
          *drop = 0;
          return true;
@@ -3780,7 +3782,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_file_recover(r->file, it->path, data, len, false);
       if (handed)
       {
-         r->settled = false;
+         r->settled = handed > 0 && settled;
          free(data);
          return true;
       }

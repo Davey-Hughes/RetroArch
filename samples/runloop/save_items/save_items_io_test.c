@@ -8629,6 +8629,149 @@ static void test_snapshot_close_reissue_failed(void)
          "close_reissue_failed: the older snapshot kept");
    event_save_items_deinit();
 }
+
+/* A settled save of the files handed to the item's worker, held in
+ * the cut copy its own write owes: the close keeps the image the
+ * worker wrote. */
+static void test_snapshot_close_handed_worker(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16];
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      unsigned n;
+
+      start();
+      use_can_snapshot = true;
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      iram[0] = 0x78;
+      memcpy(want, image(), sizeof(want));
+      CHECK(     event_save_files(true, false, !pass, true, NULL)
+            && holds(sav_path, file, 16),
+            "close_handed_worker: not handed to the worker");
+      copy_rename(false);
+      wait_worker_done(h);
+      CHECK(holds(sav_path, want, 12),
+            "close_handed_worker: the handed image not last");
+      snapshot_ready = false;
+      iram[0]        = 0x79;
+      n              = saved(sav_path);
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(sav_path, want, 12) && saved(sav_path) == n
+            && logged('I', KEPT) == 1,
+            "close_handed_worker: the handed image not kept");
+      event_save_items_deinit();
+   }
+
+   /* No end to drop, the worker held copying another program's write:
+    * handed through content_save_image(). */
+   {
+      unsigned char file[12];
+      unsigned char other[16];
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      int64_t mtime = 0;
+      unsigned n;
+
+      start();
+      use_can_snapshot = true;
+      fill_bytes(file, sizeof(file), 0x80);
+      put(sav_path, file, sizeof(file));
+      CHECK(     path_get_mtime(sav_path, &mtime)
+            && path_set_mtime(sav_path, mtime - 60),
+            "close_handed_worker: cannot age the file");
+      items[0] = buffer_item("a", sav_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      fill_bytes(other, sizeof(other), 0x90);
+      put(sav_path, other, sizeof(other));
+      copy_rename(true);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      wram[0] = 2;
+      memcpy(want, image(), sizeof(want));
+      CHECK(     event_save_files(true, false, false, true, NULL)
+            && holds(sav_path, other, 16),
+            "close_handed_worker: not handed past the changed file");
+      copy_rename(false);
+      wait_worker_done(h);
+      CHECK(holds(sav_path, want, 12),
+            "close_handed_worker: the image handed past the changed file not last");
+      snapshot_ready = false;
+      wram[0]        = 3;
+      n              = saved(sav_path);
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(sav_path, want, 12) && saved(sav_path) == n
+            && logged('I', KEPT) == 1,
+            "close_handed_worker: the image handed past the changed file not kept");
+      event_save_items_deinit();
+   }
+}
+
+/* A settled save of the files handed to its file's retired writer,
+ * the item with no live worker: the close keeps the image the retired
+ * writer wrote. */
+static void test_snapshot_close_handed_retired(void)
+{
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(save_files() && !exists(srm_path),
+         "close_handed_retired: written beside its writer");
+   retired_release();
+   CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
+         && !save_item_files.files[0].autosave,
+         "close_handed_retired: not handed over");
+   snapshot_ready = false;
+   wram[0]        = 4;
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
+         && logged('I', KEPT) == 1,
+         "close_handed_retired: the handed image not kept");
+   event_save_items_deinit();
+}
 #endif
 
 int main(void)
@@ -8826,6 +8969,8 @@ int main(void)
    test_snapshot_close_superseded();
    test_snapshot_close_main_settled();
    test_snapshot_close_reissue_failed();
+   test_snapshot_close_handed_worker();
+   test_snapshot_close_handed_retired();
 #endif
    test_item_no_room();
 
