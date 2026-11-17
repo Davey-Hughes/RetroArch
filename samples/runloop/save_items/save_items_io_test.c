@@ -87,7 +87,7 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 }
 
 #define MAX_LOG 128
-static char log_lines[MAX_LOG][320];
+static char log_lines[MAX_LOG][PATH_MAX_LENGTH * 2];
 static unsigned log_num;
 
 static void log_line(char level, const char *fmt, va_list ap)
