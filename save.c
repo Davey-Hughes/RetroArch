@@ -2782,6 +2782,16 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
    return ok;
 }
 
+/* An untouched image with no file to compare with is not written. */
+static bool save_item_untouched(bool initial, uint32_t crc, size_t size,
+      const char *path, const void *data, size_t len)
+{
+   return   initial
+         && len == size
+         && !path_is_valid(path)
+         && encoding_crc32(0, (const uint8_t*)data, len) == crc;
+}
+
 /* Fills item @i from @o, the newest image waiting for its file. A
  * refused image is still written, and the file copied before the
  * item's own write. A registration from blob_load() carries the record
@@ -2816,7 +2826,18 @@ static bool content_load_item_waiting(const save_items_set_t *set,
          save_file_notice(MSG_SAVE_FILE_UNREADABLE, o->path, true);
    }
    else if (regs == save_item_files.registrations)
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      /* What the load gave the ended item: still no file for it */
+      if (save_item_untouched(o->initial, o->initial_crc,
+               o->initial_size, o->path, o->data, o->len))
+      {
+         r->initial      = true;
+         r->initial_crc  = o->initial_crc;
+         r->initial_size = o->initial_size;
+      }
       save_item_take_waiting(it->path, typed);
+   }
    return ok;
 }
 
@@ -3109,16 +3130,6 @@ static bool save_item_write(struct save_file *f, const char *path,
    return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
          compress, sync, rewrite, copy, false, kept, NULL, true, NULL,
          NULL);
-}
-
-/* An untouched image with no file to compare with is not written. */
-static bool save_item_untouched(bool initial, uint32_t crc, size_t size,
-      const char *path, const void *data, size_t len)
-{
-   return   initial
-         && len == size
-         && !path_is_valid(path)
-         && encoding_crc32(0, (const uint8_t*)data, len) == crc;
 }
 
 static bool content_save_item_file(const save_items_set_t *set,

@@ -2833,6 +2833,41 @@ static void test_waiting_refused(void)
    }
 }
 
+/* An untouched item with no file, its set refused and registered again
+ * at once: the new item takes the waiting image, the load's, and writes
+ * no file. One changed byte writes it, and so does a change before the
+ * refusal. */
+static void test_waiting_untouched(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!save_item_files.num_orphans,
+         "waiting_untouched: the waiting image not taken");
+   CHECK(save_files() && !exists(srm_path),
+         "waiting_untouched: a file for an untouched buffer");
+   wram[1] = 0x44;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "waiting_untouched: the change not written");
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "waiting_untouched: a changed waiting image not written");
+}
+
 /* Another format at a file whose last image still waits: the copy
  * holds that image, the newest of the old type, not the older file.
  * A save of the files that makes no copies leaves the file alone. */
@@ -3890,6 +3925,7 @@ int main(void)
    test_type_change_copy_named();
    test_same_name_two_folders();
    test_waiting_refused();
+   test_waiting_untouched();
    test_type_change_waiting();
    test_type_change_twice();
    test_type_change_blob_gone();
