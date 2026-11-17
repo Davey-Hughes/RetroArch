@@ -65,6 +65,7 @@ enum save_backup_reason
    SAVE_BACKUP_REPLACED,
    SAVE_BACKUP_DELETED,
    SAVE_BACKUP_PREVIOUS_SESSION,
+   SAVE_BACKUP_MID_SAVE,
    SAVE_BACKUP_REASON_LAST
 };
 
@@ -159,10 +160,14 @@ size_t save_backups_held_name(char *s, size_t len, const char *path,
 bool save_backups_held(const char *path);
 
 /* The name save_backups_copy_to() would give a copy of @path into @s.
- * Writes no file. */
+ * Writes no file. No other writer of this process takes the name until
+ * *@claim goes to save_backups_unclaim(), once its file or temporary
+ * exists. */
 enum save_backup_result save_backups_name_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason);
+      enum save_backup_reason reason, int *claim);
+
+void save_backups_unclaim(int claim);
 
 /* Deletes the temporary files of @path's @reason copies in @dir: copies
  * that never finished. Returns the copies themselves, newest first,
@@ -253,10 +258,32 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
+/* As save_backups_recover_away(); *@existing: the file already held
+ * @data, so is not the caller's to replace */
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing);
+
+/* As save_backups_recover_away(), always in a file of its own */
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync);
+
+/* Whether the caller made the recovery file @file */
+typedef bool (*save_backups_mine_t)(const char *file, void *data);
+
+/* As save_backups_recover(), or without @beside
+ * save_backups_recover_away(), where only a file @mine takes serves */
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data);
+
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any), from where save_backups_recover() writes; its length, or 0. */
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime);
+
+/* Whether recovery files of @a and @b can go by one name: in a folder
+ * both are looked for in, a cut leaves the same game and extension */
+bool save_backups_recovery_alike(const char *a, const char *b);
 
 #define SAVE_BACKUPS_FOLDERS_FILE "save_folders.json"
 

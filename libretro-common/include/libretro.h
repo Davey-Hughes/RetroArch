@@ -3888,11 +3888,14 @@ struct retro_calendar_time_interface
  * for them until a later call succeeds, and the legacy memories they
  * retired go back to the frontend's own saving. A call made from inside
  * \c blob_size, \c blob_save, \c get_generation or \c can_snapshot returns
- * \c false and registers nothing; \c get_issues says why. The core makes it
- * from \c retro_run instead. A core treats a \c false return as it treats a
- * frontend without this interface. A frontend may leave out an item it
- * cannot keep; get_path then returns 0 for it, and the core saves it as it
- * would without this interface. \c get_issues says why an item was left out.
+ * \c false, registers nothing and leaves the registered set as it is;
+ * \c get_issues says why. The core makes it from \c retro_run instead. A
+ * core treats a \c false return as it treats a frontend without this
+ * interface. A frontend may leave out an item it cannot keep; get_path then
+ * returns 0 for it, and the core saves it as it would without this
+ * interface. \c get_issues says why an item was left out.
+ * A call from inside \c retro_unload_game changes nothing (see Ordering at
+ * unload).
  *
  * Rules every core and frontend must follow:
  *
@@ -3929,8 +3932,11 @@ struct retro_calendar_time_interface
  *   that registered them until the next \c SET_SAVE_INTERFACE call, refused
  *   or not, the next \c retro_load_game, or \c retro_deinit, whichever comes
  *   first; for an item without \c RETRO_SAVE_FLAG_UNLOAD_WRITES, until
- *   \c retro_unload_game at the latest. A core re-registers before it frees,
- *   replaces or clears a buffer, except the buffer of an item without
+ *   \c retro_unload_game at the latest. A call from inside
+ *   \c retro_unload_game does not end the pointers of an item with
+ *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES registered when the unload began,
+ *   which stay valid until \c retro_deinit. A core re-registers before it
+ *   frees, replaces or clears a buffer, except the buffer of an item without
  *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES, which it may free while unloading.
  * - Threads. Every callback in both directions runs on the core's thread. The
  *   frontend calls the core's callbacks, and reads buffers, only between core
@@ -3938,31 +3944,46 @@ struct retro_calendar_time_interface
  *   except the snapshot it takes during the core's own \c SET_SAVE_INTERFACE
  *   call; so a core may mutate a buffer in place during \c retro_serialize.
  *   A frontend's worker threads see copies only.
- * - Copies. A frontend copies an item only while \c can_snapshot returns
- *   true or is \c NULL, and asks again on a later frame when it returns
- *   false. After a while it saves a frontend-owned item anyway; it never
- *   keeps a backup taken while the answer was false. When the answer is
- *   false for the image it writes at unload, it keeps the last image it
- *   took while the answer was true if that is its latest copy of the item,
- *   and otherwise writes the current image. It writes the current
- *   image anyway when it must, such as while a backup of the file is still
- *   owed or an image it took has not reached the file. A copy of a
- *   core-written item counts only if \c can_snapshot returned true before
+ * - Copies. A frontend takes an item's image only while \c can_snapshot
+ *   returns true or is \c NULL, except as below. At a save while it returns
+ *   false, the ones at unload and before a state load included, it saves
+ *   instead the last image it took while the answer was true, if no image
+ *   it took to save while the answer was false is newer, and asks again at
+ *   the next save; it may put that image in a recovery file instead when the
+ *   item's layout has changed since; before it has taken one, it may keep
+ *   the file it filled the item from the same way. Otherwise it takes the
+ *   current image. It takes the current image whatever the answer during a
+ *   \c SET_SAVE_INTERFACE call that closes the item or moves it to another
+ *   file. It may also take it while a backup of the file is still owed or
+ *   after a write of the file failed, and, if it saves on a timer, once the
+ *   answer has stayed false for a while. Before a write replaces a finished
+ *   save with an image taken while the answer was false, it keeps one
+ *   backup of the file, first writing a finished image it has not written
+ *   yet or putting it in a recovery file. A backup of the file may still
+ *   hold a save the game had not finished. When it saves
+ *   the last image or keeps the file instead at unload or before a state
+ *   load, or at a save made before the platform may end the process, it
+ *   also copies the current image of a frontend-owned item, whatever the
+ *   answer, into a recovery file unless a file already holds it. A copy of
+ *   a core-written item counts only if \c can_snapshot returned true before
  *   and after it and \c get_generation did not change in between.
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
  *   it syncs saves; it replaces a core-written item's file only as Ownership
  *   allows, as the core may have read it in \c retro_load_game. It calls
- *   \c loaded again after every reload or restore.
+ *   \c loaded again after every reload or restore, except as Save states
+ *   says.
  *   An item that a later registration adds, or moves to another file, is
  *   filled and told the same way after that call returns, before the next
- *   \c retro_run, and so is one that grows over bytes the frontend kept past
- *   its end; for a call made from inside \c loaded or \c legacy_load, after
- *   that callback returns, never from inside it. A file read from
- *   \c legacy_paths goes whole to \c legacy_load when the core set it and
- *   negotiated \c RETRO_SAVE_FEATURE_LEGACY_LOAD; otherwise it is loaded as
- *   the item's own file would be. A \c false from \c legacy_load or
+ *   frame, and so is one that grows over bytes the frontend kept past its
+ *   end; for a call made from inside \c loaded or \c legacy_load, after
+ *   that callback returns, never from inside it. Hidden \c retro_run calls
+ *   of run-ahead, preemptive frames or netplay rollback may come before
+ *   that fill. A file read from \c legacy_paths goes whole to
+ *   \c legacy_load when the core set it and negotiated
+ *   \c RETRO_SAVE_FEATURE_LEGACY_LOAD; otherwise it is loaded as the item's
+ *   own file would be. A \c false from \c legacy_load or
  *   \c blob_load for a legacy name moves the frontend to the next one; for
  *   the item's own file it leaves the item as it was. \c loaded is called
  *   whether or not a file was read. A core may register again from inside
@@ -3977,30 +3998,53 @@ struct retro_calendar_time_interface
  *   writes it after \c retro_unload_game returns. For an item with
  *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES it takes the image after
  *   \c retro_unload_game returns instead, so writes the core makes while
- *   unloading (an emulated power-off, a final export) reach the file; the
- *   core keeps that item's buffers, blob callbacks and \c can_snapshot
- *   working until \c retro_deinit. A core may free other items' buffers in
- *   \c retro_unload_game.
- * - Save states. These rules apply to state loads the user asks for, never
- *   to run-ahead, rewind or netplay rollback loads. A frontend restores every
- *   frontend-owned buffer whose scope is \c RETRO_SAVE_SCOPE_SHARED,
- *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after
- *   \c retro_unserialize and calls \c loaded, because a state belongs to one
- *   game and a shared container to many. Per-game and unstated buffers
- *   follow the frontend's own setting. Before the load it keeps a copy of
- *   each frontend-owned item's file, and copies every core-written item
- *   marked \c RETRO_SAVE_STATE_LOAD_OVERWRITES or
- *   \c _LOAD_WRITES_FILE, requesting \c RETRO_SAVE_OP_FLUSH first; such an
- *   item whose \c write_timing is not \c RETRO_SAVE_WRITE_THROUGH needs
- *   \c request. After the load, for each such item restored by the
- *   same scope rule, it writes the copy back if the load rewrote the file and
- *   requests \c RETRO_SAVE_OP_RELOAD. For an item whose core cannot reload,
- *   the frontend warns before the load that the item will be rolled back.
+ *   unloading (an emulated power-off, a final export) reach the file. The
+ *   core finishes those writes, its own threads' included, before
+ *   \c retro_unload_game returns, so \c can_snapshot returns true for the
+ *   item after it; it keeps that item's buffers, blob callbacks and
+ *   \c can_snapshot working until \c retro_deinit. A core may free other
+ *   items' buffers in \c retro_unload_game. A \c SET_SAVE_INTERFACE call
+ *   from inside \c retro_unload_game returns \c true and changes nothing:
+ *   the frontend writes the items registered when \c retro_unload_game was
+ *   called.
+ * - Save states. These rules apply to the state loads a user asks for
+ *   (from a file or from memory, an undone load included) and to the first
+ *   state a replay loads: its start state, loaded when it starts playing
+ *   or, while it is being recorded, at its first seek back. They never
+ *   apply to run-ahead, rewind or netplay rollback loads, to a replay's
+ *   later loads (its checkpoints as it plays on, and the states each seek
+ *   loads, its start state included), or to a checkpoint a tool rolls back
+ *   to. Seeking back while recording discards the play after the point it
+ *   returns to, as rewind does. A replay's first load gets only the
+ *   saving, copying and warning done before a load and restores nothing,
+ *   so the replay plays as recorded. After a user's load
+ *   that succeeds, a frontend restores every frontend-owned item whose
+ *   scope is \c RETRO_SAVE_SCOPE_SHARED, \c _ACCESSORY, \c _CONSOLE or
+ *   \c _OTHER_CONTENT and calls \c loaded, because a state belongs to one
+ *   game and a shared container to many; a load that fails restores
+ *   nothing, even when its \c retro_unserialize returned true. Per-game,
+ *   per-content and unstated items follow the frontend's own setting. It
+ *   restores the image it took before the load, as Copies allows. A
+ *   \c SET_SAVE_INTERFACE call made during the load (from
+ *   \c retro_serialize, \c retro_unserialize, \c blob_load or \c loaded)
+ *   gives up the rest of that restore and every \c loaded call still owed
+ *   for it, items already restored included; the copy of each file kept
+ *   before the load still holds its image. Before the load it saves each
+ *   frontend-owned item as Copies says and keeps a copy of its file,
+ *   whatever that setting says. With \c RETRO_SAVE_FEATURE_REQUESTS
+ *   negotiated, it also copies every core-written item marked
+ *   \c RETRO_SAVE_STATE_LOAD_OVERWRITES or \c _LOAD_WRITES_FILE, requesting
+ *   \c RETRO_SAVE_OP_FLUSH first when its \c write_timing is not
+ *   \c RETRO_SAVE_WRITE_THROUGH; after the load, for each such item
+ *   restored by the same scope rule, it writes the copy back if the load
+ *   rewrote the file and requests \c RETRO_SAVE_OP_RELOAD; for an item
+ *   whose core cannot reload it warns before the load that the item will
+ *   be rolled back.
  *   These rules apply per instance: a state acts only on the items of the
  *   instance it is loaded into. A secondary instance gets none of them. A
  *   read-only one gets the restore and \c loaded only, from images the
- *   frontend took before the load: nothing is saved or copied, and
- *   \c request is not called.
+ *   frontend took before the load as Copies allows: nothing is saved or
+ *   copied, and \c request is not called.
  * - Instances. A frontend may run more than one instance of the core in one
  *   process. Each \c RETRO_SAVE_INSTANCE_PRIMARY instance has its own
  *   answers from \c get_path and \c RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
@@ -4097,8 +4141,11 @@ struct retro_calendar_time_interface
  *
  * @param[in] data <tt>const struct retro_save_interface *</tt>.
  * Behavior is undefined if \c NULL.
- * @return \c true if the set was registered. \c false if it was refused:
- * no set is registered, and the previous one is closed as described above.
+ * @return \c true if the set was registered, or the call came from inside
+ * \c retro_unload_game (see Ordering at unload). \c false if it was
+ * refused: it registers nothing and, unless made from inside \c blob_size,
+ * \c blob_save, \c get_generation or \c can_snapshot, closes the previous
+ * set as described above.
  * @see RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
  * @see retro_save_interface
  */
@@ -8168,9 +8215,10 @@ enum retro_save_write_timing
 #define RETRO_SAVE_FLAG_EXACT_SIZE             ((uint64_t)1 << 9)
 
 /** The core writes the item while unloading (an emulated power-off, a final
- * export). A frontend writes the image it takes after \c retro_unload_game
- * returns, not the one just before, and the core keeps the item's buffers
- * and callbacks working until \c retro_deinit. */
+ * export) and finishes those writes before \c retro_unload_game returns. A
+ * frontend writes the image it takes after \c retro_unload_game returns, not
+ * the one just before, and the core keeps the item's buffers and callbacks
+ * working until \c retro_deinit. */
 #define RETRO_SAVE_FLAG_UNLOAD_WRITES          ((uint64_t)1 << 10)
 
 /** One memory block of a frontend-owned buffer. */
@@ -8421,7 +8469,8 @@ enum retro_save_instance
 
 /**
  * Writes the resolved path of an item into \c buf.
- * @param item Index into the most recently registered item array.
+ * @param item Index into the most recently registered item array; inside
+ * \c retro_unload_game, the one registered when it was called.
  * @return The length the full path needs, excluding the terminator; 0 if
  * the item has no path. The result is truncated when it does not fit.
  */
@@ -8526,7 +8575,8 @@ struct retro_save_issue
  * until the content unloads, and returns how many. A finding of the
  * check at the first fill (see \c SET_SAVE_INTERFACE, Ownership) follows
  * them while the pointer stays valid: only the count grows. A frontend
- * may return 0.
+ * may return 0. A call from inside \c retro_unload_game that returns
+ * \c true leaves the findings as they were.
  */
 typedef unsigned (RETRO_CALLCONV *retro_save_get_issues_t)(
       const struct retro_save_issue **issues);
@@ -8583,8 +8633,8 @@ typedef uint64_t (RETRO_CALLCONV *retro_save_get_generation_t)(unsigned item);
  * where the game's writes end may return false until the item has not
  * changed for a short time, as standalone emulators wait before writing
  * a card; it keeps that time short. After \c retro_unload_game returns, a
- * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES unless
- * a write to it is still running on another thread.
+ * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES: it
+ * has finished its writes to that item (see Ordering at unload).
  */
 typedef bool (RETRO_CALLCONV *retro_save_can_snapshot_t)(unsigned item);
 

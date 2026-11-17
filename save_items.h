@@ -137,6 +137,8 @@ typedef struct save_items_state
    /* A SET without that GET, or off the core's thread, was logged. */
    bool unasked_told;
    bool thread_told;
+   /* retro_unload_game() began: a SET changes nothing. */
+   bool unloading;
    /* The core's name, for the lines save.c logs. */
    char *core;
    /* GET_SAVE_DIRECTORY, the savestate root, the content's directory
@@ -259,6 +261,10 @@ const char *save_items_take_left_out(void);
  * they read. */
 bool save_items_can_register(void);
 
+/* retro_unload_game() begins: no SET changes anything until
+ * save_items_clear(). */
+void save_items_unloading(void);
+
 void save_items_clear(void);
 
 /* Bytes item @i of @set holds now: its segments and kept tail, or
@@ -284,6 +290,10 @@ bool save_items_copy_out(const save_items_set_t *set, unsigned i,
 /* The segments alone: @len is save_items_size() less the tail. */
 bool save_items_copy_out_head(const save_items_set_t *set, unsigned i,
       void *buf, size_t len);
+
+/* encoding_crc32() of what save_items_copy_out() gives buffer item @i,
+ * read in place */
+uint32_t save_items_crc(const save_items_set_t *set, unsigned i);
 
 /* Loads @len bytes into item @i: the leading segments of a buffer (a
  * short image leaves the rest as it is, a long one is cut), or the
