@@ -114,6 +114,7 @@ static struct save_items_paths plain_paths(void)
    p.savefile            = "/saves/Game.v1.2.srm";
    p.savefile_dir        = "/saves";
    p.save_root           = "/saves";
+   p.state_root          = "/states";
    p.system_dir          = "/bios";
    p.content             = "/roms/nes/Game.v1.2.nes";
    p.savestate           = "/states/Game.v1.2.state";
@@ -2997,6 +2998,157 @@ static void test_reserved_any_root(void)
    save_items_clear();
 }
 
+/* A folder item holds none of the copies the frontend keeps beside
+ * saves and states: those of the save directory, the content's
+ * directory and the savestate root, and those beside a file under none
+ * of those. */
+static void test_reserved_holding(void)
+{
+   static const char *const sav[] = { "*.sav", NULL };
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+
+   /* Saves in the content's directory, the save root still set */
+   p.savefile     = "/roms/nes/Game.v1.2.srm";
+   p.savefile_dir = "/roms/nes";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_CONTENT_DIR, "");
+   items[0].include = sav;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(save_items_path_is_live("/roms/nes/Game.sav"));
+   assert(!save_items_path_is_live("/roms/nes/backups/Game - 2026-11-16 "
+         "12-00-00 - 0001-x - f - r.sav"));
+   assert(!save_items_path_is_live("/roms/nes/Records/x.sav"));
+   assert(save_items_check_memory(0x101, "/roms/nes/backups/a.sav")
+         == SAVE_ITEMS_NONE);
+   assert(save_items_check_memory(0x101, "/roms/nes/a.sav") == 0);
+
+   /* Saves elsewhere: the content's directory keeps only "backups" */
+   p = plain_paths();
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_CONTENT_DIR, "");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!save_items_path_is_live("/roms/nes/Backups/x.sav"));
+   assert(save_items_path_is_live("/roms/nes/system/x.sav"));
+   assert(save_items_path_is_live("/roms/nes/cards/backups/x.sav"));
+
+   /* The sorted save directory */
+   p.savefile     = "/saves/TestCore/Game.v1.2.srm";
+   p.savefile_dir = "/saves/TestCore";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(save_items_path_is_live("/saves/TestCore/cards/a.sav"));
+   assert(!save_items_path_is_live("/saves/TestCore/backups/a.sav"));
+   assert(!save_items_path_is_live("/saves/TestCore/records/a.json"));
+
+   /* The savestate root */
+   p = plain_paths();
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   p.state_root                         = "/st/states";
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/st");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/st/states/x.sav"));
+   assert(!save_items_path_is_live("/st/states/backups/Game.state"));
+   assert(save_items_path_is_live("/st/states/records/x.sav"));
+   assert(save_items_path_is_live("/st/states/sub/backups/x.sav"));
+
+   /* Beside a file under none of them; a folder of that name under
+    * one is the core's */
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/other");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/other/x.sav"));
+   assert(!save_items_path_is_live("/other/backups/x - 2026 - r.sav"));
+   assert(!save_items_path_is_live("/other/sub/BACKUPS/x.sav"));
+   assert(save_items_path_is_live("/other/backups/sub/x.sav"));
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/cards");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/saves/cards/backups/x.sav"));
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/bios/dc");
+   items[0].include = folder_all;
+   register_fresh(items, 1, &p);
+   assert(save_items_path_is_live("/bios/dc/backups/x.sav"));
+   save_items_clear();
+}
+
+/* A system directory in the save directory's "system" folder: its own
+ * files are not kept from items there, as their copies go where the
+ * system directory's do. Every other reserved place still is. */
+static void test_reserved_system_dir(void)
+{
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   p.system_dir = "/saves/system";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.bin");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "System/x.sav");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "../backups/x");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   p.legacy_live[RETRO_MEMORY_RTC]      = false;
+   p.disk_index                         = NULL;
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_SYSTEM_DIR, "dc");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   assert(save_items_path_is_live("/saves/system/dc/vmu.bin"));
+
+   /* No save root: the content's directory is it */
+   p = plain_paths();
+   p.save_root  = NULL;
+   p.system_dir = "/roms/nes/system";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.bin");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+
+   /* Outside the system directory "system" stays kept */
+   p = plain_paths();
+   p.system_dir = "/saves/system/bios";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "system/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.bin");
+   register_fresh(items, 1, &p);
+   assert(!cur()->items[0].left_out);
+   p.system_dir = "/bios";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "system/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "the save directory's "
+         "\"system\" folder is kept"));
+   p.system_dir = "/saves/cloud-sync";
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.bin");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   p.system_dir = "/saves/backups/bios";
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   p.system_dir   = "/saves/system";
+   p.savefile_dir = NULL;
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "system/x.sav");
+   register_fresh(items, 1, &p);
+   assert(cur()->items[0].left_out);
+   save_items_clear();
+}
+
 /* A frontend-owned item's write temps are no other item's file. */
 static void test_write_temps(void)
 {
@@ -3256,6 +3408,8 @@ int main(void)
    test_no_file_reregister();
    test_dot_dot();
    test_reserved_any_root();
+   test_reserved_holding();
+   test_reserved_system_dir();
    test_write_temps();
    test_given_back();
    test_legacy_cut();

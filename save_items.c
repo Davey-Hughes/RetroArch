@@ -783,8 +783,12 @@ static void save_items_check_item(save_items_check_t *c,
                RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
                "%u: no content is loaded at that index",
                src->content_index);
+      /* "system" with a save directory is the resolved file's to
+       * decide: it may be the system directory's own */
       if (     src->root == RETRO_SAVE_ROOT_SAVE_DIR
-            && (reserved = save_items_reserved(tidied)))
+            && (reserved = save_items_reserved(tidied))
+            && (   !string_is_equal(reserved, SAVE_BACKUPS_SYSTEM_DIR)
+                || string_is_empty(paths->savefile_dir)))
          save_items_find(c, i, src, RETRO_SAVE_FIELD_PATH,
                RETRO_SAVE_VERDICT_LEFT_OUT,
                "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
@@ -1160,13 +1164,78 @@ static bool save_items_selects(const save_item_t *f, const char *name,
    return !f->item.exclude || !save_items_match(f->item.exclude, name, buf);
 }
 
-/* The folder the frontend keeps in the save root that @path is in;
- * NULL when none. */
+/* The first @len characters of @path are @dir or inside it. */
+static bool save_items_within(const char *path, size_t len,
+      const char *dir)
+{
+   size_t n = dir ? strlen(dir) : 0;
+   return   n && n <= len
+         && string_starts_with_case_insensitive(path, dir)
+         && (n == len || path[n] == '/' || path[n] == '\\');
+}
+
+/* The folder save_items_reserved() names that @path, inside @dir, is
+ * in; NULL when none, or when the system directory is in that folder
+ * and holds @path: its copies go where the system directory's do. */
+static const char *save_items_reserved_in(const char *path,
+      const char *dir)
+{
+   const char *sys = save_items_st.system_dir;
+   if (!dir || !save_items_inside(path, dir))
+      return NULL;
+   if (     sys && save_items_inside(sys, dir)
+         && string_is_equal(save_items_reserved(sys + strlen(dir) + 1),
+               SAVE_BACKUPS_SYSTEM_DIR)
+         && save_items_within(path, strlen(path), sys))
+      return NULL;
+   return save_items_reserved(path + strlen(dir) + 1);
+}
+
+/* @path is in the "backups" folder save_backups.c keeps beside a file
+ * under none of its roots. */
+static bool save_items_backups_beside(const char *path)
+{
+   size_t start;
+   size_t end = strlen(path);
+   while (end && path[end - 1] != '/' && path[end - 1] != '\\')
+      end--;
+   if (!end--)
+      return false;
+   for (start = end; start; start--)
+      if (path[start - 1] == '/' || path[start - 1] == '\\')
+         break;
+   if (     !start
+         || end - start != STRLEN_CONST(SAVE_BACKUPS_DIR)
+         || !string_starts_with_case_insensitive(path + start,
+               SAVE_BACKUPS_DIR))
+      return false;
+   start--;
+   return   !save_items_within(path, start, save_items_st.save_dir)
+         && !save_items_within(path, start, save_items_st.savefile_dir)
+         && !save_items_within(path, start, save_items_st.state_dir)
+         && !save_items_within(path, start, save_items_st.content_dir)
+         && !save_items_within(path, start, save_items_st.system_dir);
+}
+
+/* The folder the frontend keeps that @path is in, as save_backups.c
+ * writes its copies and records there: one the save root or the save
+ * directory keeps, the "backups" folder of the savestate root or the
+ * content's directory, or one beside a file under none of those. NULL
+ * when none. */
 static const char *save_items_kept_folder(const char *path)
 {
-   const char *dir = save_items_st.save_dir;
-   return   dir && save_items_inside(path, dir)
-         ? save_items_reserved(path + strlen(dir) + 1) : NULL;
+   const char *kept;
+   if (     (kept = save_items_reserved_in(path, save_items_st.save_dir))
+         || (kept = save_items_reserved_in(path,
+               save_items_st.savefile_dir)))
+      return kept;
+   if (     string_is_equal(save_items_reserved_in(path,
+               save_items_st.state_dir), SAVE_BACKUPS_DIR)
+         || string_is_equal(save_items_reserved_in(path,
+               save_items_st.content_dir), SAVE_BACKUPS_DIR)
+         || save_items_backups_beside(path))
+      return SAVE_BACKUPS_DIR;
+   return NULL;
 }
 
 /* Folder item @f holds @path: it is inside, and selected. */
@@ -2127,16 +2196,33 @@ static char *save_items_dir(char *s, const char *dir, const char *in)
    return *s ? s : NULL;
 }
 
-/* Keeps the save root for save_items_kept_folder(), as save_backups.c
- * takes it: the content's directory when it is empty. */
-static void save_items_set_save_dir(const struct save_items_paths *paths)
+/* @dir, as save_items_dir() takes it, into @s. */
+static void save_items_keep_dir(char **s, const char *dir, const char *in,
+      char *buf)
 {
-   char *dir = (char*)malloc(PATH_MAX_LENGTH);
-   free(save_items_st.save_dir);
-   save_items_st.save_dir = NULL;
-   if (save_items_dir(dir, paths->save_root, paths->content))
-      save_items_st.save_dir = strdup(dir);
-   free(dir);
+   free(*s);
+   *s = NULL;
+   if (save_items_dir(buf, dir, in))
+      *s = strdup(buf);
+}
+
+/* Keeps the directories save_items_kept_folder() tests, as
+ * save_backups.c takes its roots: the save root is the content's
+ * directory when it is empty. */
+static void save_items_set_dirs(const struct save_items_paths *paths)
+{
+   char *buf = (char*)malloc(PATH_MAX_LENGTH);
+   save_items_keep_dir(&save_items_st.save_dir, paths->save_root,
+         paths->content, buf);
+   save_items_keep_dir(&save_items_st.savefile_dir, paths->savefile_dir,
+         NULL, buf);
+   save_items_keep_dir(&save_items_st.state_dir, paths->state_root, NULL,
+         buf);
+   save_items_keep_dir(&save_items_st.content_dir, NULL, paths->content,
+         buf);
+   save_items_keep_dir(&save_items_st.system_dir, paths->system_dir, NULL,
+         buf);
+   free(buf);
 }
 
 /* Leaves out an item whose file is in a folder the frontend keeps in
@@ -2144,20 +2230,20 @@ static void save_items_set_save_dir(const struct save_items_paths *paths)
  * at one of those two that is not the directory of its own root, as ""
  * is, is checked as one there. */
 static void save_items_check_kept(save_items_check_t *c,
-      save_items_set_t *set, const struct save_items_paths *paths)
+      save_items_set_t *set)
 {
    unsigned i;
-   char *buf       = (char*)malloc(2 * PATH_MAX_LENGTH);
-   const char *dir = save_items_dir(buf, paths->savefile_dir, NULL);
+   char *buf       = (char*)malloc(PATH_MAX_LENGTH);
+   const char *dir = save_items_st.savefile_dir;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *it      = &set->items[i];
       const char *reserved = NULL;
       if (it->left_out || !it->path)
          continue;
-      if (     !(reserved = save_items_kept_folder(it->path))
-            && dir && save_items_inside(it->path, dir))
-         reserved = save_items_reserved(it->path + strlen(dir) + 1);
+      if (!(reserved = save_items_reserved_in(it->path,
+               save_items_st.save_dir)))
+         reserved = save_items_reserved_in(it->path, dir);
       if (reserved)
       {
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -2171,8 +2257,7 @@ static void save_items_check_kept(save_items_check_t *c,
             && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
             && (   string_is_equal_noncase(it->path, save_items_st.save_dir)
                 || string_is_equal_noncase(it->path, dir))
-            && !save_items_names_own_root(&it->item,
-                  buf + PATH_MAX_LENGTH))
+            && !save_items_names_own_root(&it->item, buf))
       {
          c->left = false;
          save_items_check_root_folder(c, i, &it->item);
@@ -2244,9 +2329,9 @@ bool save_items_register(const struct retro_save_interface *iface,
       save_items_check_item(&c, iface, set, i, &src, paths);
    }
 
-   save_items_set_save_dir(paths);
+   save_items_set_dirs(paths);
    save_items_resolve_set(set, paths);
-   save_items_check_kept(&c, set, paths);
+   save_items_check_kept(&c, set);
    save_items_check_unnamed(&c, set, paths);
    save_items_check_files(&c, set, cur, paths);
    save_items_check_legacy(&c, set, paths);
@@ -2554,7 +2639,15 @@ bool save_items_can_register(void)
 void save_items_clear(void)
 {
    free(save_items_st.save_dir);
-   save_items_st.save_dir = NULL;
+   free(save_items_st.savefile_dir);
+   free(save_items_st.state_dir);
+   free(save_items_st.content_dir);
+   free(save_items_st.system_dir);
+   save_items_st.save_dir     = NULL;
+   save_items_st.savefile_dir = NULL;
+   save_items_st.state_dir    = NULL;
+   save_items_st.content_dir  = NULL;
+   save_items_st.system_dir   = NULL;
    save_items_drop_previous();
    save_items_set_free(save_items_st.current);
    save_items_st.current       = NULL;

@@ -143,6 +143,13 @@ typedef struct save_items_state
    bool thread_told;
    /* The core's name, for the lines save.c logs. */
    char *core;
+   /* GET_SAVE_DIRECTORY, the savestate root, the content's directory
+    * and GET_SYSTEM_DIRECTORY, tidied, for the folders the frontend
+    * keeps; NULL when not known. */
+   char *savefile_dir;
+   char *state_dir;
+   char *content_dir;
+   char *system_dir;
    /* The save root, tidied: the folders the frontend keeps in it hold
     * no item's files. NULL when not known. */
    char *save_dir;
@@ -165,6 +172,8 @@ struct save_items_paths
    /* The save directory before sorting by core or content, which keeps
     * the frontend's own folders; the content's directory when empty. */
    const char *save_root;
+   /* The savestate directory before sorting. */
+   const char *state_root;
    /* GET_SYSTEM_DIRECTORY. */
    const char *system_dir;
    /* The content path outside a subsystem session. */

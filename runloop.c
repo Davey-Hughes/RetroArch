@@ -2143,6 +2143,7 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->savefile            = runloop_st->name.savefile;
    paths->savefile_dir        = runloop_st->savefile_dir;
    paths->save_root           = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   paths->state_root          = dir_get_ptr(RARCH_DIR_SAVESTATE);
    paths->system_dir          = runloop_system_dir(config_get_ptr());
    paths->content             = path_get(RARCH_PATH_CONTENT);
    paths->savestate           = runloop_st->name.savestate;
