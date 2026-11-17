@@ -3342,6 +3342,12 @@ static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Renames into the copies' folder held while set */
+static bool copy_hooked;
+static retro_atomic_int_t copy_rename_mode =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t copy_rename_held =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
 static struct retro_vfs_interface rename_iface;
 
 static int RETRO_CALLCONV refusing_rename(const char *old_path,
@@ -3358,6 +3364,14 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       while (retro_atomic_load_acquire_int(&worker_rename_mode) == 2)
          retro_sleep(1);
       retro_atomic_store_release_int(&worker_rename_held, 0);
+   }
+   if (     retro_atomic_load_acquire_int(&copy_rename_mode)
+         && strstr(new_path, BACKUPS))
+   {
+      retro_atomic_store_release_int(&copy_rename_held, 1);
+      while (retro_atomic_load_acquire_int(&copy_rename_mode))
+         retro_sleep(1);
+      retro_atomic_store_release_int(&copy_rename_held, 0);
    }
    return retro_vfs_file_rename_impl(old_path, new_path);
 }
@@ -3385,7 +3399,8 @@ static void rename_vfs(void)
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
-   info.iface = *refused_temp || *worker_temp ? &rename_iface : NULL;
+   info.iface = *refused_temp || *worker_temp || copy_hooked
+      ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
 }
@@ -3415,6 +3430,32 @@ static void worker_rename(const char *path, int mode)
    strlcat(worker_temp, AUTOSAVE_TMP_SUFFIX, sizeof(worker_temp));
    retro_atomic_store_release_int(&worker_rename_mode, mode);
    rename_vfs();
+}
+#endif
+
+#ifdef HAVE_THREADS
+/* A copy's rename into the copies' folder held while @on. Set while
+ * the workers wait; letting go leaves the VFS as it is. */
+static void copy_rename(bool on)
+{
+   retro_atomic_store_release_int(&copy_rename_mode, on ? 1 : 0);
+   if (on && !copy_hooked)
+   {
+      copy_hooked = true;
+      rename_vfs();
+   }
+}
+
+static void wait_copy_held(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&copy_rename_held))
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "the copy's rename not reached");
 }
 #endif
 
@@ -6100,6 +6141,51 @@ static void test_given_back_reinit(void)
       autosave_deinit();
    }
 }
+
+/* A cut owed again while the worker makes the file's cut copy, held
+ * in that copy's rename, is not paid by it: the worker's next write
+ * makes a copy of its own, of the image this one wrote. */
+static void test_cut_owed_inside_copy(void)
+{
+   unsigned char file[16];
+   unsigned char want[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(sav_path, file, sizeof(file));
+   items[0]       = buffer_item("a", sav_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   copy_rename(true);
+   iram[0] = 0x77;
+   memcpy(want, image(), sizeof(want));
+   autosave_lock();
+   autosave_unlock();
+   wait_copy_held();
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(     holds(sav_path, want, 12)
+         && copies(BACKUPS, SAVE_BACKUP_CUT, newest, sizeof(newest)) == 1
+         && holds(newest, file, 16),
+         "cut_owed_inside_copy: the first write or its copy lost");
+   capture(h);
+   capture(h);
+   CHECK(holds(sav_path, want, 8),
+         "cut_owed_inside_copy: the second cut not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 2
+         && holding(BACKUPS, want, 12) == 1,
+         "cut_owed_inside_copy: the second cut without its own copy");
+   CHECK(!recovered() && !errors(), "cut_owed_inside_copy: an error");
+   autosave_deinit();
+}
 #endif
 
 int main(void)
@@ -6249,6 +6335,7 @@ int main(void)
    test_given_back_held();
    test_given_back_autosave();
    test_given_back_reinit();
+   test_cut_owed_inside_copy();
 #endif
 
    save_items_clear();

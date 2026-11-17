@@ -214,30 +214,36 @@ static struct save_file *save_file_get(unsigned slot)
    return save_file_slots[slot];
 }
 
-static void save_file_owe(struct save_file *f,
-      enum save_backup_reason reason)
-{
-   if (f)
-      retro_atomic_fetch_or_int(&f->owed, 1 << reason);
-}
+/* owed: 1 << reason; while a reason's copy is made, also its mark,
+ * 1 << (reason + SAVE_FILE_PAYING). A debt raised meanwhile clears the
+ * mark first, so that copy does not pay it. */
+#define SAVE_FILE_PAYING 16
+#define SAVE_FILE_OWED   ((1 << SAVE_FILE_PAYING) - 1)
 
 /* @bits: 1 << enum save_backup_reason each */
 static void save_file_owe_bits(struct save_file *f, int bits)
 {
    if (f && bits)
+   {
+      retro_atomic_fetch_and_int(&f->owed, ~(bits << SAVE_FILE_PAYING));
       retro_atomic_fetch_or_int(&f->owed, bits);
+   }
 }
 
-/* In owed above the reasons: raised in the step that owes its copy, so
- * a payer that finds one raised finds that copy owed or made. */
+static void save_file_owe(struct save_file *f,
+      enum save_backup_reason reason)
+{
+   save_file_owe_bits(f, 1 << reason);
+}
+
+/* In owed above the reasons and their marks: raised in the step that
+ * owes its copy, so a payer that finds one raised finds that copy owed
+ * or made. */
 #define SAVE_FILE_OWED_BLANKED_SEEN (1 << 29)
 #define SAVE_FILE_OWED_CUT_SEEN     (1 << 30)
-#define SAVE_FILE_OWED_REASONS      ((1 << SAVE_BACKUP_REASON_LAST) - 1)
-/* A reason's mark, 1 << (reason + SAVE_FILE_OWED_PAYING), while one
- * thread makes its copy: the other leaves the file until it is made. */
-#define SAVE_FILE_OWED_PAYING       16
 
-/* Owes @reason's copy unless @seen is raised. */
+/* Owes @reason's copy unless @seen is raised; as save_file_owe(), a
+ * copy under way then does not pay it. */
 static void save_file_owe_once(struct save_file *f,
       enum save_backup_reason reason, int seen)
 {
@@ -248,7 +254,8 @@ static void save_file_owe_once(struct save_file *f,
       if (owed & seen)
          return;
    } while (!retro_atomic_cas_int(&f->owed, owed,
-            owed | seen | (1 << reason)));
+            (owed & ~(1 << (reason + SAVE_FILE_PAYING)))
+            | seen | (1 << reason)));
 }
 
 /* @path's size and mtime in one word, so either thread reads or keeps
@@ -417,8 +424,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
     * shrink or an erase. */
    if (len < (size_t)retro_atomic_load_acquire_size(&f->loaded))
       save_file_owe_once(f, SAVE_BACKUP_CUT, SAVE_FILE_OWED_CUT_SEEN);
-   if (!(owed = retro_atomic_load_acquire_int(&f->owed)
-            & SAVE_FILE_OWED_REASONS))
+   if (!(owed = retro_atomic_load_acquire_int(&f->owed) & SAVE_FILE_OWED))
       return true;
    if (!copy)
    {
@@ -430,7 +436,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
    {
       int now;
       unsigned seq = 0;
-      int mark     = 1 << (r + SAVE_FILE_OWED_PAYING);
+      int mark     = 1 << (r + SAVE_FILE_PAYING);
       enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
       enum save_backup_result res;
       if (!(owed & (1 << r)))
@@ -454,7 +460,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
          retro_atomic_fetch_and_int(&f->owed, ~mark);
          if (unpaid)
             *unpaid = retro_atomic_load_acquire_int(&f->owed)
-                  & SAVE_FILE_OWED_REASONS;
+                  & SAVE_FILE_OWED;
          if (!hold)
          {
             RARCH_WARN("[SRAM] Couldn't back up \"%s\" (%s) before "
@@ -490,7 +496,14 @@ static bool save_file_pay(struct save_file *f, const char *path,
          retro_atomic_store_release_int(&f->cut_place, (int)place);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_CUT_COPIED);
       }
-      retro_atomic_fetch_and_int(&f->owed, ~(mark | (1 << r)));
+      for (;;)
+      {
+         now = retro_atomic_load_acquire_int(&f->owed);
+         if (     !(now & mark)
+               || retro_atomic_cas_int(&f->owed, now,
+                  now & ~(mark | (1 << r))))
+            break;
+      }
    }
    return true;
 }
@@ -2525,7 +2538,7 @@ static bool content_save_image(struct save_file *f, const char *path,
        * memory after it. */
       if (     paid && copy && f && worker
             && (retro_atomic_load_acquire_int(&f->owed)
-               & (SAVE_FILE_OWED_REASONS << SAVE_FILE_OWED_PAYING)))
+               & (((1 << SAVE_BACKUP_REASON_LAST) - 1) << SAVE_FILE_PAYING)))
       {
          autosave_flush(worker, data, len, 0, 0, false);
          content_save_written();
