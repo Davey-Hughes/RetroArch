@@ -7215,9 +7215,8 @@ static void test_type_change_uncopied(void)
                == (pass == 5 ? 1 : 0),
             "type_change_uncopied: an image lost");
       /* Pass 5: the kept image's copy and the item's write each fail,
-       * into the file the worker's check held its image in, named by
-       * that check and again by the close's save */
-      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == (pass == 5 ? 2u : 1u),
+       * into the file the worker's check held its image in and named */
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
             "type_change_uncopied: the recovery not shown once");
 #endif
    }
