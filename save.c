@@ -169,6 +169,9 @@ struct save_file
    bool type_owed;
    /* The last claim's item is not of the newest image's type */
    bool type_newest_other;
+   /* An item gave this file's memory back and may have written it:
+    * autosave's first copy is written, changed or not */
+   bool given_back;
 };
 
 typedef struct autosave autosave_t;
@@ -908,9 +911,6 @@ struct autosave_st
    bool load_started;
    /* autosave_init()'s; 0 while autosave is off */
    unsigned interval;
-   /* Legacy memories an item gave back (1 << type), whose file it may
-    * have written: their first copy is written, changed or not */
-   unsigned given_back;
    bool compress;
    /* Slot i, given back later, starts then */
    bool *waits;
@@ -2086,14 +2086,14 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
 
    for (i = 0; i < task_save_files->size; i++)
    {
-      unsigned type = task_save_files->elems[i].attr.i;
+      struct save_file *f = save_file_get(i);
       if (save_item_slot_held(i))
          autosave_state.waits[i] = true;
       else
          autosave_start_slot(i,
                   autosave_state.every
                || (i < autosave_state.carry_num && autosave_state.carry[i])
-               || (type < 32 && (autosave_state.given_back & (1u << type))));
+               || (f && f->given_back));
    }
 
    autosave_carry_drop();
@@ -3205,9 +3205,6 @@ void event_save_items_deinit(void)
       free(save_item_files.files[i].aside);
       free(save_item_files.files[i].stopped);
    }
-#ifdef HAVE_THREADS
-   autosave_state.given_back = 0;
-#endif
    free(save_item_files.files);
    save_item_orphans_free();
    memset(&save_item_files, 0, sizeof(save_item_files));
@@ -4993,6 +4990,20 @@ static bool save_item_memory_core_owned(unsigned type)
    return false;
 }
 
+#ifdef HAVE_THREADS
+static void save_files_given_back(unsigned type)
+{
+   unsigned k;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+   {
+      struct save_file *f;
+      if (     (unsigned)task_save_files->elems[k].attr.i == type
+            && (f = save_file_get(k)))
+         f->given_back = true;
+   }
+}
+#endif
+
 /* Item @i of @old left the set or its file changed: its last image is
  * written at the next save of the files, even when a new item names
  * that file. Nothing is kept for an item not filled yet, a blob whose
@@ -5017,8 +5028,8 @@ static void save_item_file_close(const save_items_set_t *old,
 #ifdef HAVE_THREADS
    autosave_t *h              = r->autosave;
 
-   if (r->taken_up && it->item.legacy_memory < 32)
-      autosave_state.given_back |= 1u << it->item.legacy_memory;
+   if (r->taken_up)
+      save_files_given_back(it->item.legacy_memory);
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
    if (     h && !(r->file && save_file_type_owed(r->file))

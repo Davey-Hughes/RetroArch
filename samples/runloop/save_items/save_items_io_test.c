@@ -10955,6 +10955,56 @@ static void test_given_back_autosave(void)
    autosave_deinit();
 }
 
+/* A subsystem memory, its type past any bit mask, given back: autosave
+ * started again from the settings writes its first copy, changed or
+ * not, as it does for save RAM. */
+static void test_given_back_reinit_subsystem(void)
+{
+   char slot[PATH_MAX_LENGTH];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   union string_list_elem_attr attr;
+   autosave_t *h;
+   autosave_t *r;
+
+   fill_pathname_join(slot, dir_s, "game.sub", sizeof(slot));
+   start();
+   attr.i = SUB_MEMORY;
+   string_list_append(task_save_files, slot, attr);
+   legacy_size            = 12;
+   items[0]               = buffer_item("sub", slot);
+   items[0].legacy_memory = SUB_MEMORY;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   worker_rename(slot, 2);
+   wram[0] = 2;
+   memcpy(last, image(), 12);
+   register_items(NULL, 0);
+   wait_rename_held();
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   retired_release();
+   CHECK(holds(slot, last, 12),
+         "given_back_subsystem: the last image not written");
+   autosave_deinit();
+   CHECK(autosave_init(false, 1), "given_back_subsystem: autosave_init");
+   if (!(r = autosave_state.list[0]))
+   {
+      CHECK(0, "given_back_subsystem: the memory's autosave not started");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   capture(r);
+   CHECK(holds(slot, legacy_ram, 12),
+         "given_back_subsystem: its first copy not written");
+   autosave_deinit();
+}
+
 /* Autosave started again from the settings after save RAM was given
  * back writes its first copy, changed or not, and nothing while a
  * departed item's image still waits for the file: restarted once the
@@ -15061,6 +15111,7 @@ int main(void)
    test_item_write_cut_unpaid_stays();
    test_given_back_autosave();
    test_given_back_reinit();
+   test_given_back_reinit_subsystem();
    test_given_back_deinit();
    test_given_back_returns_worker();
    test_left_out_worker_keeps_held();
