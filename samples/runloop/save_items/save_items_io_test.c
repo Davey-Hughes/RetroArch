@@ -3081,8 +3081,161 @@ static void test_snapshot_close_unthreaded(void)
             && logged('I', KEPT) == !pass && snapshot_calls == 2,
             pass ? "close_unthreaded: kept across a frame"
                  : "close_unthreaded: the settled image not kept");
+      CHECK(     holding("cfg/recovery", image(), 12) == (unsigned)!pass
+            && recovered() == (unsigned)!pass
+            && notices(MSG_SAVE_RECOVERY_NEWER) == (unsigned)!pass
+            && notice_num == (unsigned)!pass,
+            "close_unthreaded: the image now not set aside once");
       event_save_items_deinit();
    }
+}
+
+/* The image the close keeps from the file goes to a new recovery
+ * file, unless the file or the newest recovery file holds it. Pass 0:
+ * it is the file's; 1: an UNLOAD_WRITES item's, after the unload; 2:
+ * nowhere takes it; 3: a held file exists; 4: a synced save set it
+ * aside first; 5: the file is dated ahead, then a load. */
+static void test_close_aside(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      unsigned char settled[12], file[12], other[16], held_img[12];
+      char held[PATH_MAX_LENGTH];
+      int64_t mtime = 0;
+      struct retro_save_item items[1];
+      const char *path = pass == 2 || pass == 3 ? blk_srm : srm_path;
+
+      start();
+      use_can_snapshot = true;
+      items[0]         = buffer_item("srm", path);
+      if (pass == 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      if (pass == 2 || pass == 3)
+      {
+         path_mkdir(BLK);
+         fill_bytes(file, sizeof(file), 0xb0);
+         put(blk_srm, file, sizeof(file));
+      }
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass == 3)
+      {
+         fill_bytes(other, sizeof(other), 0xd0);
+         put(blk_srm, other, sizeof(other));
+         block_copies(true);
+         wram[0] = 1;
+         memcpy(held_img, image(), sizeof(held_img));
+         CHECK(     !event_save_files(true, false, false, true, NULL)
+               && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, held,
+                  sizeof(held)) == 1
+               && holds(held, held_img, 12),
+               "close_aside: not held");
+         block_copies(false);
+      }
+      wram[0] = 2;
+      memcpy(settled, image(), sizeof(settled));
+      CHECK(save_files() && holds(path, settled, 12),
+            "close_aside: the settled save");
+      snapshot_ready = false;
+      notice_num     = 0;
+      if (pass)
+         wram[1] = 3;
+      if (pass == 2)
+      {
+         block_copies(true);
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      }
+      if (pass == 4)
+         CHECK(     save_files() && recovered() == 1
+               && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "close_aside: not set aside at the synced save");
+      if (pass == 5)
+         CHECK(     path_get_mtime(srm_path, &mtime)
+               && path_set_mtime(srm_path, mtime + 10),
+               "close_aside: mtime");
+      event_save_items_unloading(true, false);
+      if (pass == 1)
+         wram[2] = 4;
+      event_save_items_final(true, false, false);
+      CHECK(holds(path, settled, 12) && logged('I', KEPT) == 1,
+            "close_aside: the finished save not kept");
+      switch (pass)
+      {
+         case 0:
+            CHECK(!recovered() && !notice_num,
+                  "close_aside: the file's image set aside");
+            break;
+         case 2:
+            CHECK(     !recovered() && notice_num == 1
+                  && notices(MSG_SAVE_WRITE_FAILED) == 1
+                  && logged('W', "is lost") == 1,
+                  "close_aside: a lost image not told once");
+            save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+                  "as_core");
+            block_copies(false);
+            break;
+         case 3:
+            CHECK(     holds(held, held_img, 12) && recovered() == 2
+                  && holding("cfg/recovery", image(), 12) == 1
+                  && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+                  "close_aside: the held file not left as it was");
+            break;
+         default:
+            CHECK(     recovered() == 1
+                  && holding("cfg/recovery", image(), 12) == 1
+                  && notices(MSG_SAVE_RECOVERY_NEWER) == 1
+                  && notice_num == 1
+                  && logged('W', "Unsaved progress") == 1,
+                  pass == 1 ? "close_aside: not the image after the unload"
+                            : "close_aside: not set aside once");
+            break;
+      }
+      event_save_items_deinit();
+      if (pass == 5)
+      {
+         relaunch();
+         register_items(items, 1);
+         event_load_save_files(false);
+         CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "close_aside: not announced at the next load");
+         event_save_items_deinit();
+      }
+   }
+}
+
+/* A synced save of the files (a suspend's) sets aside the image it
+ * keeps from the file; an explicit save and a kept flush do not. */
+static void test_suspend_aside(void)
+{
+   unsigned char settled[12];
+   struct retro_save_item items[1];
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   memcpy(settled, image(), sizeof(settled));
+   CHECK(save_files() && holds(srm_path, settled, 12),
+         "suspend_aside: the settled save");
+   snapshot_ready = false;
+   wram[1]        = 2;
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && holds(srm_path, settled, 12) && !recovered() && !notice_num,
+         "suspend_aside: set aside at an explicit save");
+   event_flush_kept_save_files(true, false);
+   CHECK(holds(srm_path, settled, 12) && !recovered() && !notice_num,
+         "suspend_aside: set aside at a kept flush");
+   CHECK(     save_files() && holds(srm_path, settled, 12)
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_RECOVERY_NEWER) == 1 && notice_num == 1,
+         "suspend_aside: not set aside at a synced save");
+   CHECK(save_files() && recovered() == 1 && notice_num == 1,
+         "suspend_aside: set aside twice");
+   event_save_items_deinit();
 }
 
 /* The core gives no image to write: logged at each save of the files,
@@ -9305,12 +9458,18 @@ static void test_snapshot_close(void)
    wram[0]        = 2;
    CHECK(save_files() && holds(srm_path, done, 12),
          "snapshot_close: written while running");
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "snapshot_close: not set aside while running");
    core_frames(1, 60.0);
    autosave_deinit();
    close_items();
    CHECK(     holds(srm_path, done, 12) && !saved(srm_path)
          && logged('I', KEPT) == 2,
          "snapshot_close: the settled image not kept");
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && recovered() == 1 && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "snapshot_close: the image now not set aside once");
    event_save_items_deinit();
 
    /* True again at the unload: the image now. */
@@ -9934,6 +10093,98 @@ static void test_snapshot_close_refused_retired(void)
       event_save_items_deinit();
    }
 }
+
+/* The close writes the image lent to it, then sets the image now
+ * aside. Pass 0: a stopped worker's, at the final write; 1: the same
+ * at the close's save of the files; 2: one its retired writer
+ * refused. */
+static void test_close_aside_stopped(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char lent[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass < 2)
+      {
+         wram[0] = 1;
+         CHECK(autosave_fill_item(h), "close_aside_stopped: no snapshot");
+         memcpy(lent, image(), sizeof(lent));
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+      }
+      else
+      {
+         worker_rename(srm_path, 2);
+         wram[0] = 1;
+         autosave_lock();
+         autosave_unlock();
+         wait_rename_held();
+         wram[0] = 2;
+         register_items(NULL, 0);
+         register_items(items, 1);
+         event_save_items_fill(false);
+         wram[0] = 3;
+         CHECK(save_files() && !exists(srm_path),
+               "close_aside_stopped: written beside its writer");
+         worker_rename_next();
+         wram[0] = 4;
+         memcpy(lent, image(), sizeof(lent));
+         CHECK(save_files() && !saved(srm_path),
+               "close_aside_stopped: written beside its writer");
+         retired_release();
+      }
+      snapshot_ready = false;
+      wram[1]        = 5;
+      autosave_deinit();
+      if (pass == 1)
+         save_files();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, lent, 12), "close_aside_stopped: not lent");
+      CHECK(     recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1
+            && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+            "close_aside_stopped: the image now not set aside");
+      event_save_items_deinit();
+   }
+}
+
+/* A stopped worker's snapshot of an item the game never touched: no
+ * file, and the close sets nothing aside. */
+static void test_close_aside_untouched(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   CHECK(autosave_fill_item(h), "close_aside_untouched: no snapshot");
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   snapshot_ready = false;
+   autosave_deinit();
+   close_items();
+   CHECK(!exists(srm_path) && !recovered() && !notice_num,
+         "close_aside_untouched: an untouched image set aside");
+   event_save_items_deinit();
+}
 #endif
 
 int main(void)
@@ -10032,6 +10283,8 @@ int main(void)
    test_close_while_held_writes_nothing();
    test_final_write_saves_off();
    test_snapshot_close_unthreaded();
+   test_close_aside();
+   test_suspend_aside();
    test_save_no_image();
    test_close_unfilled();
    test_type_change_copy_named();
@@ -10155,6 +10408,8 @@ int main(void)
    test_snapshot_close_handed_worker();
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
+   test_close_aside_stopped();
+   test_close_aside_untouched();
 #endif
    test_item_in_place_failed_then();
    test_item_no_room();

@@ -1114,14 +1114,32 @@ static bool eep_copied(void)
    return core_eep_ready() != 0;
 }
 
+/* @path's recovery files holding @data, in the three places */
+static unsigned unsaved_holding(const char *path, const unsigned char *data,
+      size_t len)
+{
+   char p[PATH_MAX_LENGTH];
+   unsigned n = 0;
+   if (save_backups_dir(p, sizeof(p), path))
+      n += copies_holding(p, path, SAVE_BACKUP_UNSAVED, data, len);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_CONFIG, false))
+      n += copies_holding(p, path, SAVE_BACKUP_UNSAVED, data, len);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_APP_DATA, false))
+      n += copies_holding(p, path, SAVE_BACKUP_UNSAVED, data, len);
+   return n;
+}
+
 /* snapshot: closed while can_snapshot() says the game is still saving.
- * The file keeps the image autosave took while it said true: SAVE_FILES
- * and the write after retro_unload_game() add nothing, and no copy or
- * recovery file appears. */
+ * The file keeps the image autosave took while it said true and no
+ * copy appears; the image then goes to a recovery file, SAVE_FILES's
+ * before retro_unload_game() and the final write's after it. */
 static void lane_snapshot(void)
 {
    static char bin[PATH_MAX_LENGTH];
    static char kept[PATH_MAX_LENGTH + 40];
+   unsigned char want[SRM_SIZE];
    settings_t *settings = config_get_ptr();
    unsigned before      = failures;
    unsigned interval    = settings->uints.autosave_interval;
@@ -1163,8 +1181,18 @@ static void lane_snapshot(void)
    snprintf(kept, sizeof(kept), "Kept the last finished save of \"%s\"",
          snapshot_srm);
    CHECK(log_count(kept) == 1, "snapshot: %u logs", log_count(kept));
-   CHECK(lane_files(snapshot_srm, SAVE_BACKUP_REASON_LAST, 0, 0),
+   CHECK(lane_files(snapshot_srm, SAVE_BACKUP_REASON_LAST, 0, 2),
          "snapshot: files");
+   memset(want, 0, sizeof(want));
+   want[2] = 0x99;
+   want[3] = 0x99;
+   CHECK(unsaved_holding(snapshot_srm, want, sizeof(want)) == 1,
+         "snapshot: the image before the unload not set aside");
+   want[0] = 0x5a;
+   CHECK(unsaved_holding(snapshot_srm, want, sizeof(want)) == 1,
+         "snapshot: the image after the unload not set aside");
+   CHECK(log_count("Unsaved progress: ") == 2,
+         "snapshot: %u unsaved logs", log_count("Unsaved progress: "));
    free(done);
    settings->uints.autosave_interval = interval;
    filestream_delete(bin);

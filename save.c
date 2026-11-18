@@ -2515,6 +2515,19 @@ static void save_file_keep_recovery(unsigned slot)
          task_save_files->elems[slot].data);
 }
 
+/* @path holds @data, compared in place */
+static bool save_file_matches(const char *path, const void *data,
+      size_t len)
+{
+#if defined(HAVE_COMPRESSION)
+   /* rzip refuses a 0-byte file. */
+   return   (!len && !path_get_size(path))
+         || rzipstream_matches_buf(path, data, len);
+#else
+   return filestream_matches_buf(path, data, len);
+#endif
+}
+
 /**
  * content_save_image:
  * @f                : @path's state
@@ -2557,15 +2570,7 @@ static bool content_save_image(struct save_file *f, const char *path,
        * Size first, then compare without owning a copy, stopping at
        * the first differing byte - which is the case that goes on to
        * write. */
-#if defined(HAVE_COMPRESSION)
-      /* rzip refuses a 0-byte file. */
-      if (     (!len && !path_get_size(path))
-            || rzipstream_matches_buf(path, data,
-               len))
-#else
-      if (filestream_matches_buf(path, data,
-               len))
-#endif
+      if (save_file_matches(path, data, len))
       {
          RARCH_LOG("[SRAM] %s \"%s\" (unchanged, skipping write).\n",
                msg_hash_to_str(MSG_SAVED_SUCCESSFULLY_TO),
@@ -2851,6 +2856,9 @@ struct save_item_file
    /* Its image just before retro_unload_game(), for the final write */
    void *unload;
    size_t unload_size;
+   /* The image then, when its file keeps another: set aside */
+   void *aside;
+   size_t aside_size;
    bool unloading;
    /* Since the last frame, its file holds an image taken while
     * can_snapshot() said true; kept since then, and said so */
@@ -2943,6 +2951,7 @@ void event_save_items_deinit(void)
       autosave_item_retire(i);
 #endif
       free(save_item_files.files[i].unload);
+      free(save_item_files.files[i].aside);
       free(save_item_files.files[i].stopped);
    }
 #ifdef HAVE_THREADS
@@ -3908,6 +3917,55 @@ static bool save_item_keeps(const save_items_set_t *set, unsigned i,
    return true;
 }
 
+/* @data, item @i's image its file kept another over: a new recovery
+ * file, synced, unless a write would skip it or the newest recovery
+ * file holds it. Frees @data. */
+static void save_item_aside(const save_items_set_t *set, unsigned i,
+      void *data, size_t len)
+{
+   char *rec;
+   int64_t saved            = 0;
+   int64_t made             = 0;
+   const char *path         = set->items[i].path;
+   struct save_item_file *r = &save_item_files.files[i];
+   if (     !data
+         || save_item_untouched(r->initial, r->initial_crc,
+               r->initial_size, path, data, len)
+         || save_file_matches(path, data, len)
+         || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
+   {
+      free(data);
+      return;
+   }
+   if (     !save_backups_find_recovery(rec, PATH_MAX_LENGTH, path,
+               INT64_MIN)
+         || !filestream_matches_buf(rec, data, len))
+   {
+      if (     save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data,
+                  len, true)
+            || save_backups_recover(rec, PATH_MAX_LENGTH, path, data, len,
+                  true))
+      {
+         /* Newer than the save, or the next load misses it (FAT: 2 s) */
+         if (     path_get_mtime(path, &saved)
+               && path_get_mtime(rec, &made)
+               && made <= saved)
+            path_set_mtime(rec, saved + 2);
+         save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
+               save_backups_place_of(rec), false, true);
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+      }
+      else
+      {
+         save_file_notice(MSG_SAVE_WRITE_FAILED, path, false);
+         RARCH_WARN("[SRAM] The newest image of \"%s\" is lost: no "
+               "recovery folder took it.\n", path);
+      }
+   }
+   free(rec);
+   free(data);
+}
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
@@ -3917,8 +3975,14 @@ static bool content_save_item_file(const save_items_set_t *set,
    bool ready = save_items_can_snapshot(set, i);
    /* A state load replaces the image next: written as it is. */
    if (save_item_keeps(set, i, ready || flush, &data, &len))
-      return !data || save_item_put(set, i, data, len, compress, sync,
+   {
+      bool ok = !data || save_item_put(set, i, data, len, compress, sync,
             rewrite, copy, flush, kept, owed, true);
+      /* A close's or a suspend's save: the image now goes aside */
+      if (sync && !kept && save_item_take(set, i, &data, &len))
+         save_item_aside(set, i, data, len);
+      return ok;
+   }
    if (!save_item_take(set, i, &data, &len))
       return false;
    return !data || save_item_put(set, i, data, len, compress, sync,
@@ -4665,6 +4729,7 @@ void event_save_items_registered(void)
       {
          save_item_file_close(old, i, set);
          free(save_item_files.files[i].unload);
+         free(save_item_files.files[i].aside);
          free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
@@ -4948,6 +5013,8 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
       if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
                &r->unload, &r->unload_size))
          save_item_take(set, i, &r->unload, &r->unload_size);
+      else if (is_sram_used)
+         save_item_take(set, i, &r->aside, &r->aside_size);
    }
 }
 
@@ -4977,7 +5044,10 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
       struct save_item_file *r = &save_item_files.files[i];
       void *data               = r->unload;
       size_t len               = r->unload_size;
+      void *aside              = r->aside;
+      size_t aside_size        = r->aside_size;
       r->unload                = NULL;
+      r->aside                 = NULL;
       if (!r->unloading)
       {
          if (     !r->taken_up
@@ -4985,18 +5055,24 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
                || !(set->items[i].item.flags
                   & RETRO_SAVE_FLAG_UNLOAD_WRITES))
             continue;
-         if (     !save_item_keeps(set, i,
-                     save_items_can_snapshot(set, i), &data, &len)
-               && !save_item_take(set, i, &data, &len))
+         if (save_item_keeps(set, i, save_items_can_snapshot(set, i),
+                  &data, &len))
+         {
+            if (is_sram_used)
+               save_item_take(set, i, &aside, &aside_size);
+         }
+         else if (!save_item_take(set, i, &data, &len))
             continue;
       }
       r->unloading = false;
-      if (!data)
-         continue;
       if (is_sram_used)
-         save_item_put(set, i, data, len, compress_files, true, rewrite,
-               true, false, false, 0, false);
-      else
+      {
+         if (data)
+            save_item_put(set, i, data, len, compress_files, true,
+                  rewrite, true, false, false, 0, false);
+         save_item_aside(set, i, aside, aside_size);
+      }
+      else if (data)
       {
          struct save_file *f = save_item_rec_file(set, i);
          if (f && (f->rec_flags & SAVE_FILE_REC_RAN))
