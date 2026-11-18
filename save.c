@@ -402,15 +402,31 @@ static int save_file_held_name(const char *path)
    return (int)(hash & 0x7fffffff);
 }
 
-/* @data in a recovery file of its own, the held one being another
+/* No hold may replace recovery file @rec */
+static bool save_file_not_held(struct save_file *f, const char *rec)
+{
+   int held = retro_atomic_load_acquire_int(&f->held);
+   return   held == SAVE_FILE_HELD_NONE
+         || (   held == SAVE_FILE_HELD_MADE
+             &&    retro_atomic_load_acquire_int(&f->held_name)
+                != save_file_held_name(rec));
+}
+
+/* @data in a recovery file no hold replaces, the held one being another
  * era's */
 static bool save_file_hold_aside(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
-   bool ok   = false;
-   char *rec = len ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
-   if (rec && save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data,
-            len, sync))
+   bool ok       = false;
+   bool existing = false;
+   char *rec     = len ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   if (     rec
+         && save_backups_recover_found(rec, PATH_MAX_LENGTH, path, data, len,
+            sync, &existing)
+         && (  !existing
+            || save_file_not_held(f, rec)
+            || save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data,
+               len, sync)))
    {
       ok = true;
       retro_atomic_store_release_int(&f->rec_place,

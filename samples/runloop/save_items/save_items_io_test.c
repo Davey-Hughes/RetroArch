@@ -11601,6 +11601,68 @@ static void test_found_notice_held_elsewhere(void)
    }
 }
 
+/* One image caught on its way at every move stays in one file, also
+ * beside another image's held file. */
+static void test_aside_same_bytes_one_file(void)
+{
+   static const char *const ids[2] = { "flash", "next" };
+   static char rec[PATH_MAX_LENGTH];
+   char msg[64];
+   unsigned char v1[16];
+   unsigned char other[20];
+   struct retro_save_item items[1];
+   struct save_file *f;
+   autosave_t *h;
+   unsigned i;
+   int old_era;
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0] = blob_item("flash", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   memset(blob_state, 0x5a, 16);
+   blob_len = 16;
+   for (i = 0; i < 12; i++)
+   {
+      stat_hold();
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      autosave_check();
+      wait_stat_held();
+      items[0].id = ids[(i + 1) & 1];
+      register_items(items, 1);
+      retro_atomic_store_release_int(&stat_hold_mode, 0);
+      wait_worker_done(h);
+      event_save_items_fill(false);
+   }
+   snprintf(msg, sizeof(msg), "aside_same: %u files for one image",
+         recovered());
+   CHECK(recovered() == 1, msg);
+   autosave_deinit();
+   block_copies(false);
+
+   start();
+   path_mkdir(BLK);
+   f       = save_file_at(blk_srm);
+   old_era = save_file_era(f);
+   save_file_keep_held(f);
+   CHECK(save_file_hold(f, blk_srm, v1, sizeof(v1), false, true,
+            save_file_era(f)), "aside_same: not held");
+   path_set_mtime(f->held_path, 1000);
+   CHECK(save_backups_recover_new(rec, sizeof(rec), blk_srm, other,
+            sizeof(other), false) != 0, "aside_same: no earlier file");
+   CHECK(save_file_hold(f, blk_srm, other, sizeof(other), false, true,
+            old_era), "aside_same: not held aside");
+   CHECK(recovered() == 2, "aside_same: another file for the same bytes");
+}
+
 /* The worker names its held file while the main thread names a
  * flush's: each image in its own file */
 static void test_two_writers_one_name(void)
@@ -14820,6 +14882,7 @@ int main(void)
    test_moved_item_same_bytes();
    test_hold_makes_own_file();
    test_found_notice_held_elsewhere();
+   test_aside_same_bytes_one_file();
    test_two_writers_one_name();
    test_held_file_read_outside_hold();
    test_slot_writer_files_bounded();
