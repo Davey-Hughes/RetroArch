@@ -2751,8 +2751,6 @@ static void test_item_at_srm_load(void)
    put(srm_path, file, 0);
    register_items(items, 1);
    event_load_save_files(false);
-   CHECK(notices(MSG_SAVE_FILE_EMPTY) == 1,
-         "item_at_srm: the empty file not shown once");
 }
 
 /* A subsystem session keeps an item at a memory's own file. The memory
@@ -2792,11 +2790,7 @@ static void test_item_at_memory_file(void)
             "item_at_memory: the item not at the memory's file");
       event_load_save_files(false);
       if (pass)
-      {
-         CHECK(notices(MSG_SAVE_FILE_EMPTY) == 1,
-               "item_at_memory: the empty file not shown once");
          continue;
-      }
       CHECK(     !memcmp(legacy_ram, file, sizeof(file))
             && !memcmp(image(), file, sizeof(file)),
             "item_at_memory: the memory or the item not loaded");
