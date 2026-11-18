@@ -4667,6 +4667,7 @@ static void autosave_items_check(void)
       save_file_check_notices(h->file, h->path, false);
       save_item_told_type(h->file, h->path);
       if (     !retro_atomic_load_acquire_int(&h->snapshot_requested)
+            || autosave_flush_waiting(h)
             || !autosave_fill_item(h))
          continue;
       h->snapshot_gen    = retro_atomic_load_relaxed_int(&h->main_gen);

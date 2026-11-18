@@ -9088,6 +9088,36 @@ static void retired_release(void)
    worker_rename(NULL, 0);
 }
 
+/* The checks while a kept flush is written: a generation item's fill
+ * reads nothing the worker's put writes. */
+static void test_fill_beside_flush(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned k, j;
+
+   start();
+   use_generation = true;
+   items[0]       = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   generation++;
+   capture(h);
+   CHECK(holds(srm_path, image(), 12), "fill_beside_flush: not written");
+   for (k = 0; k < 50; k++)
+   {
+      save_files();
+      event_flush_kept_save_files(true, false);
+      for (j = 0; j < 200; j++)
+         autosave_check();
+      wait_worker_done(h);
+   }
+   autosave_deinit();
+}
+
 static retro_atomic_int_t retire_returned =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t retire_timed_out =
@@ -14258,6 +14288,7 @@ int main(void)
    test_item_save_files_mid_worker_write();
    test_item_writer_retired_at_set();
    test_item_worker_flush();
+   test_fill_beside_flush();
    test_late_memory_no_worker();
    test_retire_without_join();
    test_retire_no_memory();
