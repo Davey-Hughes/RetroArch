@@ -4074,6 +4074,52 @@ static void test_waiting_untouched_larger(void)
          "untouched_larger: the change not written");
 }
 
+/* A type change's old image that can be neither copied nor recovered
+ * stays in memory, the file held, until a save can copy it. */
+static void test_type_change_nowhere(void)
+{
+   unsigned char file[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      memcpy(file, image(), sizeof(file));
+      put(blk_srm, file, sizeof(file));
+      items[0]        = buffer_item("a", blk_srm);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[2] = 9;
+      block_copies(true);
+      save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+      CHECK(     !event_save_files(true, false, pass == 1, true, NULL)
+            && holds(blk_srm, file, sizeof(file)),
+            "type_nowhere: written before its copy");
+      CHECK(     save_item_files.num_orphans == 1 && !recovered()
+            && notices(MSG_SAVE_WRITE_FAILED),
+            "type_nowhere: the old image dropped");
+      save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+      block_copies(false);
+      CHECK(     save_files() && holds(blk_srm, image(), 12)
+            && !save_item_files.num_orphans,
+            "type_nowhere: not written once it can be");
+      CHECK(     copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BLK "/backups", want, sizeof(want)) == 1,
+            "type_nowhere: the copy is not the last image");
+      CHECK(notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+            "type_nowhere: not shown once");
+   }
+}
+
 /* Two type changes at a file before a write: the second's fill takes
  * the first's image, and both old images are copied at the next save
  * of the files; with no copy possible (pass 1), each is recovered and
@@ -10831,6 +10877,7 @@ int main(void)
    test_type_back();
    test_type_change_untouched();
    test_waiting_untouched_larger();
+   test_type_change_nowhere();
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();

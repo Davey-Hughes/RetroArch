@@ -4084,8 +4084,8 @@ static bool content_save_item_file(const save_items_set_t *set,
 /* @o's image, taken by an item that changed its file's type, is
  * copied for that change (one a fill refused: unreadable) and never
  * written there; when no copy can be made, it goes to a recovery file
- * and the file stays owed one. */
-static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
+ * and the file stays owed one. False when it went nowhere. */
+static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
 {
    enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
    enum save_backup_reason why   =
@@ -4094,9 +4094,10 @@ static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
          why, o->data, o->len, sync, NULL, &place);
    if (res == SAVE_BACKUP_FAILED)
    {
-      save_file_recover(o->file, o->path, o->data, o->len, sync);
+      bool made = save_file_recover(o->file, o->path, o->data, o->len,
+            sync);
       save_file_owe(o->file, why);
-      return;
+      return made;
    }
    if (o->file)
       retro_atomic_fetch_and_int(&o->file->owed, ~(1 << why));
@@ -4108,6 +4109,7 @@ static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
          save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, o->path,
                (int)place, true, true);
    }
+   return true;
 }
 
 /* The last images of items that left, before anything else writes
@@ -4134,7 +4136,12 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             save_item_files.orphans[k++] = *o;
             continue;
          }
-         save_item_copy_taken(o, sync);
+         if (!save_item_copy_taken(o, sync))
+         {
+            ret = false;
+            save_item_files.orphans[k++] = *o;
+            continue;
+         }
       }
       else if (!save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
