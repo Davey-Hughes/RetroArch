@@ -3321,6 +3321,15 @@ static void save_file_claim(struct save_file *f, const save_item_t *it)
       save_file_type_owe(f);
 }
 
+/* Item @it names its file without taking it: the first type named is
+ * the file's, and a core-owned item writes the file itself. */
+static void save_file_type_seed(const save_item_t *it)
+{
+   struct save_file *f = save_file_at(it->path);
+   if (f && (!f->type_held.known || !save_items_frontend_owned(it)))
+      save_items_held_set(&f->type_held, it);
+}
+
 static void save_item_blob_unsaved(const save_items_set_t *set,
       unsigned i, size_t len, bool over)
 {
@@ -5102,6 +5111,8 @@ void event_save_items_registered(void)
             r->file = save_file_at(set->items[i].path);
          save_file_claim(r->file, &set->items[i]);
       }
+      else
+         save_file_type_seed(&set->items[i]);
 
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */

@@ -5164,6 +5164,131 @@ static void test_type_record_debt_behind_image(void)
    trec_check("debt behind an image", 0, NULL, 0);
 }
 
+enum trec_reg_kind
+{
+   TREC_BUFFER = 0,
+   TREC_LONGER,
+   TREC_CORE_FILE,
+   TREC_NO_ITEM
+};
+
+enum trec_reg_when
+{
+   TREC_BEFORE_LOAD = 0,
+   TREC_AFTER_LOAD,
+   TREC_LOADING_OFF,
+   TREC_FIRST_FILLED
+};
+
+static void trec_register(const char *id, const char *format, unsigned kind)
+{
+   struct retro_save_item items[1];
+   if (kind == TREC_NO_ITEM)
+   {
+      register_items(NULL, 0);
+      return;
+   }
+   items[0] = trec_item(id, format, kind == TREC_LONGER);
+   if (kind == TREC_CORE_FILE)
+   {
+      memset(&items[0], 0, sizeof(items[0]));
+      items[0].id            = id;
+      items[0].path          = sav_path;
+      items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+      items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+      items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   }
+   register_items(items, 1);
+}
+
+/* Types named at a file no item has read yet: the first is what the
+ * file holds, and a core-owned item writes the file itself. */
+static void test_type_record_unread(void)
+{
+   static const struct
+   {
+      const char *name;
+      struct
+      {
+         const char *id;
+         const char *format;
+         unsigned kind;
+      } reg[3];
+      unsigned num;
+      unsigned when;
+      unsigned want;
+   } cases[] = {
+      { "unread: before the load",
+         { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_BEFORE_LOAD, 1 },
+      { "unread: after the load",
+         { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_AFTER_LOAD, 1 },
+      { "unread: loading off",
+         { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_LOADING_OFF, 1 },
+      { "unread: left between",
+         { { "a", "core:a", TREC_BUFFER }, { NULL, NULL, TREC_NO_ITEM },
+           { "b", "core:b", TREC_BUFFER } },
+         3, TREC_BEFORE_LOAD, 1 },
+      { "unread: same id and tag, other size",
+         { { "a", "core:a", TREC_BUFFER }, { "a", "core:a", TREC_LONGER } },
+         2, TREC_BEFORE_LOAD, 1 },
+      { "unread: appended",
+         { { "a", "core:a", TREC_BUFFER },
+           { "a", "core:a+card", TREC_LONGER } },
+         2, TREC_BEFORE_LOAD, 0 },
+      { "unread: same type",
+         { { "a", "core:a", TREC_BUFFER }, { "a", "core:a", TREC_BUFFER } },
+         2, TREC_BEFORE_LOAD, 0 },
+      { "unread: the core's file",
+         { { "c", NULL, TREC_CORE_FILE }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_BEFORE_LOAD, 1 },
+      { "unread: the core's file, after the load",
+         { { "c", NULL, TREC_CORE_FILE }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_AFTER_LOAD, 1 },
+      { "unread: the core's file between",
+         { { "a", "core:a", TREC_BUFFER }, { "c", NULL, TREC_CORE_FILE },
+           { "a", "core:a", TREC_BUFFER } },
+         3, TREC_FIRST_FILLED, 1 }
+   };
+   unsigned c, r;
+   unsigned char file[12];
+   memset(file, 0x21, sizeof(file));
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      unsigned when = cases[c].when;
+      start();
+      put(sav_path, file, sizeof(file));
+      if (when == TREC_AFTER_LOAD)
+         event_load_save_files(false);
+      for (r = 0; r < cases[c].num; r++)
+      {
+         trec_register(cases[c].reg[r].id, cases[c].reg[r].format,
+               cases[c].reg[r].kind);
+         if (when == TREC_FIRST_FILLED && !r)
+            event_load_save_files(false);
+      }
+      if (when == TREC_BEFORE_LOAD)
+         event_load_save_files(false);
+      else if (when == TREC_LOADING_OFF)
+         event_load_save_files(true);
+      else
+         event_save_items_fill(false);
+      wram[1] = 9;
+      save_files();
+      /* The unread file's own copy holds the bytes */
+      if (when == TREC_LOADING_OFF)
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+               && holding(BACKUPS, file, sizeof(file)) == 1
+               && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+               "type_record: unread: loading off: the copy");
+      else
+         trec_check(cases[c].name, cases[c].want,
+               cases[c].want ? file : NULL, sizeof(file));
+   }
+}
+
 /* Two refused images at one file: one copy each, none of the file. */
 static void test_refused_twice(void)
 {
@@ -13124,6 +13249,7 @@ int main(void)
    test_type_record_storage();
    test_type_record_relaunch();
    test_type_record_debt_behind_image();
+   test_type_record_unread();
    test_refused_twice();
    test_type_change_twice();
    test_type_change_blob_gone();
