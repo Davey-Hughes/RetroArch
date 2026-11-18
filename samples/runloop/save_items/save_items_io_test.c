@@ -5459,6 +5459,96 @@ static void test_exact_gives_up_kept_cut(void)
    }
 }
 
+/* What an EXACT_SIZE item gave up stays given up through the plain
+ * registrations after it; a later cut's own bytes still load. */
+static void test_exact_tail_stays_given_up(void)
+{
+   enum { PLAIN, PLAIN_SAVED, BACK, SHORT, SHORT_APPEND, SHORT_JUMP,
+      SHORT_PENDING, ROWS };
+   unsigned c;
+   for (c = 0; c < ROWS; c++)
+   {
+      char msg[96];
+      unsigned char file[24];
+      unsigned char now[24];
+      unsigned char empty[sizeof(trec_rtc)];
+      struct retro_save_item items[1];
+      size_t n     = 0;
+      bool shorter = c >= SHORT;
+      bool appends = c != SHORT;
+      FILE *in;
+      start();
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      memset(card, 0, sizeof(card));
+      memset(empty, 0, sizeof(empty));
+      memset(file, 0x21, 12);
+      memset(file + 12, 0x5a, 6);
+      memset(file + 18, 0x77, 6);
+      put(sav_path, file, sizeof(file));
+      items[0] = trec_long_item("core:a+card+rtc", 6, true);
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0] = trec_long_item("core:a+card", 6, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      items[0] = trec_long_item("core:a+card", 6, false);
+      items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      items[0] = shorter ? trec_long_item("core:a", 0, false)
+                         : trec_long_item("core:a+card", 6, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      if (c == PLAIN_SAVED)
+         save_files();
+      if (shorter)
+         memset(card, 0, sizeof(card));
+      if (c == SHORT || c == SHORT_APPEND || c == SHORT_PENDING)
+      {
+         items[0] = trec_long_item("core:a+card", 6, false);
+         register_items(items, 1);
+         if (c != SHORT_PENDING)
+            event_save_items_fill(false);
+      }
+      if (c == BACK)
+         items[0] = trec_long_item("core:a+card+rtc", 6, true);
+      else if (appends)
+         items[0] = trec_long_item("core:a+card+xtra", 6, true);
+      if (appends)
+      {
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      snprintf(msg, sizeof(msg), "exact_tail %u: loaded the given-up bytes", c);
+      CHECK(!memcmp(trec_rtc, empty, sizeof(empty)), msg);
+      if (shorter)
+      {
+         snprintf(msg, sizeof(msg), "exact_tail %u: the card not loaded", c);
+         CHECK(card[0] == 0x5a && card[5] == 0x5a, msg);
+      }
+      wram[1] = 1;
+      if (appends)
+         trec_rtc[0] = 9;
+      save_files();
+      snprintf(msg, sizeof(msg), "exact_tail %u: %u cut copies", c,
+            copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0));
+      CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == (appends ? 1 : 0),
+            msg);
+      snprintf(msg, sizeof(msg), "exact_tail %u: the file not in a copy", c);
+      CHECK(holding(BACKUPS, file, sizeof(file)) == (appends ? 1u : 0u), msg);
+      snprintf(msg, sizeof(msg), "exact_tail %u: a type copy", c);
+      CHECK(!copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0), msg);
+      if (c == SHORT && (in = fopen(sav_path, "rb")))
+      {
+         n = fread(now, 1, sizeof(now), in);
+         fclose(in);
+         CHECK(n == sizeof(now) && !memcmp(now + 12, file + 12, 12),
+               "exact_tail: a plain item's file lost its end");
+      }
+   }
+}
+
 /* An EXACT_SIZE cut gives its bytes up in its own copy. */
 static void test_type_record_exact_cut(void)
 {
@@ -15116,6 +15206,7 @@ int main(void)
    test_type_record_exact_cut_record();
    test_type_record_exact_at_cut_other_id();
    test_exact_gives_up_kept_cut();
+   test_exact_tail_stays_given_up();
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();

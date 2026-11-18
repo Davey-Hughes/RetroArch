@@ -3027,6 +3027,8 @@ struct save_item_file
    /* The segments' size before a re-registration grew the item over
     * its tail; nonzero until the frame start fills the new bytes. */
    size_t grow_from;
+   /* The tail's last bytes an EXACT_SIZE item gave up */
+   size_t tail_given_up;
    bool initial;
    /* Filled from its file, or taken up as it was */
    bool taken_up;
@@ -5172,7 +5174,7 @@ static void save_item_file_reshape(const save_items_set_t *old,
       unsigned j, const save_items_set_t *set, unsigned i,
       struct save_item_file *r)
 {
-   size_t had, own;
+   size_t had, own, tail;
    bool lost;
    const save_item_t *it = &set->items[i];
 
@@ -5187,6 +5189,13 @@ static void save_item_file_reshape(const save_items_set_t *old,
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
    lost = had > own && it->tail_size < had - own;
+   /* The tail before this cut put its bytes in front */
+   tail = it->tail_size;
+   if (had > own)
+      tail = tail > had - own ? tail - (had - own) : 0;
+   if (     (old->items[j].item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+         || r->tail_given_up > tail)
+      r->tail_given_up = tail;
    /* The bytes a pending grow added were never read from the file. */
    if (r->grow_from && had > own)
    {
@@ -5197,17 +5206,25 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    /* What an EXACT_SIZE item gave up stays in the copy, out of a memory
     * its tag appends */
-   if (     own > had && it->tail_size
-         && (old->items[j].item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+   if (     own > had && it->tail_size && r->tail_given_up
+         && own - (r->grow_from ? r->grow_from : had)
+            > it->tail_size - r->tail_given_up
          && it->item.format && old->items[j].item.format)
    {
       size_t tag = strlen(old->items[j].item.format);
       if (     !strncmp(it->item.format, old->items[j].item.format, tag)
             && it->item.format[tag] == '+')
       {
-         save_items_drop_tail(i);
-         r->grow_from = 0;
-         lost         = true;
+         size_t keep = it->tail_size - r->tail_given_up;
+         if (keep)
+            save_items_cut_tail(i, keep, r->tail_given_up);
+         else
+         {
+            save_items_drop_tail(i);
+            r->grow_from = 0;
+         }
+         r->tail_given_up = 0;
+         lost             = true;
       }
    }
    /* A grow already pending keeps where it began. */
