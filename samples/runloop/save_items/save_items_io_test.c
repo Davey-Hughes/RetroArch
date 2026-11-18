@@ -1928,12 +1928,14 @@ static void test_blob_load_drops(void)
 
 /* An item at the .srm replacing save RAM leaves the set: its last
  * image is written first, then save RAM's own writer takes the file
- * back, at a save of the files or a menu flush alike. */
+ * back, copying that image once, at a save of the files or a menu
+ * flush alike. */
 static void test_given_back_saved(void)
 {
    struct retro_save_segment seg;
    struct retro_save_item items[1];
    unsigned char older[4];
+   unsigned char last[4];
    unsigned k;
 
    start();
@@ -1952,6 +1954,7 @@ static void test_given_back_saved(void)
    CHECK(holds(srm_path, older, sizeof(older)),
          "given_back_saved: item not written");
    iram[0] = 2;
+   memcpy(last, iram, sizeof(last));
    memset(legacy_ram, 9, sizeof(legacy_ram));
    register_items(NULL, 0);
    CHECK(save_item_files.num_orphans == 1,
@@ -1974,9 +1977,12 @@ static void test_given_back_saved(void)
    }
    CHECK(saved(srm_path) == 2,
          "given_back_saved: the last image not written once");
-   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
-         && notice_num == 0 && errors() == 0,
-         "given_back_saved: a copy, notice or error");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "given_back_saved: the last image not copied once");
+   CHECK(notice_num == 0 && errors() == 0,
+         "given_back_saved: a notice or error");
 }
 
 /* The same with an item longer than save RAM: its last image is
@@ -2354,6 +2360,164 @@ static void test_left_out_taken_copies_srm(void)
    CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
          && holding(BACKUPS, old, sizeof(old)) == 1,
          "left_out_taken: the file not copied once");
+}
+
+/* An item gone from the set, or no longer naming save RAM, gives it
+ * back: the .srm save RAM never read is copied once before its first
+ * write, with the item's image (pass 1) or without one. How: 0 no
+ * items, 1 another id, 2 the memory dropped, 3 and another file. Given
+ * back before the load, save RAM reads the file. */
+static void test_given_back_copies_srm(void)
+{
+   unsigned how, pass;
+   unsigned char old[12];
+   struct retro_save_item items[1];
+
+   fill_bytes(old, sizeof(old), 0x31);
+   for (how = 0; how < 4; how++)
+      for (pass = 0; pass < 2; pass++)
+      {
+         start();
+         path_init_savefile_rtc(srm_path);
+         put(srm_path, old, sizeof(old));
+         put(flash_path, "abcd", 4);
+         items[0]               = blob_item("flash", flash_path);
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+         register_items(items, 1);
+         event_load_save_files(false);
+         memset(legacy_ram, 9, sizeof(legacy_ram));
+         blob_fail_save = !pass;
+         if (how == 1)
+            items[0] = buffer_item("other", a_sav);
+         items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+         if (how == 3)
+            items[0].path = a_sav;
+         register_items(how ? items : NULL, how ? 1 : 0);
+         blob_fail_save = false;
+         save_files();
+         CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+               "given_back_copies: save RAM not written");
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+               && holding(BACKUPS, old, sizeof(old)) == 1,
+               "given_back_copies: the file not copied once");
+         legacy_ram[0] ^= 1;
+         save_files();
+         CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+               "given_back_copies: copied again");
+      }
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, old, sizeof(old));
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   register_items(NULL, 0);
+   CHECK(event_load_save_files(false)
+         && !memcmp(legacy_ram, old, sizeof(old)),
+         "given_back_copies: save RAM not loaded");
+   legacy_ram[0] ^= 1;
+   save_files();
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "given_back_copies: a file save RAM read copied");
+
+   /* Still retired by the item that follows, which read the file */
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, old, sizeof(old));
+   put(flash_path, "abcd", 4);
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0]               = buffer_item("y", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] ^= 0xff;
+   save_files();
+   CHECK(     holds(srm_path, image(), 12)
+         && !copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0),
+         "given_back_copies: copied with save RAM still retired");
+}
+
+/* The item that took over from a filled one, left out before its own
+ * fill: a new id, or the same id moved to another file (pass 1). */
+static void test_given_back_before_fill(void)
+{
+   unsigned pass;
+   unsigned char old[12];
+   struct retro_save_item items[1];
+
+   fill_bytes(old, sizeof(old), 0x51);
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, old, sizeof(old));
+      put(flash_path, "abcd", 4);
+      items[0]               = blob_item("flash", flash_path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      if (pass)
+         items[0].path = a_sav;
+      else
+      {
+         items[0]               = blob_item("b", a_sav);
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      }
+      register_items(items, 1);
+      items[0].path = NULL;
+      register_items(items, 1);
+      save_files();
+      CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+            "given_back_before_fill: save RAM not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && holding(BACKUPS, old, sizeof(old)) == 1,
+            "given_back_before_fill: the file not copied once");
+   }
+}
+
+/* An item at the .srm itself gone from the set: its last image lands
+ * first and that image is what save RAM's first write copies; with no
+ * image (pass 1), the file as it was. */
+static void test_given_back_at_srm(void)
+{
+   unsigned pass;
+   unsigned char old[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   fill_bytes(old, sizeof(old), 0x31);
+   fill_bytes(last, sizeof(last), 0x77);
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, old, sizeof(old));
+      items[0]               = blob_item("flash", srm_path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      memcpy(blob_state, last, sizeof(last));
+      blob_len = sizeof(last);
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      blob_fail_save = pass != 0;
+      register_items(NULL, 0);
+      blob_fail_save = false;
+      save_files();
+      CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+            "given_back_at_srm: save RAM not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && holding(BACKUPS, pass ? old : last, sizeof(old)) == 1,
+            "given_back_at_srm: the file not copied once");
+      legacy_ram[0] ^= 1;
+      save_files();
+      CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+            "given_back_at_srm: copied again");
+   }
 }
 
 /* Save RAM the core reports only after it registered: an item at the
@@ -11305,6 +11469,9 @@ int main(void)
    test_left_out_keeps_held();
    test_left_out_copies_srm();
    test_left_out_taken_copies_srm();
+   test_given_back_copies_srm();
+   test_given_back_before_fill();
+   test_given_back_at_srm();
    test_reported_at_fill();
    test_left_late_copied();
    test_old_file_unlisted();

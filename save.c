@@ -4771,8 +4771,6 @@ static void save_item_file_close(const save_items_set_t *old,
          if (r->file && memory != RETRO_SAVE_NO_LEGACY_MEMORY)
             retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
                   SAVE_FILE_HELD_NONE);
-         if (r->taken_up)
-            save_item_owe_unread(memory);
          save_items_unretire(memory);
       }
       return;
@@ -4881,6 +4879,27 @@ static void save_item_owe_type(const save_item_t *it,
       r->owe |= 1 << SAVE_BACKUP_CORE_CHANGED;
 }
 
+/* Memory @type, given back after the load passed over its files: each
+ * is copied before the memory's first write, a last image on its way
+ * there landing first. */
+static void save_item_owe_given_back(unsigned type)
+{
+   unsigned k;
+   if (save_items_legacy_retired(type) || save_item_memory_core_owned(type))
+      return;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+   {
+      struct save_item_orphan *o;
+      const char *path = task_save_files->elems[k].data;
+      if ((unsigned)task_save_files->elems[k].attr.i != type)
+         continue;
+      if ((o = save_item_waiting(path)))
+         o->owe_after |= 1 << SAVE_BACKUP_NOT_LOADED;
+      else if (path_is_valid(path))
+         save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
+   }
+}
+
 void event_save_items_registered(void)
 {
    unsigned i;
@@ -4931,6 +4950,8 @@ void event_save_items_registered(void)
    free(save_item_files.files);
    save_item_files.files = files;
    save_item_files.num   = files ? set->num_items : 0;
+   for (i = 0; old && save_item_files.loaded && i < old->num_items; i++)
+      save_item_owe_given_back(old->items[i].item.legacy_memory);
    for (i = 0; i < save_item_files.num; i++)
       if (     set->items[i].type_changed
             && save_items_frontend_owned(&set->items[i]))
