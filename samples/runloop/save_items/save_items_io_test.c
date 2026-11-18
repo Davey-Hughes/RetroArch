@@ -5901,10 +5901,17 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+   /* Mode 3: only the first of the opens of recovery files is held */
+   if (     hold == 3
+         && !(   (mode & RETRO_VFS_FILE_ACCESS_WRITE)
+              && strstr(path, "recovery")
+              && retro_atomic_cas_int(&open_hold_mode, 3, 4)))
+      hold = 0;
    if (     hold
+         && hold != 4
          && (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && (hold == 2 ? strstr(path, "recovery") != NULL
-                       : string_is_equal(path, srm_path)))
+         && (hold == 1 ? string_is_equal(path, srm_path)
+                       : strstr(path, "recovery") != NULL))
    {
       retro_atomic_store_release_int(&open_held, 1);
       while (retro_atomic_load_acquire_int(&open_hold_mode))
@@ -6122,6 +6129,13 @@ static void recovery_open_hold(bool on)
    open_hold(on);
    if (on)
       retro_atomic_store_release_int(&open_hold_mode, 2);
+}
+
+/* As recovery_open_hold(), for the first such open only */
+static void first_recovery_open_hold(void)
+{
+   open_hold(true);
+   retro_atomic_store_release_int(&open_hold_mode, 3);
 }
 
 static void wait_open_held(void)
@@ -10981,6 +10995,50 @@ static void test_hold_makes_own_file(void)
    }
 }
 
+/* The worker names its held file while the main thread names a
+ * flush's: each image in its own file */
+static void test_two_writers_one_name(void)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0] = blob_item("flash", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   first_recovery_open_hold();
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   autosave_check();
+   wait_open_held();
+   CHECK(save_file_recover(h->file, blk_srm, v3, sizeof(v3), false),
+         "two_writers: the flush's image not recovered");
+   recovery_open_hold(false);
+   wait_worker_done(h);
+   autosave_deinit();
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "two_writers: the worker's image lost");
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "two_writers: the flush's image lost");
+   block_copies(false);
+}
+
 /* After a move, a worker's kept images share one held file */
 static void test_moved_item_kept_flush(void)
 {
@@ -14064,6 +14122,7 @@ int main(void)
    test_moved_item_mid_write();
    test_moved_item_same_bytes();
    test_hold_makes_own_file();
+   test_two_writers_one_name();
    test_moved_item_kept_flush();
    test_slot_worker_era();
    test_hold_eras();

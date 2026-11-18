@@ -3117,6 +3117,7 @@ static void test_auto_state_keep_push(void)
 
 static void test_auto_state_keep(void)
 {
+   int claim = -1;
    unsigned k;
    int ticks;
    unsigned syncs, errors, msgs, finish_errors;
@@ -3402,9 +3403,10 @@ static void test_auto_state_keep(void)
    task_queue_check();
    okf(save_backups_dir(dir, sizeof(dir), KEEP_AUTO)
          && save_backups_name_copy(name, sizeof(name), dir, KEEP_AUTO,
-            "Core", SAVE_BACKUP_NOT_LOADED) == SAVE_BACKUP_MADE,
+            "Core", SAVE_BACKUP_NOT_LOADED, &claim) == SAVE_BACKUP_MADE,
        "keep: a copy named meanwhile");
    keep_put(name, "made");
+   save_backups_unclaim(claim);
    pump(100);
    clock_step = 0;
    okf(keep_holds(name, "made") && auto_backups(KEEP_AUTO, big) == 1,

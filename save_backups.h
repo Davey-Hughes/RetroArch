@@ -159,10 +159,14 @@ size_t save_backups_held_name(char *s, size_t len, const char *path,
 bool save_backups_held(const char *path);
 
 /* The name save_backups_copy_to() would give a copy of @path into @s.
- * Writes no file. */
+ * Writes no file. No other writer of this process takes the name until
+ * *@claim goes to save_backups_unclaim(), once its file or temporary
+ * exists. */
 enum save_backup_result save_backups_name_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason);
+      enum save_backup_reason reason, int *claim);
+
+void save_backups_unclaim(int claim);
 
 /* Deletes the temporary files of @path's @reason copies in @dir: copies
  * that never finished. Returns the copies themselves, newest first,

@@ -882,15 +882,39 @@ static void save_backups_free_copies(struct save_backups_copies *c)
    free(c->field);
 }
 
+/* Set for each name being written, by its hash. A writer passes over a
+ * name another holds, and never waits for it. */
+#define SAVE_BACKUPS_CLAIMS 64
+static retro_atomic_int_t save_backups_claims[SAVE_BACKUPS_CLAIMS];
+
+/* The claim on name @s, whatever its case; -1 when another holds it */
+static int save_backups_claim(const char *s)
+{
+   uint32_t hash = 5381;
+   for (; *s; s++)
+      hash = hash * 33 + (unsigned char)TOLOWER(*s);
+   hash %= SAVE_BACKUPS_CLAIMS;
+   return retro_atomic_cas_int(&save_backups_claims[hash], 0, 1)
+      ? (int)hash : -1;
+}
+
+void save_backups_unclaim(int claim)
+{
+   if (claim >= 0)
+      retro_atomic_store_release_int(&save_backups_claims[claim], 0);
+}
+
 /* A free name in @dir for a copy for @reason into @s, the folder made,
- * its number in *@seq. With none left, the last again: its time orders
- * it among those. *@no_room: no name fits. */
+ * its number in *@seq, *@claim held until the name is on the disk. With
+ * none left, the last again: its time orders it among those. *@no_room:
+ * no name fits. */
 static bool save_backups_free_name(char *s, size_t len, const char *dir,
       const struct save_backups_copies *c, enum save_backup_reason reason,
-      unsigned *seq, bool *no_room)
+      unsigned *seq, bool *no_room, int *claim)
 {
    size_t _len, name_off;
    unsigned i;
+   *claim = -1;
    if (!path_mkdir(dir))
       return false;
    name_off = fill_pathname_join(s, dir, "", len);
@@ -921,17 +945,23 @@ static bool save_backups_free_name(char *s, size_t len, const char *dir,
                > SAVE_BACKUPS_PATH_MAX)
          break;
 #endif
-      if (!path_is_valid(s))
+      /* Claimed before the look: a writer done with it has it on the disk */
+      if ((*claim = save_backups_claim(s)) >= 0)
       {
-         bool writing;
-         memcpy(s + name_len, ".tmp", SAVE_BACKUPS_TEMP_LEN + 1);
-         writing     = path_is_valid(s);
-         s[name_len] = '\0';
-         if (!writing)
+         if (!path_is_valid(s))
          {
-            *seq = number;
-            return true;
+            bool writing;
+            memcpy(s + name_len, ".tmp", SAVE_BACKUPS_TEMP_LEN + 1);
+            writing     = path_is_valid(s);
+            s[name_len] = '\0';
+            if (!writing)
+            {
+               *seq = number;
+               return true;
+            }
          }
+         save_backups_unclaim(*claim);
+         *claim = -1;
       }
       if (number == SAVE_BACKUPS_SEQ_MAX)
          return false;
@@ -1009,6 +1039,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    enum save_backup_result result = SAVE_BACKUP_FAILED;
    unsigned keep                  = seq ? *seq : 0;
    unsigned made                  = 0;
+   int claim                      = -1;
 
    s[0] = '\0';
    if (!save_backups_list_copies(&c, dir, path, core))
@@ -1029,7 +1060,8 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       goto end;
    }
 
-   if (!save_backups_free_name(s, len, dir, &c, reason, &made, no_room))
+   if (!save_backups_free_name(s, len, dir, &c, reason, &made, no_room,
+            &claim))
       goto end;
    made = save_backups_record(made, c.stamp);
 
@@ -1058,6 +1090,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       *unpruned = true;
 
 end:
+   save_backups_unclaim(claim);
    if (result != SAVE_BACKUP_MADE && result != SAVE_BACKUP_COPY_OWED)
       s[0] = '\0';
    else if (seq)
@@ -1068,13 +1101,15 @@ end:
 
 enum save_backup_result save_backups_name_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
-      enum save_backup_reason reason)
+      enum save_backup_reason reason, int *claim)
 {
    unsigned seq;
    struct save_backups_copies c;
    enum save_backup_result result = SAVE_BACKUP_FAILED;
+   *claim = -1;
    if (     save_backups_list_copies(&c, dir, path, core)
-         && save_backups_free_name(s, len, dir, &c, reason, &seq, NULL))
+         && save_backups_free_name(s, len, dir, &c, reason, &seq, NULL,
+            claim))
       result = SAVE_BACKUP_MADE;
    else
       s[0] = '\0';
@@ -1294,13 +1329,15 @@ static bool save_backups_no_room(const char *dir, const char *path,
 {
    unsigned seq;
    struct save_backups_copies c;
+   int claim    = -1;
    bool no_room = false;
    char *s      = (char*)malloc(PATH_MAX_LENGTH);
    if (!s)
       return false;
    if (save_backups_list_copies(&c, dir, path, core))
       save_backups_free_name(s, PATH_MAX_LENGTH, dir, &c, reason, &seq,
-            &no_room);
+            &no_room, &claim);
+   save_backups_unclaim(claim);
    save_backups_free_copies(&c);
    free(s);
    return no_room;

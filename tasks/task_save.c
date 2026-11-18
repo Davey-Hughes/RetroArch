@@ -2402,6 +2402,7 @@ static bool auto_state_keep_begin(auto_state_keep_t *keep)
  * own copy's temp, named only now so that temp holds the name. */
 static bool auto_state_keep_open(auto_state_keep_t *keep)
 {
+   int claim = -1;
    while (keep->next < keep->copies->size)
    {
       const char *copy = keep->copies->elems[keep->next++].data;
@@ -2415,13 +2416,15 @@ static bool auto_state_keep_open(auto_state_keep_t *keep)
       }
    }
    if (     save_backups_name_copy(keep->made, sizeof(keep->made), keep->dir,
-               keep->path, keep->core, SAVE_BACKUP_NOT_LOADED)
+               keep->path, keep->core, SAVE_BACKUP_NOT_LOADED, &claim)
             == SAVE_BACKUP_MADE
          && (keep->out = filestream_open_atomic(keep->made)))
    {
+      save_backups_unclaim(claim);
       keep->step = AUTO_STATE_KEEP_COPY;
       return true;
    }
+   save_backups_unclaim(claim);
    return false;
 }
 
