@@ -5791,6 +5791,107 @@ static void test_saves_off_given_back(void)
          "saves_off_back: left out, save RAM not recovered");
 }
 
+/* Saves off: a departed item's last image, once each, older than the
+ * live image at its path. */
+static void test_saves_off_departed(void)
+{
+   char rec[PATH_MAX_LENGTH];
+   unsigned char file[16];
+   unsigned char want[12];
+   unsigned char live[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   start();
+   items[0] = card_item("card", card_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   card[0] = 5;
+   register_items(NULL, 0);
+   event_seed_recovered_save_files();
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off_dep: left before the first frame");
+
+   start();
+   items[0] = card_item("card", card_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0] = 5;
+   register_items(NULL, 0);
+   CHECK(save_item_files.num_orphans == 1, "saves_off_dep: no orphan");
+   event_recover_save_files(false);
+   event_recover_save_files(true);
+   CHECK(!(save_item_files.orphans[0].file->rec_flags
+            & SAVE_FILE_REC_UNSYNCED),
+         "saves_off_dep: the recovery file not synced");
+   event_recover_save_files(true);
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "saves_off_dep: the last image not recovered once");
+
+   start();
+   items[0] = card_item("card", card_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   register_items(NULL, 0);
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off_dep: an untouched image recovered");
+
+   /* An EXACT_SIZE item's end counts, as in its live image */
+   fill_bytes(file, sizeof(file), 0x20);
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_seed_recovered_save_files();
+      if (pass)
+         wram[0] ^= 0xff;
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      event_recover_save_files(true);
+      CHECK(recovered() == pass, "saves_off_dep: exact-size recovery");
+      if (pass)
+         CHECK(holding("cfg/recovery", want, sizeof(want)) == 0,
+               "saves_off_dep: exact-size image cut short");
+   }
+
+   /* Copied, never written: a new type took the file */
+   start();
+   items[0]        = buffer_item("a", sav_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   wram[0] = 1;
+   memcpy(want, image(), sizeof(want));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(     save_item_files.num_orphans == 1
+         && save_item_files.orphans[0].copy_only,
+         "saves_off_dep: no copy-only orphan");
+   wram[1] = 2;
+   memcpy(live, image(), sizeof(live));
+   event_recover_save_files(true);
+   event_recover_save_files(true);
+   event_recover_save_files(true);
+   CHECK(     recovered() == 2
+         && holding("cfg/recovery", want, sizeof(want)) == 1
+         && holding("cfg/recovery", live, sizeof(live)) == 1,
+         "saves_off_dep: the two images not recovered once each");
+   CHECK(     save_backups_find_recovery(rec, sizeof(rec), sav_path,
+                  INT64_MIN)
+         && holds(rec, live, sizeof(live)),
+         "saves_off_dep: the newest recovery file is not the live image");
+}
+
 /* Unsaved progress newer than an item's file is announced once a load,
  * with loading off too, and not once the item was written after it. */
 static void test_item_recovery_announced(void)
@@ -11775,6 +11876,7 @@ int main(void)
    test_fill_waits_for_hold();
    test_saves_off_late_item();
    test_saves_off_given_back();
+   test_saves_off_departed();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();
    test_item_empty_at_load();

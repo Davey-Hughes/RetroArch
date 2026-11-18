@@ -2920,6 +2920,9 @@ struct save_item_orphan
    unsigned storage;
    bool initial;
    bool encoded;
+   /* Saves off: a recovery file holds it, synced */
+   bool rec_kept;
+   bool rec_synced;
    /* Copied, never written: an item of another type took it, or a
     * newer image took its file after a fill refused it */
    bool copy_only;
@@ -4669,6 +4672,8 @@ static void save_item_orphan_add(const save_item_t *it,
    o->drop         = drop;
    o->memory       = memory;
    o->owe_after    = 0;
+   o->rec_kept     = false;
+   o->rec_synced   = false;
    o->initial      = r->initial;
    o->initial_crc  = r->initial_crc;
    o->initial_size = r->initial_size;
@@ -5254,6 +5259,20 @@ void event_recover_save_files(bool sync)
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
       return;
+   /* First: the newest recovery file of a path is its live image */
+   for (i = 0; i < save_item_files.num_orphans; i++)
+   {
+      struct save_item_orphan *o = &save_item_files.orphans[i];
+      if (o->rec_synced || (o->rec_kept && !sync))
+         continue;
+      if (!o->file)
+         o->file = save_file_at(o->path);
+      if (!o->file || !(o->file->rec_flags & SAVE_FILE_REC_RAN))
+         continue;
+      save_file_recover_away(o->file, o->path, o->data, o->len, sync);
+      o->rec_kept   = (o->file->rec_flags & SAVE_FILE_REC_KEPT) != 0;
+      o->rec_synced = o->rec_kept && sync;
+   }
    for (i = 0; i < task_save_files->size; i++)
    {
       struct ram_type ram;
