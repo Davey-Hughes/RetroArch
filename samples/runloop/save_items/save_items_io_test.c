@@ -2755,6 +2755,9 @@ static void test_orphan_core_folder(void)
    put(file, "CORE!!!", 7);
    CHECK(save_files() && holds(file, "CORE!!!", 7) && notice_num == 0,
          "orphan_core_folder: written over the core's file");
+   fill_pathname_join(file, dir, "backups", sizeof(file));
+   clear_dir(file);
+   path_rmdir(file);
    clear_dir(dir);
    path_rmdir(dir);
 }
