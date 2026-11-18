@@ -5862,6 +5862,144 @@ static void test_saves_off_given_back(void)
          "saves_off_back: left out, save RAM not recovered");
 }
 
+/* Saves off: an item left out with an image gives save RAM back once
+ * that image is safe, and saves back on copy the .srm once. Pass 0:
+ * the image changed, 1: at the .srm, 2: untouched, 3: left before the
+ * first frame. */
+static void test_saves_off_left_out_image(void)
+{
+   unsigned pass;
+   unsigned char old[sizeof(card)];
+   unsigned char last[sizeof(card)];
+   struct retro_save_item items[1];
+
+   fill_bytes(old, sizeof(old), 0x31);
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned kept = pass < 2 ? 1 : 0;
+      start();
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, old, sizeof(old));
+      items[0]               = card_item("card",
+            pass == 1 ? srm_path : card_path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass != 3)
+         event_seed_recovered_save_files();
+      if (pass < 2)
+         card[0] = 3;
+      memcpy(last, card, sizeof(last));
+      items[0].path = NULL;
+      register_items(items, 1);
+      if (pass == 3)
+         event_seed_recovered_save_files();
+      CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "saves_off_left: given back before its image is safe");
+      event_recover_save_files(true);
+      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "saves_off_left: save RAM still retired");
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      event_recover_save_files(true);
+      CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+            "saves_off_left: save RAM not recovered");
+      CHECK(holding("cfg/recovery", last, sizeof(last)) == kept,
+            "saves_off_left: the image not recovered once");
+      CHECK(holds(srm_path, old, sizeof(old)),
+            "saves_off_left: the .srm written with saves off");
+      save_files();
+      save_files();
+      CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+            "saves_off_left: save RAM not written once saves are on");
+      CHECK(pass != 0 || holds(card_path, last, sizeof(last)),
+            "saves_off_left: the image not written once saves are on");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && (pass == 1
+               ? holding(BACKUPS, last, sizeof(last))
+               : holding(BACKUPS, old, sizeof(old))) == 1,
+            "saves_off_left: the .srm not copied once");
+      legacy_ram[0] ^= 1;
+      save_files();
+      CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+            "saves_off_left: copied again");
+   }
+}
+
+/* Saves off: save RAM stays retired while no recovery file takes the
+ * left-out item's image, and while its file is a core-owned item's. */
+static void test_saves_off_left_out_kept(void)
+{
+   struct retro_save_item items[2];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0]       = 3;
+   items[0].path = NULL;
+   register_items(items, 1);
+   path_rmdir("cfg/recovery");
+   put("cfg/recovery", "x", 1);
+   event_recover_save_files(true);
+   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "saves_off_kept: given back with the image in no file");
+   filestream_delete("cfg/recovery");
+   event_recover_save_files(true);
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "saves_off_kept: not given back once the image is recovered");
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[1]               = buffer_item("core", srm_path);
+   items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].segments      = NULL;
+   items[1].num_segments  = 0;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0]       = 3;
+   items[0].path = NULL;
+   register_items(items, 2);
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", card, sizeof(card)) == 1,
+         "saves_off_kept: the image not recovered");
+   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "saves_off_kept: a core-owned item's file given to save RAM");
+
+   /* The image lands after save RAM's first write: still one copy */
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, "oldoldoldold", 12);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0]       = 3;
+   items[0].path = NULL;
+   register_items(items, 1);
+   event_recover_save_files(true);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   path_mkdir(card_path);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     save_item_files.num_orphans == 1
+         && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "saves_off_kept: save RAM did not write before the image");
+   path_rmdir(card_path);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!save_item_files.num_orphans && holds(card_path, card, sizeof(card)),
+         "saves_off_kept: the image did not land");
+   legacy_ram[0] ^= 1;
+   event_save_files(true, false, false, true, NULL);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+         "saves_off_kept: copied again once the image landed");
+}
+
 /* Saves off: a departed item's last image, once each, older than the
  * live image at its path. */
 static void test_saves_off_departed(void)
@@ -11948,6 +12086,8 @@ int main(void)
    test_fill_waits_for_hold();
    test_saves_off_late_item();
    test_saves_off_given_back();
+   test_saves_off_left_out_image();
+   test_saves_off_left_out_kept();
    test_saves_off_departed();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();

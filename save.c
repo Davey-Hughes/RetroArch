@@ -5166,19 +5166,22 @@ static void save_file_seed_rec(struct save_file *f, const void *data,
    }
 }
 
-static void save_file_recover_away(struct save_file *f, const char *path,
+/* False when @data, changed since the last call, is in no file */
+static bool save_file_recover_away(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
    char *rec;
+   bool made    = false;
    uint32_t crc = encoding_crc32(0, (const uint8_t*)data, len);
    if (     (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
          && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED)))
-      return;
+      return true;
    if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
-      return;
+      return false;
    if (save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data, len,
             sync))
    {
+      made = true;
       if (!(f->rec_flags & SAVE_FILE_REC_CRC) || crc != f->rec_crc)
          RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       f->rec_crc    = crc;
@@ -5191,6 +5194,7 @@ static void save_file_recover_away(struct save_file *f, const char *path,
    else
       f->rec_flags &= ~SAVE_FILE_REC_KEPT;
    free(rec);
+   return made;
 }
 
 /* Item @i's file state while saves are off; NULL when it has none */
@@ -5258,6 +5262,19 @@ void event_seed_recovered_save_files(void)
    }
 }
 
+/* Saves off: @o's image is safe, so the memory it kept retired goes
+ * back, and owes its file a copy before it first writes there. */
+static void save_item_orphan_give_back(struct save_item_orphan *o)
+{
+   unsigned memory = o->memory;
+   if (     memory == RETRO_SAVE_NO_LEGACY_MEMORY
+         || save_item_memory_core_owned(memory))
+      return;
+   o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   save_items_unretire(memory);
+   save_item_owe_given_back(memory);
+}
+
 void event_recover_save_files(bool sync)
 {
    unsigned i;
@@ -5272,9 +5289,16 @@ void event_recover_save_files(bool sync)
          continue;
       if (!o->file)
          o->file = save_file_at(o->path);
-      if (!o->file || !(o->file->rec_flags & SAVE_FILE_REC_RAN))
+      if (!o->file)
          continue;
-      save_file_recover_away(o->file, o->path, o->data, o->len, sync);
+      /* Left before the first frame: nothing of it to recover */
+      if (!(o->file->rec_flags & SAVE_FILE_REC_RAN))
+      {
+         save_item_orphan_give_back(o);
+         continue;
+      }
+      if (save_file_recover_away(o->file, o->path, o->data, o->len, sync))
+         save_item_orphan_give_back(o);
       o->rec_kept   = (o->file->rec_flags & SAVE_FILE_REC_KEPT) != 0;
       o->rec_synced = o->rec_kept && sync;
    }
