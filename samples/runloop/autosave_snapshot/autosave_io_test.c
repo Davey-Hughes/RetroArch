@@ -2747,8 +2747,8 @@ static void lane_flush_same_image(void)
       start_at(save, ram, BIG, false);
 
       /* Besides one notice per flush, once a session: the autosave
-       * write that failed, or else the session's recovery file the
-       * checks replace. The copy that cannot be made is logged. */
+       * write that failed. A check's image is in the flush's file, which
+       * that flush named. The copy that cannot be made is logged. */
       flush_failing(ram, p1);
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, newest, sizeof(newest)) == 1
             && holds(newest, p1, BIG),
@@ -2774,8 +2774,8 @@ static void lane_flush_same_image(void)
       flush_failing(ram, p1);
       CHECK(copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
             "same: the newest not compared");
-      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 5 + c
-            && notice_num == 6, "same: not one notice each");
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 5
+            && notice_num == 6 - c, "same: not one notice each");
 
       /* The chain's first folder works again: the newest is still in
        * the fallback, and is the file. */
@@ -2786,7 +2786,7 @@ static void lane_flush_same_image(void)
          CHECK(!copies("blk/backups", SAVE_BACKUP_UNSAVED, NULL, 0)
                && copies(dir, SAVE_BACKUP_UNSAVED, NULL, 0) == 3,
                "same: the newest in another folder not compared");
-         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 7 && notice_num == 7,
+         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 6 && notice_num == 6,
                "same: the other folder's not told");
       }
       capture_and_wait();

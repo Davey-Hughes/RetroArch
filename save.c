@@ -97,7 +97,9 @@ enum save_file_flags
    SAVE_FILE_HELD_NOTICED       = (1 << 15),
    /* With BACKUP_FAILED: its image went to the held file */
    SAVE_FILE_BACKUP_HELD        = (1 << 16),
-   SAVE_FILE_CUT_COPIED         = (1 << 17)
+   SAVE_FILE_CUT_COPIED         = (1 << 17),
+   /* Its image is in a file another image made */
+   SAVE_FILE_HELD_FOUND         = (1 << 18)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -459,23 +461,17 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
             data, len, sync, &existing))
    {
       ok = true;
-      if (!existing)
+      retro_atomic_store_release_int(&f->held_place,
+            (int)save_backups_place_of(f->held_path));
+      /* Another image's file: the next image makes one of its own */
+      if (existing)
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_FOUND);
+      else
       {
          was = SAVE_FILE_HELD_MADE;
          retro_atomic_store_release_int(&f->held_era, era);
-         retro_atomic_store_release_int(&f->held_place,
-               (int)save_backups_place_of(f->held_path));
          retro_atomic_store_release_int(&f->held_name,
                save_file_held_name(f->held_path));
-      }
-      /* Another image's file: the next image makes one of its own */
-      else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
-            & (SAVE_FILE_HELD_NOTICED | SAVE_FILE_RECOVERY_MADE)))
-      {
-         retro_atomic_store_release_int(&f->rec_place,
-               (int)save_backups_place_of(f->held_path));
-         retro_atomic_fetch_or_int(&f->flags,
-               SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_RECOVERY_MADE);
       }
    }
    if (ok && rec)
@@ -527,6 +523,8 @@ static bool save_file_same_path(const char *a, const char *b)
  * when it was, and so already named once its notice was shown. */
 static bool save_file_unhold(struct save_file *f, const char *rec)
 {
+   if (f)
+      retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_HELD_FOUND);
    return   f
          && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
          &&    retro_atomic_load_acquire_int(&f->held_name)
@@ -774,7 +772,10 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 {
    if (held)
    {
-      if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
+      if (     (   retro_atomic_load_acquire_int(&f->held)
+                  == SAVE_FILE_HELD_MADE
+               || (retro_atomic_load_acquire_int(&f->flags)
+                  & SAVE_FILE_HELD_FOUND))
             && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
                & SAVE_FILE_HELD_NOTICED))
          save_file_rec_notice(path,

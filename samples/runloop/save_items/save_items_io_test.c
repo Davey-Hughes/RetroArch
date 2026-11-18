@@ -10997,9 +10997,9 @@ static void test_hold_makes_own_file(void)
                   save_file_era(f)), "own_file: the same bytes not held");
       if (row < 2)
       {
-         save_file_check_notices(f, blk_srm, false);
-         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
-               "own_file: the file holding the image not told once");
+         save_file_backup_notice(f, blk_srm, true, false);
+         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == row + 1,
+               "own_file: the held image not told once a session");
       }
       CHECK(save_file_hold(f, blk_srm, v3, sizeof(v3), false, true,
                save_file_era(f)), "own_file: the next image not held");

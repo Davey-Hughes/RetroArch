@@ -204,6 +204,19 @@ size_t save_backups_recover_away(char *s, size_t len, const char *path,
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
 
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing)
+{
+   *existing = false;
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
 /* save_file_hold()'s: no recovery file is made here, so none holds an
  * image or is replaced. */
 bool filestream_matches_buf(const char *path, const void *data, size_t len)
