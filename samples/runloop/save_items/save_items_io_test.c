@@ -2116,6 +2116,91 @@ static void test_left_out_item_gives_back(void)
          "gives_back: save RAM not loaded");
 }
 
+/* A filled blob replacing save RAM left out when its image cannot be
+ * taken: blob_save fails (pass 0, and 3 with saves off), it is over its
+ * max_size (1) or empty (2). The failure is logged once, and save RAM is
+ * given back at once. Pass 4: an item at the .srm, which a core file
+ * item now names, keeps save RAM retired. */
+static void test_left_out_no_image(void)
+{
+   const save_items_state_t *st = save_items_state_get_ptr();
+   struct retro_save_item items[2];
+   unsigned pass;
+
+   for (pass = 0; pass < 5; pass++)
+   {
+      start();
+      path_init_savefile_rtc(srm_path);
+      blob_len = 4;
+      memcpy(blob_state, "abcd", 4);
+      items[0]               = blob_item("flash", flash_path);
+      items[0].label         = "Flash";
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      items[0].max_size      = 4;
+      if (pass == 4)
+      {
+         items[0]               = buffer_item("srm", srm_path);
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+         items[1]               = items[0];
+         items[1].id            = "core";
+         items[1].label         = "Core";
+         items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+         items[1].segments      = NULL;
+         items[1].num_segments  = 0;
+         items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      }
+      register_items(items, 1);
+      event_load_save_files(false);
+      blob_fail_save = pass == 0 || pass == 3;
+      if (pass == 1)
+      {
+         memcpy(blob_state, "toolong", 7);
+         blob_len = 7;
+      }
+      else if (pass == 2)
+         blob_len = 0;
+      wram[0]       = 1;
+      items[0].path = NULL;
+      register_items(items, pass == 4 ? 2 : 1);
+      blob_fail_save = false;
+      blob_fail_save = false;
+      CHECK(!save_item_files.num_orphans && !st->current->items[0].path,
+            "left_out_no_image: an image kept");
+      CHECK(     logged('E', msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM))
+               == (pass < 2 || pass == 3)
+            && logged('W', "blob_save = false") == (pass == 0 || pass == 3)
+            && logged('W', "over its max_size") == (pass == 1),
+            "left_out_no_image: not logged once");
+      CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+            == (pass == 4),
+            "left_out_no_image: save RAM not given back");
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      if (pass == 3)
+      {
+         event_seed_recovered_save_files();
+         legacy_ram[0] = 1;
+         event_recover_save_files(true);
+         CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+               "left_out_no_image: save RAM not recovered");
+      }
+      else if (pass == 4)
+      {
+         put(srm_path, "CORE!!!", 7);
+         save_files();
+         CHECK(     holds(srm_path, "CORE!!!", 7)
+               && !logged('W', "reported only now"),
+               "left_out_no_image: save RAM written over the core's file");
+      }
+      else
+      {
+         save_files();
+         CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+               "left_out_no_image: save RAM not written");
+      }
+   }
+}
+
 /* Save RAM the core reports only after it registered: an item at the
  * .srm, or a folder holding it, is left out at the first fill, before
  * it is read, told or written, and the frontend's own .srm handling
@@ -10404,6 +10489,7 @@ int main(void)
    test_given_back_shorter();
    test_given_back_unsized();
    test_left_out_item_gives_back();
+   test_left_out_no_image();
    test_reported_at_fill();
    test_left_late_copied();
    test_old_file_unlisted();

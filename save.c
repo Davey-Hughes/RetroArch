@@ -4543,6 +4543,19 @@ static unsigned save_item_left_out_memory(const save_item_t *it,
    return RETRO_SAVE_NO_LEGACY_MEMORY;
 }
 
+/* Memory @type's save file is one a core-owned item names or holds:
+ * the core's, so its legacy writer stays retired. */
+static bool save_item_memory_core_owned(unsigned type)
+{
+   unsigned k;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+      if (     (unsigned)task_save_files->elems[k].attr.i == type
+            && save_items_core_written_live(
+               task_save_files->elems[k].data))
+         return true;
+   return false;
+}
+
 /* Item @i of @old left the set or its file changed: its last image is
  * written at the next save of the files, even when a new item names
  * that file. Nothing is kept for an item not filled yet, a blob whose
@@ -4622,17 +4635,28 @@ static void save_item_file_close(const save_items_set_t *old,
          if (image != room)
             free(image);
          image = NULL;
+         save_item_blob_unsaved(old, i, len - took, false);
       }
    }
    if (!image)
    {
-      /* Never filled: nothing of it waits for the file, and the bytes
-       * a cut put in front of the next item's tail are not the file's. */
-      if (!r->taken_up)
+      unsigned memory = save_item_left_out_memory(it, set);
+      if (     keep && !len
+            && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+         len = save_items_blob_size(old, i);
+      /* Lost, unless it was empty */
+      if (keep && len)
       {
-         save_items_unretire(save_item_left_out_memory(it, set));
-         save_items_drop_tail(it->next);
+         save_item_blob_unsaved(old, i, len, true);
+         RARCH_ERR("[SRAM] %s \"%s\".\n",
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
       }
+      /* Nothing of it waits for the file. Never filled, the bytes a
+       * cut put in front of the next item's tail are not the file's. */
+      if (!r->taken_up)
+         save_items_drop_tail(it->next);
+      if (!save_item_memory_core_owned(memory))
+         save_items_unretire(memory);
       return;
    }
    {
