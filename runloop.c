@@ -12114,7 +12114,7 @@ static const char *runloop_save_dir_save_ext(const char *path,
       return NULL;
    ext += _len + 1;
    if (     !*ext || strchr(ext, '.')
-         || string_starts_with_case_insensitive(ext, "state")
+         || !strncmp(ext, "state", STRLEN_CONST("state"))
          || string_starts_with_case_insensitive(ext, "replay"))
       return NULL;
 #ifdef HAVE_COMPRESSION
@@ -12213,10 +12213,10 @@ static bool runloop_save_dir_same_kind(const char *s, const char *dir)
    {
       const char *ext = runloop_save_dir_save_ext(news->elems[i].data,
             name, _len);
-      if (!ext)
+      /* Any .srm left is a spelling that is never opened */
+      if (!ext || string_is_equal_case_insensitive(ext,
+               FILE_PATH_SRM_EXTENSION + 1))
          continue;
-      same = string_is_equal_case_insensitive(ext,
-            FILE_PATH_SRM_EXTENSION + 1);
       for (j = 0; j < olds->size && !same; j++)
       {
          const char *old = runloop_save_dir_save_ext(olds->elems[j].data,

@@ -806,6 +806,18 @@ static bool kind_uses(const char *expected)
             __LINE__, olds, news, where); \
       failures++; } } while (0)
 
+/* A Game.SRM is the Game.srm RetroArch opens only where names ignore case */
+#define KIND_ROW_SRM(olds, news) do { \
+   if (srm_opens) KIND_ROW(olds, news, KIND_NEW); \
+   else KIND_ROW(olds, news, KIND_OLD); } while (0)
+
+static bool kind_srm_opens_any_case(void)
+{
+   kind_reset();
+   CHECK(filestream_write_file(KIND_NEW "Game.SRM", "x", 1));
+   return path_is_valid(KIND_NEW "Game.srm");
+}
+
 /* The new folder takes over with a .srm, or a save of a kind the old
  * folder has. What comes with a game is no save on either side. */
 static void archive_same_kind_saves(void)
@@ -822,12 +834,16 @@ static void archive_same_kind_saves(void)
    /* An archive, and what the core takes as content */
    static const char *const skipped[] = { "7z", "zip", "smc", "sfc" };
    char olds[32];
+   char news[32];
    size_t i;
+   bool srm_opens = kind_srm_opens_any_case();
 
    KIND_ROW("srm", "srm", KIND_NEW);
    KIND_ROW("flash", "srm", KIND_NEW);
    KIND_ROW("srm|flash", "srm", KIND_NEW);
-   KIND_ROW("flash", "SRM", KIND_NEW);
+   KIND_ROW_SRM("flash", "SRM");
+   KIND_ROW_SRM("srm", "SRM");
+   KIND_ROW_SRM("SRM", "SRM");
 
    KIND_ROW("srm|flash", "flash", KIND_NEW);
    KIND_ROW("flash", "flash", KIND_NEW);
@@ -851,6 +867,11 @@ static void archive_same_kind_saves(void)
       KIND_ROW(kinds[i], kinds[i], KIND_NEW);
       snprintf(olds, sizeof(olds), "srm|%s", kinds[i]);
       KIND_ROW(olds, kinds[i], KIND_NEW);
+      /* Both orders: a listing may follow either */
+      snprintf(news, sizeof(news), "SRM|%s", kinds[i]);
+      KIND_ROW(kinds[i], news, KIND_NEW);
+      snprintf(news, sizeof(news), "%s|SRM", kinds[i]);
+      KIND_ROW(kinds[i], news, KIND_NEW);
    }
 
    /* Alike or not, one kind is one kind */
@@ -870,7 +891,11 @@ static void archive_same_kind_saves(void)
    /* What the old folder's scan skips is no kind */
    KIND_ROW("flash|flash.bak", "flash.bak", KIND_OLD);
    KIND_ROW("flash|state1", "state1", KIND_OLD);
-   KIND_ROW("flash|STATE1", "STATE1", KIND_OLD);
+   KIND_ROW("state1", "", KIND_NEW);
+
+   /* A state's name is lower case on every platform */
+   KIND_ROW("flash|STATE1", "STATE1", KIND_NEW);
+   KIND_ROW("STATE1", "", KIND_OLD);
    rm_tree(ROOT "/kind");
 
    /* Away from the content, where these name no other game */
