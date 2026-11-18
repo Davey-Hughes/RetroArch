@@ -106,7 +106,9 @@ enum save_file_rec_flags
    SAVE_FILE_REC_RAN            = (1 << 0), /* a frame ran */
    SAVE_FILE_REC_CRC            = (1 << 1), /* rec_crc is set */
    SAVE_FILE_REC_KEPT           = (1 << 2), /* a recovery file holds it */
-   SAVE_FILE_REC_UNSYNCED       = (1 << 3)
+   SAVE_FILE_REC_UNSYNCED       = (1 << 3),
+   SAVE_FILE_REC_SLOT           = (1 << 4), /* rec_slot_crc is set */
+   SAVE_FILE_REC_SLOT_UNSYNCED  = (1 << 5)
 };
 
 /* save_file.held: the session's one recovery file while a copy fails */
@@ -143,6 +145,8 @@ struct save_file
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
+   /* Save RAM's own: an item at its path moves rec_crc */
+   uint32_t rec_slot_crc;
    unsigned rec_flags;          /* enum save_file_rec_flags */
    char *path;                  /* main thread */
    struct save_file *next;      /* main thread */
@@ -205,6 +209,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
    f->held_path   = NULL;
    f->rec_crc     = 0;
+   f->rec_slot_crc = 0;
    f->rec_flags   = 0;
    f->next        = save_file_list;
    save_file_list = f;
@@ -5158,7 +5163,8 @@ void event_flush_kept_save_files(bool is_sram_used, bool compress_files)
 static void save_file_seed_rec(struct save_file *f, const void *data,
       size_t len)
 {
-   f->rec_flags = SAVE_FILE_REC_RAN;
+   f->rec_flags = SAVE_FILE_REC_RAN | (f->rec_flags
+         & (SAVE_FILE_REC_SLOT | SAVE_FILE_REC_SLOT_UNSYNCED));
    if (data)
    {
       f->rec_crc    = encoding_crc32(0, (const uint8_t*)data, len);
@@ -5166,13 +5172,25 @@ static void save_file_seed_rec(struct save_file *f, const void *data,
    }
 }
 
-/* False when @data, changed since the last call, is in no file */
-static bool save_file_recover_away(struct save_file *f, const char *path,
-      const void *data, size_t len, bool sync)
+static void save_file_seed_slot(struct save_file *f, const void *data,
+      size_t len)
+{
+   save_file_seed_rec(f, data, len);
+   f->rec_flags &= ~(SAVE_FILE_REC_SLOT | SAVE_FILE_REC_SLOT_UNSYNCED);
+   if (data)
+   {
+      f->rec_slot_crc = f->rec_crc;
+      f->rec_flags   |= SAVE_FILE_REC_SLOT;
+   }
+}
+
+/* False when @data, of checksum @crc and changed since the last call,
+ * is in no file */
+static bool save_file_recover_crc(struct save_file *f, const char *path,
+      const void *data, size_t len, uint32_t crc, bool sync)
 {
    char *rec;
    bool made    = false;
-   uint32_t crc = encoding_crc32(0, (const uint8_t*)data, len);
    if (     (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
          && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED)))
       return true;
@@ -5195,6 +5213,32 @@ static bool save_file_recover_away(struct save_file *f, const char *path,
       f->rec_flags &= ~SAVE_FILE_REC_KEPT;
    free(rec);
    return made;
+}
+
+static bool save_file_recover_away(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync)
+{
+   return save_file_recover_crc(f, path, data, len,
+         encoding_crc32(0, (const uint8_t*)data, len), sync);
+}
+
+/* Save RAM, compared with its own last image: compared with rec_crc,
+ * it and an item at its path would each look changed at every call */
+static void save_file_recover_slot(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync)
+{
+   uint32_t crc = encoding_crc32(0, (const uint8_t*)data, len);
+   if (     (f->rec_flags & SAVE_FILE_REC_SLOT) && crc == f->rec_slot_crc
+         && (!sync || !(f->rec_flags & SAVE_FILE_REC_SLOT_UNSYNCED)))
+      return;
+   if (!save_file_recover_crc(f, path, data, len, crc, sync))
+      return;
+   f->rec_slot_crc = crc;
+   f->rec_flags   |= SAVE_FILE_REC_SLOT;
+   if (sync)
+      f->rec_flags &= ~SAVE_FILE_REC_SLOT_UNSYNCED;
+   else
+      f->rec_flags |= SAVE_FILE_REC_SLOT_UNSYNCED;
 }
 
 /* Item @i's file state while saves are off; NULL when it has none */
@@ -5245,9 +5289,9 @@ void event_seed_recovered_save_files(void)
       if (!f)
          continue;
       if (content_get_memory(&mem_info, &ram, i))
-         save_file_seed_rec(f, mem_info.data, mem_info.size);
+         save_file_seed_slot(f, mem_info.data, mem_info.size);
       else
-         save_file_seed_rec(f, NULL, 0);
+         save_file_seed_slot(f, NULL, 0);
    }
    for (i = 0; set && i < save_item_files.num; i++)
    {
@@ -5311,7 +5355,7 @@ void event_recover_save_files(bool sync)
       if (     f && (f->rec_flags & SAVE_FILE_REC_RAN)
             && !save_items_legacy_retired(task_save_files->elems[i].attr.i)
             && content_get_memory(&mem_info, &ram, i))
-         save_file_recover_away(f, task_save_files->elems[i].data,
+         save_file_recover_slot(f, task_save_files->elems[i].data,
                mem_info.data, mem_info.size, sync);
    }
    for (i = 0; set && i < save_item_files.num; i++)

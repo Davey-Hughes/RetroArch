@@ -5918,6 +5918,88 @@ static void test_saves_off_given_back(void)
          "saves_off_back: left out, save RAM not recovered");
 }
 
+/* Saves off: save RAM and an item that does not retire it share the
+ * .srm's path. A recover point adds files only for what changed, and
+ * the newest is the item's. Pass 0: nothing changed, 1: save RAM,
+ * 2: the item, 3: both. */
+static void test_saves_off_shared_path(void)
+{
+   unsigned pass, r;
+   char rec[PATH_MAX_LENGTH];
+   unsigned char file[sizeof(card)];
+   unsigned char ram[sizeof(legacy_ram)];
+   struct retro_save_item items[1];
+   static const unsigned made[] = { 0, 2, 1, 2 };
+
+   fill_bytes(file, sizeof(file), 0x41);
+   for (pass = 0; pass < 4; pass++)
+   {
+      start();
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, file, sizeof(file));
+      items[0] = card_item("card", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_seed_recovered_save_files();
+      event_recover_save_files(true);
+      event_recover_save_files(true);
+      CHECK(!recovered(), "saves_off_shared: nothing changed, yet recovered");
+      if (pass & 1)
+         memset(legacy_ram, 0x60 + pass, sizeof(legacy_ram));
+      if (pass & 2)
+         card[0] = (unsigned char)(0x70 + pass);
+      memcpy(ram, legacy_ram, sizeof(ram));
+      for (r = 0; r < 8; r++)
+         event_recover_save_files(true);
+      CHECK(recovered() == made[pass],
+            "saves_off_shared: recovery files without a change");
+      CHECK(!(pass & 1) || holding("cfg/recovery", ram, sizeof(ram)) == 1,
+            "saves_off_shared: save RAM not recovered once");
+      if (pass)
+         CHECK(     save_backups_find_recovery(rec, sizeof(rec), srm_path,
+                     INT64_MIN)
+                  && holds(rec, card, sizeof(card)),
+               "saves_off_shared: the newest is not the item's image");
+
+      /* Unsynced rounds, then synced ones: a stable count */
+      memset(legacy_ram, 0x30 + pass, sizeof(legacy_ram));
+      card[1] = (unsigned char)(0x90 + pass);
+      for (r = 0; r < 6; r++)
+         event_recover_save_files(false);
+      event_recover_save_files(true);
+      /* Each image synced: only the newest file can be synced in place */
+      memcpy(ram, legacy_ram, sizeof(ram));
+      CHECK(     holding("cfg/recovery", ram, sizeof(ram)) == 2
+               && holding("cfg/recovery", card, sizeof(card)) == 2,
+            "saves_off_shared: an image not written synced");
+      r = recovered();
+      event_recover_save_files(false);
+      event_recover_save_files(true);
+      event_recover_save_files(true);
+      CHECK(recovered() == r, "saves_off_shared: files added once synced");
+      CHECK(     save_backups_find_recovery(rec, sizeof(rec), srm_path,
+                  INT64_MIN)
+               && holds(rec, card, sizeof(card)),
+            "saves_off_shared: the newest is not the item's image, synced");
+      CHECK(holds(srm_path, file, sizeof(file)),
+            "saves_off_shared: the .srm written with saves off");
+   }
+
+   /* Save RAM no recovery file took is tried again */
+   start();
+   path_init_savefile_rtc(srm_path);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   memset(legacy_ram, 0x5c, sizeof(legacy_ram));
+   path_rmdir("cfg/recovery");
+   put("cfg/recovery", "x", 1);
+   event_recover_save_files(true);
+   filestream_delete("cfg/recovery");
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "saves_off_shared: a failed recovery not tried again");
+}
+
 /* Saves off: an item left out with an image gives save RAM back once
  * that image is safe, and saves back on copy the .srm once. Pass 0:
  * the image changed, 1: at the .srm, 2: untouched, 3: left before the
@@ -12273,6 +12355,7 @@ int main(void)
    test_fill_waits_for_hold();
    test_saves_off_late_item();
    test_saves_off_given_back();
+   test_saves_off_shared_path();
    test_saves_off_left_out_image();
    test_saves_off_left_out_kept();
    test_saves_off_departed();
