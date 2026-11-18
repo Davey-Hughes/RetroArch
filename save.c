@@ -139,8 +139,8 @@ struct save_file
    retro_atomic_int_t type_place;
    /* The place of the last cut copy (SAVE_FILE_CUT_COPIED) */
    retro_atomic_int_t cut_place;
-   /* enum save_file_held; held_path is named before MADE and never
-    * changes after */
+   /* enum save_file_held; held_path is named before MADE and stays
+    * until MADE ends */
    retro_atomic_int_t held;
    /* Set while BUSY: the image being held stays in its file */
    retro_atomic_int_t held_keep;
