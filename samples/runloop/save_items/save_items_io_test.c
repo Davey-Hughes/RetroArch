@@ -3938,6 +3938,91 @@ static void test_type_change_registered_again(void)
    }
 }
 
+/* Back to the waiting image's type before its fill is no type change
+ * (pass 0; 1: the set empty between; 5: a save before the fill). Another
+ * type after it (2), or no formats and another storage (3, and a blob's
+ * image in a buffer) or size (4), is one. */
+static void test_type_back(void)
+{
+   static struct retro_save_segment larger[3];
+   unsigned char file[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 6; pass++)
+   {
+      bool back = pass < 2 || pass == 5;
+      start();
+      memcpy(file, image(), sizeof(file));
+      put(sav_path, file, sizeof(file));
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = (pass < 3 || pass == 5) ? "core:a" : NULL;
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      if (pass < 3 || pass == 5)
+      {
+         items[0].id     = "b";
+         items[0].format = "core:b";
+         register_items(items, 1);
+      }
+      if (pass == 1)
+         register_items(NULL, 0);
+      if (back)
+      {
+         items[0].id     = "a";
+         items[0].format = "core:a";
+      }
+      else if (pass == 2)
+      {
+         items[0].id     = "c";
+         items[0].format = "core:c";
+      }
+      else if (pass == 3)
+         items[0]        = blob_item("b", sav_path);
+      else
+      {
+         larger[0]             = segs[0];
+         larger[1]             = segs[1];
+         larger[2]             = card_seg;
+         items[0].id           = "b";
+         items[0].segments     = larger;
+         items[0].num_segments = 3;
+      }
+      register_items(items, 1);
+      if (pass == 5)
+         CHECK(save_files(), "type_back: the save before the fill");
+      event_save_items_fill(false);
+      wram[2] = 9;
+      CHECK(     save_files() && !save_item_files.num_orphans,
+            "type_back: not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
+                  == (back ? 0u : 1u)
+            && holding(BACKUPS, want, sizeof(want)) == (back ? 0u : 1u),
+            "type_back: the wrong copies");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == (back ? 0u : 1u),
+            "type_back: the wrong notices");
+   }
+   start();
+   put(sav_path, "xy", 2);
+   items[0] = blob_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   memcpy(blob_state, "blob", 4);
+   blob_len = 4;
+   items[0] = buffer_item("b", sav_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(     save_files()
+         && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BACKUPS, "blob", 4) == 1
+         && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+         "type_back: a blob's image in a buffer not copied");
+}
+
 /* Two type changes at a file before a write: the second's fill takes
  * the first's image, and both old images are copied at the next save
  * of the files; with no copy possible (pass 1), each is recovered and
@@ -10692,6 +10777,7 @@ int main(void)
    test_waiting_untouched();
    test_type_change_waiting();
    test_type_change_registered_again();
+   test_type_back();
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();

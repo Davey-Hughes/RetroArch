@@ -2904,6 +2904,10 @@ struct save_item_orphan
    int owe_after;
    /* Why a copy-only image is copied (enum save_backup_reason) */
    int copy_reason;
+   /* Its item's type: format shares path's allocation */
+   const char *format;
+   size_t head;
+   unsigned storage;
    bool initial;
    bool encoded;
    /* Copied, never written: an item of another type took it, or a
@@ -2932,6 +2936,36 @@ static bool save_item_stored_encoded(const save_item_t *it, bool compress)
 {
    return compress
       && (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM);
+}
+
+static size_t save_item_head_size(const save_item_t *it)
+{
+   unsigned k;
+   size_t len = 0;
+   for (k = 0; k < it->item.num_segments; k++)
+      len += it->item.segments[k].size;
+   return len;
+}
+
+/* @o's item and @it keep the file the same way (save_items_same_type()) */
+static bool save_item_orphan_same_type(const struct save_item_orphan *o,
+      const save_item_t *it)
+{
+   if (o->storage != it->item.storage)
+      return false;
+   if (     o->format && it->item.format
+         && !string_is_equal(o->format, it->item.format))
+      return false;
+   return   o->storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || o->head == save_item_head_size(it);
+}
+
+/* @it is of @o's own type again: @o owes no type change. */
+static void save_item_orphan_retype(struct save_item_orphan *o,
+      const save_item_t *it)
+{
+   if (save_item_orphan_same_type(o, it))
+      o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
 }
 
 /* path_deinit_savefile() frees the files' states. */
@@ -3330,9 +3364,10 @@ static bool content_load_item_waiting(const save_items_set_t *set,
    unsigned regs         = save_item_files.registrations;
    size_t n              = (size_t)(o - save_item_files.orphans);
    const save_item_t *it = &set->items[i];
-   bool typed            = it->type_changed
-      || (o->owe_after & (1 << SAVE_BACKUP_CORE_CHANGED));
+   bool typed;
 
+   save_item_orphan_retype(o, it);
+   typed = (o->owe_after & (1 << SAVE_BACKUP_CORE_CHANGED)) != 0;
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, o->data, o->len);
    else
@@ -4526,19 +4561,29 @@ static void save_item_orphan_add(const save_item_t *it,
       unsigned memory)
 {
    struct save_item_orphan *o;
+   size_t path_size   = strlen(it->path) + 1;
+   size_t format_size = it->item.format ? strlen(it->item.format) + 1 : 0;
+   char *path         = (char*)malloc(path_size + format_size);
    struct save_item_orphan *list = (struct save_item_orphan*)realloc(
          save_item_files.orphans,
          (save_item_files.num_orphans + 1) * sizeof(*list));
    if (list)
       save_item_files.orphans = list;
-   if (!list || !(list[save_item_files.num_orphans].path =
-            strdup(it->path)))
+   if (!list || !path)
    {
       save_file_recover(r->file, it->path, image, len, false);
+      free(path);
       free(image);
       return;
    }
+   memcpy(path, it->path, path_size);
+   if (format_size)
+      memcpy(path + path_size, it->item.format, format_size);
    o               = &list[save_item_files.num_orphans++];
+   o->path         = path;
+   o->format       = format_size ? path + path_size : NULL;
+   o->head         = save_item_head_size(it);
+   o->storage      = it->item.storage;
    o->file         = r->file;
    o->data         = image;
    o->len          = len;
@@ -4774,7 +4819,10 @@ static void save_item_owe_type(const save_item_t *it,
    struct save_item_orphan *o = save_item_waiting(it->path);
    r->typed                   = true;
    if (o)
+   {
       o->owe_after |= 1 << SAVE_BACKUP_CORE_CHANGED;
+      save_item_orphan_retype(o, it);
+   }
    else if (r->taken_up)
    {
       if (!r->file)
