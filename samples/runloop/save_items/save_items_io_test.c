@@ -12798,8 +12798,7 @@ static void test_tail_written_back_worker(void)
 /* test_cut_no_memory_kept with a worker, which keeps the item: its
  * write copies the file before the cut, and without the copy leaves it
  * as it is until the copy can be made, its image in its held recovery
- * file (odd passes); with an end past
- * the item (0-1) or none (2-3). */
+ * file (odd passes); with an end past the item (0-1) or none (2-3). */
 static void test_cut_no_memory_kept_worker(void)
 {
    unsigned char file[20];
