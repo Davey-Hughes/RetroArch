@@ -3398,8 +3398,7 @@ static bool content_load_item_waiting(const save_items_set_t *set,
    bool typed;
 
    save_item_orphan_retype(o, it);
-   typed =     (o->owe_after & (1 << SAVE_BACKUP_CORE_CHANGED)) != 0
-            || !save_item_orphan_same_type(o, it);
+   typed = !save_item_orphan_same_type(o, it);
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, o->data, o->len);
    else
