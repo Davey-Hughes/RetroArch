@@ -6000,6 +6000,55 @@ static void test_saves_off_shared_path(void)
          "saves_off_shared: a failed recovery not tried again");
 }
 
+/* Saves off: what never changed adds no recovery file beside what did.
+ * An untouched image left behind by a type change, and untouched save
+ * RAM an item at its path gave back. */
+static void test_saves_off_untouched_beside(void)
+{
+   unsigned r;
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(sav_path, file, sizeof(file));
+   items[0]        = buffer_item("a", sav_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_item_files.num_orphans == 1,
+         "saves_off_untouched: no orphan");
+   wram[1] ^= 0x5a;
+   for (r = 0; r < 5; r++)
+      event_recover_save_files(true);
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1,
+         "saves_off_untouched: not the live image alone");
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = card_item("card", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   register_items(NULL, 0);
+   for (r = 0; r < 5; r++)
+      event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off_untouched: untouched save RAM recovered");
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "saves_off_untouched: save RAM not given back");
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "saves_off_untouched: save RAM's change not recovered");
+}
+
 /* Saves off: an item left out with an image gives save RAM back once
  * that image is safe, and saves back on copy the .srm once. Pass 0:
  * the image changed, 1: at the .srm, 2: untouched, 3: left before the
@@ -12356,6 +12405,7 @@ int main(void)
    test_saves_off_late_item();
    test_saves_off_given_back();
    test_saves_off_shared_path();
+   test_saves_off_untouched_beside();
    test_saves_off_left_out_image();
    test_saves_off_left_out_kept();
    test_saves_off_departed();

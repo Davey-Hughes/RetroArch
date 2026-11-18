@@ -5328,6 +5328,7 @@ void event_recover_save_files(bool sync)
    /* First: the newest recovery file of a path is its live image */
    for (i = 0; i < save_item_files.num_orphans; i++)
    {
+      uint32_t crc;
       struct save_item_orphan *o = &save_item_files.orphans[i];
       if (o->rec_synced || (o->rec_kept && !sync))
          continue;
@@ -5341,7 +5342,17 @@ void event_recover_save_files(bool sync)
          save_item_orphan_give_back(o);
          continue;
       }
-      if (save_file_recover_away(o->file, o->path, o->data, o->len, sync))
+      crc = encoding_crc32(0, (const uint8_t*)o->data, o->len);
+      /* Safe now: a live item's image moves rec_crc on later */
+      if (     (o->file->rec_flags & SAVE_FILE_REC_CRC)
+            && !(o->file->rec_flags & SAVE_FILE_REC_UNSYNCED)
+            && crc == o->file->rec_crc)
+      {
+         o->rec_synced = true;
+         save_item_orphan_give_back(o);
+         continue;
+      }
+      if (save_file_recover_crc(o->file, o->path, o->data, o->len, crc, sync))
          save_item_orphan_give_back(o);
       o->rec_kept   = (o->file->rec_flags & SAVE_FILE_REC_KEPT) != 0;
       o->rec_synced = o->rec_kept && sync;
