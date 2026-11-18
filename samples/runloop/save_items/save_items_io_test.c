@@ -2230,9 +2230,27 @@ static void test_left_out_no_image(void)
    }
 }
 
-/* An item left out with no image, its last one in the held recovery
+/* The item leaves with no image: left out (@how 0), gone from the set
+ * (1) or replaced by another id (2). */
+static void leave_no_image(struct retro_save_item *items, unsigned how)
+{
+   blob_fail_save = true;
+   if (how == 1)
+      register_items(NULL, 0);
+   else
+   {
+      if (how == 2)
+         items[0] = buffer_item("other", a_sav);
+      else
+         items[0].path = NULL;
+      register_items(items, 1);
+   }
+   blob_fail_save = false;
+}
+
+/* An item leaving with no image, its last one in the held recovery
  * file: save RAM, given back, is held in a file of its own. */
-static void test_left_out_keeps_held(void)
+static void left_out_keeps_held(unsigned how)
 {
    unsigned char v1[16];
    unsigned char other[20];
@@ -2257,10 +2275,7 @@ static void test_left_out_keeps_held(void)
    event_save_files(true, false, false, true, NULL);
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "left_out_held: the image not held");
-   blob_fail_save = true;
-   items[0].path  = NULL;
-   register_items(items, 1);
-   blob_fail_save = false;
+   leave_no_image(items, how);
    memset(legacy_ram, 9, sizeof(legacy_ram));
    event_save_files(true, false, false, true, NULL);
    CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
@@ -2275,6 +2290,13 @@ static void test_left_out_keeps_held(void)
    event_save_files(true, false, true, true, NULL);
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "left_out_held: the held image gone once copies work");
+}
+
+static void test_left_out_keeps_held(void)
+{
+   unsigned how;
+   for (how = 0; how < 3; how++)
+      left_out_keeps_held(how);
 }
 
 /* An item replacing save RAM after the load, left out by the fill's
@@ -9478,7 +9500,7 @@ static void test_left_out_at_fill_worker(void)
 /* An item leaving with no image while its worker writes the held
  * recovery file: the image that worker holds stays, and save RAM,
  * given back, is held in a file of its own. */
-static void test_left_out_worker_keeps_held(void)
+static void left_out_worker_keeps_held(unsigned how)
 {
    unsigned char v1[16];
    unsigned char other[20];
@@ -9516,10 +9538,7 @@ static void test_left_out_worker_keeps_held(void)
    runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
    autosave_check();
    wait_open_held();
-   blob_fail_save = true;
-   items[0].path  = NULL;
-   register_items(items, 1);
-   blob_fail_save = false;
+   leave_no_image(items, how);
    recovery_open_hold(false);
    retired_gone();
    memset(legacy_ram, 9, sizeof(legacy_ram));
@@ -9530,6 +9549,13 @@ static void test_left_out_worker_keeps_held(void)
          "left_out_worker_held: save RAM not held");
    autosave_deinit();
    block_copies(false);
+}
+
+static void test_left_out_worker_keeps_held(void)
+{
+   unsigned how;
+   for (how = 0; how < 3; how++)
+      left_out_worker_keeps_held(how);
 }
 
 /* A save of the files, synced and not, while the item's worker is
