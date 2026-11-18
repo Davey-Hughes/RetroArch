@@ -28,6 +28,8 @@ static uint8_t state[16];
 static uint32_t frame[16 * 16];
 static char log_buf[4096];
 static char card_path[512];
+/* initname: the file retro_init() names, from SAVE_CORE_INIT_ITEM. */
+static char init_path[512];
 static struct retro_save_segment srm_segs[2];
 static struct retro_save_segment eep_seg;
 static struct retro_save_segment card_seg;
@@ -220,10 +222,16 @@ static void register_items(unsigned n)
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
          || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
-         || !strcmp(mode, "roots"))
+         || !strcmp(mode, "roots") || !strcmp(mode, "initname"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
+   }
+   if (!strcmp(mode, "initname"))
+   {
+      items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+      items[0].path          = init_path;
+      items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    }
    /* roots: the item beside the content. */
    if (!strcmp(mode, "roots"))
@@ -290,7 +298,18 @@ void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { (void)cb; }
 void retro_set_input_poll(retro_input_poll_t cb) { (void)cb; }
 void retro_set_input_state(retro_input_state_t cb) { (void)cb; }
-void retro_init(void) { }
+
+void retro_init(void)
+{
+   const char *path = getenv("SAVE_CORE_INIT_ITEM");
+   if (!path)
+      return;
+   strncpy(init_path, path, sizeof(init_path) - 1);
+   strcpy(mode, "initname");
+   moved = 0;
+   log_line("init named");
+   register_items(1);
+}
 
 /* The frontend's last write must have read the buffers already. */
 void retro_deinit(void)
@@ -500,6 +519,9 @@ bool retro_load_game(const struct retro_game_info *game)
    else
    {
       front = fi;
+      /* initname: another type than retro_init() named. */
+      if (!strcmp(mode, "initname"))
+         moved = 1;
       register_items(2);
       /* roots: the type changes before the content's folders are set. */
       if (!strcmp(mode, "roots"))

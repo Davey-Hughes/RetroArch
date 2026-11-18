@@ -30,6 +30,8 @@
  *          can_snapshot (snapshot, cap).
  *  roots   a type change in retro_load_game(), before this content's
  *          copy folders are set: the copy lands in this content's.
+ *  initname  a type named in retro_init(), another in retro_load_game():
+ *          the file's bytes get their copy.
  *  held    closing content whose saves are held (a cloud sync at the
  *          load) writes nothing, and makes no copy.
  *  quit    quitting with item autosave workers running writes the
@@ -1331,6 +1333,48 @@ static void lane_roots(void)
    printf("[%s] roots\n", failures == before ? "ok" : "FAIL");
 }
 
+#ifndef _WIN32
+static void lane_initname(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char sub[PATH_MAX_LENGTH];
+   static char sav[PATH_MAX_LENGTH];
+   static char p[PATH_MAX_LENGTH];
+   const char *named, *loaded;
+   unsigned before = failures;
+
+   fill_pathname_join(sub, dir, "initname", sizeof(sub));
+   path_mkdir(sub);
+   fill_pathname_join(bin, sub, "initname.bin", sizeof(bin));
+   fill_pathname_join(sav, sub, "initname.sav", sizeof(sav));
+   filestream_write_file(bin, "mode:initname", 13);
+   filestream_write_file(sav, pattern, SRM_SIZE);
+   setenv("SAVE_CORE_INIT_ITEM", sav, 1);
+   switch_to(bin);
+   unsetenv("SAVE_CORE_INIT_ITEM");
+   CHECK(mode_ran(), "initname did not run");
+   named  = strstr(core_log(), "init named");
+   loaded = strstr(core_log(), "load initname.bin");
+   CHECK(named && loaded && named < loaded,
+         "initname: retro_init() did not name the item first");
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   fill_pathname_join(p, sub, SAVE_BACKUPS_DIR, sizeof(p));
+   CHECK(copies_holding(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE) == 1, "initname: no copy of the file");
+   folder_clear(p);
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(sav);
+   lane_file(p, "initname", "eep");
+   filestream_delete(p);
+   lane_file(p, "initname", "srm");
+   filestream_delete(p);
+   path_rmdir(sub);
+   printf("[%s] initname\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
 #ifdef HAVE_CLOUDSYNC
 static bool held_loaded(void)
 {
@@ -1578,6 +1622,9 @@ int main(int argc, char *argv[])
    lane_snapshot();
    lane_cap();
    lane_roots();
+#ifndef _WIN32
+   lane_initname();
+#endif
 #ifdef HAVE_CLOUDSYNC
    lane_held();
 #endif
