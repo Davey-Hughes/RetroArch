@@ -2520,6 +2520,45 @@ static void test_given_back_at_srm(void)
    }
 }
 
+/* The item at the .srm gone and back before its last image is written:
+ * it takes that image and save RAM stays retired, so nothing is copied
+ * until it leaves for good. */
+static void test_given_back_item_returns(void)
+{
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   save_files();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!save_item_files.num_orphans && wram[0] == 2,
+         "given_back_returns: the waiting image not taken");
+   wram[0] = 3;
+   save_files();
+   CHECK(     holds(srm_path, image(), 12)
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "given_back_returns: copied with save RAM retired again");
+   wram[0] = 4;
+   memcpy(last, image(), sizeof(last));
+   register_items(NULL, 0);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "given_back_returns: save RAM not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "given_back_returns: the last image not copied once");
+}
+
 /* Save RAM the core reports only after it registered: an item at the
  * .srm, or a folder holding it, is left out at the first fill, before
  * it is read, told or written, and the frontend's own .srm handling
@@ -11571,6 +11610,7 @@ int main(void)
    test_given_back_copies_srm();
    test_given_back_before_fill();
    test_given_back_at_srm();
+   test_given_back_item_returns();
    test_reported_at_fill();
    test_left_late_copied();
    test_old_file_unlisted();

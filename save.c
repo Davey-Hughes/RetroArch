@@ -3017,6 +3017,18 @@ static void save_item_owe_unread(unsigned type)
          save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
 }
 
+/* @owed, less the give-back's copy while a memory at @path is retired
+ * again: the item retiring it owes that copy when it leaves. */
+static int save_item_owed_now(const char *path, int owed)
+{
+   unsigned k;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+      if (     SAVE_PATH_EQUAL(task_save_files->elems[k].data, path)
+            && save_items_legacy_retired(task_save_files->elems[k].attr.i))
+         return owed & ~(1 << SAVE_BACKUP_NOT_LOADED);
+   return owed;
+}
+
 static void save_item_orphans_free(void)
 {
    unsigned i;
@@ -3170,7 +3182,8 @@ static void save_item_take_waiting(const char *path, bool typed)
             save_item_files.orphans[k++] = *o;
             continue;
          }
-         save_file_owe_bits(o->file, o->owe_after);
+         save_file_owe_bits(o->file,
+               save_item_owed_now(o->path, o->owe_after));
          save_item_owe_unread(o->memory);
          save_items_unretire(o->memory);
          free(o->path);
