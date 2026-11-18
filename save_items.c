@@ -2062,7 +2062,10 @@ bool save_items_held_other(const save_items_held_t *held,
    if (!held->id || !it->item.id || strcmp(held->id, it->item.id))
       return (tagged && strcmp(held->format, f)) || held->size != size;
    /* A tag names exactly one layout */
-   return tagged && !strcmp(held->format, f) && held->size != size;
+   return tagged
+      && (     (!strcmp(held->format, f) && held->size != size)
+            || (     held->cut_format && !strcmp(held->cut_format, f)
+                  && held->cut_size != size));
 }
 
 void save_items_held_cut(save_items_held_t *held, const save_item_t *it)

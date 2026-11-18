@@ -4998,7 +4998,9 @@ static void test_type_record_kept(void)
       { "card, cut, card", "core:a+card", 1, "core:a", 0,
          true, "core:a+card", 1, true, 0, false },
       { "one tag, two sizes", "core:a", 0, "core:a", 1,
-         false, NULL, 0, true, 1, false }
+         false, NULL, 0, true, 1, false },
+      { "cut, the short tag again", "core:a+card", 1, "core:a", 0,
+         true, "core:a", 0, true, 0, false }
    };
    unsigned c;
    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
@@ -5092,6 +5094,30 @@ static void test_type_record_cut_append(void)
    CHECK(holding(BACKUPS, whole, sizeof(whole)) == 1,
          "type_record: the cut memory's bytes not in the copy");
    trec_check("card, cut, rtc", 1, NULL, 0);
+}
+
+/* The tag a cut named keeps the size it was cut to. */
+static void test_type_record_cut_resized(void)
+{
+   unsigned char whole[18];
+   struct retro_save_item items[1];
+   trec_load(items, "core:a+card", 1);
+   wram[1] = 1;
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   save_files();
+   memset(whole, 0x21, 12);
+   whole[1] = 1;
+   memset(whole + 12, 0x5a, 6);
+   items[0] = trec_item("a", "core:a", 1);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] = 2;
+   save_files();
+   CHECK(holding(BACKUPS, whole, sizeof(whole)) == 1,
+         "type_record: cut, resized: the file's bytes not in the copy");
+   trec_check("card, cut, the short tag resized", 1, NULL, 0);
 }
 
 /* An EXACT_SIZE cut gives its bytes up in its own copy. */
@@ -5308,6 +5334,10 @@ static void test_type_record_unread(void)
          { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
            { "a", "core:a+card", TREC_LONGER } },
          3, TREC_BEFORE_LOAD, 0, TREC_TAIL_IN_CARD },
+      { "unread: card, cut, the short tag resized",
+         { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
+           { "a", "core:a", TREC_LONGER } },
+         3, TREC_BEFORE_LOAD, 1, TREC_TAIL_IN_CARD },
       { "unread: card filled, cut, rtc under another id",
          { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
            { "b", "core:a+rtc", TREC_RTC } },
@@ -13735,6 +13765,7 @@ int main(void)
    test_type_record_never_filled();
    test_type_record_written_between();
    test_type_record_cut_append();
+   test_type_record_cut_resized();
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
