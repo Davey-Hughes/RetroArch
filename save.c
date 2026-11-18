@@ -117,7 +117,7 @@ enum save_file_held
    SAVE_FILE_HELD_MADE
 };
 
-/* One per entry of task_save_files, for the session. Workers read and
+/* One per save file, found by path, for the session. Workers read and
  * raise these; the main thread makes them, frees them and turns the
  * raised flags into notices. */
 struct save_file
@@ -2285,10 +2285,10 @@ static autosave_t *autosave_flushable(unsigned i,
 }
 
 /* Main thread: save_file_differs() for @path, less the own writes of
- * its workers, @list and those before it. One renamed in has the stat its worker set
- * before the rename; one in place has its stat only after, so none
- * counts while one writes or since one kept its stat. Nor while a
- * worker sets one: it may be hiding the last. */
+ * its workers, @list and those before it. One renamed in has the stat
+ * its worker set before the rename; one in place has its stat only
+ * after, so none counts while one writes or since one kept its stat.
+ * Nor while a worker sets one: it may be hiding the last. */
 static bool autosave_file_changed(autosave_t *list, struct save_file *f,
       const char *path)
 {
