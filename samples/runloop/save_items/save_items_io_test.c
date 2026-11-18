@@ -2718,6 +2718,47 @@ static void test_orphans(void)
    CHECK(save_files() && !exists(a_sav), "orphans: an unfilled item written");
 }
 
+/* A card whose folder a core folder item now selects: the card's last
+ * image is dropped, logged, and never written over the core's file. */
+static void test_orphan_core_folder(void)
+{
+   char dir[PATH_MAX_LENGTH];
+   char file[PATH_MAX_LENGTH];
+   static const char *const inc[] = { "*.bin", NULL };
+   struct retro_save_item items[1];
+   struct retro_save_item core[1];
+   unsigned w;
+
+   fill_pathname_join(dir, dir_s, "cards", sizeof(dir));
+   fill_pathname_join(file, dir, "card.bin", sizeof(file));
+   start();
+   clear_dir(dir);
+   path_mkdir(dir);
+   put(file, "ABCDEF", 6);
+   items[0] = card_item("card", file);
+   register_items(items, 1);
+   event_load_save_files(false);
+   card[0] = 'z';
+   memset(&core[0], 0, sizeof(core[0]));
+   core[0].id            = "cards";
+   core[0].label         = "Cards";
+   core[0].path          = dir;
+   core[0].storage       = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   core[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   core[0].include       = inc;
+   core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   w = logged('W', "");
+   register_items(core, 1);
+   CHECK(     !save_item_files.num_orphans
+         && logged('W', "") == w + 1 && logged('W', "core-owned") == 1,
+         "orphan_core_folder: kept, or dropped unlogged");
+   put(file, "CORE!!!", 7);
+   CHECK(save_files() && holds(file, "CORE!!!", 7) && notice_num == 0,
+         "orphan_core_folder: written over the core's file");
+   clear_dir(dir);
+   path_rmdir(dir);
+}
+
 /* A card inserted while the game runs, its file on disk: a save of the
  * files before its fill leaves the file alone, the fill reads it. The
  * same id moved reads that file; with no file, the item is taken up as
@@ -10342,6 +10383,7 @@ int main(void)
    test_loaded_reregister_moves();
    test_left_out_back();
    test_orphans();
+   test_orphan_core_folder();
    test_late_fill();
    test_orphan_no_memory();
    test_orphan_waits_for_copy();

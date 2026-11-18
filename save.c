@@ -4546,13 +4546,13 @@ static unsigned save_item_left_out_memory(const save_item_t *it,
 /* Item @i of @old left the set or its file changed: its last image is
  * written at the next save of the files, even when a new item names
  * that file. Nothing is kept for an item not filled yet, a blob whose
- * own fill runs, or a file a core-owned item of @set now names. A
- * buffer of @set at the same file that took its tail without its
- * record (save_items_register()) gives that tail back to the image. */
+ * own fill runs, or a file a core-owned item of @set now names or
+ * holds (logged). A buffer of @set at the same file that took its tail
+ * without its record (save_items_register()) gives that tail back to
+ * the image. */
 static void save_item_file_close(const save_items_set_t *old,
       unsigned i, const save_items_set_t *set)
 {
-   unsigned k;
    void *image                = NULL;
    void *room                 = NULL;
    const unsigned char *taken = NULL;
@@ -4585,10 +4585,14 @@ static void save_item_file_close(const save_items_set_t *old,
       keep                    = false;
       save_item_files.filling = NULL;
    }
-   for (k = 0; keep && set && k < set->num_items; k++)
-      if (     string_is_equal(set->items[k].path, it->path)
-            && !save_items_frontend_owned(&set->items[k]))
-         keep = false;
+   if (keep && save_items_core_written_live(it->path))
+   {
+      char who[256];
+      save_items_who(who, sizeof(who), old, i);
+      RARCH_WARN("[SRAM] %s left; \"%s\" is a core-owned item's file "
+            "now: its last image is not written.\n", who, it->path);
+      keep = false;
+   }
    if (keep && set && it->next != SAVE_ITEMS_NONE && !it->tail_size)
    {
       const save_item_t *n = &set->items[it->next];
