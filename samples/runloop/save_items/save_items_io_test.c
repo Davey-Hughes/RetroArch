@@ -5355,6 +5355,8 @@ static void test_type_record_other_file(void)
       start();
       put(lower, file, sizeof(file));
       want            = pass && path_is_valid(upper);
+      if (pass)
+         put(upper, file, sizeof(file));
       items[0]        = buffer_item("a", lower);
       items[0].format = "core:a";
       register_items(items, 1);
