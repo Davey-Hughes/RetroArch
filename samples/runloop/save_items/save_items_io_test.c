@@ -11506,6 +11506,48 @@ static void test_type_record_retired(void)
    }
 }
 
+/* A retired writer's last image gives a memory appended after a cut
+ * none of the cut memory's bytes. */
+static void test_type_record_cut_final(void)
+{
+   unsigned char set_by_core[6];
+   unsigned char want[18];
+   struct retro_save_item items[1];
+   trec_load(items, "core:a+card", 1);
+   wram[1] = 1;
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(sav_path, 2);
+   wram[1] = 0x45;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[1] = 0x46;
+   memcpy(want, image(), 12);
+   memset(want + 12, 0x5a, 6);
+   register_items(NULL, 0);
+   memset(set_by_core, 0x33, sizeof(set_by_core));
+   memcpy(trec_rtc, set_by_core, sizeof(trec_rtc));
+   items[0] = trec_item("a", "core:a+rtc", 2);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(image(), want, 12),
+         "type_record: cut, final: the kept memory not filled");
+   CHECK(!memcmp(trec_rtc, set_by_core, sizeof(trec_rtc)),
+         "type_record: cut, final: the new memory filled from the cut one");
+   wram[2]     = 9;
+   trec_rtc[0] = 9;
+   retired_release();
+   save_files();
+   CHECK(holding(BACKUPS, want, sizeof(want)) == 1,
+         "type_record: cut, final: the whole image not in the copy");
+   trec_check("cut, retired writer, rtc", 1, NULL, 0);
+   autosave_deinit();
+}
+
 /* A kept item's type comes back while its worker runs. */
 static void test_type_record_kept_worker(void)
 {
@@ -13884,6 +13926,7 @@ int main(void)
    test_type_change_waiting_worker();
    test_type_change_left_again();
    test_type_record_retired();
+   test_type_record_cut_final();
    test_type_record_kept_worker();
    test_waiting_refused_worker();
    test_tail_written_back_worker();
