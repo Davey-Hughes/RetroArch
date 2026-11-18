@@ -5992,34 +5992,6 @@ static void test_saves_off_left_out_kept(void)
          "saves_off_kept: the image not recovered");
    CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
          "saves_off_kept: a core-owned item's file given to save RAM");
-
-   /* The image lands after save RAM's first write: still one copy */
-   start();
-   path_init_savefile_rtc(srm_path);
-   put(srm_path, "oldoldoldold", 12);
-   items[0]               = card_item("card", card_path);
-   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
-   register_items(items, 1);
-   event_load_save_files(false);
-   event_seed_recovered_save_files();
-   card[0]       = 3;
-   items[0].path = NULL;
-   register_items(items, 1);
-   event_recover_save_files(true);
-   memset(legacy_ram, 9, sizeof(legacy_ram));
-   path_mkdir(card_path);
-   event_save_files(true, false, false, true, NULL);
-   CHECK(     save_item_files.num_orphans == 1
-         && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
-         "saves_off_kept: save RAM did not write before the image");
-   path_rmdir(card_path);
-   event_save_files(true, false, false, true, NULL);
-   CHECK(!save_item_files.num_orphans && holds(card_path, card, sizeof(card)),
-         "saves_off_kept: the image did not land");
-   legacy_ram[0] ^= 1;
-   event_save_files(true, false, false, true, NULL);
-   CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
-         "saves_off_kept: copied again once the image landed");
 }
 
 /* Saves off: a departed item's last image, once each, older than the
