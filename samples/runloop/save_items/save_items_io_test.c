@@ -5289,6 +5289,39 @@ static void test_type_record_unread(void)
    }
 }
 
+/* Another type at another file is no change at this one. Two spellings
+ * of a name are one file only where the file system folds case. */
+static void test_type_record_other_file(void)
+{
+   static char lower[PATH_MAX_LENGTH];
+   static char upper[PATH_MAX_LENGTH];
+   unsigned pass;
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   memset(file, 0x21, sizeof(file));
+   fill_pathname_join(lower, dir_s, "trec.sav", sizeof(lower));
+   fill_pathname_join(upper, dir_s, "TREC.SAV", sizeof(upper));
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned want;
+      start();
+      put(lower, file, sizeof(file));
+      want            = pass && path_is_valid(upper);
+      items[0]        = buffer_item("a", lower);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0]        = buffer_item("b", pass ? upper : srm_path);
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 9;
+      save_files();
+      trec_check(pass ? "a name differing by case" : "another file", want,
+            NULL, 0);
+   }
+}
+
 /* Two refused images at one file: one copy each, none of the file. */
 static void test_refused_twice(void)
 {
@@ -9261,7 +9294,7 @@ static void test_retired_type_change(void)
       items[0].id     = "b";
       items[0].format = "core:b";
       register_items(items, 1);
-      /* Registered again: the change is no longer the set's to show */
+      /* Registered again: the file's record still owes the copy */
       if (pass == 2)
          register_items(items, 1);
       event_save_items_fill(false);
@@ -13250,6 +13283,7 @@ int main(void)
    test_type_record_relaunch();
    test_type_record_debt_behind_image();
    test_type_record_unread();
+   test_type_record_other_file();
    test_refused_twice();
    test_type_change_twice();
    test_type_change_blob_gone();
@@ -13401,6 +13435,7 @@ int main(void)
    clear_dir(BLK "/backups");
    clear_dir(BLK);
    clear_dir(DIR_S);
+   clear_dir("cfg/recovery");
    if (failures)
    {
       printf("save items io: %d failure(s)\n", failures);
