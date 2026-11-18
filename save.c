@@ -2846,6 +2846,8 @@ struct save_item_file
    /* Copies owed before its first write, put on its file at its fill
     * (1 << enum save_backup_reason each) */
    int owe;
+   /* It changed its file's type, though registered again since */
+   bool typed;
    /* The legacy memories it names were checked at its first fill. */
    bool checked;
    /* Its autosave worker, or NULL */
@@ -3328,7 +3330,8 @@ static bool content_load_item_waiting(const save_items_set_t *set,
    unsigned regs         = save_item_files.registrations;
    size_t n              = (size_t)(o - save_item_files.orphans);
    const save_item_t *it = &set->items[i];
-   bool typed            = it->type_changed;
+   bool typed            = it->type_changed
+      || (o->owe_after & (1 << SAVE_BACKUP_CORE_CHANGED));
 
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, o->data, o->len);
@@ -3914,6 +3917,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    r->settled = settled && ok;
    save_file_owe_bits(r->file, owed);
    if (it->type_changed)
+      save_item_told_type(r->file, it->path);
+   else if (r->typed)
       save_item_told_type(r->file, it->path);
    if (drop)
       save_items_drop_tail(i);
@@ -4767,6 +4772,7 @@ static void save_item_owe_type(const save_item_t *it,
       struct save_item_file *r)
 {
    struct save_item_orphan *o = save_item_waiting(it->path);
+   r->typed                   = true;
    if (o)
       o->owe_after |= 1 << SAVE_BACKUP_CORE_CHANGED;
    else if (r->taken_up)
