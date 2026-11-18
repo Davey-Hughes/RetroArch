@@ -5126,6 +5126,81 @@ static void test_type_record_cut_resized(void)
    trec_check("card, cut, the short tag resized", 1, NULL, 0);
 }
 
+static struct retro_save_item trec_long_item(const char *format,
+      size_t card_len, bool rtc)
+{
+   static struct retro_save_segment lists[8][4];
+   static unsigned turn;
+   struct retro_save_segment *s = lists[turn++ & 7];
+   struct retro_save_item it    = buffer_item("a", sav_path);
+   unsigned n                   = 2;
+   it.format = format;
+   s[0]      = segs[0];
+   s[1]      = segs[1];
+   if (card_len)
+   {
+      s[n]        = card_seg;
+      s[n++].size = card_len;
+   }
+   if (rtc)
+   {
+      s[n].data   = trec_rtc;
+      s[n++].size = sizeof(trec_rtc);
+   }
+   it.segments     = s;
+   it.num_segments = n;
+   return it;
+}
+
+/* An EXACT_SIZE cut ends what a longer cut's tag named, not a shorter's. */
+static void test_type_record_exact_cut_record(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *cut;
+      size_t cut_card;
+      const char *exact;
+      size_t exact_card;
+      const char *last;
+      unsigned want;
+   } cases[] = {
+      { "exact cut below the cut, its tag resized",
+         "core:a+card", 6, "core:a", 0, "core:a+card", 0 },
+      { "exact cut above the cut, its tag resized",
+         "core:a", 0, "core:a+card", 6, "core:a", 1 }
+   };
+   unsigned c;
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      unsigned char file[24];
+      struct retro_save_item items[1];
+      start();
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      memset(file, 0x21, 12);
+      memset(file + 12, 0x5a, 12);
+      put(sav_path, file, sizeof(file));
+      items[0] = trec_long_item("core:a+card+rtc", 6, true);
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0] = trec_long_item(cases[c].cut, cases[c].cut_card, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      items[0] = trec_long_item(cases[c].exact, cases[c].exact_card, false);
+      items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 1;
+      save_files();
+      items[0] = trec_long_item(cases[c].last, 4, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 2;
+      save_files();
+      trec_check(cases[c].name, cases[c].want, NULL, 0);
+   }
+}
+
 /* An EXACT_SIZE cut gives its bytes up in its own copy. */
 static void test_type_record_exact_cut(void)
 {
@@ -14108,6 +14183,7 @@ int main(void)
    test_type_record_written_between();
    test_type_record_cut_append();
    test_type_record_cut_resized();
+   test_type_record_exact_cut_record();
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
