@@ -6217,8 +6217,8 @@ static retro_atomic_int_t worker_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t worker_rename_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
-/* One rename into the copies' folder held while set */
 static char backups_dir[PATH_MAX_LENGTH];
+/* One rename into the copies' folder held while set */
 static bool copy_hooked;
 static retro_atomic_int_t copy_rename_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
