@@ -2184,7 +2184,6 @@ static void test_left_out_no_image(void)
       items[0].path = NULL;
       register_items(items, pass == 4 ? 2 : 1);
       blob_fail_save = false;
-      blob_fail_save = false;
       CHECK(!save_item_files.num_orphans && !st->current->items[0].path,
             "left_out_no_image: an image kept");
       CHECK(     logged('E', msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM))
@@ -2195,7 +2194,6 @@ static void test_left_out_no_image(void)
       CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
             == (pass == 4),
             "left_out_no_image: save RAM not given back");
-      memset(legacy_ram, 9, sizeof(legacy_ram));
       memset(legacy_ram, 9, sizeof(legacy_ram));
       if (pass == 3)
       {
