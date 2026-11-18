@@ -744,9 +744,10 @@ static void archive_named_after_game(void)
    member_load_beside(member, false, false);
    CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
 
+   /* Another kind of save in the new folder does not take over */
    CHECK(filestream_write_file(ROOT "/probe/Game.flash", "x", 1));
    member_load_beside(member, false, false);
-   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
    CHECK(filestream_delete(ROOT "/probe/Game.flash") == 0);
 
    /* A game of that name in the old folder is no save there: by the
@@ -762,6 +763,140 @@ static void archive_named_after_game(void)
    member_exts = "sfc|smc";
    CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
    rm_tree(ROOT "/probe");
+}
+
+#define KIND_OLD ROOT "/kind/Disks/"
+#define KIND_NEW ROOT "/kind/"
+
+/* Where the member's save goes with the files named so far */
+static void kind_check(const char *expected)
+{
+   member_load_beside(ROOT "/kind/Game.zip#Disks/Game.sfc", false, false);
+   CHECK(same_path(runloop_state.name.savefile, expected));
+}
+
+static void kind_reset(void)
+{
+   rm_tree(ROOT "/kind");
+   CHECK(path_mkdir(ROOT "/kind/Disks"));
+   CHECK(filestream_write_file(ROOT "/kind/Game.zip", "PK", 2));
+}
+
+/* @len bytes, the last one @last, without writing the rest */
+static void kind_put_sized(const char *path, int64_t len, char last)
+{
+   RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(f != NULL);
+   CHECK(filestream_seek(f, len - 1, RETRO_VFS_SEEK_POSITION_START) >= 0);
+   CHECK(filestream_write(f, &last, 1) == 1);
+   CHECK(filestream_close(f) == 0);
+}
+
+/* The new folder takes over only with a save of a kind the old folder
+ * has: what comes with a game never moves its saves. */
+static void archive_same_kind_saves(void)
+{
+   static const char *const companions[] = {
+      "ips", "bps", "ups", "xdelta", "txt", "nfo", "sfv", "md5", "jpeg",
+      "bmp", "webp", "tga", "ccd", "sub", "img", "iso", "bin", "cht",
+      "pdf", "xml", "lpl", "mp3"
+   };
+   char path[PATH_MAX_LENGTH];
+   size_t i;
+
+   /* Companions in the new folder alone */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.srm", "s", 1));
+   for (i = 0; i < ARRAY_SIZE(companions); i++)
+   {
+      snprintf(path, sizeof(path), KIND_NEW "Game.%s", companions[i]);
+      CHECK(filestream_write_file(path, "c", 1));
+      kind_check(KIND_OLD "Game.srm");
+      CHECK(filestream_delete(path) == 0);
+   }
+
+   /* Companions in both, whatever their bytes */
+   CHECK(filestream_write_file(KIND_OLD "Game.ips", "patch", 5));
+   CHECK(filestream_write_file(KIND_NEW "Game.ips", "patch", 5));
+   kind_check(KIND_OLD "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Game.ips", "other", 5));
+   kind_check(KIND_OLD "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Game.ips", "longer patch", 12));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* One .srm each: the new folder's, as ever */
+   CHECK(filestream_write_file(KIND_NEW "Game.srm", "s", 1));
+   kind_check(KIND_NEW "Game.srm");
+
+   /* With the old .srm, only a .srm takes over */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.srm", "s", 1));
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "old", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "new", 3));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* Save items' files of one kind, unlike */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "old", 3));
+   kind_check(KIND_OLD "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Gaem.flash", "new", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game-flash", "new", 3));
+   kind_check(KIND_OLD "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "new", 3));
+   kind_check(KIND_NEW "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "new save", 8));
+   kind_check(KIND_NEW "Game.srm");
+
+   /* Alike, they say nothing about the folder in use */
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "old", 3));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* Too large to compare: one file twice */
+   kind_put_sized(KIND_OLD "Game.flash",
+         RUNLOOP_SAVE_DIR_COMPARE_MAX + 1, 'a');
+   kind_put_sized(KIND_NEW "Game.flash",
+         RUNLOOP_SAVE_DIR_COMPARE_MAX + 1, 'b');
+   kind_check(KIND_OLD "Game.srm");
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "new", 3));
+   kind_check(KIND_NEW "Game.srm");
+
+   /* A .srm is no kind the old folder's item files have */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "old", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game.srm", "s", 1));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* Companions beside an item's file, alike in both */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "old", 3));
+   CHECK(filestream_write_file(KIND_OLD "Game.ips", "patch", 5));
+   CHECK(filestream_write_file(KIND_NEW "Game.ips", "patch", 5));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* What the old folder's scan skips is no kind, even unlike */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.flash", "old", 3));
+   CHECK(filestream_write_file(KIND_OLD "Game.png", "art", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game.png", "new art", 7));
+   CHECK(filestream_write_file(KIND_OLD "Game.smc", "rom", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game.smc", "new rom", 7));
+   CHECK(filestream_write_file(KIND_OLD "Game.flash.bak", "a", 1));
+   CHECK(filestream_write_file(KIND_NEW "Game.flash.bak", "bb", 2));
+   CHECK(filestream_write_file(KIND_OLD "Game.state1", "a", 1));
+   CHECK(filestream_write_file(KIND_NEW "Game.state1", "bb", 2));
+   kind_check(KIND_OLD "Game.srm");
+
+   /* Extensions compare as the platform's file names do */
+   kind_reset();
+   CHECK(filestream_write_file(KIND_OLD "Game.FLASH", "old", 3));
+   CHECK(filestream_write_file(KIND_NEW "Game.flash", "new", 3));
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+   kind_check(KIND_NEW "Game.srm");
+#else
+   kind_check(KIND_OLD "Game.srm");
+#endif
+   rm_tree(ROOT "/kind");
 }
 
 /* Beside the content, a member's folders were folders there too, with
@@ -1542,6 +1677,7 @@ int main(void)
    archive_member_old_folder_item();
    archive_member_old_folder_beside();
    archive_named_after_game();
+   archive_same_kind_saves();
    archive_member_same_name();
    archive_member_name_beside();
    archive_member_kept_apart();
