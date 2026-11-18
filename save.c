@@ -5130,6 +5130,21 @@ static void save_item_file_reshape(const save_items_set_t *old,
       if (own <= r->grow_from)
          r->grow_from = 0;
    }
+   /* What an EXACT_SIZE item gave up stays in the copy, out of a memory
+    * its tag appends */
+   if (     own > had && it->tail_size
+         && (old->items[j].item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+         && it->item.format && old->items[j].item.format)
+   {
+      size_t tag = strlen(old->items[j].item.format);
+      if (     !strncmp(it->item.format, old->items[j].item.format, tag)
+            && it->item.format[tag] == '+')
+      {
+         save_items_drop_tail(i);
+         r->grow_from = 0;
+         lost         = true;
+      }
+   }
    /* A grow already pending keeps where it began. */
    if (own > had && it->tail_size && !r->grow_from)
    {

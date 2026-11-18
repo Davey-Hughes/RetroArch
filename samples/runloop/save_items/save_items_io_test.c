@@ -5251,6 +5251,96 @@ static void test_type_record_exact_at_cut_other_id(void)
    trec_check("exact at the cut, another id appends", 1, file, sizeof(file));
 }
 
+/* A kept cut's bytes, given up by the same item turning EXACT_SIZE: the
+ * file is copied first, and a memory appended later starts empty. */
+static void test_exact_gives_up_kept_cut(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *cut;
+      size_t cut_card;
+      const char *exact;
+      size_t exact_card;
+      bool exact_rtc;
+      const char *last;
+      size_t last_card;
+      bool last_rtc;
+      unsigned want;
+      unsigned want_type;
+   } cases[] = {
+      { "same tag, written",
+         "core:a+card", 6, "core:a+card", 6, false, NULL, 0, false, 1, 0 },
+      { "same tag, another memory appended",
+         "core:a+card", 6, "core:a+card", 6, false,
+         "core:a+card+xtra", 6, true, 1, 0 },
+      { "same tag at another size",
+         "core:a+card", 6, "core:a+card", 6, false,
+         "core:a+card", 6, true, 0, 1 },
+      { "grown back part of the way, written",
+         "core:a", 0, "core:a+card", 6, false, NULL, 0, false, 1, 0 },
+      { "grown back whole, written",
+         "core:a+card", 6, "core:a+card+rtc", 6, true, NULL, 0, false, 0, 0 }
+   };
+   unsigned c;
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      char msg[128];
+      unsigned char file[24];
+      unsigned char empty[sizeof(trec_rtc)];
+      struct retro_save_item items[1];
+      start();
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      memset(empty, 0, sizeof(empty));
+      memset(file, 0x21, 12);
+      memset(file + 12, 0x5a, 6);
+      memset(file + 18, 0x77, 6);
+      put(sav_path, file, sizeof(file));
+      items[0] = trec_long_item("core:a+card+rtc", 6, true);
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0] = trec_long_item(cases[c].cut, cases[c].cut_card, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      items[0] = trec_long_item(cases[c].exact, cases[c].exact_card,
+            cases[c].exact_rtc);
+      items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      if (cases[c].exact_rtc)
+      {
+         snprintf(msg, sizeof(msg), "exact_gives_up: %s: its own bytes",
+               cases[c].name);
+         CHECK(!memcmp(trec_rtc, file + 18, sizeof(trec_rtc)), msg);
+      }
+      if (cases[c].last)
+      {
+         memset(trec_rtc, 0, sizeof(trec_rtc));
+         items[0] = trec_long_item(cases[c].last, cases[c].last_card,
+               cases[c].last_rtc);
+         register_items(items, 1);
+         event_save_items_fill(false);
+         snprintf(msg, sizeof(msg), "exact_gives_up: %s: loaded the cut bytes",
+               cases[c].name);
+         CHECK(!memcmp(trec_rtc, empty, sizeof(empty)), msg);
+         trec_rtc[0] = 9;
+      }
+      wram[1] = 1;
+      save_files();
+      snprintf(msg, sizeof(msg), "exact_gives_up: %s: %u cut copies",
+            cases[c].name, copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0));
+      CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == cases[c].want, msg);
+      snprintf(msg, sizeof(msg), "exact_gives_up: %s: the file not in a copy",
+            cases[c].name);
+      CHECK(holding(BACKUPS, file, sizeof(file))
+            == cases[c].want + cases[c].want_type, msg);
+      snprintf(msg, sizeof(msg), "exact_gives_up: %s: %u type copies",
+            cases[c].name, copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0));
+      CHECK(copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
+            == cases[c].want_type, msg);
+   }
+}
+
 /* An EXACT_SIZE cut gives its bytes up in its own copy. */
 static void test_type_record_exact_cut(void)
 {
@@ -14559,6 +14649,7 @@ int main(void)
    test_type_record_cut_resized();
    test_type_record_exact_cut_record();
    test_type_record_exact_at_cut_other_id();
+   test_exact_gives_up_kept_cut();
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
