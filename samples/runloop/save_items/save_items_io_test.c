@@ -11550,6 +11550,57 @@ static void test_hold_makes_own_file(void)
    }
 }
 
+/* A found file's notice names its folder: a held file made in another
+ * is told too, at the next check (0) or by the flush that keeps it, on
+ * the main thread (1) or the worker (2). */
+static void test_found_notice_held_elsewhere(void)
+{
+   static char rec[PATH_MAX_LENGTH];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   unsigned flush;
+   fill_bytes(v2, sizeof(v2), 0x71);
+   fill_bytes(v3, sizeof(v3), 0x34);
+   for (flush = 0; flush < 3; flush++)
+   {
+      struct save_file *f;
+      autosave_t worker;
+      start();
+      f = save_file_at(srm_path);
+      CHECK(save_backups_recover(rec, sizeof(rec), srm_path, v2, sizeof(v2),
+               false) != 0 && holding(BACKUPS, v2, sizeof(v2)) == 1,
+            "found_notice: no file beside the save");
+      path_set_mtime(rec, 1000);
+      CHECK(save_file_hold(f, srm_path, v2, sizeof(v2), false, true,
+               save_file_era(f)), "found_notice: the found file not held");
+      save_file_backup_notice(f, srm_path, true, false);
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+            "found_notice: the found file not told");
+      CHECK(save_file_hold(f, srm_path, v3, sizeof(v3), false, true,
+               save_file_era(f))
+            && holding("cfg/recovery", v3, sizeof(v3)) == 1,
+            "found_notice: the next image not held away");
+      if (flush == 2)
+      {
+         memset(&worker, 0, sizeof(worker));
+         worker.path = srm_path;
+         worker.file = f;
+         autosave_recover(&worker, v3, sizeof(v3), false);
+         save_file_check_notices(f, srm_path, false);
+      }
+      else if (flush)
+         CHECK(save_file_recover(f, srm_path, v3, sizeof(v3), false),
+               "found_notice: the flush not kept");
+      else
+         save_file_backup_notice(f, srm_path, true, false);
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+            "found_notice: the held file's folder not told");
+      save_file_backup_notice(f, srm_path, true, false);
+      CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+            "found_notice: told again in the same folder");
+   }
+}
+
 /* The worker names its held file while the main thread names a
  * flush's: each image in its own file */
 static void test_two_writers_one_name(void)
@@ -14768,6 +14819,7 @@ int main(void)
    test_moved_item_mid_write();
    test_moved_item_same_bytes();
    test_hold_makes_own_file();
+   test_found_notice_held_elsewhere();
    test_two_writers_one_name();
    test_held_file_read_outside_hold();
    test_slot_writer_files_bounded();

@@ -152,6 +152,8 @@ struct save_file
    retro_atomic_int_t held_era;
    retro_atomic_int_t held_place;
    retro_atomic_int_t held_name;
+   /* 1 + the place the held notice last named */
+   retro_atomic_int_t held_told;
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
@@ -228,6 +230,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held_era, 0);
    retro_atomic_int_init(&f->held_place, 0);
    retro_atomic_int_init(&f->held_name, 0);
+   retro_atomic_int_init(&f->held_told, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -535,6 +538,15 @@ static bool save_file_unhold(struct save_file *f, const char *rec)
             SAVE_FILE_HELD_NONE);
 }
 
+/* The held notice named the folder of @rec */
+static bool save_file_held_told(struct save_file *f, const char *rec)
+{
+   return   (retro_atomic_load_acquire_int(&f->flags)
+            & SAVE_FILE_HELD_NOTICED)
+         &&    retro_atomic_load_acquire_int(&f->held_told)
+            == (int)save_backups_place_of(rec) + 1;
+}
+
 /* Makes the copies @f owes before @path is written over with @data.
  * False when one is owed and not made: the file must stay as it is,
  * and with @hold @data, taken at @era, goes to save_file_hold() and the
@@ -773,22 +785,27 @@ static void save_file_rec_notice(const char *path, int place, bool log)
 }
 
 /* A copy that failed: with @held (the image went to the held file)
- * the file's folder once a session, unless a flush's image replaced it
- * and that flush's notice names it; else, once a session, that it
- * stays in memory. */
+ * the file's folder, once for each folder in turn, unless a flush's
+ * image replaced it and that flush's notice names it; else, once a
+ * session, that it stays in memory. */
 static void save_file_backup_notice(struct save_file *f, const char *path,
       bool held, bool log)
 {
    if (held)
    {
-      if (     (   retro_atomic_load_acquire_int(&f->held)
-                  == SAVE_FILE_HELD_MADE
-               || (retro_atomic_load_acquire_int(&f->flags)
-                  & SAVE_FILE_HELD_FOUND))
-            && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
-               & SAVE_FILE_HELD_NOTICED))
-         save_file_rec_notice(path,
-               retro_atomic_load_acquire_int(&f->held_place), log);
+      if (     retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
+            || (retro_atomic_load_acquire_int(&f->flags)
+               & SAVE_FILE_HELD_FOUND))
+      {
+         int place = retro_atomic_load_acquire_int(&f->held_place);
+         if (     !(retro_atomic_fetch_or_int(&f->flags,
+                     SAVE_FILE_HELD_NOTICED) & SAVE_FILE_HELD_NOTICED)
+               || retro_atomic_load_acquire_int(&f->held_told) != place + 1)
+         {
+            retro_atomic_store_release_int(&f->held_told, place + 1);
+            save_file_rec_notice(path, place, log);
+         }
+      }
    }
    else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
             & SAVE_FILE_BACKUP_NOTICED))
@@ -1205,8 +1222,7 @@ static void autosave_recover(autosave_t *save, const void *image,
    if (made && save->file)
    {
       named =  save_file_unhold(save->file, rec)
-            && (retro_atomic_load_acquire_int(&save->file->flags)
-               & SAVE_FILE_HELD_NOTICED);
+            && save_file_held_told(save->file, rec);
       retro_atomic_store_release_int(&save->file->rec_place,
             (int)save_backups_place_of(rec));
    }
@@ -2592,8 +2608,7 @@ static bool save_file_recover(struct save_file *f, const char *path,
       if (f)
       {
          named =  save_file_unhold(f, rec)
-               && (retro_atomic_load_acquire_int(&f->flags)
-                  & SAVE_FILE_HELD_NOTICED);
+               && save_file_held_told(f, rec);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
       }
       if (     !named
