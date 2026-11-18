@@ -3219,6 +3219,12 @@ static bool save_file_type_unpaid(struct save_file *f)
 {
    unsigned i;
    int type = 1 << SAVE_BACKUP_CORE_CHANGED;
+#ifdef HAVE_THREADS
+   autosave_t *w = save_file_writer(f->path);
+   int state     = w ? retro_atomic_load_acquire_int(&w->final_state) : 0;
+   if ((state & AUTOSAVE_FLUSH_FULL) && (state & type))
+      return true;
+#endif
    for (i = 0; i < save_item_files.num_orphans; i++)
    {
       const struct save_item_orphan *o = &save_item_files.orphans[i];
@@ -3228,7 +3234,8 @@ static bool save_file_type_unpaid(struct save_file *f)
                    && o->copy_reason == SAVE_BACKUP_CORE_CHANGED)))
          return true;
    }
-   return (retro_atomic_load_acquire_int(&f->owed) & type) != 0;
+   return (retro_atomic_load_acquire_int(&f->owed)
+         & (type | (type << SAVE_FILE_PAYING))) != 0;
 }
 
 /* @f's type, once its copy is paid; true while a copy is still owed */
@@ -3249,8 +3256,15 @@ static void save_file_type_owe(struct save_file *f)
 {
    int type                   = 1 << SAVE_BACKUP_CORE_CHANGED;
    struct save_item_orphan *o = save_item_waiting(f->path);
+#ifdef HAVE_THREADS
+   autosave_t *w              = save_file_writer(f->path);
+#endif
    if (o)
       o->owe_after |= type;
+#ifdef HAVE_THREADS
+   else if (w)
+      autosave_owe_final(w, type);
+#endif
    else
       save_file_owe_bits(f, type);
    f->type_owed = true;
@@ -3262,6 +3276,19 @@ static void save_file_type_cancel(struct save_file *f)
    unsigned i;
    int type     = 1 << SAVE_BACKUP_CORE_CHANGED;
    bool copying = false;
+#ifdef HAVE_THREADS
+   autosave_t *w = save_file_writer(f->path);
+   if (w)
+   {
+      int state;
+      do
+      {
+         state = retro_atomic_load_acquire_int(&w->final_state);
+      } while (     (state & AUTOSAVE_FLUSH_FULL) && (state & type)
+               && !retro_atomic_cas_int(&w->final_state, state,
+                  state & ~type));
+   }
+#endif
    for (i = 0; i < save_item_files.num_orphans; i++)
    {
       struct save_item_orphan *o = &save_item_files.orphans[i];
@@ -3795,9 +3822,6 @@ static bool content_fill_items(bool is_sram_load_disabled)
    {
       struct save_item_file *r = &save_item_files.files[i];
       const save_item_t *it    = &set->items[i];
-#ifdef HAVE_THREADS
-      autosave_t *w;
-#endif
       if (r->grow_from)
       {
          save_item_fill_grow(i);
@@ -3809,14 +3833,6 @@ static bool content_fill_items(bool is_sram_load_disabled)
       r->taken_up = true;
       if (!r->file)
          r->file = save_file_at(it->path);
-#ifdef HAVE_THREADS
-      /* After the old type's last image its retired writer holds */
-      if (r->owe && (w = save_file_writer(it->path)))
-         autosave_owe_final(w, r->owe);
-      else
-#endif
-         save_file_owe_bits(r->file, r->owe);
-      r->owe = 0;
       save_file_keep_stat(r->file, it->path);
       if (save_file_claim(r->file, it))
          r->typed = true;
@@ -4834,7 +4850,7 @@ static void save_item_file_close(const save_items_set_t *old,
       autosave_state.given_back |= 1u << it->item.legacy_memory;
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
-   if (     h && !it->type_changed && !r->typed
+   if (     h && !(r->file && save_file_type_owed(r->file))
          && save_item_left_out_memory(it, set)
             == RETRO_SAVE_NO_LEGACY_MEMORY)
    {
