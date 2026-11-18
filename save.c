@@ -153,8 +153,21 @@ static struct save_file **save_file_slots = NULL;
 static size_t save_file_slots_num         = 0;
 
 /* Where file systems usually ignore case, two spellings of a name are
- * one file. */
-#if defined(_WIN32) || defined(__APPLE__)
+ * one file; Windows takes either separator. */
+#if defined(_WIN32)
+static bool save_path_equal(const char *a, const char *b)
+{
+   if (!a || !b)
+      return false;
+   for (; *a && *b; a++, b++)
+      if (     tolower((unsigned char)*a) != tolower((unsigned char)*b)
+            && !(   (*a == '/' || *a == '\\')
+                 && (*b == '/' || *b == '\\')))
+         return false;
+   return *a == *b;
+}
+#define SAVE_PATH_EQUAL(a, b) save_path_equal(a, b)
+#elif defined(__APPLE__)
 #define SAVE_PATH_EQUAL(a, b) string_is_equal_noncase(a, b)
 #else
 #define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
@@ -376,12 +389,7 @@ static bool save_file_hold(struct save_file *f, const char *path,
 static bool save_file_same_path(const char *a, const char *b)
 {
 #ifdef _WIN32
-   for (; *a && *b; a++, b++)
-      if (     *a != *b
-            && !(   (*a == '/' || *a == '\\')
-                 && (*b == '/' || *b == '\\')))
-         return false;
-   return *a == *b;
+   return save_path_equal(a, b);
 #else
    return string_is_equal(a, b);
 #endif

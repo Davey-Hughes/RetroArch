@@ -1624,7 +1624,7 @@ static void lane_save_file_by_path(void)
 
 /* Names that differ only in case: one file where the file system
  * usually ignores case, else two, neither written over without the
- * copy it owes. */
+ * copy it owes. On Windows either separator names one file. */
 static void lane_save_file_case(void)
 {
    static unsigned char disk[BIG], other[BIG], ram[BIG];
@@ -1641,9 +1641,19 @@ static void lane_save_file_case(void)
    path_init_savefile_rtc(SAVE);
    attr.i = RETRO_MEMORY_SAVE_RAM;
    string_list_append(task_save_files, "GAME.SRM", attr);
+#ifdef _WIN32
+   string_list_append(task_save_files, "sub/Game.srm", attr);
+   string_list_append(task_save_files, "SUB\\game.srm", attr);
+#endif
 #if defined(_WIN32) || defined(__APPLE__)
    CHECK(save_file_get(0) && save_file_get(0) == save_file_get(2),
          "by_case: two spellings, two states");
+#ifdef _WIN32
+   CHECK(save_file_get(3) && save_file_get(3) == save_file_get(4),
+         "by_case: two separators, two states");
+   CHECK(save_file_same_path("sub/Game.srm", "SUB\\game.srm"),
+         "by_case: one recovery file, two names");
+#endif
 #else
    put(SAVE, disk, BIG);
    put("GAME.SRM", other, BIG);
