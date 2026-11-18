@@ -3636,6 +3636,8 @@ static void save_item_check_memory_size(const save_items_set_t *set,
          (unsigned long)len);
 }
 
+static void save_item_owe_given_back(unsigned type);
+
 /* Before an item's first fill, the legacy memories the core reports
  * now may leave it out, as at the call. Left out while the content
  * loads, its file goes back to that memory's own reading, and is
@@ -3650,7 +3652,8 @@ static void content_check_items_reported(bool at_load)
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    for (i = 0; set && i < save_item_files.num; i++)
    {
-      unsigned bits = set->items[i].legacy_unreported;
+      unsigned bits   = set->items[i].legacy_unreported;
+      unsigned memory = set->items[i].item.legacy_memory;
       if (save_item_files.files[i].checked)
          continue;
       save_item_files.files[i].checked = true;
@@ -3668,6 +3671,8 @@ static void content_check_items_reported(bool at_load)
       if (!save_items_check_reported(i, live))
          continue;
       left = true;
+      if (!at_load)
+         save_item_owe_given_back(memory);
       for (t = 0; at_load && task_save_files && t < 2; t++)
          for (k = 0; live[t] && (bits & (1 << t))
                && k < task_save_files->size; k++)

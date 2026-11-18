@@ -102,18 +102,21 @@ static int failures;
 /* A subsystem ROM's memory, reported as save RAM is */
 #define SUB_MEMORY 0x101
 
-/* Save RAM, as the core reports it; RTC has none. */
+/* Save RAM, as the core reports it; RTC only with late_rtc. */
 static unsigned char legacy_ram[16];
+static unsigned char rtc_ram[8];
 static size_t legacy_size;
 static bool no_ram;
+static bool late_rtc;
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    bool ram   =    (info->id == RETRO_MEMORY_SAVE_RAM
                 || info->id == SUB_MEMORY)
              && !no_ram;
-   info->data = ram ? legacy_ram : NULL;
-   info->size = ram ? legacy_size : 0;
+   bool rtc   = info->id == RETRO_MEMORY_RTC && late_rtc;
+   info->data = ram ? legacy_ram : rtc ? rtc_ram : NULL;
+   info->size = ram ? legacy_size : rtc ? sizeof(rtc_ram) : 0;
    return true;
 }
 
@@ -614,6 +617,7 @@ static void relaunch(void)
    memset(legacy_ram, 0, sizeof(legacy_ram));
    legacy_size    = sizeof(legacy_ram);
    no_ram         = false;
+   late_rtc       = false;
    set_savefile   = NULL;
    set_subsystem  = NULL;
    set_savefile_dir = NULL;
@@ -2271,6 +2275,73 @@ static void test_left_out_keeps_held(void)
    event_save_files(true, false, true, true, NULL);
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "left_out_held: the held image gone once copies work");
+}
+
+/* An item replacing save RAM after the load, left out by the fill's
+ * check for the RTC reported late at its file (how 0) or in its folder
+ * (1): the .srm save RAM never read is copied once before its first
+ * write. Left out at the load (2), save RAM reads the file: no copy. */
+static void test_left_out_at_fill_copies_srm(void)
+{
+   static const char *const rtc_inc[] = { "*.rtc", NULL };
+   unsigned how;
+
+   for (how = 0; how < 3; how++)
+   {
+      char rtc[PATH_MAX_LENGTH];
+      unsigned char old[12];
+      struct retro_save_item items[1];
+
+      fill_bytes(old, sizeof(old), 0x31);
+      start();
+      path_init_savefile_rtc(srm_path);
+      set_savefile = srm_path;
+      fill_pathname(rtc, srm_path, ".rtc", sizeof(rtc));
+      put(srm_path, old, sizeof(old));
+      put(flash_path, "abcd", 4);
+      items[0]               = blob_item("flash", flash_path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      if (how < 2)
+      {
+         register_items(items, 1);
+         event_load_save_files(false);
+      }
+      items[0]               = buffer_item("late", rtc);
+      if (how == 1)
+      {
+         items[0].path         = dir_s;
+         items[0].storage      = RETRO_SAVE_STORAGE_CORE_FOLDER;
+         items[0].segments     = NULL;
+         items[0].num_segments = 0;
+         items[0].include      = rtc_inc;
+      }
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      late_rtc = true;
+      if (how == 2)
+      {
+         event_load_save_files(false);
+         CHECK(!memcmp(legacy_ram, old, sizeof(old)),
+               "left_out_fill: save RAM did not read its file");
+      }
+      else
+         event_save_items_fill(false);
+      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "left_out_fill: save RAM not given back");
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      save_files();
+      CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+            "left_out_fill: save RAM not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0)
+               == (how < 2 ? 1u : 0u)
+            && holding(BACKUPS, old, sizeof(old)) == (how < 2 ? 1u : 0u),
+            "left_out_fill: the .srm not copied once");
+      legacy_ram[0] ^= 1;
+      save_files();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0)
+               == (how < 2 ? 1u : 0u),
+            "left_out_fill: copied again");
+   }
 }
 
 /* Save RAM never read the .srm while an item replaced it: its first
@@ -11809,6 +11880,7 @@ int main(void)
    test_left_out_no_image();
    test_left_out_keeps_held();
    test_left_out_copies_srm();
+   test_left_out_at_fill_copies_srm();
    test_left_out_taken_copies_srm();
    test_given_back_copies_srm();
    test_given_back_before_fill();
