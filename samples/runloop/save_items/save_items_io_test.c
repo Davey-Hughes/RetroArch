@@ -3625,6 +3625,40 @@ static void test_orphan_recovered_unwritten(void)
    }
 }
 
+/* Saves off gave save RAM back, and the left-out item's image lands
+ * only after save RAM's first write: the .srm is still copied once. */
+static void test_orphan_lands_after_given_back(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, "oldoldoldold", 12);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0]       = 3;
+   items[0].path = NULL;
+   register_items(items, 1);
+   event_recover_save_files(true);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   path_mkdir(card_path);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     save_item_files.num_orphans == 1
+         && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "lands_after: save RAM did not write before the image");
+   path_rmdir(card_path);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!save_item_files.num_orphans && holds(card_path, card, sizeof(card)),
+         "lands_after: the image did not land");
+   legacy_ram[0] ^= 1;
+   event_save_files(true, false, false, true, NULL);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+         "lands_after: copied again once the image landed");
+}
+
 #ifdef HAVE_THREADS
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
@@ -12076,6 +12110,7 @@ int main(void)
    test_late_fill();
    test_orphan_no_memory();
    test_orphan_waits_for_copy();
+   test_orphan_lands_after_given_back();
    test_orphan_recovered_unwritten();
    test_final_write();
    test_final_write_synced();
