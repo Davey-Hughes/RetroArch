@@ -3861,7 +3861,10 @@ struct retro_hw_shared_context_interface
  *   a different memory after a cut is another layout: the frontend keeps a
  *   copy of the file first and does not load the cut bytes into the new
  *   memory. Once the content closes, the frontend no longer knows the cut
- *   memory's tag, and a new memory appended later loads those bytes.
+ *   memory's tag: a different memory appended in a later session loads those
+ *   bytes, and its first write replaces them with no copy. To add a different
+ *   memory after a cut, a core appends it after the cut memory again
+ *   ("+card+rtc"), or uses a new \c id at a path no earlier layout used.
  *   Append only to match the layout the standalone emulator
  *   uses. An item that replaces a legacy memory keeps the appended bytes in
  *   that memory too, as \c retro_get_memory_data and
