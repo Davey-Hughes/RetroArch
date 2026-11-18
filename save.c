@@ -152,6 +152,13 @@ struct save_file
    unsigned rec_flags;          /* enum save_file_rec_flags */
    char *path;                  /* main thread */
    struct save_file *next;      /* main thread */
+   /* Main thread. The type the file holds; while type_owed, the type
+    * a core-changed copy is owed for, over it. */
+   save_items_held_t type_held;
+   save_items_held_t type_claim;
+   bool type_owed;
+   /* The last claim's item is not of the newest image's type */
+   bool type_newest_other;
 };
 
 typedef struct autosave autosave_t;
@@ -214,6 +221,10 @@ static struct save_file *save_file_at(const char *path)
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
    f->rec_flags   = 0;
+   memset(&f->type_held, 0, sizeof(f->type_held));
+   memset(&f->type_claim, 0, sizeof(f->type_claim));
+   f->type_owed   = false;
+   f->type_newest_other = false;
    f->next        = save_file_list;
    save_file_list = f;
    return f;
@@ -2939,10 +2950,6 @@ struct save_item_orphan
    int owe_after;
    /* Why a copy-only image is copied (enum save_backup_reason) */
    int copy_reason;
-   /* Its item's type: format shares path's allocation */
-   const char *format;
-   size_t head;
-   unsigned storage;
    bool initial;
    bool encoded;
    /* Saves off: a recovery file holds it, synced */
@@ -2977,36 +2984,6 @@ static bool save_item_stored_encoded(const save_item_t *it, bool compress)
 {
    return compress
       && (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM);
-}
-
-static size_t save_item_head_size(const save_item_t *it)
-{
-   unsigned k;
-   size_t len = 0;
-   for (k = 0; k < it->item.num_segments; k++)
-      len += it->item.segments[k].size;
-   return len;
-}
-
-/* @o's item and @it keep the file the same way (save_items_same_type()) */
-static bool save_item_orphan_same_type(const struct save_item_orphan *o,
-      const save_item_t *it)
-{
-   if (o->storage != it->item.storage)
-      return false;
-   if (     o->format && it->item.format
-         && !string_is_equal(o->format, it->item.format))
-      return false;
-   return   o->storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
-         || o->head == save_item_head_size(it);
-}
-
-/* @it is of @o's own type again: @o owes no type change. */
-static void save_item_orphan_retype(struct save_item_orphan *o,
-      const save_item_t *it)
-{
-   if (save_item_orphan_same_type(o, it))
-      o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
 }
 
 /* @o's file owed "unreadable" before it was refused: a refused image
@@ -3237,6 +3214,92 @@ static void save_item_told_type(struct save_file *f, const char *path)
          true, true);
 }
 
+/* The core-changed copy @f's claimed type owes is still to be made. */
+static bool save_file_type_unpaid(struct save_file *f)
+{
+   unsigned i;
+   int type = 1 << SAVE_BACKUP_CORE_CHANGED;
+   for (i = 0; i < save_item_files.num_orphans; i++)
+   {
+      const struct save_item_orphan *o = &save_item_files.orphans[i];
+      if (     SAVE_PATH_EQUAL(o->path, f->path)
+            && (   (o->owe_after & type)
+                || (o->copy_only
+                   && o->copy_reason == SAVE_BACKUP_CORE_CHANGED)))
+         return true;
+   }
+   return (retro_atomic_load_acquire_int(&f->owed) & type) != 0;
+}
+
+/* @f's type, once its copy is paid; true while a copy is still owed */
+static bool save_file_type_owed(struct save_file *f)
+{
+   if (f->type_owed && !save_file_type_unpaid(f))
+   {
+      save_items_held_free(&f->type_held);
+      f->type_held = f->type_claim;
+      memset(&f->type_claim, 0, sizeof(f->type_claim));
+      f->type_owed = false;
+   }
+   return f->type_owed;
+}
+
+/* Core-changed for @f, owed behind any image still on its way there */
+static void save_file_type_owe(struct save_file *f)
+{
+   int type                   = 1 << SAVE_BACKUP_CORE_CHANGED;
+   struct save_item_orphan *o = save_item_waiting(f->path);
+   if (o)
+      o->owe_after |= type;
+   else
+      save_file_owe_bits(f, type);
+   f->type_owed = true;
+}
+
+/* The file's own type came back before its copy was made */
+static void save_file_type_cancel(struct save_file *f)
+{
+   unsigned i;
+   int type     = 1 << SAVE_BACKUP_CORE_CHANGED;
+   bool copying = false;
+   for (i = 0; i < save_item_files.num_orphans; i++)
+   {
+      struct save_item_orphan *o = &save_item_files.orphans[i];
+      if (!SAVE_PATH_EQUAL(o->path, f->path))
+         continue;
+      if (o->copy_only)
+         copying = true;
+      else
+         o->owe_after &= ~type;
+   }
+   if (!copying)
+      retro_atomic_fetch_and_int(&f->owed, ~type);
+   save_items_held_free(&f->type_claim);
+   f->type_owed = false;
+}
+
+/* Item @it takes file @f. True when that newly owes a copy. */
+static bool save_file_claim(struct save_file *f, const save_item_t *it)
+{
+   if (!f)
+      return false;
+   save_file_type_owed(f);
+   f->type_newest_other = save_items_held_other(
+         f->type_owed ? &f->type_claim : &f->type_held, it);
+   if (!save_items_held_other(&f->type_held, it))
+   {
+      if (f->type_owed)
+         save_file_type_cancel(f);
+      save_items_held_follow(&f->type_held, it);
+      return false;
+   }
+   save_items_held_set(&f->type_claim, it);
+   if (f->type_owed)
+      return false;
+   save_file_type_owe(f);
+   return true;
+}
+
 static void save_item_blob_unsaved(const save_items_set_t *set,
       unsigned i, size_t len, bool over)
 {
@@ -3445,10 +3508,9 @@ static bool content_load_item_waiting(const save_items_set_t *set,
    unsigned regs         = save_item_files.registrations;
    size_t n              = (size_t)(o - save_item_files.orphans);
    const save_item_t *it = &set->items[i];
-   bool typed;
+   const struct save_file *held = save_item_files.files[i].file;
+   bool typed            = held && held->type_newest_other;
 
-   save_item_orphan_retype(o, it);
-   typed = !save_item_orphan_same_type(o, it);
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, o->data, o->len);
    else
@@ -3626,7 +3688,10 @@ static bool content_load_item_file(const save_items_set_t *set,
 static void save_item_fill_grow(unsigned i)
 {
    struct save_item_file *r = &save_item_files.files[i];
-   if (save_items_grow_from_tail(i, r->grow_from))
+   /* Another type's bytes: in the copy owed, never in this memory */
+   if (r->file && r->file->type_owed)
+      save_items_drop_tail(i);
+   else if (save_items_grow_from_tail(i, r->grow_from))
       r->tell = true;
    r->grow_from = 0;
 }
@@ -3753,6 +3818,8 @@ static bool content_fill_items(bool is_sram_load_disabled)
          save_file_owe_bits(r->file, r->owe);
       r->owe = 0;
       save_file_keep_stat(r->file, it->path);
+      if (save_file_claim(r->file, it))
+         r->typed = true;
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
       if (is_sram_load_disabled)
@@ -4679,8 +4746,7 @@ static void save_item_orphan_add(const save_item_t *it,
 {
    struct save_item_orphan *o;
    size_t path_size   = strlen(it->path) + 1;
-   size_t format_size = it->item.format ? strlen(it->item.format) + 1 : 0;
-   char *path         = (char*)malloc(path_size + format_size);
+   char *path         = (char*)malloc(path_size);
    struct save_item_orphan *list = (struct save_item_orphan*)realloc(
          save_item_files.orphans,
          (save_item_files.num_orphans + 1) * sizeof(*list));
@@ -4694,13 +4760,8 @@ static void save_item_orphan_add(const save_item_t *it,
       return;
    }
    memcpy(path, it->path, path_size);
-   if (format_size)
-      memcpy(path + path_size, it->item.format, format_size);
    o               = &list[save_item_files.num_orphans++];
    o->path         = path;
-   o->format       = format_size ? path + path_size : NULL;
-   o->head         = save_item_head_size(it);
-   o->storage      = it->item.storage;
    o->file         = r->file;
    o->data         = image;
    o->len          = len;
@@ -4942,29 +5003,6 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
 }
 
-/* Item @it changed its file's type: the old type's newest image is
- * copied before the new type is written there (core-changed). An image
- * still waiting is written first, or copied when the fill takes it. */
-static void save_item_owe_type(const save_item_t *it,
-      struct save_item_file *r)
-{
-   struct save_item_orphan *o = save_item_waiting(it->path);
-   r->typed                   = true;
-   if (o)
-   {
-      o->owe_after |= 1 << SAVE_BACKUP_CORE_CHANGED;
-      save_item_orphan_retype(o, it);
-   }
-   else if (r->taken_up)
-   {
-      if (!r->file)
-         r->file = save_file_at(it->path);
-      save_file_owe(r->file, SAVE_BACKUP_CORE_CHANGED);
-   }
-   else
-      r->owe |= 1 << SAVE_BACKUP_CORE_CHANGED;
-}
-
 /* Memory @type, given back after the load passed over its files: each
  * is copied before the memory's first write, a last image on its way
  * there landing first. */
@@ -5048,10 +5086,17 @@ void event_save_items_registered(void)
    save_item_files.num   = files ? set->num_items : 0;
    for (i = 0; old && save_item_files.loaded && i < old->num_items; i++)
       save_item_owe_given_back(old->items[i].item.legacy_memory);
+   /* An item still to be filled takes its file at its fill */
    for (i = 0; i < save_item_files.num; i++)
-      if (     set->items[i].type_changed
+      if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i]))
-         save_item_owe_type(&set->items[i], &save_item_files.files[i]);
+      {
+         struct save_item_file *r = &save_item_files.files[i];
+         if (!r->file)
+            r->file = save_file_at(set->items[i].path);
+         if (save_file_claim(r->file, &set->items[i]))
+            r->typed = true;
+      }
 
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */
@@ -5675,6 +5720,8 @@ void path_deinit_savefile(void)
    while (save_file_list)
    {
       struct save_file *next = save_file_list->next;
+      save_items_held_free(&save_file_list->type_held);
+      save_items_held_free(&save_file_list->type_claim);
       free(save_file_list->held_path);
       free(save_file_list->path);
       free(save_file_list);

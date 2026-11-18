@@ -322,6 +322,25 @@ bool save_items_core_written_live(const char *path);
  * different files where the filesystem keeps them apart. */
 bool save_items_core_written_file(const char *path);
 
+/* The type of what a save file holds. Main thread. */
+typedef struct save_items_held
+{
+   char *id;
+   char *format;
+   size_t size;
+   unsigned storage;
+   bool known;
+} save_items_held_t;
+
+/* @it would replace what @held says the file holds with another type */
+bool save_items_held_other(const save_items_held_t *held,
+      const save_item_t *it);
+/* The file holds @it's type, exactly. */
+void save_items_held_set(save_items_held_t *held, const save_item_t *it);
+/* @it, no other type by save_items_held_other(), takes the file. */
+void save_items_held_follow(save_items_held_t *held, const save_item_t *it);
+void save_items_held_free(save_items_held_t *held);
+
 RETRO_END_DECLS
 
 #endif

@@ -2022,6 +2022,75 @@ static bool save_items_tags_unrelated(const char *a, const char *b)
    return strncmp(a, b, len) || (b[len] && b[len] != '+');
 }
 
+void save_items_held_free(save_items_held_t *held)
+{
+   free(held->id);
+   free(held->format);
+   memset(held, 0, sizeof(*held));
+}
+
+static size_t save_items_held_size(const save_item_t *it)
+{
+   return it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+      ? save_items_buffer_size(&it->item) : 0;
+}
+
+void save_items_held_set(save_items_held_t *held, const save_item_t *it)
+{
+   save_items_held_free(held);
+   held->id      = it->item.id ? strdup(it->item.id) : NULL;
+   held->format  = it->item.format ? strdup(it->item.format) : NULL;
+   held->size    = save_items_held_size(it);
+   held->storage = it->item.storage;
+   held->known   = true;
+}
+
+bool save_items_held_other(const save_items_held_t *held,
+      const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t size   = save_items_held_size(it);
+   bool tagged   = held->format && f;
+   if (!held->known)
+      return false;
+   if (held->storage != it->item.storage)
+      return true;
+   if (tagged && save_items_tags_unrelated(held->format, f))
+      return true;
+   /* Another id keeps the file the same way or is another type */
+   if (!held->id || !it->item.id || strcmp(held->id, it->item.id))
+      return (tagged && strcmp(held->format, f)) || held->size != size;
+   /* A tag names exactly one layout */
+   return tagged && !strcmp(held->format, f) && held->size != size;
+}
+
+void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
+{
+   const char *f = it->item.format;
+   char *id;
+   if (!held->known)
+   {
+      save_items_held_set(held, it);
+      return;
+   }
+   id = it->item.id ? strdup(it->item.id) : NULL;
+   free(held->id);
+   held->id = id;
+   /* The file keeps a cut's bytes, and so its longer tag */
+   if (     f && held->format && strlen(f) < strlen(held->format)
+         && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         && !(it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
+      return;
+   if (f)
+   {
+      free(held->format);
+      held->format = strdup(f);
+      held->size   = save_items_held_size(it);
+   }
+   else if (!held->format)
+      held->size = save_items_held_size(it);
+}
+
 /* Marks each frontend-owned item of @set, new or kept, whose file an
  * item of @cur other than its own kept another way, or whose own kept
  * id there changed its format other than by appending or cutting. */
