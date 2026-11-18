@@ -61,6 +61,32 @@ int64_t test_time_usec(void);
 #define retro_eventcount_commit_wait test_commit_wait
 #define retro_eventcount_commit_wait_timeout test_commit_wait_timeout
 #define cpu_features_get_time_usec test_time_usec
+#include <retro_atomic.h>
+/* A swap of cas_watch runs cas_before once before it; one that fails
+ * runs cas_failed once, then fails */
+static retro_atomic_int_t cas_armed = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t cas_before_armed =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t *cas_watch;
+static void (*cas_failed)(void);
+static void (*cas_before)(void);
+static bool io_test_cas(retro_atomic_int_t *p, int expected, int desired)
+{
+   bool ok;
+   if (     retro_atomic_load_acquire_int(&cas_before_armed)
+         && p == cas_watch
+         && retro_atomic_cas_int(&cas_before_armed, 1, 0))
+      cas_before();
+   ok = retro_atomic_cas_int(p, expected, desired) != 0;
+   if (     !ok && retro_atomic_load_acquire_int(&cas_armed)
+         && p == cas_watch
+         && retro_atomic_cas_int(&cas_armed, 1, 0))
+      cas_failed();
+   return ok;
+}
+#undef retro_atomic_cas_int
+#define retro_atomic_cas_int(p, expected, desired) \
+   io_test_cas((p), (expected), (desired))
 #endif
 #include "../../../save.c"
 #undef filestream_atomic_in_place
@@ -5845,6 +5871,31 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
    return retro_vfs_file_open_impl(path, mode, hints);
 }
 
+/* A look at the copies' folder held while stat_hold_mode is 2 */
+static retro_atomic_int_t stat_hold_mode =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static bool stat_hooked;
+
+static void stat_hold_here(const char *path)
+{
+   if (     strstr(path, "backups")
+         && retro_atomic_cas_int(&stat_hold_mode, 1, 2))
+      while (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
+         retro_sleep(1);
+}
+
+static int RETRO_CALLCONV holding_stat(const char *path, int32_t *size)
+{
+   stat_hold_here(path);
+   return retro_vfs_stat_impl(path, size);
+}
+
+static int RETRO_CALLCONV holding_stat_64(const char *path, int64_t *size)
+{
+   stat_hold_here(path);
+   return retro_vfs_stat_64_impl(path, size);
+}
+
 static int64_t RETRO_CALLCONV cutting_write(
       struct retro_vfs_file_handle *h, const void *s, uint64_t len)
 {
@@ -5918,15 +5969,15 @@ static void rename_vfs(void)
    rename_iface.remove       = retro_vfs_file_remove_impl;
    rename_iface.rename       = refusing_rename;
    rename_iface.truncate     = retro_vfs_file_truncate_impl;
-   rename_iface.stat         = retro_vfs_stat_impl;
+   rename_iface.stat         = holding_stat;
    rename_iface.mkdir        = retro_vfs_mkdir_impl;
-   rename_iface.stat_64      = retro_vfs_stat_64_impl;
+   rename_iface.stat_64      = holding_stat_64;
    rename_iface.set_readonly = retro_vfs_set_readonly_impl;
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
-      || write_hooked ? &rename_iface : NULL;
+      || write_hooked || stat_hooked ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
 }
@@ -5937,6 +5988,7 @@ static void unhook_vfs(void)
    copy_hooked     = false;
    open_hooked     = false;
    write_hooked    = false;
+   stat_hooked     = false;
    refused_temp[0] = '\0';
    if (!retro_atomic_load_acquire_int(&worker_rename_mode))
       worker_temp[0] = '\0';
@@ -6039,6 +6091,28 @@ static void wait_open_held(void)
       retro_sleep(1);
    }
    CHECK(0, "the worker's open in place not reached");
+}
+#endif
+
+#ifdef HAVE_THREADS
+/* The next look at the copies' folder held, once reached */
+static void stat_hold(void)
+{
+   stat_hooked = true;
+   rename_vfs();
+   retro_atomic_store_release_int(&stat_hold_mode, 1);
+}
+
+static void wait_stat_held(void)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "the look at the copies' folder not reached");
 }
 #endif
 
@@ -10484,6 +10558,12 @@ static void moved_item_keeps_held(unsigned named, bool moved)
          "moved_held: the newest image not held once");
    CHECK(holds(blk_srm, other, sizeof(other)),
          "moved_held: the file written with its copy owed");
+   fill_bytes(v3, sizeof(v3), 0x34);
+   memcpy(blob_state, v3, sizeof(v3));
+   event_save_files(true, false, false, true, NULL);
+   CHECK(     holding("cfg/recovery", v3, sizeof(v3)) == 1
+         && recovered() == (moved ? 2u : 1u),
+         "moved_held: not one file for each id");
    block_copies(false);
 }
 
@@ -10568,6 +10648,321 @@ static void test_moved_item_worker_keeps_held(void)
    unsigned named;
    for (named = 0; named < 2; named++)
       moved_item_worker_keeps_held(named);
+}
+
+static struct save_file *moved_held_file;
+
+/* The worker's hold ends between the failed swap and what follows it */
+static void moved_hold_ends(void)
+{
+   unsigned i;
+   recovery_open_hold(false);
+   for (i = 0; i < 5000; i++)
+   {
+      if (     retro_atomic_load_acquire_int(&moved_held_file->held)
+            != SAVE_FILE_HELD_BUSY)
+         return;
+      retro_sleep(1);
+   }
+   CHECK(0, "moved_mid_write: the worker's hold did not end");
+}
+
+/* The old id's or type's last image, on its way through a failing copy
+ * as the item moves on, stays in a file. @moment 0: before the hold;
+ * 1: the hold ends as the move looks at it; 2: as 1, the new image held
+ * by the main thread before any later check; 3: as 1, the new images
+ * held by the worker, in one file. */
+static void moved_item_mid_write(unsigned named, unsigned moment,
+      bool typed)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   unsigned char v4[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   /* v2's held file, then each image that took a file of its own */
+   static const unsigned told[] = { 2, 1, 2, 1 };
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0] = blob_item("flash", blk_srm);
+   if (typed)
+      items[0].format = "core:a";
+   if (named)
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "moved_mid_write: the image not held and told");
+   fill_bytes(v3, sizeof(v3), 0x33);
+   memcpy(blob_state, v3, sizeof(v3));
+   if (moment)
+   {
+      recovery_open_hold(true);
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      autosave_check();
+      wait_open_held();
+      moved_held_file = h->file;
+      cas_watch       = &h->file->held;
+      cas_failed      = moved_hold_ends;
+      retro_atomic_store_release_int(&cas_armed, 1);
+   }
+   else
+   {
+      stat_hold();
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      autosave_check();
+      wait_stat_held();
+   }
+   if (typed)
+      items[0].format = "core:b";
+   else
+      items[0].id = "next";
+   register_items(items, 1);
+   retro_atomic_store_release_int(&cas_armed, 0);
+   if (moment)
+      recovery_open_hold(false);
+   else
+      retro_atomic_store_release_int(&stat_hold_mode, 0);
+   wait_worker_done(h);
+   event_save_items_fill(false);
+   fill_bytes(v4, sizeof(v4), 0x44);
+   memcpy(blob_state, v4, sizeof(v4));
+   blob_len = sizeof(v4);
+   if (moment == 2)
+   {
+      event_save_files(true, false, false, true, NULL);
+      CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
+            "moved_mid_write: the main thread's new image not held");
+   }
+   if (moment == 3)
+   {
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
+            "moved_mid_write: the worker's new image not held");
+      fill_bytes(v4, sizeof(v4), 0x55);
+      memcpy(blob_state, v4, sizeof(v4));
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(recovered() == 2,
+            "moved_mid_write: not one file for each id");
+   }
+   autosave_deinit();
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "moved_mid_write: the old id's last image lost");
+   CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
+         "moved_mid_write: the new image not held");
+   if (!moment)
+      CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+            "moved_mid_write: the image held at the move replaced");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == told[moment],
+         "moved_mid_write: a recovery file not told once");
+   block_copies(false);
+}
+
+static void test_moved_item_mid_write(void)
+{
+   unsigned named, moment;
+   for (named = 0; named < 2; named++)
+      for (moment = 0; moment < 4; moment++)
+      {
+         moved_item_mid_write(named, moment, false);
+         moved_item_mid_write(named, moment, true);
+      }
+}
+
+/* After a move, a worker's kept images share one held file */
+static void test_moved_item_kept_flush(void)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char a[16];
+   unsigned char b[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0] = blob_item("flash", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   items[0].id = "next";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   fill_bytes(a, sizeof(a), 0x61);
+   fill_bytes(b, sizeof(b), 0x62);
+   autosave_flush(h, a, sizeof(a), 0, 0, true, false);
+   wait_worker_done(h);
+   CHECK(holding("cfg/recovery", a, sizeof(a)) == 1,
+         "moved_kept_flush: the kept image not held");
+   autosave_flush(h, b, sizeof(b), 0, 0, true, false);
+   wait_worker_done(h);
+   CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
+         && !holding("cfg/recovery", a, sizeof(a))
+         && holding("cfg/recovery", b, sizeof(b)) == 1
+         && recovered() == 2,
+         "moved_kept_flush: not one file for each id");
+   autosave_deinit();
+   block_copies(false);
+}
+
+/* A slot's worker takes its images at the file's era */
+static void test_slot_worker_era(void)
+{
+   unsigned char file[sizeof(legacy_ram)];
+   unsigned char other[sizeof(legacy_ram)];
+   unsigned char last[sizeof(legacy_ram)];
+   autosave_t *r;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   memset(file, 0x21, sizeof(file));
+   memset(other, 0x22, sizeof(other));
+   put(blk_srm, file, sizeof(file));
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "slot_era: autosave_init");
+   if (!(r = autosave_state.list[0]))
+   {
+      CHECK(0, "slot_era: no worker");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   /* Another size: a change within the file time's resolution */
+   put(blk_srm, other, sizeof(other) - 4);
+   block_copies(true);
+   save_file_keep_held(r->file);
+   memset(legacy_ram, 0x31, sizeof(legacy_ram));
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   capture(r);
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "slot_era: the image not held");
+   memset(legacy_ram, 0x32, sizeof(legacy_ram));
+   memcpy(last, legacy_ram, sizeof(last));
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   capture(r);
+   CHECK(     holding("cfg/recovery", last, sizeof(last)) == 1
+         && recovered() == 1,
+         "slot_era: the image not replaced in its held file");
+   autosave_deinit();
+   block_copies(false);
+}
+
+static struct save_file *hold_file;
+
+static void hold_moves_on(void)
+{
+   save_file_keep_held(hold_file);
+}
+
+/* save_file_hold() never puts one era's image over another's */
+static void test_hold_eras(void)
+{
+   enum { IMAGE = 16 };
+   unsigned char a[IMAGE], b[IMAGE], c[IMAGE], d[IMAGE], e[IMAGE], g[IMAGE];
+   struct save_file *f;
+   int era;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(a, IMAGE, 0x11);
+   fill_bytes(b, IMAGE, 0x12);
+   fill_bytes(c, IMAGE, 0x13);
+   fill_bytes(d, IMAGE, 0x14);
+   fill_bytes(e, IMAGE, 0x15);
+   fill_bytes(g, IMAGE, 0x16);
+   if (!(f = save_file_at(blk_srm)))
+   {
+      CHECK(0, "hold_eras: no file state");
+      return;
+   }
+   era = save_file_era(f);
+   CHECK(save_file_hold(f, blk_srm, a, IMAGE, true, true, era),
+         "hold_eras: not held");
+
+   /* Moved on, the held image not settled yet */
+   retro_atomic_fetch_add_int(&f->era, 1);
+   CHECK(     save_file_hold(f, blk_srm, b, IMAGE, true, true, era)
+         && holding("cfg/recovery", a, IMAGE) == 1
+         && holding("cfg/recovery", b, IMAGE) == 1,
+         "hold_eras: an older image replaced its era's held file");
+   CHECK(     save_file_hold(f, blk_srm, c, IMAGE, true, true, era + 1)
+         && holding("cfg/recovery", a, IMAGE) == 1
+         && holding("cfg/recovery", c, IMAGE) == 1,
+         "hold_eras: a newer image replaced an older era's held file");
+   CHECK(     !save_file_hold(f, blk_srm, d, IMAGE, true, false, era + 1)
+         && !holding("cfg/recovery", d, IMAGE),
+         "hold_eras: made a file where none may be");
+
+   /* Another thread is in the hold: an older image still lands */
+   retro_atomic_store_release_int(&f->rec_place, SAVE_BACKUPS_PLACE_APP_DATA);
+   retro_atomic_store_release_int(&f->held, SAVE_FILE_HELD_BUSY);
+   CHECK(     save_file_hold(f, blk_srm, d, IMAGE, true, true, era)
+         && holding("cfg/recovery", d, IMAGE) == 1,
+         "hold_eras: an older image lost beside a hold");
+   CHECK(retro_atomic_load_acquire_int(&f->rec_place)
+         == SAVE_BACKUPS_PLACE_CONFIG,
+         "hold_eras: its notice names another place");
+   retro_atomic_store_release_int(&f->held, SAVE_FILE_HELD_MADE);
+
+   /* The move lands between the look and the swap */
+   save_file_settle_held(f);
+   CHECK(save_file_hold(f, blk_srm, e, IMAGE, true, true, era + 1),
+         "hold_eras: the new era not held");
+   hold_file  = f;
+   cas_watch  = &f->held;
+   cas_before = hold_moves_on;
+   retro_atomic_store_release_int(&cas_before_armed, 1);
+   CHECK(     save_file_hold(f, blk_srm, g, IMAGE, true, true, era + 1)
+         && holding("cfg/recovery", e, IMAGE) == 1
+         && holding("cfg/recovery", g, IMAGE) == 1,
+         "hold_eras: an image lost to a move during its hold");
+   retro_atomic_store_release_int(&cas_before_armed, 0);
+   CHECK(recovered() == 6, "hold_eras: not a file for each image");
 }
 
 /* A save of the files, synced and not, while the item's worker is
@@ -13435,6 +13830,10 @@ int main(void)
    test_left_out_no_memory_worker_keeps_held();
    test_moved_item_keeps_held();
    test_moved_item_worker_keeps_held();
+   test_moved_item_mid_write();
+   test_moved_item_kept_flush();
+   test_slot_worker_era();
+   test_hold_eras();
    test_left_out_at_fill_worker();
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();
