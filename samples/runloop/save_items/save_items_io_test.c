@@ -2460,6 +2460,41 @@ static void test_item_at_srm_load(void)
          "item_at_srm: the empty file not shown once");
 }
 
+/* A newer earlier name is not shown while the frontend still writes
+ * it: the .srm of save RAM, reported and not replaced. */
+static void test_legacy_newer_written(void)
+{
+   unsigned pass;
+   const char *legacy[2];
+   unsigned char file[12];
+   int64_t mtime = 0;
+   struct retro_save_item items[1];
+
+   legacy[0] = srm_path;
+   legacy[1] = NULL;
+   fill_bytes(file, sizeof(file), 0x40);
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      no_ram = pass == 1;
+      path_init_savefile_rtc(srm_path);
+      put(a_sav, file, sizeof(file));
+      put(srm_path, file, sizeof(file));
+      CHECK(path_get_mtime(a_sav, &mtime)
+            && path_set_mtime(srm_path, mtime + 60),
+            "legacy_written: mtime");
+      items[0]              = buffer_item("sav", a_sav);
+      items[0].legacy_paths = legacy;
+      if (pass == 2)
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      CHECK(event_load_save_files(false), "legacy_written: not loaded");
+      CHECK(notices(MSG_SAVE_ITEM_LEGACY_NEWER) == (pass ? 1u : 0u),
+            pass ? "legacy_written: a newer name not shown"
+            : "legacy_written: the live .srm shown as newer");
+   }
+}
+
 /* The core registers again from inside legacy_load() and loaded(): no
  * item is filled or told twice. */
 static void test_legacy_reregister(void)
@@ -10300,6 +10335,7 @@ int main(void)
    test_legacy_raw();
    test_legacy_newer();
    test_item_at_srm_load();
+   test_legacy_newer_written();
    test_legacy_reregister();
    test_legacy_paths();
    test_late_loaded();

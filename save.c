@@ -3142,8 +3142,29 @@ static void save_item_keep_tail(unsigned i, const char *path,
             "bytes.\n", path, (unsigned)rc);
 }
 
+/* @path is the file of a memory the frontend still writes */
+static bool save_item_legacy_written(const char *path)
+{
+   unsigned k;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+   {
+      retro_ctx_memory_info_t mem;
+      unsigned type = task_save_files->elems[k].attr.i;
+      if (     !SAVE_PATH_EQUAL(task_save_files->elems[k].data, path)
+            || save_items_legacy_retired(type))
+         continue;
+      mem.id   = type;
+      mem.data = NULL;
+      mem.size = 0;
+      if (core_get_memory(&mem) && mem.data && mem.size)
+         return true;
+   }
+   return false;
+}
+
 /* An earlier name newer than the item's own file may hold a save
- * another version of the core made since. */
+ * another version of the core made since; one the frontend still
+ * writes is newer after each save. */
 static void save_item_check_forks(const save_item_t *it)
 {
    unsigned n;
@@ -3151,7 +3172,8 @@ static void save_item_check_forks(const save_item_t *it)
    if (!it->legacy || !path_get_mtime(it->path, &own))
       return;
    for (n = 0; it->legacy[n]; n++)
-      if (path_get_mtime(it->legacy[n], &old) && old > own)
+      if (     path_get_mtime(it->legacy[n], &old) && old > own
+            && !save_item_legacy_written(it->legacy[n]))
       {
          save_file_notice(MSG_SAVE_ITEM_LEGACY_NEWER, it->legacy[n], true);
          return;
