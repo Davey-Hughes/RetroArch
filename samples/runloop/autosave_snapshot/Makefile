@@ -75,10 +75,10 @@ all: $(TARGET) $(IO_TARGET) $(IO_NOTHREADS_TARGET) \
 $(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/save_items.h $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
-$(IO_TARGET): $(IO_SOURCES) $(IO_THREAD_SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
+$(IO_TARGET): $(IO_SOURCES) $(IO_THREAD_SOURCES) $(ROOT)/save.c $(ROOT)/save_items.h $(ROOT)/autosave.h
 	$(CC) $(IO_CFLAGS) -DHAVE_THREADS $(IO_SOURCES) $(IO_THREAD_SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
-$(IO_NOTHREADS_TARGET): $(IO_SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
+$(IO_NOTHREADS_TARGET): $(IO_SOURCES) $(ROOT)/save.c $(ROOT)/save_items.h $(ROOT)/autosave.h
 	$(CC) $(IO_CFLAGS) $(IO_SOURCES) $(LDFLAGS) -o $@
 
 $(DEFAULT_TARGET): autosave_default_test.c $(ROOT)/config.def.h
