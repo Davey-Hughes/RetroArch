@@ -3399,6 +3399,8 @@ static bool content_load_item_waiting(const save_items_set_t *set,
          r->initial      = true;
          r->initial_crc  = o->initial_crc;
          r->initial_size = o->initial_size;
+         if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+            save_item_take_up(set, i, r);
       }
       else
          r->took_image   = true;

@@ -4048,6 +4048,32 @@ static void test_type_change_untouched(void)
          "type_untouched: a copy of a save that never existed");
 }
 
+/* An untouched buffer registered again larger still writes no file,
+ * until a byte of it changes. */
+static void test_waiting_untouched_larger(void)
+{
+   static struct retro_save_segment larger[3];
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   register_items(NULL, 0);
+   larger[0]             = segs[0];
+   larger[1]             = segs[1];
+   larger[2]             = card_seg;
+   items[0].segments     = larger;
+   items[0].num_segments = 3;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_files() && !path_is_valid(srm_path),
+         "untouched_larger: a file for an untouched buffer");
+   card[0]++;
+   CHECK(save_files() && path_is_valid(srm_path),
+         "untouched_larger: the change not written");
+}
+
 /* Two type changes at a file before a write: the second's fill takes
  * the first's image, and both old images are copied at the next save
  * of the files; with no copy possible (pass 1), each is recovered and
@@ -10804,6 +10830,7 @@ int main(void)
    test_type_change_registered_again();
    test_type_back();
    test_type_change_untouched();
+   test_waiting_untouched_larger();
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();
