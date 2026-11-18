@@ -4120,6 +4120,45 @@ static void test_type_change_nowhere(void)
    }
 }
 
+/* Two refused images at one file: one copy each, none of the file. */
+static void test_refused_twice(void)
+{
+   unsigned char old[12];
+   unsigned char a[12];
+   struct retro_save_item items[2];
+
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(a, image(), sizeof(a));
+   register_items(NULL, 0);
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   register_items(NULL, 0);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "more", 4);
+   event_save_items_fill(false);
+   blob_refuse = false;
+   register_items(NULL, 0);
+   register_items(items + 1, 1);
+   event_save_items_fill(false);
+   CHECK(     save_files() && holds(sav_path, "more", 4)
+         && !save_item_files.num_orphans,
+         "refused_twice: the blob not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 2
+         && holding(BACKUPS, a, sizeof(a)) == 1
+         && holding(BACKUPS, "keep", 4) == 1,
+         "refused_twice: not one copy of each");
+}
+
 /* Two type changes at a file before a write: the second's fill takes
  * the first's image, and both old images are copied at the next save
  * of the files; with no copy possible (pass 1), each is recovered and
@@ -10878,6 +10917,7 @@ int main(void)
    test_type_change_untouched();
    test_waiting_untouched_larger();
    test_type_change_nowhere();
+   test_refused_twice();
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();

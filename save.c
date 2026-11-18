@@ -2968,6 +2968,24 @@ static void save_item_orphan_retype(struct save_item_orphan *o,
       o->owe_after &= ~(1 << SAVE_BACKUP_CORE_CHANGED);
 }
 
+/* @o's file owed "unreadable" before it was refused: a refused image
+ * among the first @n orphans knows that, from before its own debt. */
+static bool save_item_refused_owed(const struct save_item_orphan *o,
+      unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      const struct save_item_orphan *e = &save_item_files.orphans[i];
+      if (     e->copy_only && e->copy_reason == SAVE_BACKUP_UNREADABLE
+            && SAVE_PATH_EQUAL(e->path, o->path))
+         return (e->owe_after & (1 << SAVE_BACKUP_UNREADABLE)) != 0;
+   }
+   return    o->file
+         && (retro_atomic_load_acquire_int(&o->file->owed)
+            & (1 << SAVE_BACKUP_UNREADABLE));
+}
+
 /* path_deinit_savefile() frees the files' states. */
 static void save_item_files_unlink(void)
 {
@@ -3123,9 +3141,7 @@ static void save_item_take_waiting(const char *path, bool typed)
           * owes what it owed before. */
          if (o->owe_after & (1 << SAVE_BACKUP_UNREADABLE))
          {
-            if (     !o->file
-                  || !(retro_atomic_load_acquire_int(&o->file->owed)
-                     & (1 << SAVE_BACKUP_UNREADABLE)))
+            if (!save_item_refused_owed(o, k))
                o->owe_after &= ~(1 << SAVE_BACKUP_UNREADABLE);
             save_file_owe(o->file, SAVE_BACKUP_UNREADABLE);
             o->copy_only   = true;
