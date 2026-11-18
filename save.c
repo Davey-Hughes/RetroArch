@@ -5353,8 +5353,12 @@ void event_recover_save_files(bool sync)
    {
       uint32_t crc;
       struct save_item_orphan *o = &save_item_files.orphans[i];
+      /* Its image is safe: a core-owned item may have refused this */
       if (o->rec_synced || (o->rec_kept && !sync))
+      {
+         save_item_orphan_give_back(o);
          continue;
+      }
       if (!o->file)
          o->file = save_file_at(o->path);
       if (!o->file)

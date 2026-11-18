@@ -6159,6 +6159,64 @@ static void test_saves_off_left_out_kept(void)
          "saves_off_kept: a core-owned item's file given to save RAM");
 }
 
+/* Saves off: the core-owned item that kept save RAM retired leaves
+ * after the left-out item's image was recovered and synced: save RAM
+ * comes back, and the .srm is copied once before its first write. */
+static void test_saves_off_core_owned_leaves(void)
+{
+   static const char *const inc[] = { "*.srm", NULL };
+   unsigned how;
+   unsigned char old[12];
+   struct retro_save_item items[2];
+
+   fill_bytes(old, sizeof(old), 0x31);
+   for (how = 0; how < 2; how++)
+   {
+      start();
+      path_init_savefile_rtc(srm_path);
+      put(srm_path, old, sizeof(old));
+      items[0]               = card_item("card", card_path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      items[1]               = buffer_item("core", how ? dir_s : srm_path);
+      items[1].storage       = how ? RETRO_SAVE_STORAGE_CORE_FOLDER
+                                   : RETRO_SAVE_STORAGE_CORE_FILE;
+      items[1].segments      = NULL;
+      items[1].num_segments  = 0;
+      if (how)
+         items[1].include    = inc;
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_seed_recovered_save_files();
+      card[0]       = 3;
+      items[0].path = NULL;
+      register_items(items, 2);
+      event_recover_save_files(true);
+      CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "saves_off_core_left: given back beside the core-owned item");
+      register_items(items, 1);
+      event_recover_save_files(true);
+      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "saves_off_core_left: save RAM still retired");
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      event_recover_save_files(true);
+      CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+            "saves_off_core_left: save RAM not recovered");
+      CHECK(holds(srm_path, old, sizeof(old)),
+            "saves_off_core_left: the .srm written with saves off");
+      save_files();
+      save_files();
+      CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+            "saves_off_core_left: save RAM not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && holding(BACKUPS, old, sizeof(old)) == 1,
+            "saves_off_core_left: the .srm not copied once");
+      legacy_ram[0] ^= 1;
+      save_files();
+      CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+            "saves_off_core_left: copied again");
+   }
+}
+
 /* Saves off: a departed item's last image, once each, older than the
  * live image at its path. */
 static void test_saves_off_departed(void)
@@ -12539,6 +12597,7 @@ int main(void)
    test_saves_off_untouched_beside();
    test_saves_off_left_out_image();
    test_saves_off_left_out_kept();
+   test_saves_off_core_owned_leaves();
    test_saves_off_departed();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();
