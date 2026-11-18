@@ -99,6 +99,9 @@ static int failures;
       } \
    } while (0)
 
+/* A subsystem ROM's memory, reported as save RAM is */
+#define SUB_MEMORY 0x101
+
 /* Save RAM, as the core reports it; RTC has none. */
 static unsigned char legacy_ram[16];
 static size_t legacy_size;
@@ -106,7 +109,9 @@ static bool no_ram;
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
-   bool ram   = info->id == RETRO_MEMORY_SAVE_RAM && !no_ram;
+   bool ram   =    (info->id == RETRO_MEMORY_SAVE_RAM
+                || info->id == SUB_MEMORY)
+             && !no_ram;
    info->data = ram ? legacy_ram : NULL;
    info->size = ram ? legacy_size : 0;
    return true;
@@ -382,6 +387,9 @@ static unsigned core_calls_in_set;
 /* The SET's savefile: the at-call and first-fill checks of save RAM
  * and RTC run with it. Neither is reported at the call. */
 static const char *set_savefile;
+/* The SET's subsystem content and save folder */
+static const struct string_list *set_subsystem;
+static const char *set_savefile_dir;
 static bool use_legacy_load;
 static unsigned legacy_refuse_below;
 static unsigned legacy_calls;
@@ -559,6 +567,8 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    memset(&iface, 0, sizeof(iface));
    memset(&paths, 0, sizeof(paths));
    paths.savefile          = set_savefile;
+   paths.subsystem         = set_subsystem;
+   paths.savefile_dir      = set_savefile_dir;
    iface.interface_version = 1;
    iface.num_items         = n;
    iface.item_size         = sizeof(struct retro_save_item);
@@ -605,6 +615,8 @@ static void relaunch(void)
    legacy_size    = sizeof(legacy_ram);
    no_ram         = false;
    set_savefile   = NULL;
+   set_subsystem  = NULL;
+   set_savefile_dir = NULL;
    use_legacy_load     = false;
    legacy_refuse_below = 0;
    legacy_calls        = 0;
@@ -2598,6 +2610,61 @@ static void test_item_at_srm_load(void)
    event_load_save_files(false);
    CHECK(notices(MSG_SAVE_FILE_EMPTY) == 1,
          "item_at_srm: the empty file not shown once");
+}
+
+/* A subsystem session keeps an item at a memory's own file. The memory
+ * the core reports is still loaded, so a save while another item waits
+ * for its fill does not blank the file; an empty file is told once. */
+static void test_item_at_memory_file(void)
+{
+   char content[PATH_MAX_LENGTH];
+   char slot[PATH_MAX_LENGTH];
+   unsigned char file[12];
+   struct retro_save_item items[2];
+   union string_list_elem_attr attr;
+   struct string_list *subs = string_list_new();
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0x30);
+   fill_pathname_join(content, dir_s, "game.gb", sizeof(content));
+   fill_pathname_join(slot, dir_s, "game.sav", sizeof(slot));
+   attr.i = 0;
+   string_list_append(subs, content, attr);
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      attr.i = SUB_MEMORY;
+      string_list_append(task_save_files, slot, attr);
+      set_subsystem    = subs;
+      set_savefile_dir = dir_s;
+      legacy_size      = sizeof(file);
+      put(slot, file, pass ? 0 : sizeof(file));
+      items[0]               = buffer_item("sav", "sav");
+      items[0].root          = RETRO_SAVE_ROOT_FRONTEND;
+      items[0].content_index = 0;
+      register_items(items, 1);
+      CHECK(     save_items_state_get_ptr()->current->items[0].path
+            && string_is_equal(
+               save_items_state_get_ptr()->current->items[0].path, slot),
+            "item_at_memory: the item not at the memory's file");
+      event_load_save_files(false);
+      if (pass)
+      {
+         CHECK(notices(MSG_SAVE_FILE_EMPTY) == 1,
+               "item_at_memory: the empty file not shown once");
+         continue;
+      }
+      CHECK(     !memcmp(legacy_ram, file, sizeof(file))
+            && !memcmp(image(), file, sizeof(file)),
+            "item_at_memory: the memory or the item not loaded");
+      items[1] = buffer_item("b", a_sav);
+      register_items(items, 2);
+      save_files();
+      CHECK(     holds(slot, file, sizeof(file))
+            && !copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0),
+            "item_at_memory: the file blanked");
+   }
+   string_list_free(subs);
 }
 
 /* A newer earlier name is not shown while the frontend still writes
@@ -10892,6 +10959,7 @@ int main(void)
    test_legacy_raw();
    test_legacy_newer();
    test_item_at_srm_load();
+   test_item_at_memory_file();
    test_legacy_newer_written();
    test_legacy_reregister();
    test_legacy_paths();

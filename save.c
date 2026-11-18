@@ -2333,6 +2333,8 @@ static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
    return true;
 }
 
+static bool save_file_of_item(const struct save_file *f);
+
 /**
  * content_load_ram_file:
  * @slot             : index into task_save_files
@@ -2414,8 +2416,10 @@ static bool content_load_ram_file(unsigned slot)
    }
    else
    {
-      /* What a write killed part-way leaves: loaded as if missing */
-      save_file_notice(MSG_SAVE_FILE_EMPTY, ram.path, true);
+      /* What a write killed part-way leaves: loaded as if missing.
+       * An item reading the same file has told it. */
+      if (!save_file_of_item(f))
+         save_file_notice(MSG_SAVE_FILE_EMPTY, ram.path, true);
    }
 
    if (buf)
@@ -5316,9 +5320,12 @@ bool event_load_save_files(bool is_sram_load_disabled)
     * processed correctly */
    for (i = 0; i < task_save_files->size; i++)
    {
+      struct ram_type ram;
+      retro_ctx_memory_info_t mem_info;
       if (save_items_legacy_retired(task_save_files->elems[i].attr.i))
          continue;
-      if (!save_file_of_item(save_file_get(i)))
+      if (     !save_file_of_item(save_file_get(i))
+            || content_get_memory(&mem_info, &ram, i))
          ret |= content_load_ram_file(i);
       save_file_check_recovery(i);
    }
