@@ -3114,6 +3114,60 @@ static void test_orphan_core_folder(void)
    path_rmdir(dir);
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+/* Names that differ by case are two files here: the card's last image
+ * is written though a core file (pass 0) or folder (1) has the other. */
+static void test_orphan_core_other_case(void)
+{
+   char dir[PATH_MAX_LENGTH];
+   char upper[PATH_MAX_LENGTH];
+   char file[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   static const char *const inc[] = { "*.bin", NULL };
+   struct retro_save_item items[1];
+   struct retro_save_item core[1];
+   unsigned pass;
+
+   fill_pathname_join(dir, dir_s, "cards", sizeof(dir));
+   fill_pathname_join(upper, dir_s, "CARDS", sizeof(upper));
+   fill_pathname_join(other, dir, "card.bin", sizeof(other));
+   for (pass = 0; pass < 2; pass++)
+   {
+      fill_pathname_join(file, dir, pass ? "card.bin" : "Card.bin",
+            sizeof(file));
+      start();
+      clear_dir(dir);
+      path_mkdir(dir);
+      put(file, "ABCDEF", 6);
+      items[0] = card_item("card", file);
+      register_items(items, 1);
+      event_load_save_files(false);
+      card[0] = 'z';
+      memset(&core[0], 0, sizeof(core[0]));
+      core[0].id            = "cards";
+      core[0].label         = "Cards";
+      core[0].path          = pass ? upper : other;
+      core[0].storage       = pass ? RETRO_SAVE_STORAGE_CORE_FOLDER
+                                   : RETRO_SAVE_STORAGE_CORE_FILE;
+      core[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+      core[0].include       = pass ? inc : NULL;
+      core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      register_items(core, 1);
+      CHECK(     save_item_files.num_orphans == 1
+            && !logged('W', "core-owned"),
+            "orphan_other_case: the image dropped");
+      save_files();
+      CHECK(holds(file, "zBCDEF", 6),
+            "orphan_other_case: the last image not written");
+      fill_pathname_join(file, dir, "backups", sizeof(file));
+      clear_dir(file);
+      path_rmdir(file);
+      clear_dir(dir);
+      path_rmdir(dir);
+   }
+}
+#endif
+
 /* A card inserted while the game runs, its file on disk: a save of the
  * files before its fill leaves the file alone, the fill reads it. The
  * same id moved reads that file; with no file, the item is taken up as
@@ -11116,6 +11170,9 @@ int main(void)
    test_left_out_back();
    test_orphans();
    test_orphan_core_folder();
+#if !defined(_WIN32) && !defined(__APPLE__)
+   test_orphan_core_other_case();
+#endif
    test_late_fill();
    test_orphan_no_memory();
    test_orphan_waits_for_copy();

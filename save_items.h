@@ -318,6 +318,10 @@ bool save_items_path_is_live(const char *path);
  * a core file, or a core folder or a file in it its patterns select. */
 bool save_items_core_written_live(const char *path);
 
+/* As save_items_core_written_live(), with names that differ by case
+ * different files where the filesystem keeps them apart. */
+bool save_items_core_written_file(const char *path);
+
 RETRO_END_DECLS
 
 #endif

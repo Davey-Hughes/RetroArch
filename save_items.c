@@ -23,6 +23,9 @@
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
 
 #include "file_path_special.h"
 #include "save_backups.h"
@@ -2927,7 +2930,16 @@ size_t save_items_grow_from_tail(unsigned i, size_t from)
    return n;
 }
 
-static bool save_items_live(const char *path, bool core_only)
+/* The first @n characters differ by case on a filesystem that keeps
+ * such names apart. */
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+#define SAVE_ITEMS_CASE_APART(a, b, n) false
+#else
+#define SAVE_ITEMS_CASE_APART(a, b, n) (strncmp(a, b, n) != 0)
+#endif
+
+/* With @exact, names the filesystem keeps apart are different files. */
+static bool save_items_live(const char *path, bool core_only, bool exact)
 {
    unsigned i;
    char *buf                   = NULL;
@@ -2949,14 +2961,17 @@ static bool save_items_live(const char *path, bool core_only)
                break;
             /* fall through */
          case RETRO_SAVE_STORAGE_CORE_FILE:
-            live = string_is_equal_case_insensitive(it->path, path);
+            live =    string_is_equal_case_insensitive(it->path, path)
+                   && !(exact
+                      && SAVE_ITEMS_CASE_APART(it->path, path, strlen(path)));
             break;
          case RETRO_SAVE_STORAGE_CORE_FOLDER:
             /* The folder, and the files in it its patterns select;
              * without memory to match, every file. */
             len = strlen(it->path);
             if (     !len || save_items_kept_folder(path)
-                  || !string_starts_with_case_insensitive(path, it->path))
+                  || !string_starts_with_case_insensitive(path, it->path)
+                  || (exact && SAVE_ITEMS_CASE_APART(path, it->path, len)))
                break;
             if (!path[len])
                live = true;
@@ -2983,11 +2998,16 @@ static bool save_items_live(const char *path, bool core_only)
 
 bool save_items_path_is_live(const char *path)
 {
-   return save_items_live(path, false);
+   return save_items_live(path, false, false);
 }
 
 bool save_items_core_written_live(const char *path)
 {
-   return save_items_live(path, true);
+   return save_items_live(path, true, false);
+}
+
+bool save_items_core_written_file(const char *path)
+{
+   return save_items_live(path, true, true);
 }
 

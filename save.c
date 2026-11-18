@@ -4710,7 +4710,7 @@ static void save_item_file_close(const save_items_set_t *old,
       keep                    = false;
       save_item_files.filling = NULL;
    }
-   if (keep && save_items_core_written_live(it->path))
+   if (keep && save_items_core_written_file(it->path))
    {
       char who[256];
       save_items_who(who, sizeof(who), old, i);
