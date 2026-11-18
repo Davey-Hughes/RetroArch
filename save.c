@@ -2153,6 +2153,7 @@ void autosave_check(void)
             autosave_replace(i, &mem_info);
          continue;
       }
+      save_file_settle_held(handle->file);
       /* The worker asked and is waiting: the snapshot is ours to fill
        * until the flag clears. */
       if (     !retro_atomic_load_acquire_int(&handle->snapshot_requested)

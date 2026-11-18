@@ -11069,6 +11069,57 @@ static void test_held_file_read_outside_hold(void)
    block_copies(false);
 }
 
+/* A slot's worker inside its hold as the file moves on: later images
+ * share one more file, told once */
+static void test_slot_writer_files_bounded(void)
+{
+   unsigned char file[sizeof(legacy_ram)];
+   unsigned char other[sizeof(legacy_ram)];
+   autosave_t *r;
+   unsigned i;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   memset(file, 0x21, sizeof(file));
+   memset(other, 0x22, sizeof(other));
+   put(blk_srm, file, sizeof(file));
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "slot_bounded: autosave_init");
+   if (!(r = autosave_state.list[0]))
+      return;
+   wait_requested(r);
+   r->interval = 0;
+   put(blk_srm, other, sizeof(other) - 4);
+   block_copies(true);
+   memset(legacy_ram, 0x31, sizeof(legacy_ram));
+   capture(r);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(r);
+   capture(r);
+   memset(legacy_ram, 0x32, sizeof(legacy_ram));
+   recovery_open_hold(true);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   autosave_check();
+   wait_open_held();
+   save_file_keep_held(r->file);
+   recovery_open_hold(false);
+   wait_worker_done(r);
+   for (i = 0; i < 12; i++)
+   {
+      memset(legacy_ram, 0x40 + i, sizeof(legacy_ram));
+      capture(r);
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(r);
+      capture(r);
+   }
+   CHECK(recovered() == 2, "slot_bounded: a file for each image");
+   CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "slot_bounded: a notice for each image");
+   autosave_deinit();
+   block_copies(false);
+}
+
 /* After a move, a worker's kept images share one held file */
 static void test_moved_item_kept_flush(void)
 {
@@ -14154,6 +14205,7 @@ int main(void)
    test_hold_makes_own_file();
    test_two_writers_one_name();
    test_held_file_read_outside_hold();
+   test_slot_writer_files_bounded();
    test_moved_item_kept_flush();
    test_slot_worker_era();
    test_hold_eras();
