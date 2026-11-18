@@ -4836,6 +4836,335 @@ static void test_type_change_empty_between(void)
    }
 }
 
+/* What a file holds outlives the item that wrote it: one core-changed
+ * copy and one notice for each real change of type, none otherwise. */
+static unsigned char trec_rtc[6];
+
+/* @extra: 1 appends the card's memory, 2 another of its size */
+static struct retro_save_item trec_item(const char *id, const char *format,
+      unsigned extra)
+{
+   static struct retro_save_segment lists[8][3];
+   static unsigned turn;
+   struct retro_save_segment *s = lists[turn++ & 7];
+   struct retro_save_item it    = buffer_item(id, sav_path);
+   it.format = format;
+   if (extra)
+   {
+      s[0] = segs[0];
+      s[1] = segs[1];
+      s[2] = card_seg;
+      if (extra == 2)
+         s[2].data = trec_rtc;
+      it.segments     = s;
+      it.num_segments = 3;
+   }
+   return it;
+}
+
+static void trec_load(struct retro_save_item *item, const char *format,
+      unsigned extra)
+{
+   unsigned char file[18];
+   start();
+   memset(trec_rtc, 0, sizeof(trec_rtc));
+   memset(file, 0x21, 12);
+   memset(file + 12, 0x5a, 6);
+   put(sav_path, file, extra ? 18 : 12);
+   *item = trec_item("a", format, extra);
+   register_items(item, 1);
+   event_load_save_files(false);
+}
+
+static void trec_check(const char *name, unsigned want, const void *copy,
+      size_t len)
+{
+   char msg[128];
+   unsigned made = copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0);
+   unsigned told = notices(MSG_SAVE_ITEM_TYPE_CHANGED);
+   snprintf(msg, sizeof(msg), "type_record: %s: %u copies, %u notices",
+         name, made, told);
+   CHECK(     made == want && told == want && !errors() && !recovered()
+         && !save_item_files.num_orphans, msg);
+   if (copy)
+   {
+      snprintf(msg, sizeof(msg), "type_record: %s: the copy", name);
+      CHECK(holding(BACKUPS, copy, len) == 1, msg);
+   }
+}
+
+/* Item "a" leaves, its last image waiting or written, and an item
+ * takes the file. */
+static void test_type_record_gap(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *was;
+      unsigned was_extra;
+      const char *id;
+      const char *now;
+      unsigned now_extra;
+      bool written;
+      unsigned want;
+   } cases[] = {
+      { "image waits",      "core:a",      0, "b", "core:b",      0, false, 1 },
+      { "image written",    "core:a",      0, "b", "core:b",      0, true,  1 },
+      { "append",           "core:a",      0, "a", "core:a+card", 1, false, 0 },
+      { "cut",              "core:a+card", 1, "a", "core:a",      0, false, 0 },
+      { "untagged size",    NULL,          0, "a", NULL,          1, false, 0 },
+      { "same type",        "core:a",      0, "a", "core:a",      0, false, 0 },
+      { "tagged after none", NULL,         0, "a", "core:a",      0, false, 0 },
+      { "moved id",         "core:a",      0, "b", "core:a",      0, false, 0 },
+      { "new id, new size", NULL,          0, "b", NULL,          1, false, 1 }
+   };
+   unsigned c;
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      trec_load(items, cases[c].was, cases[c].was_extra);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      if (cases[c].written)
+         save_files();
+      items[0] = trec_item(cases[c].id, cases[c].now, cases[c].now_extra);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[2] = 9;
+      save_files();
+      trec_check(cases[c].name, cases[c].want,
+            cases[c].want ? want : NULL, sizeof(want));
+   }
+}
+
+/* Item "a" stays, registered with each type in turn. */
+static void test_type_record_kept(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *first;
+      unsigned first_extra;
+      const char *second;
+      unsigned second_extra;
+      bool third;
+      const char *last;
+      unsigned last_extra;
+      bool writes;
+      unsigned want;
+      bool copied;
+   } cases[] = {
+      { "tag, none, other tag", "core:a", 0, NULL, 0,
+         true, "core:c", 0, true, 1, true },
+      { "A, B, A unwritten", "core:a", 0, "core:b", 0,
+         true, "core:a", 0, false, 0, false },
+      { "A, B, A written", "core:a", 0, "core:b", 0,
+         true, "core:a", 0, true, 2, true },
+      { "append", "core:a", 0, "core:a+card", 1,
+         false, NULL, 0, true, 0, false },
+      { "cut", "core:a+card", 1, "core:a", 0,
+         false, NULL, 0, true, 0, false },
+      { "untagged size", NULL, 0, NULL, 1,
+         false, NULL, 0, true, 0, false },
+      { "same type", "core:a", 0, "core:a", 0,
+         true, "core:a", 0, true, 0, false },
+      { "card, cut, card", "core:a+card", 1, "core:a", 0,
+         true, "core:a+card", 1, true, 0, false },
+      { "one tag, two sizes", "core:a", 0, "core:a", 1,
+         false, NULL, 0, true, 1, false }
+   };
+   unsigned c;
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      trec_load(items, cases[c].first, cases[c].first_extra);
+      wram[1] = 1;
+      if (cases[c].writes)
+         save_files();
+      items[0] = trec_item("a", cases[c].second, cases[c].second_extra);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 2;
+      memcpy(want, image(), sizeof(want));
+      if (cases[c].writes)
+         save_files();
+      if (cases[c].third)
+      {
+         items[0] = trec_item("a", cases[c].last, cases[c].last_extra);
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      wram[1] = 3;
+      save_files();
+      trec_check(cases[c].name, cases[c].want,
+            cases[c].copied ? want : NULL, sizeof(want));
+   }
+}
+
+/* Types an item never filled claimed owe the file nothing. */
+static void test_type_record_never_filled(void)
+{
+   struct retro_save_item items[1];
+   start();
+   put(sav_path, "abcdefghijkl", 12);
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 9;
+   save_files();
+   trec_check("never filled", 0, NULL, 0);
+}
+
+/* B's last image reached the file before A came back unfilled. */
+static void test_type_record_written_between(void)
+{
+   struct retro_save_item items[1];
+   trec_load(items, "core:a", 0);
+   wram[1] = 0x44;
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   save_files();
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   save_files();
+   trec_check("written between", 0, NULL, 0);
+}
+
+/* A memory appended after a cut is another layout: the cut memory's
+ * bytes stay in the copy and never reach the new memory. */
+static void test_type_record_cut_append(void)
+{
+   unsigned char tail[6];
+   unsigned char whole[18];
+   struct retro_save_item items[1];
+   memset(tail, 0x5a, sizeof(tail));
+   trec_load(items, "core:a+card", 1);
+   wram[1] = 1;
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   save_files();
+   items[0] = trec_item("a", "core:a+rtc", 2);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(memcmp(trec_rtc, tail, sizeof(tail)),
+         "type_record: the new memory filled from the cut one");
+   wram[1]     = 2;
+   trec_rtc[0] = 9;
+   save_files();
+   memset(whole, 0x21, 12);
+   whole[1] = 1;
+   memcpy(whole + 12, tail, sizeof(tail));
+   CHECK(holding(BACKUPS, whole, sizeof(whole)) == 1,
+         "type_record: the cut memory's bytes not in the copy");
+   trec_check("card, cut, rtc", 1, NULL, 0);
+}
+
+/* An EXACT_SIZE cut gives its bytes up in its own copy. */
+static void test_type_record_exact_cut(void)
+{
+   struct retro_save_item items[1];
+   trec_load(items, "core:a+card", 1);
+   items[0] = trec_item("a", "core:a", 0);
+   items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] = 1;
+   save_files();
+   items[0] = trec_item("a", "core:a+rtc", 2);
+   items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] = 2;
+   save_files();
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1,
+         "type_record: the cut's own copy");
+   trec_check("exact cut, rtc", 0, NULL, 0);
+}
+
+/* B's changed image waits when the file's first type comes back. */
+static void test_type_record_image_back(void)
+{
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   trec_load(items, "core:a", 0);
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] = 0x55;
+   memcpy(want, image(), sizeof(want));
+   register_items(NULL, 0);
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   save_files();
+   trec_check("image back", 2, want, sizeof(want));
+}
+
+static void test_type_record_storage(void)
+{
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   trec_load(items, NULL, 0);
+   wram[1] = 0x44;
+   memcpy(want, image(), sizeof(want));
+   register_items(NULL, 0);
+   items[0] = blob_item("a", sav_path);
+   memcpy(blob_state, "blob", 4);
+   blob_len = 4;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   memcpy(blob_state, "bloc", 4);
+   save_files();
+   trec_check("buffer to blob", 1, want, sizeof(want));
+}
+
+/* The record lasts one content session. */
+static void test_type_record_relaunch(void)
+{
+   struct retro_save_item items[1];
+   trec_load(items, "core:a", 0);
+   wram[1] = 0x44;
+   save_files();
+   relaunch();
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 9;
+   save_files();
+   trec_check("relaunch", 0, NULL, 0);
+}
+
+/* B, taken up unread beside A's waiting image, owes the file a copy
+ * behind that image; the file's own type coming back cancels it. */
+static void test_type_record_debt_behind_image(void)
+{
+   struct retro_save_item items[1];
+   trec_load(items, "core:a", 0);
+   wram[1] = 0x44;
+   register_items(NULL, 0);
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   event_save_items_fill(true);
+   CHECK(save_item_files.num_orphans == 1,
+         "type_record: the image no longer waits");
+   items[0] = trec_item("b", "core:a", 0);
+   register_items(items, 1);
+   wram[2] = 9;
+   save_files();
+   trec_check("debt behind an image", 0, NULL, 0);
+}
+
 /* Two refused images at one file: one copy each, none of the file. */
 static void test_refused_twice(void)
 {
@@ -12617,6 +12946,16 @@ int main(void)
    test_type_change_nowhere();
    test_type_change_nowhere_gone();
    test_type_change_empty_between();
+   test_type_record_gap();
+   test_type_record_kept();
+   test_type_record_never_filled();
+   test_type_record_written_between();
+   test_type_record_cut_append();
+   test_type_record_exact_cut();
+   test_type_record_image_back();
+   test_type_record_storage();
+   test_type_record_relaunch();
+   test_type_record_debt_behind_image();
    test_refused_twice();
    test_type_change_twice();
    test_type_change_blob_gone();
