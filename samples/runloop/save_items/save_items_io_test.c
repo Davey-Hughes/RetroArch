@@ -3647,12 +3647,15 @@ static void test_same_name_two_folders(void)
 
 /* A blob at a file refuses the image waiting for it: that image is
  * still written, and copied before the blob's own write. Pass 1
- * registers again from inside blob_load(). */
+ * registers again from inside blob_load(); pass 2 drops a filled card
+ * there too, so the waiting images move while the refused one is
+ * read. */
 static void test_waiting_refused(void)
 {
    unsigned char old[12];
    unsigned char a[12];
    struct retro_save_item items[2];
+   struct retro_save_item two[2];
    unsigned pass;
 
    memset(old, 0x21, sizeof(old));
@@ -3691,6 +3694,34 @@ static void test_waiting_refused(void)
       CHECK(     notices(MSG_SAVE_FILE_UNREADABLE) == 1 && !recovered()
             && !errors(), "waiting_refused: not shown once");
    }
+
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   items[1] = card_item("c", card_path);
+   register_items(items, 2);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(a, image(), sizeof(a));
+   two[0] = items[1];
+   two[1] = blob_item("b", sav_path);
+   register_items(two, 2);
+   memcpy(blob_state, "keep", 4);
+   blob_len        = 4;
+   blob_refuse     = true;
+   blob_reregister = true;
+   rereg_items     = two + 1;
+   rereg_n         = 1;
+   event_save_items_fill(false);
+   blob_refuse     = false;
+   CHECK(save_item_files.num_orphans == 2, "waiting_refused: card not kept");
+   CHECK(     save_files() && holds(sav_path, "keep", 4)
+         && !save_item_files.num_orphans,
+         "waiting_refused: moved, the blob not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
+         && holding(BACKUPS, a, sizeof(a)) == 1
+         && notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+         "waiting_refused: moved, the refused image not copied");
 }
 
 /* The refusing blob leaves and registers again, filling from its own
