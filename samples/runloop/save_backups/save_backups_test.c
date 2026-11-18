@@ -144,18 +144,19 @@ static struct string_list *test_dir_list_new(const char *dir,
    return l;
 }
 
-/* Runs once inside the look at a first copy's name */
+/* Runs once just after the look at a first copy's name */
 static void (*in_look)(void);
 
 static bool test_path_is_valid(const char *path)
 {
+   bool valid        = path_is_valid(path);
    void (*run)(void) = strstr(path, " - 0001-") ? in_look : NULL;
    if (run)
    {
       in_look = NULL;
       run();
    }
-   return path_is_valid(path);
+   return valid;
 }
 
 #define path_is_valid test_path_is_valid
