@@ -5177,6 +5177,13 @@ void event_save_items_registered(void)
    save_item_files.num   = files ? set->num_items : 0;
    for (i = 0; old && save_item_files.loaded && i < old->num_items; i++)
       save_item_owe_given_back(old->items[i].item.legacy_memory);
+   /* Opening the content freed the types the replaced set named */
+   for (i = 0; old && i < old->num_items; i++)
+   {
+      struct save_file *f = save_file_at(old->items[i].path);
+      if (f && !f->type_held.known)
+         save_items_held_set(&f->type_held, &old->items[i]);
+   }
    /* An item still to be filled takes its file at its fill */
    for (i = 0; i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up

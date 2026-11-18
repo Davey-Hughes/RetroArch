@@ -5213,7 +5213,8 @@ enum trec_reg_when
    TREC_BEFORE_LOAD = 0,
    TREC_AFTER_LOAD,
    TREC_LOADING_OFF,
-   TREC_FIRST_FILLED
+   TREC_FIRST_FILLED,
+   TREC_NAMED_AT_INIT
 };
 
 static void trec_register(const char *id, const char *format, unsigned kind)
@@ -5265,6 +5266,12 @@ static void test_type_record_unread(void)
       { "unread: loading off",
          { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
          2, TREC_LOADING_OFF, 1, TREC_NO_TAIL },
+      { "unread: named at retro_init()",
+         { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
+         2, TREC_NAMED_AT_INIT, 1, TREC_NO_TAIL },
+      { "unread: same type named at retro_init()",
+         { { "a", "core:a", TREC_BUFFER }, { "a", "core:a", TREC_BUFFER } },
+         2, TREC_NAMED_AT_INIT, 0, TREC_NO_TAIL },
       { "unread: left between",
          { { "a", "core:a", TREC_BUFFER }, { NULL, NULL, TREC_NO_ITEM },
            { "b", "core:b", TREC_BUFFER } },
@@ -5330,8 +5337,14 @@ static void test_type_record_unread(void)
                cases[c].reg[r].kind);
          if (when == TREC_FIRST_FILLED && !r)
             event_load_save_files(false);
+         /* The content's opening frees the files' states */
+         if (when == TREC_NAMED_AT_INIT && !r)
+         {
+            path_deinit_savefile();
+            path_init_savefile_new();
+         }
       }
-      if (when == TREC_BEFORE_LOAD)
+      if (when == TREC_BEFORE_LOAD || when == TREC_NAMED_AT_INIT)
          event_load_save_files(false);
       else if (when == TREC_LOADING_OFF)
          event_load_save_files(true);
