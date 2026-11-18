@@ -3856,10 +3856,12 @@ struct retro_hw_shared_context_interface
  * - Layout changes. A \c RETRO_SAVE_STORAGE_FRONTEND_BUFFER item's layout
  *   changes only by appending segments or cutting trailing ones: the item
  *   keeps its \c id and path, and its \c format gains or loses a trailing
- *   "+<memory>". The file keeps a cut memory's bytes, and so its tag, unless
- *   the item carries \c RETRO_SAVE_FLAG_EXACT_SIZE: appending a different
- *   memory after a cut is another layout, so the frontend keeps a copy of
- *   the file first and does not load the cut bytes into the new memory.
+ *   "+<memory>". The file keeps a cut memory's bytes unless the item carries
+ *   \c RETRO_SAVE_FLAG_EXACT_SIZE. While the content stays loaded, appending
+ *   a different memory after a cut is another layout: the frontend keeps a
+ *   copy of the file first and does not load the cut bytes into the new
+ *   memory. Once the content closes, the frontend no longer knows the cut
+ *   memory's tag, and a new memory appended later loads those bytes.
  *   Append only to match the layout the standalone emulator
  *   uses. An item that replaces a legacy memory keeps the appended bytes in
  *   that memory too, as \c retro_get_memory_data and
@@ -7812,9 +7814,10 @@ struct retro_save_item
    /**
     * Cross-core identity of the bytes. \c NULL means unknown: the frontend
     * then treats the item as it treats every save today, never as
-    * incompatible with what its file holds. An untagged item does not clear
-    * the tag its file was last written under: a later tagged item at that
-    * file is compared with that tag. Grammar:
+    * incompatible with what its file holds. While the content stays loaded,
+    * an untagged item does not clear the tag its file was last written
+    * under: a later tagged item at that file is compared with that tag.
+    * Grammar:
     *   "<system>:<memory>[+<memory>...]"  a raw hardware layout, segments in
     *                                        the listed order ("nes:wram+n163");
     *   "<core>:<name>[+<memory>...]"        a core-private layout, memories
