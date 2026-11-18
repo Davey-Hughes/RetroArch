@@ -2889,11 +2889,6 @@ struct save_item_file
     * logged. */
    bool blob_told;
    bool size_told;
-   /* Copies owed before its first write, put on its file at its fill
-    * (1 << enum save_backup_reason each) */
-   int owe;
-   /* It changed its file's type, though registered again since */
-   bool typed;
    /* The legacy memories it names were checked at its first fill. */
    bool checked;
    /* Its autosave worker, or NULL */
@@ -2958,8 +2953,6 @@ struct save_item_orphan
    /* Copied, never written: an item of another type took it, or a
     * newer image took its file after a fill refused it */
    bool copy_only;
-   /* Of an item that changed the file's type */
-   bool typed;
 };
 
 static struct save_item_files
@@ -3305,11 +3298,11 @@ static void save_file_type_cancel(struct save_file *f)
    f->type_owed = false;
 }
 
-/* Item @it takes file @f. True when that newly owes a copy. */
-static bool save_file_claim(struct save_file *f, const save_item_t *it)
+/* Item @it takes file @f. */
+static void save_file_claim(struct save_file *f, const save_item_t *it)
 {
    if (!f)
-      return false;
+      return;
    save_file_type_owed(f);
    f->type_newest_other = save_items_held_other(
          f->type_owed ? &f->type_claim : &f->type_held, it);
@@ -3318,13 +3311,11 @@ static bool save_file_claim(struct save_file *f, const save_item_t *it)
       if (f->type_owed)
          save_file_type_cancel(f);
       save_items_held_follow(&f->type_held, it);
-      return false;
+      return;
    }
    save_items_held_set(&f->type_claim, it);
-   if (f->type_owed)
-      return false;
-   save_file_type_owe(f);
-   return true;
+   if (!f->type_owed)
+      save_file_type_owe(f);
 }
 
 static void save_item_blob_unsaved(const save_items_set_t *set,
@@ -3834,8 +3825,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       if (!r->file)
          r->file = save_file_at(it->path);
       save_file_keep_stat(r->file, it->path);
-      if (save_file_claim(r->file, it))
-         r->typed = true;
+      save_file_claim(r->file, it);
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
       if (is_sram_load_disabled)
@@ -4130,8 +4120,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
 #endif
    r->settled = settled && ok;
    save_file_owe_bits(r->file, owed);
-   if (it->type_changed || r->typed)
-      save_item_told_type(r->file, it->path);
+   save_item_told_type(r->file, it->path);
    if (drop)
       save_items_drop_tail(i);
    if (ok && sync)
@@ -4323,8 +4312,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
                &o->drop, o->encoded, sync, rewrite, copy, flush, false,
                NULL, NULL, NULL);
-         if (o->typed)
-            save_item_told_type(o->file, o->path);
+         save_item_told_type(o->file, o->path);
          if (!ok)
          {
             ret = false;
@@ -4793,7 +4781,6 @@ static void save_item_orphan_add(const save_item_t *it,
       (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
    o->copy_only    = false;
    o->copy_reason  = SAVE_BACKUP_CORE_CHANGED;
-   o->typed        = it->type_changed || r->typed;
 }
 
 /* The legacy memory item @it of the last set retired, when @set leaves
@@ -5110,8 +5097,7 @@ void event_save_items_registered(void)
          struct save_item_file *r = &save_item_files.files[i];
          if (!r->file)
             r->file = save_file_at(set->items[i].path);
-         if (save_file_claim(r->file, &set->items[i]))
-            r->typed = true;
+         save_file_claim(r->file, &set->items[i]);
       }
 
    /* An item added after the load, or moved to another file, is filled
