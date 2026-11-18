@@ -4353,6 +4353,7 @@ static void test_type_change_nowhere(void)
    for (pass = 0; pass < 2; pass++)
    {
       start();
+      path_mkdir(BLK);
       memcpy(file, image(), sizeof(file));
       put(blk_srm, file, sizeof(file));
       items[0]        = buffer_item("a", blk_srm);
