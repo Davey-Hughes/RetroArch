@@ -3986,9 +3986,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
 #endif
    r->settled = settled && ok;
    save_file_owe_bits(r->file, owed);
-   if (it->type_changed)
-      save_item_told_type(r->file, it->path);
-   else if (r->typed)
+   if (it->type_changed || r->typed)
       save_item_told_type(r->file, it->path);
    if (drop)
       save_items_drop_tail(i);
