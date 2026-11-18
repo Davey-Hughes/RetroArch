@@ -9564,6 +9564,128 @@ static void test_left_out_worker_keeps_held(void)
       left_out_worker_keeps_held(how);
 }
 
+/* An item naming no legacy memory leaves with no image, its last one
+ * in the held recovery file: the next item at its file, of another
+ * type at once (how 0) or after it left (1), is held in a file of its
+ * own. */
+static void left_out_no_memory_keeps_held(unsigned how)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0]        = blob_item("flash", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   block_copies(true);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "no_memory_held: the image not held");
+   blob_fail_save = true;
+   if (how == 1)
+      register_items(NULL, 0);
+   items[0].id     = "next";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   blob_fail_save = false;
+   event_save_items_fill(false);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   memcpy(blob_state, v3, sizeof(v3));
+   blob_len = sizeof(v3);
+   event_save_files(true, false, false, true, NULL);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "no_memory_held: the next item replaced the held image");
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "no_memory_held: the next item's image not held");
+   CHECK(holds(blk_srm, other, sizeof(other)),
+         "no_memory_held: the file written with its copy owed");
+   block_copies(false);
+   event_save_files(true, false, true, true, NULL);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "no_memory_held: the held image gone once copies work");
+}
+
+static void test_left_out_no_memory_keeps_held(void)
+{
+   unsigned how;
+   for (how = 0; how < 2; how++)
+      left_out_no_memory_keeps_held(how);
+}
+
+/* The same while the item's worker writes the held recovery file */
+static void test_left_out_no_memory_worker_keeps_held(void)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   unsigned char v4[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0]        = blob_item("flash", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "no_memory_worker_held: the image not held");
+   recovery_open_hold(true);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   memcpy(blob_state, v3, sizeof(v3));
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   autosave_check();
+   wait_open_held();
+   blob_fail_save = true;
+   items[0].id     = "next";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   blob_fail_save = false;
+   recovery_open_hold(false);
+   retired_gone();
+   event_save_items_fill(false);
+   fill_bytes(v4, sizeof(v4), 0x44);
+   memcpy(blob_state, v4, sizeof(v4));
+   blob_len = sizeof(v4);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "no_memory_worker_held: the next item replaced the held image");
+   CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
+         "no_memory_worker_held: the next item's image not held");
+   autosave_deinit();
+   block_copies(false);
+}
+
 /* A save of the files, synced and not, while the item's worker is
  * held in the cut copy its own write owes: the main thread hands its
  * write to that worker, which writes it after that copy, its end
@@ -12228,6 +12350,8 @@ int main(void)
    test_given_back_deinit();
    test_given_back_returns_worker();
    test_left_out_worker_keeps_held();
+   test_left_out_no_memory_keeps_held();
+   test_left_out_no_memory_worker_keeps_held();
    test_left_out_at_fill_worker();
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();

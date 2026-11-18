@@ -4816,8 +4816,8 @@ static void save_item_file_close(const save_items_set_t *old,
          save_items_drop_tail(it->next);
       if (!save_item_memory_core_owned(memory))
       {
-         /* The memory's write must not replace the image held */
-         if (r->file && it->item.legacy_memory != RETRO_SAVE_NO_LEGACY_MEMORY)
+         /* The next write must not replace the image held */
+         if (r->file)
          {
 #ifdef HAVE_THREADS
             if (h)
