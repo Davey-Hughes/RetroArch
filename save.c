@@ -4697,7 +4697,7 @@ static void save_item_file_close(const save_items_set_t *old,
       autosave_state.given_back |= 1u << it->item.legacy_memory;
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
-   if (     h && !it->type_changed
+   if (     h && !it->type_changed && !r->typed
          && save_item_left_out_memory(it, set)
             == RETRO_SAVE_NO_LEGACY_MEMORY)
    {

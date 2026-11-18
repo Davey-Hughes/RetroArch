@@ -9169,6 +9169,80 @@ static void test_type_change_waiting_worker(void)
    }
 }
 
+/* An item whose type change the next registration no longer shows
+ * leaves with a live writer: its last image waits on the main thread,
+ * behind the copy. With no copies and no recovery folder (0) it stays
+ * in memory, with no copies (1) it is recovered too, and each is written
+ * once it can be. With everything working (2), the old type's waiting
+ * image is copied once. */
+static void test_type_change_left_again(void)
+{
+   unsigned char file[12];
+   unsigned char want[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   memset(file, 0x21, sizeof(file));
+   for (pass = 0; pass < 3; pass++)
+   {
+      const char *path = pass < 2 ? blk_srm : sav_path;
+      const char *dir  = pass < 2 ? BLK "/backups" : BACKUPS;
+      start();
+      path_mkdir(BLK);
+      put(path, file, sizeof(file));
+      items[0]        = buffer_item("a", path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      if (pass == 2)
+         items[0].id = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      if (!start_autosave(false))
+         return;
+      wram[2] = 0x77;
+      memcpy(last, image(), sizeof(last));
+      if (pass < 2)
+         block_copies(true);
+      if (pass == 0)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      register_items(NULL, 0);
+      retired_gone();
+      CHECK(     holds(path, file, sizeof(file))
+            && save_item_files.num_orphans == (pass < 2 ? 1u : 2u)
+            && !notices(MSG_SAVE_WRITE_FAILED),
+            "type_left_again: the last image not kept");
+      if (pass < 2)
+      {
+         CHECK(     !event_save_files(true, false, false, true, NULL)
+               && holds(path, file, sizeof(file))
+               && save_item_files.num_orphans == 1,
+               "type_left_again: replied saved");
+         CHECK(     recovered() == pass
+               && holding("cfg/recovery", last, sizeof(last)) == pass,
+               "type_left_again: the recovery file");
+         save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+               "as_core");
+         block_copies(false);
+      }
+      CHECK(     save_files() && holds(path, last, sizeof(last))
+            && !save_item_files.num_orphans,
+            "type_left_again: not written once it can be");
+      CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(dir, pass < 2 ? file : want, sizeof(file)) == 1,
+            "type_left_again: the copy");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1 && !errors(),
+            "type_left_again: not shown once");
+      autosave_deinit();
+   }
+}
+
 /* test_waiting_refused with autosave on: the blob's worker starts only
  * once the refused image waiting at its file is written, so the blob's
  * first write copies that image, not the older file. */
@@ -11365,6 +11439,7 @@ int main(void)
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();
+   test_type_change_left_again();
    test_waiting_refused_worker();
    test_tail_written_back_worker();
    test_cut_no_memory_kept_worker();
