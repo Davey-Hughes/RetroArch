@@ -5378,6 +5378,31 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    return ret;
 }
 
+#ifdef HAVE_THREADS
+/* A state load replaces memory @i, given back while a departed item's
+ * writer still has its file: the memory goes to a recovery file, and
+ * the last image landing there owes @bits. */
+static void save_file_recover_given_back(unsigned i, int bits)
+{
+   retro_ctx_memory_info_t mem;
+   struct save_item_orphan *o;
+   const char *path = task_save_files->elems[i].data;
+   autosave_t *w    = save_file_writer(path);
+
+   if (!w || save_items_legacy_retired(task_save_files->elems[i].attr.i))
+      return;
+   mem.id   = task_save_files->elems[i].attr.i;
+   mem.data = NULL;
+   mem.size = 0;
+   if (core_get_memory(&mem) && mem.data && mem.size)
+      save_file_recover(save_file_get(i), path, mem.data, mem.size, false);
+   if ((o = save_item_waiting(path)))
+      o->owe_after |= bits;
+   else
+      w->exit_owed |= bits;
+}
+#endif
+
 static void save_files_flush(bool is_sram_used, bool compress_files,
       int owed, bool kept)
 {
@@ -5396,10 +5421,16 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
       retro_ctx_memory_info_t mem_info;
       autosave_t *handle;
 #endif
-      if (save_item_slot_held(i))
-         continue;
       bits = task_save_files->elems[i].attr.i == RETRO_MEMORY_SAVE_RAM
          ? owed : 0;
+      if (save_item_slot_held(i))
+      {
+#ifdef HAVE_THREADS
+         if (bits)
+            save_file_recover_given_back(i, bits);
+#endif
+         continue;
+      }
 #ifdef HAVE_THREADS
       handle = autosave_flushable(i, &mem_info);
 #endif

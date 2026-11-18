@@ -10809,6 +10809,72 @@ static void test_given_back_held(void)
    autosave_deinit();
 }
 
+/* A state load while save RAM, given back, waits for the departed
+ * item's writer: save RAM goes to a recovery file, and the item's last
+ * image is copied before the loaded state's save RAM replaces it. */
+static void test_given_back_state_load(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   unsigned char pre[12];
+   struct retro_save_item items[2];
+   autosave_t *r;
+
+   if (!given_back_held(items, older, last))
+      return;
+   memset(legacy_ram, 9, 12);
+   memcpy(pre, legacy_ram, 12);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   memset(legacy_ram, 3, 12);
+   CHECK(holding(BACKUPS, pre, 12) == 1,
+         "given_back_state_load: save RAM not recovered");
+   retired_release();
+   CHECK(holds(srm_path, last, 12),
+         "given_back_state_load: the last image not written");
+   autosave_check();
+   if (!(r = autosave_state.list[0]))
+   {
+      CHECK(0, "given_back_state_load: save RAM's autosave not started");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   capture(r);
+   capture(r);
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "given_back_state_load: the loaded save RAM not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1
+         && holding(BACKUPS, last, 12) == 1,
+         "given_back_state_load: the last image not copied");
+   autosave_deinit();
+
+   /* Retired by the next item, save RAM is no image of the game's */
+   start();
+   legacy_size = 12;
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(r = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(r);
+   worker_rename(srm_path, 2);
+   wram[0]                = 2;
+   items[1]               = buffer_item("next", a_sav);
+   items[1].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items + 1, 1);
+   wait_rename_held();
+   memset(legacy_ram, 9, 12);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(!holding(BACKUPS, pre, 12),
+         "given_back_state_load: retired save RAM recovered");
+   retired_release();
+   autosave_deinit();
+}
+
 /* Save RAM's own autosave, off while an item held its place, starts
  * once that item's last image has landed and writes its first copy,
  * changed or not; it writes nothing while an item has the file again,
@@ -14988,6 +15054,7 @@ int main(void)
    test_given_back_unsized_worker();
    test_ownership_retired();
    test_given_back_held();
+   test_given_back_state_load();
    test_cut_owed_during_claim();
    test_item_write_hands_to_worker();
    test_item_write_hands_to_worker_changed();
