@@ -4622,7 +4622,7 @@ static void save_item_orphan_add(const save_item_t *it,
       (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
    o->copy_only    = false;
    o->copy_reason  = SAVE_BACKUP_CORE_CHANGED;
-   o->typed        = it->type_changed;
+   o->typed        = it->type_changed || r->typed;
 }
 
 /* The legacy memory item @it of the last set retired, when @set leaves

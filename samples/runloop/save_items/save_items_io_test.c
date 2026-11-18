@@ -3870,7 +3870,8 @@ static void test_type_change_waiting(void)
 /* A type change the set's next registration no longer shows: the fill
  * still keeps the old type's last image for the copy (pass 1: the blob
  * registers again inside the fill), and the copy is shown. With no
- * image waiting the file is copied for the item's own write (2). */
+ * image waiting the file is copied, for the item's own write (2) or
+ * its last image's (3). */
 static void test_type_change_registered_again(void)
 {
    unsigned char file[12];
@@ -3915,7 +3916,7 @@ static void test_type_change_registered_again(void)
       CHECK(notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
             "type_registered_again: not shown once");
    }
-   for (pass = 2; pass < 3; pass++)
+   for (pass = 2; pass < 4; pass++)
    {
       start();
       memcpy(file, image(), sizeof(file));
@@ -3928,6 +3929,8 @@ static void test_type_change_registered_again(void)
       register_items(one, 1);
       register_items(one, 1);
       wram[1] = 0x44;
+      if (pass == 3)
+         register_items(NULL, 0);
       CHECK(     save_files() && holds(sav_path, image(), 12),
             "type_registered_again: the file's item not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
