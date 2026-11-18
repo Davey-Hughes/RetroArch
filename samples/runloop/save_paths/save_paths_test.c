@@ -806,8 +806,8 @@ static bool kind_uses(const char *expected)
             __LINE__, olds, news, where); \
       failures++; } } while (0)
 
-/* A Game.SRM is the Game.srm RetroArch opens only where names ignore case */
-#define KIND_ROW_SRM(olds, news) do { \
+/* Spellings differing in case are one file only where names ignore case */
+#define KIND_ROW_CASE(olds, news) do { \
    if (srm_opens) KIND_ROW(olds, news, KIND_NEW); \
    else KIND_ROW(olds, news, KIND_OLD); } while (0)
 
@@ -841,13 +841,15 @@ static void archive_same_kind_saves(void)
    KIND_ROW("srm", "srm", KIND_NEW);
    KIND_ROW("flash", "srm", KIND_NEW);
    KIND_ROW("srm|flash", "srm", KIND_NEW);
-   KIND_ROW_SRM("flash", "SRM");
-   KIND_ROW_SRM("srm", "SRM");
-   KIND_ROW_SRM("SRM", "SRM");
+   KIND_ROW_CASE("flash", "SRM");
+   KIND_ROW_CASE("srm", "SRM");
+   KIND_ROW_CASE("SRM", "SRM");
 
    KIND_ROW("srm|flash", "flash", KIND_NEW);
    KIND_ROW("flash", "flash", KIND_NEW);
-   KIND_ROW("FLASH", "flash", KIND_NEW);
+   KIND_ROW_CASE("FLASH", "flash");
+   KIND_ROW_CASE("flash", "FLASH");
+   KIND_ROW_CASE("srm|flash", "FLASH");
 
    KIND_ROW("srm", "flash", KIND_OLD);
    KIND_ROW("eep", "flash", KIND_OLD);
@@ -879,6 +881,12 @@ static void archive_same_kind_saves(void)
    CHECK(filestream_write_file(KIND_OLD "Game.flash", "same", 4));
    CHECK(filestream_write_file(KIND_NEW "Game.flash", "same", 4));
    CHECK(kind_uses(KIND_NEW "Game.srm"));
+
+   /* A folder of that name is no save */
+   kind_reset();
+   kind_put(KIND_OLD, "srm");
+   CHECK(path_mkdir(KIND_NEW "Game.srm"));
+   CHECK(kind_uses(KIND_OLD "Game.srm"));
 
    /* Another game's, or not a save's name */
    kind_reset();

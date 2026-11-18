@@ -12181,14 +12181,18 @@ static bool runloop_save_dir_has_saves(const char *dir, bool states)
    return found;
 }
 
-static bool runloop_save_dir_has_srm(const char *dir, const char *name)
+/* Whether @dir has the file @name.@ext, spelled as its file system
+ * tells names apart */
+static bool runloop_save_dir_has_ext(const char *dir, const char *name,
+      const char *ext)
 {
    char path[PATH_MAX_LENGTH];
    size_t _len = fill_pathname_join_special(path, dir, name, sizeof(path));
-   if (_len + STRLEN_CONST(FILE_PATH_SRM_EXTENSION) >= sizeof(path))
+   if (_len + 1 + strlen(ext) >= sizeof(path))
       return false;
-   strlcpy(path + _len, FILE_PATH_SRM_EXTENSION, sizeof(path) - _len);
-   return path_is_valid(path);
+   path[_len++] = '.';
+   strlcpy(path + _len, ext, sizeof(path) - _len);
+   return path_is_valid(path) && !path_is_directory(path);
 }
 
 /* Whether @s has a .srm, or a save of a kind old folder @dir has */
@@ -12199,7 +12203,7 @@ static bool runloop_save_dir_same_kind(const char *s, const char *dir)
    struct string_list *olds, *news;
    const char *name = path_basename_nocompression(
          runloop_state.runtime_content_path_basename);
-   if (runloop_save_dir_has_srm(s, name))
+   if (runloop_save_dir_has_ext(s, name, FILE_PATH_SRM_EXTENSION + 1))
       return true;
    if (!(olds = dir_list_new(dir, NULL, false, true, false, false)))
       return false;
@@ -12221,7 +12225,8 @@ static bool runloop_save_dir_same_kind(const char *s, const char *dir)
       {
          const char *old = runloop_save_dir_save_ext(olds->elems[j].data,
                name, _len);
-         same = old && string_is_equal_case_insensitive(old, ext);
+         same =    old && string_is_equal_case_insensitive(old, ext)
+               && runloop_save_dir_has_ext(s, name, old);
       }
    }
    string_list_free(olds);
