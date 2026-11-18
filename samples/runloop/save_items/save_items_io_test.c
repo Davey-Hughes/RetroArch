@@ -11005,6 +11005,37 @@ static void test_given_back_reinit_subsystem(void)
    autosave_deinit();
 }
 
+/* Nothing given back: a save the load left alone stays as it is at
+ * autosave's first check, whatever the heap held. */
+static void test_given_back_starts_clear(void)
+{
+   void *dirty[8];
+   unsigned i;
+   autosave_t *r;
+   start();
+   legacy_size = 12;
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, "ABCDEFGHIJKL", 12);
+   for (i = 0; i < 8; i++)
+      if ((dirty[i] = malloc(sizeof(struct save_file))))
+         memset(dirty[i], 1, sizeof(struct save_file));
+   for (i = 0; i < 8; i++)
+      free(dirty[i]);
+   event_load_save_files(true);
+   if (!autosave_init(false, 1) || !(r = autosave_state.list[0]))
+   {
+      CHECK(0, "given_back_clear: autosave not started");
+      return;
+   }
+   wait_requested(r);
+   r->interval = 0;
+   for (i = 0; i < 4; i++)
+      capture(r);
+   CHECK(holds(srm_path, "ABCDEFGHIJKL", 12),
+         "given_back_clear: an unchanged save written");
+   autosave_deinit();
+}
+
 /* Autosave started again from the settings after save RAM was given
  * back writes its first copy, changed or not, and nothing while a
  * departed item's image still waits for the file: restarted once the
@@ -15112,6 +15143,7 @@ int main(void)
    test_given_back_autosave();
    test_given_back_reinit();
    test_given_back_reinit_subsystem();
+   test_given_back_starts_clear();
    test_given_back_deinit();
    test_given_back_returns_worker();
    test_left_out_worker_keeps_held();

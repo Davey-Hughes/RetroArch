@@ -242,6 +242,7 @@ static struct save_file *save_file_at(const char *path)
    memset(&f->type_claim, 0, sizeof(f->type_claim));
    f->type_owed   = false;
    f->type_newest_other = false;
+   f->given_back  = false;
    f->next        = save_file_list;
    save_file_list = f;
    return f;
