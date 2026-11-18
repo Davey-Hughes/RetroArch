@@ -4913,7 +4913,7 @@ static void save_item_owe_type(const save_item_t *it,
 static void save_item_owe_given_back(unsigned type)
 {
    unsigned k;
-   if (save_items_legacy_retired(type) || save_item_memory_core_owned(type))
+   if (save_items_legacy_retired(type))
       return;
    for (k = 0; task_save_files && k < task_save_files->size; k++)
    {
