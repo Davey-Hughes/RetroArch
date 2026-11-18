@@ -2900,10 +2900,12 @@ struct save_item_orphan
    /* Copies the file owes once this is written (1 << enum
     * save_backup_reason each) */
    int owe_after;
+   /* Why a copy-only image is copied (enum save_backup_reason) */
+   int copy_reason;
    bool initial;
    bool encoded;
-   /* An item of another type took it: copied for the type change,
-    * never written */
+   /* Copied, never written: an item of another type took it, or a
+    * newer image took its file after a fill refused it */
    bool copy_only;
    /* Of an item that changed the file's type */
    bool typed;
@@ -3081,6 +3083,20 @@ static void save_item_take_waiting(const char *path, bool typed)
       {
          if (!o->file)
             o->file = save_file_at(o->path);
+         /* A refused image is copied, never dropped; the file still
+          * owes what it owed before. */
+         if (o->owe_after & (1 << SAVE_BACKUP_UNREADABLE))
+         {
+            if (     !o->file
+                  || !(retro_atomic_load_acquire_int(&o->file->owed)
+                     & (1 << SAVE_BACKUP_UNREADABLE)))
+               o->owe_after &= ~(1 << SAVE_BACKUP_UNREADABLE);
+            save_file_owe(o->file, SAVE_BACKUP_UNREADABLE);
+            o->copy_only   = true;
+            o->copy_reason = SAVE_BACKUP_UNREADABLE;
+            save_item_files.orphans[k++] = *o;
+            continue;
+         }
          save_file_owe_bits(o->file, o->owe_after);
          save_items_unretire(o->memory);
          free(o->path);
@@ -4023,28 +4039,31 @@ static bool content_save_item_file(const save_items_set_t *set,
 }
 
 /* @o's image, taken by an item that changed its file's type, is
- * copied for that change and never written there; when no copy can be
- * made, it goes to a recovery file and the file stays owed one. */
+ * copied for that change (one a fill refused: unreadable) and never
+ * written there; when no copy can be made, it goes to a recovery file
+ * and the file stays owed one. */
 static void save_item_copy_taken(struct save_item_orphan *o, bool sync)
 {
    enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
+   enum save_backup_reason why   =
+      (enum save_backup_reason)o->copy_reason;
    enum save_backup_result res   = save_backups_copy_image_at(o->path,
-         SAVE_BACKUP_CORE_CHANGED, o->data, o->len, sync, NULL, &place);
+         why, o->data, o->len, sync, NULL, &place);
    if (res == SAVE_BACKUP_FAILED)
    {
       save_file_recover(o->file, o->path, o->data, o->len, sync);
-      save_file_owe(o->file, SAVE_BACKUP_CORE_CHANGED);
+      save_file_owe(o->file, why);
       return;
    }
    if (o->file)
-      retro_atomic_fetch_and_int(&o->file->owed,
-            ~(1 << SAVE_BACKUP_CORE_CHANGED));
+      retro_atomic_fetch_and_int(&o->file->owed, ~(1 << why));
    if (res == SAVE_BACKUP_MADE)
    {
       RARCH_LOG("[SRAM] Backed up \"%s\" (%s) before writing it.\n",
-            o->path, save_backups_reason_name(SAVE_BACKUP_CORE_CHANGED));
-      save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, o->path,
-            (int)place, true, true);
+            o->path, save_backups_reason_name(why));
+      if (why == SAVE_BACKUP_CORE_CHANGED)
+         save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, o->path,
+               (int)place, true, true);
    }
 }
 
@@ -4527,6 +4546,7 @@ static void save_item_orphan_add(const save_item_t *it,
    o->encoded      =
       (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
    o->copy_only    = false;
+   o->copy_reason  = SAVE_BACKUP_CORE_CHANGED;
    o->typed        = it->type_changed;
 }
 

@@ -3693,6 +3693,47 @@ static void test_waiting_refused(void)
    }
 }
 
+/* The refusing blob leaves and registers again, filling from its own
+ * last image: the refused one is still copied (unreadable), not
+ * dropped. */
+static void test_refused_kept(void)
+{
+   char newest[PATH_MAX_LENGTH];
+   unsigned char old[12];
+   unsigned char a[12];
+   struct retro_save_item items[2];
+
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(a, image(), sizeof(a));
+   register_items(NULL, 0);
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   register_items(NULL, 0);
+   register_items(items + 1, 1);
+   event_save_items_fill(false);
+   CHECK(     save_files() && holds(sav_path, "keep", 4)
+         && !save_item_files.num_orphans,
+         "refused_kept: the blob not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, newest,
+               sizeof(newest)) == 1
+         && holds(newest, a, sizeof(a))
+         && !copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0),
+         "refused_kept: the refused image not copied");
+   CHECK(     notices(MSG_SAVE_FILE_UNREADABLE) == 1 && !recovered()
+         && !errors(), "refused_kept: not shown once");
+}
+
 /* An untouched item with no file, its set refused and registered again
  * at once: the new item takes the waiting image, the load's, and writes
  * no file; with a worker (pass 1), neither does its first check. One
@@ -10545,6 +10586,7 @@ int main(void)
    test_type_change_copy_named();
    test_same_name_two_folders();
    test_waiting_refused();
+   test_refused_kept();
    test_waiting_untouched();
    test_type_change_waiting();
    test_type_change_twice();
