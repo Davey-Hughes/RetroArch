@@ -1457,13 +1457,19 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
 }
 
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool beside)
+      const void *data, size_t data_len, bool sync, bool beside, bool fresh,
+      bool *existing)
 {
    unsigned i;
    char *dir;
    bool made = false;
-   if (save_backups_recovered(s, len, path, data, data_len, sync, beside))
+   if (     !fresh
+         && save_backups_recovered(s, len, path, data, data_len, sync, beside))
+   {
+      if (existing)
+         *existing = true;
       return strlen(s);
+   }
    s[0] = '\0';
    if (!(dir = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
@@ -1491,13 +1497,30 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
 size_t save_backups_recover(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
-   return save_backups_recover_in(s, len, path, data, data_len, sync, true);
+   return save_backups_recover_in(s, len, path, data, data_len, sync, true,
+         false, NULL);
 }
 
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
-   return save_backups_recover_in(s, len, path, data, data_len, sync, false);
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         false, NULL);
+}
+
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing)
+{
+   *existing = false;
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         false, existing);
+}
+
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, false,
+         true, NULL);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.

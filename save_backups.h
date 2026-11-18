@@ -253,6 +253,15 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
+/* As save_backups_recover_away(); *@existing: the file already held
+ * @data, so is not the caller's to replace */
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing);
+
+/* As save_backups_recover_away(), always in a file of its own */
+size_t save_backups_recover_new(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync);
+
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any), from where save_backups_recover() writes; its length, or 0. */
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,

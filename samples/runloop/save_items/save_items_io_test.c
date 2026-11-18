@@ -10836,6 +10836,151 @@ static void test_moved_item_mid_write(void)
       }
 }
 
+/* One image of a moved item: through the worker with @h, else saved */
+static void moved_image(autosave_t *h, const unsigned char *image, size_t len)
+{
+   memcpy(blob_state, image, len);
+   blob_len = len;
+   if (!h)
+   {
+      event_save_files(true, false, false, true, NULL);
+      return;
+   }
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+}
+
+/* The new id's or type's first image has the old one's last bytes, or
+ * with @differ does not: the old image keeps its file either way. */
+static void moved_item_same_bytes(unsigned named, bool typed, bool worker,
+      bool differ)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char first[16];
+   unsigned char v3[16];
+   struct retro_save_item items[1];
+   autosave_t *h = NULL;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0] = blob_item("flash", blk_srm);
+   if (typed)
+      items[0].format = "core:a";
+   if (named)
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (worker && !(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   fill_bytes(first, sizeof(first), differ ? 0x71 : 0x70);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   moved_image(h, v2, sizeof(v2));
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "same_bytes: the image not held");
+   if (typed)
+      items[0].format = "core:b";
+   else
+      items[0].id = "next";
+   register_items(items, 1);
+   if (h)
+      wait_worker_done(h);
+   event_save_items_fill(false);
+   moved_image(h, first, sizeof(first));
+   moved_image(h, v3, sizeof(v3));
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "same_bytes: the old image replaced");
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "same_bytes: the new image not held");
+   CHECK(recovered() == 2, "same_bytes: not one file for each");
+   if (h)
+      autosave_deinit();
+   block_copies(false);
+}
+
+static void test_moved_item_same_bytes(void)
+{
+   unsigned named, typed, worker;
+   for (named = 0; named < 2; named++)
+      for (typed = 0; typed < 2; typed++)
+         for (worker = 0; worker < 2; worker++)
+         {
+            moved_item_same_bytes(named, typed != 0, worker != 0, false);
+            moved_item_same_bytes(named, typed != 0, worker != 0, true);
+         }
+}
+
+/* A hold starts a file of its own: one already holding the bytes keeps
+ * them. Row 0: an earlier session's; 1: a flush's; 2: kept with saves
+ * off from the held file; 3: an earlier era's image, on its way, with
+ * the bytes of the file the new era holds. */
+static void test_hold_makes_own_file(void)
+{
+   static char rec[PATH_MAX_LENGTH];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   unsigned row;
+   fill_bytes(v2, sizeof(v2), 0x70);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   for (row = 0; row < 4; row++)
+   {
+      struct save_file *f;
+      int old_era;
+      start();
+      path_mkdir(BLK);
+      f       = save_file_at(blk_srm);
+      old_era = save_file_era(f);
+      block_copies(true);
+      if (row == 3)
+      {
+         save_file_keep_held(f);
+         CHECK(save_file_hold(f, blk_srm, v2, sizeof(v2), false, true,
+                  save_file_era(f)), "own_file: the new era not held");
+         CHECK(save_file_hold(f, blk_srm, v2, sizeof(v2), false, true,
+                  old_era), "own_file: the old era not held aside");
+      }
+      else if (row == 0)
+         CHECK(save_backups_recover_away(rec, sizeof(rec), blk_srm, v2,
+                  sizeof(v2), false) != 0, "own_file: no earlier file");
+      else if (row == 1)
+         CHECK(save_file_recover(f, blk_srm, v2, sizeof(v2), false),
+               "own_file: no flush's file");
+      else
+      {
+         CHECK(save_file_hold(f, blk_srm, v2, sizeof(v2), false, true,
+                  save_file_era(f)), "own_file: not held");
+         CHECK(save_file_recover_away(f, blk_srm, v2, sizeof(v2), false),
+               "own_file: not kept");
+      }
+      if (row != 3)
+         CHECK(save_file_hold(f, blk_srm, v2, sizeof(v2), false, true,
+                  save_file_era(f)), "own_file: the same bytes not held");
+      if (row < 2)
+      {
+         save_file_check_notices(f, blk_srm, false);
+         CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "own_file: the file holding the image not told once");
+      }
+      CHECK(save_file_hold(f, blk_srm, v3, sizeof(v3), false, true,
+               save_file_era(f)), "own_file: the next image not held");
+      CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+            "own_file: the file's image replaced");
+      CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+            "own_file: the next image not in a file");
+      block_copies(false);
+   }
+}
+
 /* After a move, a worker's kept images share one held file */
 static void test_moved_item_kept_flush(void)
 {
@@ -13917,6 +14062,8 @@ int main(void)
    test_moved_item_keeps_held();
    test_moved_item_worker_keeps_held();
    test_moved_item_mid_write();
+   test_moved_item_same_bytes();
+   test_hold_makes_own_file();
    test_moved_item_kept_flush();
    test_slot_worker_era();
    test_hold_eras();

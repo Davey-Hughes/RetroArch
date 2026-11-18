@@ -388,7 +388,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
 {
    bool ok   = false;
    char *rec = len ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
-   if (rec && save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data,
+   if (rec && save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data,
             len, sync))
    {
       ok = true;
@@ -408,7 +408,8 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
 static bool save_file_hold(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make, int era)
 {
-   bool ok = false;
+   bool ok       = false;
+   bool existing = false;
    int was;
    for (;;)
    {
@@ -439,12 +440,24 @@ static bool save_file_hold(struct save_file *f, const char *path,
                      (int64_t)len)));
    else if ((   f->held_path
              || (f->held_path = (char*)malloc(PATH_MAX_LENGTH)))
-         && save_backups_recover_away(f->held_path, PATH_MAX_LENGTH, path,
-            data, len, sync))
+         && save_backups_recover_found(f->held_path, PATH_MAX_LENGTH, path,
+            data, len, sync, &existing))
    {
-      ok  = true;
-      was = SAVE_FILE_HELD_MADE;
-      retro_atomic_store_release_int(&f->held_era, era);
+      ok = true;
+      if (!existing)
+      {
+         was = SAVE_FILE_HELD_MADE;
+         retro_atomic_store_release_int(&f->held_era, era);
+      }
+      /* Another image's file: the next image makes one of its own */
+      else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
+            & (SAVE_FILE_HELD_NOTICED | SAVE_FILE_RECOVERY_MADE)))
+      {
+         retro_atomic_store_release_int(&f->rec_place,
+               (int)save_backups_place_of(f->held_path));
+         retro_atomic_fetch_or_int(&f->flags,
+               SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_RECOVERY_MADE);
+      }
    }
    retro_atomic_store_release_int(&f->held, was);
    return ok;
@@ -5372,6 +5385,7 @@ static bool save_file_recover_crc(struct save_file *f, const char *path,
             sync))
    {
       made = true;
+      save_file_unhold(f, rec);
       if (!(f->rec_flags & SAVE_FILE_REC_CRC) || crc != f->rec_crc)
          RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       f->rec_crc    = crc;
