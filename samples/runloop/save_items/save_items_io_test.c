@@ -5352,16 +5352,16 @@ static void test_type_record_other_file(void)
    for (pass = 0; pass < 2; pass++)
    {
       unsigned want;
+      const char *other = pass ? upper : srm_path;
       start();
       put(lower, file, sizeof(file));
       want            = pass && path_is_valid(upper);
-      if (pass)
-         put(upper, file, sizeof(file));
+      put(other, file, sizeof(file));
       items[0]        = buffer_item("a", lower);
       items[0].format = "core:a";
       register_items(items, 1);
       event_load_save_files(false);
-      items[0]        = buffer_item("b", pass ? upper : srm_path);
+      items[0]        = buffer_item("b", other);
       items[0].format = "core:b";
       register_items(items, 1);
       event_save_items_fill(false);
