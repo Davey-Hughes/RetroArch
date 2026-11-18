@@ -3165,9 +3165,8 @@ static void save_item_take_waiting(const char *path, bool typed)
 static void save_item_told_type(struct save_file *f, const char *path)
 {
    int place;
-   if (!f || !(place = retro_atomic_load_acquire_int(&f->type_place)))
+   if (!f || !(place = retro_atomic_exchange_int(&f->type_place, 0)))
       return;
-   retro_atomic_store_release_int(&f->type_place, 0);
    save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, path, place - 1,
          true, true);
 }
