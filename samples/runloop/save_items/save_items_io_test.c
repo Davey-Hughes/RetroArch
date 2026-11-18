@@ -2213,6 +2213,53 @@ static void test_left_out_no_image(void)
    }
 }
 
+/* An item left out with no image, its last one in the held recovery
+ * file: save RAM, given back, is held in a file of its own. */
+static void test_left_out_keeps_held(void)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0]               = blob_item("flash", blk_srm);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   block_copies(true);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "left_out_held: the image not held");
+   blob_fail_save = true;
+   items[0].path  = NULL;
+   register_items(items, 1);
+   blob_fail_save = false;
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "left_out_held: save RAM not given back");
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "left_out_held: save RAM's write replaced the held image");
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "left_out_held: save RAM not held");
+   CHECK(holds(blk_srm, other, sizeof(other)),
+         "left_out_held: the file written with its copy owed");
+   block_copies(false);
+   event_save_files(true, false, true, true, NULL);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "left_out_held: the held image gone once copies work");
+}
+
 /* Save RAM the core reports only after it registered: an item at the
  * .srm, or a folder holding it, is left out at the first fill, before
  * it is read, told or written, and the frontend's own .srm handling
@@ -10952,6 +10999,7 @@ int main(void)
    test_given_back_unsized();
    test_left_out_item_gives_back();
    test_left_out_no_image();
+   test_left_out_keeps_held();
    test_reported_at_fill();
    test_left_late_copied();
    test_old_file_unlisted();
