@@ -9443,6 +9443,38 @@ static void test_given_back_returns_worker(void)
    autosave_deinit();
 }
 
+/* The retired writer's last image landed and its debt was withdrawn
+ * for an item the fill's check then leaves out: that image is copied
+ * once before save RAM's first write. */
+static void test_left_out_at_fill_worker(void)
+{
+   char rtc[PATH_MAX_LENGTH];
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   if (!given_back_held(items, older, last))
+      return;
+   set_savefile = srm_path;
+   fill_pathname(rtc, srm_path, ".rtc", sizeof(rtc));
+   items[0]               = buffer_item("late", rtc);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   retired_release();
+   CHECK(holds(srm_path, last, sizeof(last)),
+         "left_out_fill_worker: the last image not written");
+   late_rtc = true;
+   event_save_items_fill(false);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "left_out_fill_worker: save RAM not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "left_out_fill_worker: the last image not copied once");
+   autosave_deinit();
+}
+
 /* An item leaving with no image while its worker writes the held
  * recovery file: the image that worker holds stays, and save RAM,
  * given back, is held in a file of its own. */
@@ -12163,6 +12195,7 @@ int main(void)
    test_given_back_deinit();
    test_given_back_returns_worker();
    test_left_out_worker_keeps_held();
+   test_left_out_at_fill_worker();
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();
