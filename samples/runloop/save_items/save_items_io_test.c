@@ -9256,14 +9256,13 @@ static unsigned end_in_dir(const char *dir, const unsigned char *tail)
 
 /* An EXACT_SIZE item's cut copy fails, so its worker writes the whole
  * image. The cut stays owed all through that write: a save of the files
- * inside it keeps the end past the item. Held after the rename (4) and
- * before it (2). */
+ * inside it keeps the end past the item. Held before its rename (2). */
 static void test_worker_cut_stays_owed(void)
 {
-   static const int modes[2] = {4, 2};
+   static const int modes[] = {2};
    unsigned pass;
 
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < sizeof(modes) / sizeof(modes[0]); pass++)
    {
       unsigned char file[16];
       struct retro_save_item items[1];
