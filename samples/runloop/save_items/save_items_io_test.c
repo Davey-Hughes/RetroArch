@@ -2213,6 +2213,7 @@ static void test_reported_at_fill(void)
    static const char *const srm[]        = { "*.srm", NULL };
    const save_items_state_t *st = save_items_state_get_ptr();
    char newest[PATH_MAX_LENGTH];
+   unsigned char older[12];
    struct retro_save_item items[2];
    unsigned i;
 
@@ -2301,6 +2302,29 @@ static void test_reported_at_fill(void)
    CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
          && logged('W', "reported only now") == 1,
          "reported_at_fill: save RAM not retired once");
+
+   /* The same, registered again before save RAM reports a size: the
+    * record carries that it was checked. */
+   start();
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(older, sizeof(older), 0x30);
+   put(srm_path, older, sizeof(older));
+   set_savefile   = srm_path;
+   no_ram         = true;
+   items[0]       = buffer_item("srm", srm_path);
+   items[0].label = "Battery";
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(!memcmp(image(), older, sizeof(older)), "reported_at_fill: not filled");
+   wram[0] = 0x42;
+   register_items(items, 1);
+   no_ram  = false;
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_save_items_fill(false);
+   save_files();
+   CHECK(     st->num_issues == 0 && st->current->items[0].path
+         && holds(srm_path, image(), sizeof(older)),
+         "reported_at_fill: a carried item left out after its fill");
 }
 
 /* An earlier session kept the item at the .srm; left out at its first
