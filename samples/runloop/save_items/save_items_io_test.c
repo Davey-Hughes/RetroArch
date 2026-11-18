@@ -10748,7 +10748,8 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
    unsigned char v4[16];
    struct retro_save_item items[1];
    autosave_t *h;
-   /* v2's held file, then each image that took a file of its own */
+   /* v2's held file, and an image that went aside: a later held file's
+    * folder was told with v2's */
    static const unsigned told[] = { 2, 1, 1, 1, 2 };
 
    start();
@@ -10850,7 +10851,7 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
       CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
             "moved_mid_write: the image held at the move replaced");
    CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == told[moment],
-         "moved_mid_write: a recovery file not told once");
+         "moved_mid_write: not told of v2's file and each aside once");
    block_copies(false);
 }
 
