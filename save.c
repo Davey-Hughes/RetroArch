@@ -3279,6 +3279,7 @@ static bool save_file_owes_type(struct save_file *f, const char *path)
 {
    unsigned i;
    int type = 1 << SAVE_BACKUP_CORE_CHANGED;
+   bool copying = false;
 #ifdef HAVE_THREADS
    autosave_t *w = save_file_writer(path);
    int state     = w ? retro_atomic_load_acquire_int(&w->final_state) : 0;
@@ -3288,8 +3289,14 @@ static bool save_file_owes_type(struct save_file *f, const char *path)
    for (i = 0; i < save_item_files.num_orphans; i++)
       if (     save_item_files.orphans[i].copy_only
             && SAVE_PATH_EQUAL(save_item_files.orphans[i].path, path))
-         return (save_item_files.orphans[i].owe_after & type) != 0;
-   return f && (retro_atomic_load_acquire_int(&f->owed) & type);
+      {
+         if (save_item_files.orphans[i].owe_after & type)
+            return true;
+         if (save_item_files.orphans[i].copy_reason
+               == SAVE_BACKUP_CORE_CHANGED)
+            copying = true;
+      }
+   return !copying && f && (retro_atomic_load_acquire_int(&f->owed) & type);
 }
 
 /* An item filled from the newest image waiting for @path: that image

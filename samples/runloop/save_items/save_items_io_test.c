@@ -12466,6 +12466,89 @@ static autosave_t *wait_item_worker(void)
    return h;
 }
 
+/* A refused image, then accepted and copy-only, carries no type debt of
+ * its own: the file's first type still gets its copy from the next. */
+static void test_refused_image_keeps_type_debt(void)
+{
+   unsigned char old[12];
+   struct retro_save_item items[3];
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   event_load_save_files(false);
+   memcpy(blob_state, "imgA", 4);
+   blob_len = 4;
+   register_items(NULL, 0);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   register_items(NULL, 0);
+   register_items(items + 1, 1);
+   event_save_items_fill(false);
+   memcpy(blob_state, "last", 4);
+   blob_len = 4;
+   items[2] = buffer_item("c", sav_path);
+   register_items(items + 2, 1);
+   event_save_items_fill(false);
+   wram[2] = 0x55;
+   save_files();
+   CHECK(holds(sav_path, image(), 12), "refused_type: the new type not written");
+   CHECK(holding(BACKUPS, old, sizeof(old)) == 1,
+         "refused_type: the first type's file not kept");
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2,
+         "refused_type: core-changed copies");
+   CHECK(!errors(), "refused_type: an error");
+}
+
+/* A file owing its first type's copy, then two more type changes
+ * before a write: every image still gets its copy. */
+static void test_type_changes_after_owing(void)
+{
+   unsigned char old[12];
+   unsigned char x[12];
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0]        = buffer_item("a", sav_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1]         = 0x44;
+   memcpy(x, image(), sizeof(x));
+   items[0].id     = "c";
+   items[0].format = "core:c";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2]         = 0x55;
+   memcpy(y, image(), sizeof(y));
+   items[0].id     = "d";
+   items[0].format = "core:d";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[3]         = 0x66;
+   CHECK(save_files() && holds(sav_path, image(), 12),
+         "type_after_owing: not written");
+   CHECK(holding(BACKUPS, old, sizeof(old)) == 1,
+         "type_after_owing: the first type not kept");
+   CHECK(holding(BACKUPS, x, sizeof(x)) == 1,
+         "type_after_owing: the second image not kept");
+   CHECK(holding(BACKUPS, y, sizeof(y)) == 1,
+         "type_after_owing: the third image not kept");
+   CHECK(!errors(), "type_after_owing: an error");
+}
+
 /* test_type_change_copy_named with a worker: the copy it makes is
  * named once, at the check after it (0), at its reap once the item
  * leaves (1), or at the close (2). */
@@ -15164,6 +15247,8 @@ int main(void)
    test_hold_eras();
    test_left_out_at_fill_worker();
    test_cut_owed_inside_copy();
+   test_refused_image_keeps_type_debt();
+   test_type_changes_after_owing();
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();
    test_type_change_left_again();
