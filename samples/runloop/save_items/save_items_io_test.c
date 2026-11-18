@@ -10832,6 +10832,66 @@ static void test_type_change_left_again(void)
    }
 }
 
+/* The last image in a retired writer's slot: B takes the file after an
+ * empty set (pass 0), or A comes back over B (pass 1). */
+static void test_type_record_retired(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      trec_load(items, "core:a", 0);
+      if (!start_autosave(false))
+         return;
+      worker_rename(sav_path, 2);
+      wram[1] = 0x45;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      wram[1] = 0x46;
+      memcpy(want, image(), sizeof(want));
+      if (pass)
+      {
+         items[0] = trec_item("b", "core:b", 0);
+         register_items(items, 1);
+         items[0] = trec_item("a", "core:a", 0);
+      }
+      else
+      {
+         register_items(NULL, 0);
+         items[0] = trec_item("b", "core:b", 0);
+      }
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[2] = 9;
+      retired_release();
+      save_files();
+      trec_check(pass ? "retired slot, A back" : "retired slot",
+            pass ? 0 : 1, pass ? NULL : want, sizeof(want));
+      autosave_deinit();
+   }
+}
+
+/* A kept item's type comes back while its worker runs. */
+static void test_type_record_kept_worker(void)
+{
+   struct retro_save_item items[1];
+   trec_load(items, "core:a", 0);
+   if (!start_autosave(false))
+      return;
+   items[0] = trec_item("a", "core:b", 0);
+   register_items(items, 1);
+   autosave_lock();
+   autosave_unlock();
+   items[0] = trec_item("a", "core:a", 0);
+   register_items(items, 1);
+   wram[1] = 7;
+   save_files();
+   trec_check("kept, worker, A back", 0, NULL, 0);
+   autosave_deinit();
+}
+
 /* test_waiting_refused with autosave on: the blob's worker starts only
  * once the refused image waiting at its file is written, so the blob's
  * first write copies that image, not the older file. */
@@ -13062,6 +13122,8 @@ int main(void)
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();
    test_type_change_left_again();
+   test_type_record_retired();
+   test_type_record_kept_worker();
    test_waiting_refused_worker();
    test_tail_written_back_worker();
    test_cut_no_memory_kept_worker();
