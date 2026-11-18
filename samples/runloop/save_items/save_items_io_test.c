@@ -5710,6 +5710,87 @@ static void test_saves_off_item_recovered_once(void)
          "saves_off: retired save RAM recovered as the item's file");
 }
 
+/* Saves off: an item a SET adds after the first frame starts from its
+ * fill, the one that retires save RAM then too. */
+static void test_saves_off_late_item(void)
+{
+   struct retro_save_item items[2];
+   unsigned char want[sizeof(card)];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   items[1] = card_item("card", card_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   register_items(items, 2);
+   event_save_items_fill(false);
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off_late: an untouched fill recovered");
+   card[0] = 9;
+   memcpy(want, card, sizeof(want));
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
+         "saves_off_late: the late item's progress not recovered");
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[1].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_recover_save_files(true);
+   CHECK(recovered() == 1, "saves_off_late: save RAM not recovered");
+   register_items(&items[1], 1);
+   event_save_items_fill(false);
+   card[0] = 7;
+   memcpy(want, card, sizeof(want));
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
+         "saves_off_late: nothing recovered after the late SET");
+}
+
+/* Saves off: save RAM an item gives back after the first frame */
+static void test_saves_off_given_back(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   register_items(NULL, 0);
+   event_recover_save_files(true);
+   CHECK(!recovered(), "saves_off_back: untouched save RAM recovered");
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_recover_save_files(true);
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "saves_off_back: save RAM given back, not recovered");
+
+   /* Left out with no image to write */
+   start();
+   path_init_savefile_rtc(srm_path);
+   blob_len = 4;
+   memcpy(blob_state, "abcd", 4);
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   blob_fail_save = true;
+   items[0].path  = NULL;
+   register_items(items, 1);
+   blob_fail_save = false;
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_recover_save_files(true);
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "saves_off_back: left out, save RAM not recovered");
+}
+
 /* Unsaved progress newer than an item's file is announced once a load,
  * with loading off too, and not once the item was written after it. */
 static void test_item_recovery_announced(void)
@@ -11692,6 +11773,8 @@ int main(void)
    test_unreadable_file();
    test_save_write_fails();
    test_fill_waits_for_hold();
+   test_saves_off_late_item();
+   test_saves_off_given_back();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();
    test_item_empty_at_load();

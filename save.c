@@ -2940,6 +2940,8 @@ static struct save_item_files
    bool loaded;
    /* An item to fill or grow at the next frame start */
    bool fill_pending;
+   /* Saves off: the first frame's seed ran */
+   bool rec_seeded;
 } save_item_files;
 
 static bool save_item_stored_encoded(const save_item_t *it, bool compress)
@@ -3674,6 +3676,8 @@ static void content_check_items_reported(bool at_load)
       runloop_save_items_notice(name);
 }
 
+static void save_items_seed_late(void);
+
 /* Fills each frontend-owned item not filled yet from its file, or
  * takes it up as it is with loading off, then tells the core. */
 static bool content_fill_items(bool is_sram_load_disabled)
@@ -3749,6 +3753,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
             set->iface.loaded(i);
       }
    } while (seen != save_item_files.registrations);
+   save_items_seed_late();
    return ret;
 }
 
@@ -5191,18 +5196,39 @@ static struct save_file *save_item_rec_file(const save_items_set_t *set,
    return r->file;
 }
 
+/* After the first frame, an item starts from its fill */
+static void save_items_seed_late(void)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   if (!save_item_files.rec_seeded)
+      return;
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      size_t len;
+      void *image;
+      struct save_file *f = save_item_rec_file(set, i);
+      if (!f || (f->rec_flags & SAVE_FILE_REC_RAN))
+         continue;
+      image = save_item_image(set, i, &len);
+      save_file_seed_rec(f, image, len);
+      free(image);
+   }
+}
+
 void event_seed_recovered_save_files(void)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    if (!task_save_files)
       return;
+   save_item_files.rec_seeded = true;
    for (i = 0; i < task_save_files->size; i++)
    {
       struct ram_type ram;
       retro_ctx_memory_info_t mem_info;
       struct save_file *f = save_file_get(i);
-      if (!f || save_items_legacy_retired(task_save_files->elems[i].attr.i))
+      if (!f)
          continue;
       if (content_get_memory(&mem_info, &ram, i))
          save_file_seed_rec(f, mem_info.data, mem_info.size);
