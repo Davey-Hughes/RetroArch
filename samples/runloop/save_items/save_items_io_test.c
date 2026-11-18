@@ -899,10 +899,17 @@ static unsigned saved(const char *path)
 /* Whole files written synced, the workers' included */
 static retro_atomic_int_t synced_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 
+/* What this file owed when its last synced write began */
+static struct save_file *write_watched;
+static int write_watched_owed;
+
 bool test_write_atomic_synced(const char *path, const void *data,
       int64_t size)
 {
    retro_atomic_fetch_add_seq_cst_int(&synced_writes, 1);
+   if (write_watched)
+      write_watched_owed = retro_atomic_load_acquire_int(
+            &write_watched->owed);
    if (test_atomic_in_place(path) && !filestream_atomic_in_place(path))
    {
       RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_WRITE,
@@ -9378,6 +9385,40 @@ static void test_worker_warns_once(void)
    autosave_deinit();
 }
 
+/* A save of the files whose cut copy fails writes the whole image with
+ * the cut still owed, so no other write can cut the file meanwhile. */
+static void test_main_cut_stays_owed(void)
+{
+   unsigned char file[16];
+   unsigned char want[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x30);
+   put(blk_srm, file, sizeof(file));
+   items[0]       = buffer_item("a", blk_srm);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   iram[0] = 0x79;
+   memcpy(want, image(), 12);
+   memcpy(want + 12, file + 12, 4);
+   block_copies(true);
+   write_watched      = save_file_at(blk_srm);
+   write_watched_owed = 0;
+   CHECK(     event_save_files(true, false, true, true, NULL)
+         && holds(blk_srm, want, sizeof(want)),
+         "main_cut_stays_owed: the whole image not written");
+   write_watched = NULL;
+   CHECK(write_watched_owed & (1 << SAVE_BACKUP_CUT),
+         "main_cut_stays_owed: not owed during the write");
+   CHECK(     retro_atomic_load_acquire_int(&save_file_at(blk_srm)->owed)
+            & (1 << SAVE_BACKUP_CUT),
+         "main_cut_stays_owed: not owed after the write");
+   block_copies(false);
+}
+
 static retro_atomic_int_t retire_returned =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t retire_timed_out =
@@ -14554,6 +14595,7 @@ int main(void)
    test_worker_cut_stays_owed();
    test_worker_beside_other_copy();
    test_worker_warns_once();
+   test_main_cut_stays_owed();
    test_late_memory_no_worker();
    test_retire_without_join();
    test_retire_no_memory();

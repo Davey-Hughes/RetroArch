@@ -542,10 +542,11 @@ static bool save_file_unhold(struct save_file *f, const char *rec)
  * raises it.
  * @unpaid, when given, then holds the reasons still owed. Without
  * @copy (a write inside a frame) nothing is copied. @changed is
- * cleared when the file was gone by its changed-elsewhere copy. */
+ * cleared when the file was gone by its changed-elsewhere copy. The
+ * reasons in @skip stay owed, unpaid, unless another payer is at them. */
 static bool save_file_pay(struct save_file *f, const char *path,
       const void *data, size_t len, bool copy, bool sync, bool hold,
-      int era, bool *changed, int *unpaid)
+      int era, bool *changed, int *unpaid, int skip)
 {
    unsigned r;
    int owed;
@@ -562,7 +563,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
       save_file_owe_once(f, SAVE_BACKUP_CUT, SAVE_FILE_OWED_CUT_SEEN);
    if (!(owed = retro_atomic_load_acquire_int(&f->owed) & SAVE_FILE_OWED))
       return true;
-   owed = (owed | (owed >> SAVE_FILE_PAYING)) & SAVE_FILE_REASONS;
+   owed = ((owed & ~skip) | (owed >> SAVE_FILE_PAYING)) & SAVE_FILE_REASONS;
    if (!copy)
    {
       if (unpaid)
@@ -1282,9 +1283,9 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
    if (!drop)
       paid = save_file_pay(save->file, save->path, image, len,
             true, true, !flush, era,
-            &changed, NULL);
+            &changed, NULL, 0);
    else if ((paid = save_file_pay(save->file, save->path, image,
-               len - drop, true, true, false, era, &changed, &unpaid)))
+               len - drop, true, true, false, era, &changed, &unpaid, 0)))
       len -= drop;
    else if (unpaid == (1 << SAVE_BACKUP_CUT))
    {
@@ -2227,13 +2228,12 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
 
 /* Hands @data, less its last @drop bytes once copied for the cut, to
  * the worker of @handle to write after any flush out and before any
- * later image, then @owed. A @kept image is of memory
- * that stays as it is; a @settled one was taken while can_snapshot()
- * said true. Either replaces a kept or backed up image the
- * worker has not taken from the slot filled last. With both slots out
- * otherwise, only @owed is added, to the one filled last; a kept image
- * is left out, as the worker asks for a copy once they are written.
- * Copies; never waits. */
+ * later image, then @owed. A @kept image is of memory that stays as it
+ * is; a @settled one was taken while can_snapshot() said true. Either
+ * replaces a kept or backed up image the worker has not taken from the
+ * slot filled last. With both slots out otherwise, only @owed is added,
+ * to the one filled last; a kept image is left out, as the worker asks
+ * for a copy once they are written. Copies; never waits. */
 static void autosave_flush(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled)
 {
@@ -2701,13 +2701,15 @@ static bool save_file_matches(const char *path, const void *data,
  * @worker           : @path's worker, given the write while it makes a
  *                     copy the write owes, or NULL
  * @own              : @path's workers, whose own writes are no change
+ * @skip             : reasons owed that this write goes ahead without
  *
  * The rest as content_save_ram_file(), for an image of @path.
  */
 static bool content_save_image(struct save_file *f, const char *path,
       unsigned type, const void *data, size_t len, bool compress,
       bool sync, bool rewrite, bool copy, bool flush, bool kept,
-      autosave_t *live, bool paid, autosave_t *worker, autosave_t *own)
+      autosave_t *live, bool paid, autosave_t *worker, autosave_t *own,
+      int skip)
 {
    bool changed;
 
@@ -2754,7 +2756,7 @@ static bool content_save_image(struct save_file *f, const char *path,
    if (     !paid
          || !save_file_pay(f, path, data, len,
                copy, sync, kept || (!sync && !flush), save_file_era(f),
-               &changed, NULL))
+               &changed, NULL, skip))
    {
 #ifdef HAVE_THREADS
       /* The worker is making a copy this write owes: it writes this
@@ -2978,7 +2980,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
 
    return content_save_image(f, ram.path, ram.type, mem_info.data,
          mem_info.size, compress, sync, rewrite, copy, flush, kept, handle,
-         paid, worker, own);
+         paid, worker, own, 0);
 }
 
 /* Kept for each item of the current set, indexed like its items, from
@@ -4071,7 +4073,7 @@ static bool save_item_write(struct save_file *f, const char *path,
    if (*drop)
    {
       if (save_file_pay(f, path, data, len - *drop, copy, sync, false,
-            save_file_era(f), &changed, &unpaid))
+            save_file_era(f), &changed, &unpaid, 0))
          len -= *drop;
 #ifdef HAVE_THREADS
       /* Its worker is making a copy this write owes: it writes this
@@ -4089,24 +4091,20 @@ static bool save_item_write(struct save_file *f, const char *path,
 #endif
       else if (f && copy && unpaid == (1 << SAVE_BACKUP_CUT))
       {
-         bool ok;
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED);
          RARCH_WARN("[SRAM] No copy of \"%s\" could be kept; its last %u "
                "bytes stay.\n", path, (unsigned)*drop);
-         retro_atomic_fetch_and_int(&f->owed, ~unpaid);
-         ok    = content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
-               compress, sync, rewrite, copy, flush, kept, live, true,
-               worker, own);
-         save_file_owe(f, SAVE_BACKUP_CUT);
          *drop = 0;
-         return ok;
+         return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
+               compress, sync, rewrite, copy, flush, kept, live, true,
+               worker, own, unpaid);
       }
       else
          *drop = 0;
    }
    return content_save_image(f, path, SAVE_ITEMS_NONE, data, len,
          compress, sync, rewrite, copy, flush, kept, live, true, worker,
-         own);
+         own, 0);
 }
 
 #ifdef HAVE_THREADS
