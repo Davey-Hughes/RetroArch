@@ -596,8 +596,10 @@ static bool save_file_pay(struct save_file *f, const char *path,
          retro_atomic_fetch_or_int(&f->owed, 1 << r);
          retro_atomic_fetch_and_int(&f->owed, ~mark);
          if (unpaid)
-            *unpaid = retro_atomic_load_acquire_int(&f->owed)
-                  & SAVE_FILE_REASONS;
+         {
+            now     = retro_atomic_load_acquire_int(&f->owed);
+            *unpaid = (now | (now >> SAVE_FILE_PAYING)) & SAVE_FILE_REASONS;
+         }
          if (!hold)
          {
             RARCH_WARN("[SRAM] Couldn't back up \"%s\" (%s) before "
@@ -1235,20 +1237,18 @@ static void autosave_keep_stat(autosave_t *save, int seq, int gen,
 /* Writes @image, taken at main_gen @gen, unless it is the last one
  * written, making the copies the file owes first; its last @drop bytes
  * go once the file is copied for the cut, and are written while that
- * copy fails. On failure the last
- * written image stays as it was and unwritten stays set, so the next
- * check writes; a @flush image the main thread has not backed up goes
- * to a recovery file. Any other image older than the main thread's
- * last write of the file is dropped, and so is a @flush image the main
- * thread backed up for that write. Memory erased to 0 bytes empties a
- * save, but makes none. */
+ * copy fails. On failure the last written image stays as it was and
+ * unwritten stays set, so the next check writes; a @flush image the
+ * main thread has not backed up goes to a recovery file. Any other
+ * image older than the main thread's last write of the file is
+ * dropped, and so is a @flush image the main thread backed up for that
+ * write. Memory erased to 0 bytes empties a save, but makes none. */
 static void autosave_put(autosave_t *save, const void *image, size_t len,
       size_t drop, int gen, int era, bool flush, bool settled)
 {
    bool changed;
    bool paid;
    int unpaid = 0;
-   bool recut = false;
    if (     save->unwritten && !len
          && !path_is_valid(save->path))
    {
@@ -1282,10 +1282,8 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       len -= drop;
    else if (unpaid == (1 << SAVE_BACKUP_CUT))
    {
-      retro_atomic_fetch_and_int(&save->file->owed, ~unpaid);
       retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED);
-      paid  = true;
-      recut = true;
+      paid = true;
    }
    else if (unpaid && !flush)
       retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED
@@ -1322,8 +1320,6 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       if (!dropped)
          autosave_keep_stat(save, own_seq, own_gen, written);
       retro_atomic_store_release_int(&save->committing, 0);
-      if (recut)
-         save_file_owe(save->file, SAVE_BACKUP_CUT);
       if (dropped)
          return;
       if (written)

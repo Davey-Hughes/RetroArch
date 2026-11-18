@@ -9222,6 +9222,121 @@ static void test_refused_landed_progress(void)
    autosave_deinit();
 }
 
+/* @path holds @tail as bytes 12..15 */
+static bool end_in_file(const char *path, const unsigned char *tail)
+{
+   void *buf   = NULL;
+   int64_t len = 0;
+   bool found  =    filestream_read_file(path, &buf, &len)
+                 && len >= 16 && !memcmp((unsigned char*)buf + 12, tail, 4);
+   free(buf);
+   return found;
+}
+
+static unsigned end_in_dir(const char *dir, const unsigned char *tail)
+{
+   size_t i;
+   unsigned n = 0;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (end_in_file(list->elems[i].data, tail))
+         n++;
+   if (list)
+      string_list_free(list);
+   return n;
+}
+
+/* An EXACT_SIZE item's cut copy fails, so its worker writes the whole
+ * image. The cut stays owed all through that write: a save of the files
+ * inside it keeps the end past the item. Held after the rename (4) and
+ * before it (2). */
+static void test_worker_cut_stays_owed(void)
+{
+   static const int modes[2] = {4, 2};
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      int owed;
+
+      fill_bytes(file, sizeof(file), 0xc0);
+      start();
+      path_mkdir(BLK);
+      put(blk_srm, file, sizeof(file));
+      items[0]       = buffer_item("srm", blk_srm);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      block_copies(true);
+      worker_rename(blk_srm, modes[pass]);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      owed = retro_atomic_load_acquire_int(
+            &save_item_files.files[0].file->owed);
+      CHECK(owed & (1 << SAVE_BACKUP_CUT),
+            "worker_cut_stays_owed: not owed during the write");
+      wram[1] = 2;
+      save_files();
+      retro_atomic_store_release_int(&worker_rename_mode, 0);
+      wait_worker_done(h);
+      worker_rename(NULL, 0);
+      capture(h);
+      capture(h);
+      block_copies(false);
+      wram[2] = 3;
+      capture(h);
+      capture(h);
+      save_files();
+      CHECK(     end_in_file(blk_srm, file + 12)
+              || end_in_dir(BLK "/backups", file + 12)
+              || end_in_dir("cfg/recovery", file + 12),
+            "worker_cut_stays_owed: the end lost with no copy");
+      autosave_deinit();
+   }
+}
+
+/* Another payer is inside its copy of the file while the worker's cut
+ * copy fails: the worker leaves the file alone. */
+static void test_worker_beside_other_copy(void)
+{
+   unsigned char file[16];
+   struct retro_save_item items[1];
+   struct save_file *f;
+   autosave_t *h;
+   int mark = 1 << (SAVE_BACKUP_CHANGED_ELSEWHERE + SAVE_FILE_PAYING);
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x30);
+   put(blk_srm, file, sizeof(file));
+   items[0]       = buffer_item("a", blk_srm);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   f = save_file_at(blk_srm);
+   retro_atomic_fetch_or_int(&f->owed, mark);
+   block_copies(true);
+   iram[0] = 0x79;
+   autosave_lock();
+   autosave_unlock();
+   wait_worker_done(h);
+   CHECK(holds(blk_srm, file, sizeof(file)),
+         "worker_beside_other_copy: written beside the copy");
+   retro_atomic_fetch_and_int(&f->owed, ~mark);
+   block_copies(false);
+   autosave_deinit();
+}
+
 static retro_atomic_int_t retire_returned =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t retire_timed_out =
@@ -14395,6 +14510,8 @@ int main(void)
    test_fill_beside_flush();
    test_refused_final_progress();
    test_refused_landed_progress();
+   test_worker_cut_stays_owed();
+   test_worker_beside_other_copy();
    test_late_memory_no_worker();
    test_retire_without_join();
    test_retire_no_memory();
