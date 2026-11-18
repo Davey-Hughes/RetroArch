@@ -4387,6 +4387,47 @@ static void test_type_change_nowhere(void)
    }
 }
 
+/* Another type at a file whose last image still waits, the set empty
+ * between (pass 0): that image is copied before the new item's write.
+ * The same tag (1) or none (2) owes no copy. */
+static void test_type_change_empty_between(void)
+{
+   unsigned char file[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      memcpy(file, image(), sizeof(file));
+      put(sav_path, file, sizeof(file));
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      items[0].id     = "b";
+      items[0].format = pass == 0 ? "core:b" : pass == 1 ? "core:a" : NULL;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(!memcmp(image(), want, sizeof(want)),
+            "empty_between: not filled from the last image");
+      wram[2] = 9;
+      CHECK(     save_files() && holds(sav_path, image(), 12)
+            && !save_item_files.num_orphans,
+            "empty_between: not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
+                  == (pass ? 0u : 1u)
+            && holding(BACKUPS, want, sizeof(want)) == (pass ? 0u : 1u),
+            "empty_between: the last image's copy");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == (pass ? 0u : 1u)
+            && !errors(), "empty_between: the notice");
+   }
+}
+
 /* Two refused images at one file: one copy each, none of the file. */
 static void test_refused_twice(void)
 {
@@ -11195,6 +11236,7 @@ int main(void)
    test_type_change_untouched();
    test_waiting_untouched_larger();
    test_type_change_nowhere();
+   test_type_change_empty_between();
    test_refused_twice();
    test_type_change_twice();
    test_type_change_blob_gone();
