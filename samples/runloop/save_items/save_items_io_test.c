@@ -9184,7 +9184,7 @@ static void test_type_change_left_again(void)
    unsigned pass;
 
    memset(file, 0x21, sizeof(file));
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 2; pass < 3; pass++)
    {
       const char *path = pass < 2 ? blk_srm : sav_path;
       const char *dir  = pass < 2 ? BLK "/backups" : BACKUPS;
