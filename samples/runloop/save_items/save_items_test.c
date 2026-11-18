@@ -1127,6 +1127,21 @@ static void test_held_type(void)
    assert(!strcmp(held.format, "core:a+card") && held.size == two);
    save_items_held_free(&held);
 
+   /* The shortest cut decides what a memory appended after it loads */
+   it = held_item("a", "core:a+b+c", 2, BUF);
+   save_items_held_set(&held, &it);
+   it = held_item("a", "core:a", 1, BUF);
+   save_items_held_cut(&held, &it);
+   it = held_item("a", "core:a+b", 2, BUF);
+   save_items_held_cut(&held, &it);
+   it = held_item("a", "core:a+rtc", 2, BUF);
+   assert(save_items_held_kept(&held, &it) == one);
+   it = held_item("a", "core:b+rtc", 2, BUF);
+   assert(!save_items_held_kept(&held, &it));
+   it = held_item("a", "core:a+b+c", 2, BUF);
+   assert(!save_items_held_kept(&held, &it));
+   save_items_held_free(&held);
+
    /* A cut leaves its bytes in the file, and so the longer tag */
    it = held_item("a", "core:a+card", 2, BUF);
    save_items_held_set(&held, &it);

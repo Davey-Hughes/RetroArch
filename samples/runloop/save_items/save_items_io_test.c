@@ -5168,8 +5168,18 @@ enum trec_reg_kind
 {
    TREC_BUFFER = 0,
    TREC_LONGER,
+   TREC_RTC,
    TREC_CORE_FILE,
    TREC_NO_ITEM
+};
+
+/* Where the file's last 6 bytes end up */
+enum trec_reg_tail
+{
+   TREC_NO_TAIL = 0,
+   TREC_TAIL_UNLOADED,
+   TREC_TAIL_IN_RTC,
+   TREC_TAIL_IN_CARD
 };
 
 enum trec_reg_when
@@ -5188,7 +5198,8 @@ static void trec_register(const char *id, const char *format, unsigned kind)
       register_items(NULL, 0);
       return;
    }
-   items[0] = trec_item(id, format, kind == TREC_LONGER);
+   items[0] = trec_item(id, format,
+         kind == TREC_LONGER ? 1 : kind == TREC_RTC ? 2 : 0);
    if (kind == TREC_CORE_FILE)
    {
       memset(&items[0], 0, sizeof(items[0]));
@@ -5217,49 +5228,74 @@ static void test_type_record_unread(void)
       unsigned num;
       unsigned when;
       unsigned want;
+      unsigned tail;
    } cases[] = {
       { "unread: before the load",
          { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
-         2, TREC_BEFORE_LOAD, 1 },
+         2, TREC_BEFORE_LOAD, 1, TREC_NO_TAIL },
       { "unread: after the load",
          { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
-         2, TREC_AFTER_LOAD, 1 },
+         2, TREC_AFTER_LOAD, 1, TREC_NO_TAIL },
       { "unread: loading off",
          { { "a", "core:a", TREC_BUFFER }, { "b", "core:b", TREC_BUFFER } },
-         2, TREC_LOADING_OFF, 1 },
+         2, TREC_LOADING_OFF, 1, TREC_NO_TAIL },
       { "unread: left between",
          { { "a", "core:a", TREC_BUFFER }, { NULL, NULL, TREC_NO_ITEM },
            { "b", "core:b", TREC_BUFFER } },
-         3, TREC_BEFORE_LOAD, 1 },
+         3, TREC_BEFORE_LOAD, 1, TREC_NO_TAIL },
       { "unread: same id and tag, other size",
          { { "a", "core:a", TREC_BUFFER }, { "a", "core:a", TREC_LONGER } },
-         2, TREC_BEFORE_LOAD, 1 },
+         2, TREC_BEFORE_LOAD, 1, TREC_NO_TAIL },
       { "unread: appended",
          { { "a", "core:a", TREC_BUFFER },
            { "a", "core:a+card", TREC_LONGER } },
-         2, TREC_BEFORE_LOAD, 0 },
+         2, TREC_BEFORE_LOAD, 0, TREC_NO_TAIL },
       { "unread: same type",
          { { "a", "core:a", TREC_BUFFER }, { "a", "core:a", TREC_BUFFER } },
-         2, TREC_BEFORE_LOAD, 0 },
+         2, TREC_BEFORE_LOAD, 0, TREC_NO_TAIL },
       { "unread: the core's file",
          { { "c", NULL, TREC_CORE_FILE }, { "b", "core:b", TREC_BUFFER } },
-         2, TREC_BEFORE_LOAD, 1 },
+         2, TREC_BEFORE_LOAD, 1, TREC_NO_TAIL },
       { "unread: the core's file, after the load",
          { { "c", NULL, TREC_CORE_FILE }, { "b", "core:b", TREC_BUFFER } },
-         2, TREC_AFTER_LOAD, 1 },
+         2, TREC_AFTER_LOAD, 1, TREC_NO_TAIL },
       { "unread: the core's file between",
          { { "a", "core:a", TREC_BUFFER }, { "c", NULL, TREC_CORE_FILE },
            { "a", "core:a", TREC_BUFFER } },
-         3, TREC_FIRST_FILLED, 1 }
+         3, TREC_FIRST_FILLED, 1, TREC_NO_TAIL },
+      { "unread: card, cut, rtc",
+         { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
+           { "a", "core:a+rtc", TREC_RTC } },
+         3, TREC_BEFORE_LOAD, 1, TREC_TAIL_UNLOADED },
+      { "unread: card, cut, another tag",
+         { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
+           { "a", "core:b", TREC_RTC } },
+         3, TREC_BEFORE_LOAD, 1, TREC_TAIL_IN_RTC },
+      { "unread: card, cut, card",
+         { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
+           { "a", "core:a+card", TREC_LONGER } },
+         3, TREC_BEFORE_LOAD, 0, TREC_TAIL_IN_CARD },
+      { "unread: card filled, cut, rtc under another id",
+         { { "a", "core:a+card", TREC_LONGER }, { "a", "core:a", TREC_BUFFER },
+           { "b", "core:a+rtc", TREC_RTC } },
+         3, TREC_FIRST_FILLED, 1, TREC_TAIL_UNLOADED }
    };
    unsigned c, r;
-   unsigned char file[12];
-   memset(file, 0x21, sizeof(file));
+   unsigned char file[18];
+   unsigned char set_by_core[6];
+   unsigned char tail[6];
+   memset(file, 0x21, 12);
+   memset(file + 12, 0x5a, 6);
+   memset(tail, 0x5a, sizeof(tail));
+   memset(set_by_core, 0x33, sizeof(set_by_core));
    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
    {
       unsigned when = cases[c].when;
+      size_t len    = cases[c].tail ? sizeof(file) : 12;
       start();
-      put(sav_path, file, sizeof(file));
+      memcpy(trec_rtc, set_by_core, sizeof(trec_rtc));
+      memcpy(card, set_by_core, sizeof(card));
+      put(sav_path, file, len);
       if (when == TREC_AFTER_LOAD)
          event_load_save_files(false);
       for (r = 0; r < cases[c].num; r++)
@@ -5275,17 +5311,29 @@ static void test_type_record_unread(void)
          event_load_save_files(true);
       else
          event_save_items_fill(false);
+      if (cases[c].tail)
+         CHECK(!memcmp(image(), file, 12),
+               "type_record: unread: the kept memory not filled");
+      if (cases[c].tail == TREC_TAIL_UNLOADED)
+         CHECK(!memcmp(trec_rtc, set_by_core, sizeof(trec_rtc)),
+               "type_record: unread: the new memory filled from the cut one");
+      else if (cases[c].tail == TREC_TAIL_IN_RTC)
+         CHECK(!memcmp(trec_rtc, tail, sizeof(tail)),
+               "type_record: unread: another type not filled");
+      else if (cases[c].tail == TREC_TAIL_IN_CARD)
+         CHECK(!memcmp(card, tail, sizeof(tail)),
+               "type_record: unread: the card not filled");
       wram[1] = 9;
       save_files();
       /* The unread file's own copy holds the bytes */
       if (when == TREC_LOADING_OFF)
          CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
-               && holding(BACKUPS, file, sizeof(file)) == 1
+               && holding(BACKUPS, file, len) == 1
                && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
                "type_record: unread: loading off: the copy");
       else
          trec_check(cases[c].name, cases[c].want,
-               cases[c].want ? file : NULL, sizeof(file));
+               cases[c].want ? file : NULL, len);
    }
 }
 

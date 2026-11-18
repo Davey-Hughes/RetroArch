@@ -2961,6 +2961,8 @@ static struct save_item_files
    struct save_item_orphan *orphans;
    /* The blob whose own blob_load() runs: not saved if it leaves. */
    const struct save_item_file *filling;
+   /* The bytes the item being filled may load, 0 for all */
+   size_t fill_kept;
    unsigned num;
    unsigned num_orphans;
    unsigned registrations;
@@ -3326,8 +3328,12 @@ static void save_file_claim(struct save_file *f, const save_item_t *it)
 static void save_file_type_seed(const save_item_t *it)
 {
    struct save_file *f = save_file_at(it->path);
-   if (f && (!f->type_held.known || !save_items_frontend_owned(it)))
+   if (!f)
+      return;
+   if (!f->type_held.known || !save_items_frontend_owned(it))
       save_items_held_set(&f->type_held, it);
+   else
+      save_items_held_cut(&f->type_held, it);
 }
 
 static void save_item_blob_unsaved(const save_items_set_t *set,
@@ -3366,6 +3372,20 @@ static void save_item_keep_tail(unsigned i, const char *path,
    else if (rc < len)
       RARCH_LOG("[SRAM] \"%s\" is shorter than the item: loading its %u "
             "bytes.\n", path, (unsigned)rc);
+}
+
+/* Past fill_kept, the bytes are a cut memory's: only the copy owed
+ * keeps them. */
+static bool save_item_load_buffer(const save_items_set_t *set, unsigned i,
+      const char *path, const void *buf, size_t rc)
+{
+   bool ok;
+   size_t kept = save_item_files.fill_kept;
+   if (kept && rc > kept)
+      return save_items_copy_in(set, i, buf, kept);
+   ok = save_items_copy_in(set, i, buf, rc);
+   save_item_keep_tail(i, path, buf, rc, save_items_size(set, i));
+   return ok;
 }
 
 /* @path is the file of a memory the frontend still writes */
@@ -3544,11 +3564,7 @@ static bool content_load_item_waiting(const save_items_set_t *set,
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, o->data, o->len);
    else
-   {
-      size_t len = save_items_size(set, i);
-      ok = save_items_copy_in(set, i, o->data, o->len);
-      save_item_keep_tail(i, it->path, o->data, o->len, len);
-   }
+      ok = save_item_load_buffer(set, i, it->path, o->data, o->len);
    o = &save_item_files.orphans[n];
    if (!ok)
    {
@@ -3596,11 +3612,7 @@ static bool content_load_item_final(const save_items_set_t *set,
    if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
       ok = save_items_copy_in(set, i, h->final, h->final_size);
    else
-   {
-      size_t len = save_items_size(set, i);
-      ok = save_items_copy_in(set, i, h->final, h->final_size);
-      save_item_keep_tail(i, it->path, h->final, h->final_size, len);
-   }
+      ok = save_item_load_buffer(set, i, it->path, h->final, h->final_size);
    if (!ok)
    {
       autosave_owe_final(h, 1 << SAVE_BACKUP_UNREADABLE);
@@ -3698,11 +3710,7 @@ static bool content_load_item_file(const save_items_set_t *set,
          free(name);
       }
       else
-      {
-         size_t len = save_items_size(set, i);
-         ok = save_items_copy_in(set, i, buf, (size_t)rc);
-         save_item_keep_tail(i, path, buf, (size_t)rc, len);
-      }
+         ok = save_item_load_buffer(set, i, path, buf, (size_t)rc);
    }
    free(buf);
 #ifdef HAVE_THREADS
@@ -3825,6 +3833,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
    {
       struct save_item_file *r = &save_item_files.files[i];
       const save_item_t *it    = &set->items[i];
+      size_t kept;
       if (r->grow_from)
       {
          save_item_fill_grow(i);
@@ -3837,6 +3846,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       if (!r->file)
          r->file = save_file_at(it->path);
       save_file_keep_stat(r->file, it->path);
+      kept = r->file ? save_items_held_kept(&r->file->type_held, it) : 0;
       save_file_claim(r->file, it);
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
@@ -3850,8 +3860,10 @@ static bool content_fill_items(bool is_sram_load_disabled)
       {
          if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
             save_item_files.filling = r;
+         save_item_files.fill_kept = kept;
          if (content_load_item_file(set, i, r))
             ret = true;
+         save_item_files.fill_kept = 0;
          save_item_files.filling = NULL;
       }
    }

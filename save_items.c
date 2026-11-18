@@ -2026,6 +2026,7 @@ void save_items_held_free(save_items_held_t *held)
 {
    free(held->id);
    free(held->format);
+   free(held->cut_format);
    memset(held, 0, sizeof(*held));
 }
 
@@ -2064,6 +2065,37 @@ bool save_items_held_other(const save_items_held_t *held,
    return tagged && !strcmp(held->format, f) && held->size != size;
 }
 
+void save_items_held_cut(save_items_held_t *held, const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t size   = save_items_held_size(it);
+   if (     !f || !held->format
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || held->storage    != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || strlen(f) >= strlen(held->format)
+         || save_items_tags_unrelated(held->format, f)
+         || (held->cut_format && held->cut_size <= size))
+      return;
+   free(held->cut_format);
+   held->cut_format = strdup(f);
+   held->cut_size   = held->cut_format ? size : 0;
+}
+
+size_t save_items_held_kept(const save_items_held_t *held,
+      const save_item_t *it)
+{
+   const char *f = it->item.format;
+   size_t len;
+   if (     !held->cut_format || !f
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || !save_items_held_other(held, it))
+      return 0;
+   len = strlen(held->cut_format);
+   if (strncmp(f, held->cut_format, len) || f[len] != '+')
+      return 0;
+   return held->cut_size;
+}
+
 void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
 {
    const char *f = it->item.format;
@@ -2080,7 +2112,10 @@ void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
    if (     f && held->format && strlen(f) < strlen(held->format)
          && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
          && !(it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
+   {
+      save_items_held_cut(held, it);
       return;
+   }
    if (f)
    {
       free(held->format);
