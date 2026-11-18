@@ -5214,6 +5214,43 @@ static void test_type_record_exact_cut_record(void)
    }
 }
 
+/* The cut's own tag again with EXACT_SIZE: another id appending to it
+ * is still another memory, and does not load the cut bytes. */
+static void test_type_record_exact_at_cut_other_id(void)
+{
+   unsigned char file[24];
+   unsigned char empty[sizeof(trec_rtc)];
+   struct retro_save_item items[1];
+   start();
+   memset(trec_rtc, 0, sizeof(trec_rtc));
+   memset(empty, 0, sizeof(empty));
+   memset(file, 0x21, 12);
+   memset(file + 12, 0x5a, 6);
+   memset(file + 18, 0x77, 6);
+   put(sav_path, file, sizeof(file));
+   items[0] = trec_long_item("core:a+card+rtc", 6, true);
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0] = trec_long_item("core:a+card", 6, false);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   items[0] = trec_long_item("core:a+card", 6, false);
+   items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   memset(trec_rtc, 0, sizeof(trec_rtc));
+   items[0]    = trec_long_item("core:a+card+xtra", 6, true);
+   items[0].id = "b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(trec_rtc, empty, sizeof(empty)),
+         "type_record: exact at the cut: the new memory loaded the cut bytes");
+   wram[1]     = 1;
+   trec_rtc[0] = 9;
+   save_files();
+   trec_check("exact at the cut, another id appends", 1, file, sizeof(file));
+}
+
 /* An EXACT_SIZE cut gives its bytes up in its own copy. */
 static void test_type_record_exact_cut(void)
 {
@@ -14521,6 +14558,7 @@ int main(void)
    test_type_record_cut_append();
    test_type_record_cut_resized();
    test_type_record_exact_cut_record();
+   test_type_record_exact_at_cut_other_id();
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
