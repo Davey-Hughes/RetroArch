@@ -2125,7 +2125,8 @@ void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
       held->format = strdup(f);
       held->size   = save_items_held_size(it);
       /* An EXACT_SIZE cut gave those bytes up */
-      if (held->cut_format && strlen(held->cut_format) > strlen(f))
+      if (     held->cut_format && strlen(held->cut_format) > strlen(f)
+            && held->size < held->cut_size)
       {
          free(held->cut_format);
          held->cut_format = NULL;

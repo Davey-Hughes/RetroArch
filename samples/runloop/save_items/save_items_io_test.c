@@ -5170,12 +5170,15 @@ static void test_type_record_exact_cut_record(void)
       const char *exact;
       size_t exact_card;
       const char *last;
+      bool write;
       unsigned want;
    } cases[] = {
       { "exact cut below the cut, its tag resized",
-         "core:a+card", 6, "core:a", 0, "core:a+card", 0 },
+         "core:a+card", 6, "core:a", 0, "core:a+card", true, 0 },
       { "exact cut above the cut, its tag resized",
-         "core:a", 0, "core:a+card", 6, "core:a", 1 }
+         "core:a", 0, "core:a+card", 6, "core:a", true, 1 },
+      { "exact tag below the cut, nothing given up, its tag resized",
+         "core:a+card", 6, "core:a", 6, "core:a+card", false, 1 }
    };
    unsigned c;
    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
@@ -5197,8 +5200,11 @@ static void test_type_record_exact_cut_record(void)
       items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
       register_items(items, 1);
       event_save_items_fill(false);
-      wram[1] = 1;
-      save_files();
+      if (cases[c].write)
+      {
+         wram[1] = 1;
+         save_files();
+      }
       items[0] = trec_long_item(cases[c].last, 4, false);
       register_items(items, 1);
       event_save_items_fill(false);
