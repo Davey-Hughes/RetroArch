@@ -5099,9 +5099,11 @@ static struct retro_vfs_interface rename_iface;
 static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
-   if (     retro_atomic_load_acquire_int(&open_hold_mode)
+   int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+   if (     hold
          && (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path, srm_path))
+         && (hold == 2 ? strstr(path, "recovery") != NULL
+                       : string_is_equal(path, srm_path)))
    {
       retro_atomic_store_release_int(&open_held, 1);
       while (retro_atomic_load_acquire_int(&open_hold_mode))
@@ -5285,6 +5287,14 @@ static void open_hold(bool on)
       open_hooked = true;
       rename_vfs();
    }
+}
+
+/* As open_hold(), for the opens of recovery files (mode 2) */
+static void recovery_open_hold(bool on)
+{
+   open_hold(on);
+   if (on)
+      retro_atomic_store_release_int(&open_hold_mode, 2);
 }
 
 static void wait_open_held(void)
@@ -8783,8 +8793,10 @@ static void test_given_back_held(void)
    save_files();
    CHECK(holds(srm_path, legacy_ram, 12),
          "given_back_held: save RAM not written after");
-   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) && !errors(),
-         "given_back_held: copied, or an error");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, 12) == 1 && !errors(),
+         "given_back_held: the last image not copied once, or an error");
    autosave_deinit();
 }
 
@@ -8818,6 +8830,9 @@ static void test_given_back_autosave(void)
    capture(r);
    CHECK(holds(srm_path, legacy_ram, 12),
          "given_back_autosave: its first copy not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, 12) == 1,
+         "given_back_autosave: the last image not copied once");
    legacy_ram[0] = 8;
    capture(r);
    runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
@@ -8856,10 +8871,12 @@ static void test_given_back_autosave(void)
    capture(r);
    runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
    capture(r);
-   CHECK(     holds(srm_path, legacy_ram, 12)
-         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
-         && !errors(),
+   CHECK(holds(srm_path, legacy_ram, 12) && !errors(),
          "given_back_autosave: save RAM not written after");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 2
+         && holding(BACKUPS, last, 12) == 1,
+         "given_back_autosave: the second last image not copied once");
    autosave_deinit();
 }
 
@@ -8944,10 +8961,92 @@ static void test_given_back_reinit(void)
       capture(r);
       CHECK(holds(srm_path, legacy_ram, 12),
             "given_back_reinit: its first copy not written");
-      CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) && !errors(),
-            "given_back_reinit: copied, or an error");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+            && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && holding(BACKUPS, last, 12) == 1 && !errors(),
+            "given_back_reinit: the last image not copied once, or an error");
       autosave_deinit();
    }
+}
+
+/* The item's writer ended by the deinit, not a frame's check: its last
+ * image is still what save RAM's first write copies. */
+static void test_given_back_deinit(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   if (!given_back_held(items, older, last))
+      return;
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   autosave_deinit();
+   worker_rename(NULL, 0);
+   CHECK(holds(srm_path, last, 12),
+         "given_back_deinit: the last image not written");
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, 12),
+         "given_back_deinit: save RAM not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, 12) == 1,
+         "given_back_deinit: the last image not copied once");
+}
+
+/* An item leaving with no image while its worker writes the held
+ * recovery file: the image that worker holds stays, and save RAM,
+ * given back, is held in a file of its own. */
+static void test_left_out_worker_keeps_held(void)
+{
+   unsigned char v1[16];
+   unsigned char other[20];
+   unsigned char v2[16];
+   unsigned char v3[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(v1, sizeof(v1), 0xb0);
+   put(blk_srm, v1, sizeof(v1));
+   items[0]               = blob_item("flash", blk_srm);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   memcpy(blob_state, v2, sizeof(v2));
+   blob_len = sizeof(v2);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+         "left_out_worker_held: the image not held");
+   recovery_open_hold(true);
+   fill_bytes(v3, sizeof(v3), 0x33);
+   memcpy(blob_state, v3, sizeof(v3));
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   autosave_check();
+   wait_open_held();
+   blob_fail_save = true;
+   items[0].path  = NULL;
+   register_items(items, 1);
+   blob_fail_save = false;
+   recovery_open_hold(false);
+   retired_gone();
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
+         "left_out_worker_held: save RAM's write replaced the held image");
+   CHECK(holding("cfg/recovery", legacy_ram, sizeof(legacy_ram)) == 1,
+         "left_out_worker_held: save RAM not held");
+   autosave_deinit();
+   block_copies(false);
 }
 
 /* A save of the files, synced and not, while the item's worker is
@@ -11603,6 +11702,8 @@ int main(void)
    test_item_write_cut_unpaid_stays();
    test_given_back_autosave();
    test_given_back_reinit();
+   test_given_back_deinit();
+   test_left_out_worker_keeps_held();
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();

@@ -841,6 +841,10 @@ struct autosave
     * while the worker writes it, NEWEST while the main thread replaces
     * it, CLOSED once the worker writes no more */
    retro_atomic_int_t final_state;
+   /* Main thread, once it has ended: what its file owes, and that the
+    * file's held image is the item's */
+   int exit_owed;
+   bool hand_held;
    retro_atomic_int_t quit;
    /* The worker's last store: the handle is the main thread's after it */
    retro_atomic_int_t exited;
@@ -1556,6 +1560,8 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_drop[0]         = 0;
    handle->flush_drop[1]         = 0;
    handle->final_drop            = 0;
+   handle->exit_owed             = 0;
+   handle->hand_held             = false;
    handle->final_size            = 0;
    handle->final_cap             = 0;
    handle->generation            = 0;
@@ -4369,6 +4375,21 @@ static bool autosave_fill_item(autosave_t *h)
    return true;
 }
 
+/* Frees item writer @h, then settles what it left for its end. */
+static void autosave_writer_free(autosave_t *h, bool log)
+{
+   struct save_file *f = h->file;
+   int owed            = h->exit_owed;
+   bool hand_held      = h->hand_held;
+   autosave_free(h, log, NULL);
+   if (!f)
+      return;
+   if (hand_held)
+      retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
+            SAVE_FILE_HELD_NONE);
+   save_file_owe_bits(f, owed);
+}
+
 /* Each item writer's request; then each retired one is freed once
  * it has ended, its notices shown. */
 static void autosave_items_check(void)
@@ -4397,7 +4418,7 @@ static void autosave_items_check(void)
       if (retro_atomic_load_acquire_int(&h->exited))
       {
          save_item_told_type(h->file, h->path);
-         autosave_free(h, false, NULL);
+         autosave_writer_free(h, false);
       }
       else
          autosave_state.retired[k++] = h;
@@ -4527,7 +4548,7 @@ static void autosave_items_start(bool fresh)
 static void autosave_item_free(autosave_t *h)
 {
    struct save_file *f = h->file;
-   autosave_free(h, true, NULL);
+   autosave_writer_free(h, true);
    if (f)
       save_item_told_type(f, f->path);
 }
@@ -4769,8 +4790,15 @@ static void save_item_file_close(const save_items_set_t *old,
       {
          /* The memory's write must not replace the image held */
          if (r->file && memory != RETRO_SAVE_NO_LEGACY_MEMORY)
-            retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
-                  SAVE_FILE_HELD_NONE);
+         {
+#ifdef HAVE_THREADS
+            if (h)
+               h->hand_held = true;
+            else
+#endif
+               retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
+                     SAVE_FILE_HELD_NONE);
+         }
          save_items_unretire(memory);
       }
       return;
@@ -4890,11 +4918,18 @@ static void save_item_owe_given_back(unsigned type)
    for (k = 0; task_save_files && k < task_save_files->size; k++)
    {
       struct save_item_orphan *o;
+#ifdef HAVE_THREADS
+      autosave_t *w;
+#endif
       const char *path = task_save_files->elems[k].data;
       if ((unsigned)task_save_files->elems[k].attr.i != type)
          continue;
       if ((o = save_item_waiting(path)))
          o->owe_after |= 1 << SAVE_BACKUP_NOT_LOADED;
+#ifdef HAVE_THREADS
+      else if ((w = save_file_writer(path)))
+         w->exit_owed |= 1 << SAVE_BACKUP_NOT_LOADED;
+#endif
       else if (path_is_valid(path))
          save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
    }
