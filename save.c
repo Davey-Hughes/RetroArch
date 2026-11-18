@@ -3395,6 +3395,7 @@ static bool content_load_item_waiting(const save_items_set_t *set,
       if (save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
       {
+         typed           = false;
          r->initial      = true;
          r->initial_crc  = o->initial_crc;
          r->initial_size = o->initial_size;

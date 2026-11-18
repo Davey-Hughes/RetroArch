@@ -4023,6 +4023,31 @@ static void test_type_back(void)
          "type_back: a blob's image in a buffer not copied");
 }
 
+/* An untouched item with no file changing type at once: no save ever
+ * existed, so nothing is copied or shown. */
+static void test_type_change_untouched(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0]        = buffer_item("a", srm_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_files() && !path_is_valid(srm_path),
+         "type_untouched: a file for an untouched item");
+   wram[2] = 9;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "type_untouched: the change not written");
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !notices(MSG_SAVE_ITEM_TYPE_CHANGED),
+         "type_untouched: a copy of a save that never existed");
+}
+
 /* Two type changes at a file before a write: the second's fill takes
  * the first's image, and both old images are copied at the next save
  * of the files; with no copy possible (pass 1), each is recovered and
@@ -10778,6 +10803,7 @@ int main(void)
    test_type_change_waiting();
    test_type_change_registered_again();
    test_type_back();
+   test_type_change_untouched();
    test_type_change_twice();
    test_type_change_blob_gone();
    test_type_change_no_memory();
