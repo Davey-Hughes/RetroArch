@@ -11915,6 +11915,67 @@ static void test_state_load_backs_up_item_worker(void)
    in_place_srm = false;
 }
 
+/* An item that changed the file's type leaves with its worker: its last
+ * image waits behind the one copy owed, with copies and recovery files
+ * blocked (pass 1), copies blocked (pass 2) or neither (pass 0). */
+static void test_type_record_leaves(void)
+{
+   unsigned pass;
+   unsigned char file[12];
+   memset(file, 0x21, sizeof(file));
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char want[12];
+      unsigned char last[12];
+      struct retro_save_item items[1];
+      const char *path = pass ? blk_srm : sav_path;
+      const char *dir  = pass ? BLK "/backups" : BACKUPS;
+      start();
+      path_mkdir(BLK);
+      put(path, file, sizeof(file));
+      items[0]        = buffer_item("a", path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      items[0]        = buffer_item("b", path);
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      if (!start_autosave(false))
+         return;
+      wram[2] = 0x77;
+      memcpy(last, image(), sizeof(last));
+      if (pass)
+         block_copies(true);
+      if (pass == 1)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      register_items(NULL, 0);
+      retired_gone();
+      if (pass)
+      {
+         event_save_files(true, false, false, true, NULL);
+         if (pass == 1)
+            save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+                  "as_core");
+         block_copies(false);
+      }
+      save_files();
+      retired_gone();
+      CHECK(holds(path, last, sizeof(last)),
+            "type_record_leaves: the last image not on disk");
+      CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && (pass == 2 || holding(dir, want, sizeof(want)) == 1),
+            "type_record_leaves: the copy");
+      CHECK(notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1 && !errors(),
+            "type_record_leaves: not shown once");
+      autosave_deinit();
+   }
+}
+
 /* A state load while the item's file has a retired writer: the flush
  * hands the item to it in place of a last image not yet taken, owed
  * the copy once written (pass 0); while the last image is being
@@ -13143,6 +13204,7 @@ int main(void)
    test_item_main_write_landed();
    test_item_flush_points_worker();
    test_state_load_backs_up_item_worker();
+   test_type_record_leaves();
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
    test_snapshot_close_owed();
