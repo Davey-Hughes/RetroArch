@@ -12086,6 +12086,19 @@ bool runloop_save_dir_name_reserved(const char *name)
        || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
+#ifdef HAVE_COMPRESSION
+/* @path, of extension @ext, is content or what comes with it: an
+ * archive, a game the core takes, a playlist, a cue sheet or art */
+static bool runloop_save_dir_not_save(const char *path, const char *ext)
+{
+   return path_is_compressed_file(path)
+       || runloop_ext_is_content(ext,
+            path_get_extension(path_get(RARCH_PATH_CONTENT)),
+            runloop_state.system.info.valid_extensions)
+       || runloop_ext_is_content(ext, "m3u", "cue|png|jpg");
+}
+#endif
+
 /* Whether @dir has this content's save (its .srm or a save item's
  * file named after it), or any of its states */
 static bool runloop_save_dir_has_saves(const char *dir, bool states)
@@ -12118,6 +12131,10 @@ static bool runloop_save_dir_has_saves(const char *dir, bool states)
          ext  += _len + 1;
          found = *ext && !strchr(ext, '.')
             && strncmp(ext, "state", STRLEN_CONST("state"));
+#ifdef HAVE_COMPRESSION
+         found = found
+            && !runloop_save_dir_not_save(list->elems[i].data, ext);
+#endif
       }
       string_list_free(list);
       return found;

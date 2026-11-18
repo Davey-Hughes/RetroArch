@@ -131,11 +131,18 @@ char *dir_get_ptr(enum rarch_dir_type type)
    }
    return cfg_saves;
 }
+static char test_content_path[PATH_MAX_LENGTH];
 bool path_set(enum rarch_path_type type, const char *path)
-{ (void)type; (void)path; return true; }
+{
+   if (type == RARCH_PATH_CONTENT)
+      strlcpy(test_content_path, path, sizeof(test_content_path));
+   return true;
+}
 static char test_config_path[PATH_MAX_LENGTH];
 const char *path_get(enum rarch_path_type type)
 {
+   if (type == RARCH_PATH_CONTENT)
+      return test_content_path;
    return type == RARCH_PATH_CONFIG ? test_config_path : "";
 }
 /* A main config load, which records the file's folder */
@@ -575,7 +582,8 @@ static void member_load(const char *content, bool per_core)
    test_settings.bools.sort_savefiles_by_content_enable  = true;
    test_settings.bools.sort_savestates_by_content_enable = true;
    test_settings.bools.sort_savefiles_enable             = per_core;
-   runloop_state.system.info.library_name = "Snes9x";
+   runloop_state.system.info.library_name     = "Snes9x";
+   runloop_state.system.info.valid_extensions = member_exts;
    runloop_path_set_basename(content);
    runloop_path_set_basename_kept(&runloop_state, content, member_exts);
    runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
@@ -705,10 +713,55 @@ static void member_load_beside(const char *content, bool by_content,
    test_settings.bools.sort_savestates_by_content_enable = by_content;
    test_settings.bools.sort_savefiles_enable             = per_core;
    test_settings.bools.sort_savestates_enable            = per_core;
-   runloop_state.system.info.library_name = "Snes9x";
+   runloop_state.system.info.library_name     = "Snes9x";
+   runloop_state.system.info.valid_extensions = member_exts;
    runloop_path_set_basename(content);
    runloop_path_set_basename_kept(&runloop_state, content, member_exts);
    runloop_path_set_redirect(&test_settings, ROOT "/saves", ROOT "/states");
+}
+
+/* What shares the game's name beside the content is no save: the
+ * archive, a playlist, a cue sheet or art. A core's own file is. */
+static void archive_named_after_game(void)
+{
+   const char *member = ROOT "/probe/Game.zip#Disks/Game.sfc";
+   rm_tree(ROOT "/probe");
+   CHECK(path_mkdir(ROOT "/probe/Disks"));
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.srm", "x", 1));
+   CHECK(filestream_write_file(ROOT "/probe/Game.zip", "PK", 2));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.m3u", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.CUE", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.png", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+   CHECK(filestream_write_file(ROOT "/probe/Game.jpg", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Disks/Game.srm"));
+
+   CHECK(filestream_write_file(ROOT "/probe/Game.flash", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   CHECK(filestream_delete(ROOT "/probe/Game.flash") == 0);
+
+   /* A game of that name in the old folder is no save there: by the
+    * core's extensions, and by the member's own */
+   CHECK(filestream_delete(ROOT "/probe/Disks/Game.srm") == 0);
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.smc", "x", 1));
+   member_load_beside(member, false, false);
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   CHECK(filestream_delete(ROOT "/probe/Disks/Game.smc") == 0);
+   CHECK(filestream_write_file(ROOT "/probe/Disks/Game.sfc", "x", 1));
+   member_exts = NULL;
+   member_load_beside(member, false, false);
+   member_exts = "sfc|smc";
+   CHECK(same_path(runloop_state.name.savefile, ROOT "/probe/Game.srm"));
+   rm_tree(ROOT "/probe");
 }
 
 /* Beside the content, a member's folders were folders there too, with
@@ -1488,6 +1541,7 @@ int main(void)
    archive_member_old_folder();
    archive_member_old_folder_item();
    archive_member_old_folder_beside();
+   archive_named_after_game();
    archive_member_same_name();
    archive_member_name_beside();
    archive_member_kept_apart();
