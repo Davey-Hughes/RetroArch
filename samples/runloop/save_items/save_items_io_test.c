@@ -1628,6 +1628,37 @@ static void test_reshapes_before_fill(void)
    }
 }
 
+/* A cut before the first fill keeps none of the core's bytes past the
+ * item: with no file (pass 0), loading off (1), or a flag change that
+ * closes the record (2). */
+static void test_cut_before_fill(void)
+{
+   unsigned char file[8];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   fill_bytes(file, sizeof(file), 0x40);
+   for (pass = 0; pass < 3; pass++)
+   {
+      start();
+      if (pass == 1)
+         put(srm_path, file, sizeof(file));
+      memset(wram, 0x11, sizeof(wram));
+      memset(iram, 0x22, sizeof(iram));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      items[0].num_segments = 1;
+      if (pass == 2)
+         items[0].flags |= RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+      register_items(items, 1);
+      event_load_save_files(pass == 1);
+      wram[0] = 1;
+      CHECK(     save_files() && path_get_size(srm_path) == 8
+            && holds(srm_path, wram, sizeof(wram)),
+            "cut_before_fill: the core's bytes past the item written");
+   }
+}
+
 /* A grow over a kept tail is filled at the frame start, then told. */
 static void test_grow_told(void)
 {
@@ -10361,6 +10392,7 @@ int main(void)
    test_tail_no_memory();
    test_close_pending_grow();
    test_reshapes_before_fill();
+   test_cut_before_fill();
    test_grow_told();
    test_loaded();
    test_port_move();

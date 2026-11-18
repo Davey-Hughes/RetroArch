@@ -4626,9 +4626,13 @@ static void save_item_file_close(const save_items_set_t *old,
    }
    if (!image)
    {
-      /* Never filled: nothing of it waits for the file. */
+      /* Never filled: nothing of it waits for the file, and the bytes
+       * a cut put in front of the next item's tail are not the file's. */
       if (!r->taken_up)
+      {
          save_items_unretire(save_item_left_out_memory(it, set));
+         save_items_drop_tail(it->next);
+      }
       return;
    }
    {
@@ -4679,9 +4683,14 @@ static void save_item_file_reshape(const save_items_set_t *old,
    bool lost;
    const save_item_t *it = &set->items[i];
 
-   if (     it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
-         || !r->taken_up)
+   if (it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
       return;
+   /* Never filled: what a cut kept is not the file's */
+   if (!r->taken_up)
+   {
+      save_items_drop_tail(i);
+      return;
+   }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
    lost = had > own && it->tail_size < had - own;
