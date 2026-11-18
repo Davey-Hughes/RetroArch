@@ -5114,6 +5114,16 @@ bool event_save_files_in_memory(void)
    return save_files_in_memory;
 }
 
+/* An item reads @f, its own file */
+static bool save_file_of_item(const struct save_file *f)
+{
+   unsigned i;
+   for (i = 0; f && i < save_item_files.num; i++)
+      if (save_item_files.files[i].file == f)
+         return true;
+   return false;
+}
+
 bool event_load_save_files(bool is_sram_load_disabled)
 {
    unsigned i;
@@ -5150,7 +5160,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
    {
       if (save_items_legacy_retired(task_save_files->elems[i].attr.i))
          continue;
-      ret |= content_load_ram_file(i);
+      if (!save_file_of_item(save_file_get(i)))
+         ret |= content_load_ram_file(i);
       save_file_check_recovery(i);
    }
 

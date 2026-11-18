@@ -2429,6 +2429,37 @@ static void test_legacy_newer(void)
          && logged('W', a_sav) == 1, "legacy_newer: the newer not shown");
 }
 
+/* An item at the .srm reads it; save RAM's load leaves it alone. */
+static void test_item_at_srm_load(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   fill_bytes(file, sizeof(file), 0x30);
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false) && !memcmp(image(), file, 12),
+         "item_at_srm: not filled");
+   wram[0] ^= 0xff;
+   save_files();
+   CHECK(holds(srm_path, image(), 12), "item_at_srm: the change not written");
+   CHECK(     logged('I', "left unread") == 0
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 0,
+         "item_at_srm: save RAM left the item's file unread");
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, file, 0);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_FILE_EMPTY) == 1,
+         "item_at_srm: the empty file not shown once");
+}
+
 /* The core registers again from inside legacy_load() and loaded(): no
  * item is filled or told twice. */
 static void test_legacy_reregister(void)
@@ -10268,6 +10299,7 @@ int main(void)
    test_legacy_load();
    test_legacy_raw();
    test_legacy_newer();
+   test_item_at_srm_load();
    test_legacy_reregister();
    test_legacy_paths();
    test_late_loaded();
