@@ -9337,6 +9337,47 @@ static void test_worker_beside_other_copy(void)
    autosave_deinit();
 }
 
+/* A worker warns of a copy that keeps failing once, not at each check;
+ * a copy made ends the run. */
+static void test_worker_warns_once(void)
+{
+   unsigned char file[16];
+   struct retro_save_item items[1];
+   struct save_file *f;
+   autosave_t *h;
+   unsigned k;
+   unsigned before;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0]       = buffer_item("srm", blk_srm);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   f      = save_file_at(blk_srm);
+   before = logged('W', "Couldn't back up");
+   block_copies(true);
+   for (k = 0; k < 4; k++)
+   {
+      wram[0] = (unsigned char)(k + 1);
+      capture(h);
+      capture(h);
+   }
+   CHECK(logged('W', "Couldn't back up") - before == 1,
+         "worker_warns_once: not one warning for the run");
+   block_copies(false);
+   wram[0] = 0x55;
+   capture(h);
+   capture(h);
+   CHECK(!(retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_COPY_WARNED),
+         "worker_warns_once: a copy made did not end the run");
+   autosave_deinit();
+}
+
 static retro_atomic_int_t retire_returned =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t retire_timed_out =
@@ -14512,6 +14553,7 @@ int main(void)
    test_refused_landed_progress();
    test_worker_cut_stays_owed();
    test_worker_beside_other_copy();
+   test_worker_warns_once();
    test_late_memory_no_worker();
    test_retire_without_join();
    test_retire_no_memory();

@@ -82,6 +82,8 @@ static void content_mark_sized(unsigned slot,
 enum save_file_flags
 {
    SAVE_FILE_LOADED_NONBLANK    = (1 << 0),
+   /* Warned of a failed copy; the next one made clears it */
+   SAVE_FILE_COPY_WARNED        = (1 << 1),
    SAVE_FILE_BACKUP_FAILED      = (1 << 2),
    SAVE_FILE_BACKUP_NOTICED     = (1 << 3),
    SAVE_FILE_UNREADABLE_NOTICED = (1 << 4),
@@ -602,9 +604,12 @@ static bool save_file_pay(struct save_file *f, const char *path,
          }
          if (!hold)
          {
-            RARCH_WARN("[SRAM] Couldn't back up \"%s\" (%s) before "
-                  "writing it.\n", path,
-                  save_backups_reason_name((enum save_backup_reason)r));
+            if (     !unpaid
+                  || !(retro_atomic_fetch_or_int(&f->flags,
+                        SAVE_FILE_COPY_WARNED) & SAVE_FILE_COPY_WARNED))
+               RARCH_WARN("[SRAM] Couldn't back up \"%s\" (%s) before "
+                     "writing it.\n", path,
+                     save_backups_reason_name((enum save_backup_reason)r));
             return false;
          }
          /* Held before the notice is raised, so it names the file */
@@ -613,6 +618,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
                   ? SAVE_FILE_BACKUP_HELD : 0));
          return false;
       }
+      retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_COPY_WARNED);
       /* Once per reason a load, a state load or an outside change,
        * so a worker may log it. */
       if (res == SAVE_BACKUP_MADE)
