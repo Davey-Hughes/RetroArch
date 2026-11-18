@@ -2966,6 +2966,7 @@ static struct save_item_files
    unsigned registrations;
    /* Filled once a load, after retro_load_game(). */
    bool loaded;
+   bool loading;                /* inside content_load_items() */
    /* An item to fill or grow at the next frame start */
    bool fill_pending;
    /* Saves off: the first frame's seed ran */
@@ -3720,7 +3721,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
    const save_items_set_t *set;
 
    save_item_files.fill_pending = false;
-   content_check_items_reported(false);
+   content_check_items_reported(save_item_files.loading);
    /* blob_load() and loaded() may register again: the set is read
     * anew for each item, and a record carried across is not filled
     * twice. */
@@ -3805,11 +3806,15 @@ static bool content_fill_items_all(bool is_sram_load_disabled)
 /* Once a load, after retro_load_game() has returned. */
 static bool content_load_items(bool is_sram_load_disabled)
 {
+   bool ret;
    if (save_item_files.loaded)
       return false;
-   save_item_files.loaded = true;
+   save_item_files.loaded  = true;
+   save_item_files.loading = true;
    content_check_items_reported(true);
-   return content_fill_items_all(is_sram_load_disabled);
+   ret = content_fill_items_all(is_sram_load_disabled);
+   save_item_files.loading = false;
+   return ret;
 }
 
 void event_save_items_fill(bool is_sram_load_disabled)

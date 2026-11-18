@@ -400,6 +400,7 @@ static unsigned legacy_last_index;
 static size_t legacy_last_len;
 static bool legacy_reregister;
 static bool loaded_reregister;
+static bool loaded_reports_rtc;
 static unsigned loaded_in_set;
 /* get_generation()'s answer when used; can_snapshot()'s, and its calls */
 static uint64_t generation;
@@ -490,6 +491,8 @@ static void RETRO_CALLCONV item_loaded(unsigned item)
    {
       loaded_reregister = false;
       register_items(rereg_items, rereg_n);
+      if (loaded_reports_rtc)
+         late_rtc = true;
    }
 }
 
@@ -628,6 +631,7 @@ static void relaunch(void)
    legacy_last_len     = 0;
    legacy_reregister   = false;
    loaded_reregister   = false;
+   loaded_reports_rtc  = false;
    loaded_in_set       = 0;
    generation          = 0;
    use_generation      = false;
@@ -2364,6 +2368,42 @@ static void test_left_out_at_fill_copies_srm(void)
                == (how < 2 ? 1u : 0u),
             "left_out_fill: copied again");
    }
+}
+
+/* An item registered from loaded() and left out by the load's next
+ * fill pass: save RAM reads the .srm right after, so no copy is owed. */
+static void test_left_out_in_load_no_copy(void)
+{
+   char rtc[PATH_MAX_LENGTH];
+   unsigned char old[12];
+   struct retro_save_item items[1];
+   static struct retro_save_item late[1];
+
+   fill_bytes(old, sizeof(old), 0x31);
+   start();
+   path_init_savefile_rtc(srm_path);
+   set_savefile = srm_path;
+   fill_pathname(rtc, srm_path, ".rtc", sizeof(rtc));
+   put(srm_path, old, sizeof(old));
+   items[0] = buffer_item("first", flash_path);
+   register_items(items, 1);
+   late[0]               = buffer_item("late", rtc);
+   late[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   rereg_items           = late;
+   rereg_n               = 1;
+   loaded_reregister     = true;
+   loaded_reports_rtc    = true;
+   event_load_save_files(false);
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "left_out_in_load: save RAM not given back");
+   CHECK(!memcmp(legacy_ram, old, sizeof(old)),
+         "left_out_in_load: save RAM did not read its file");
+   legacy_ram[0] ^= 1;
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "left_out_in_load: save RAM not written");
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0),
+         "left_out_in_load: a copy of a file save RAM read");
 }
 
 /* Save RAM never read the .srm while an item replaced it: its first
@@ -12525,6 +12565,7 @@ int main(void)
    test_left_out_keeps_held();
    test_left_out_copies_srm();
    test_left_out_at_fill_copies_srm();
+   test_left_out_in_load_no_copy();
    test_left_out_taken_copies_srm();
    test_given_back_copies_srm();
    test_given_back_before_fill();
