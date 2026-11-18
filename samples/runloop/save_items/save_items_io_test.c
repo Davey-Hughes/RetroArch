@@ -62,28 +62,34 @@ int64_t test_time_usec(void);
 #define retro_eventcount_commit_wait_timeout test_commit_wait_timeout
 #define cpu_features_get_time_usec test_time_usec
 #include <retro_atomic.h>
-/* A swap of cas_watch runs cas_before once before it; one that fails
- * runs cas_failed once, then fails */
-static retro_atomic_int_t cas_armed = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* A swap of cas_watch runs cas_before once before it */
 static retro_atomic_int_t cas_before_armed =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t *cas_watch;
-static void (*cas_failed)(void);
 static void (*cas_before)(void);
 static bool io_test_cas(retro_atomic_int_t *p, int expected, int desired)
 {
-   bool ok;
    if (     retro_atomic_load_acquire_int(&cas_before_armed)
          && p == cas_watch
          && retro_atomic_cas_int(&cas_before_armed, 1, 0))
       cas_before();
-   ok = retro_atomic_cas_int(p, expected, desired) != 0;
-   if (     !ok && retro_atomic_load_acquire_int(&cas_armed)
-         && p == cas_watch
-         && retro_atomic_cas_int(&cas_armed, 1, 0))
-      cas_failed();
-   return ok;
+   return retro_atomic_cas_int(p, expected, desired) != 0;
 }
+/* A count of add_watch runs add_after once, just after it */
+static retro_atomic_int_t add_armed = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t *add_watch;
+static void (*add_after)(void);
+static int io_test_fetch_add(retro_atomic_int_t *p, int v)
+{
+   int old = retro_atomic_fetch_add_int(p, v);
+   if (     retro_atomic_load_acquire_int(&add_armed)
+         && p == add_watch
+         && retro_atomic_cas_int(&add_armed, 1, 0))
+      add_after();
+   return old;
+}
+#undef retro_atomic_fetch_add_int
+#define retro_atomic_fetch_add_int(p, v) io_test_fetch_add((p), (v))
 #undef retro_atomic_cas_int
 #define retro_atomic_cas_int(p, expected, desired) \
    io_test_cas((p), (expected), (desired))
@@ -10708,11 +10714,13 @@ static void test_moved_item_worker_keeps_held(void)
 }
 
 static struct save_file *moved_held_file;
+static bool moved_hold_ended;
 
-/* The worker's hold ends between the failed swap and what follows it */
+/* The worker's hold ends just after the move counts its new era */
 static void moved_hold_ends(void)
 {
    unsigned i;
+   moved_hold_ended = true;
    recovery_open_hold(false);
    for (i = 0; i < 5000; i++)
    {
@@ -10726,9 +10734,10 @@ static void moved_hold_ends(void)
 
 /* The old id's or type's last image, on its way through a failing copy
  * as the item moves on, stays in a file. @moment 0: before the hold;
- * 1: the hold ends as the move looks at it; 2: as 1, the new image held
- * by the main thread before any later check; 3: as 1, the new images
- * held by the worker, in one file. */
+ * 1: the hold ends as the move counts its era; 2: as 1, the new image
+ * held by the main thread before any later check; 3: as 1, the new
+ * images held by the worker, in one file; 4: as 2, the hold ending
+ * after the move. */
 static void moved_item_mid_write(unsigned named, unsigned moment,
       bool typed)
 {
@@ -10740,7 +10749,7 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
    struct retro_save_item items[1];
    autosave_t *h;
    /* v2's held file, then each image that took a file of its own */
-   static const unsigned told[] = { 2, 1, 2, 1 };
+   static const unsigned told[] = { 2, 1, 1, 1, 2 };
 
    start();
    path_mkdir(BLK);
@@ -10777,10 +10786,12 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
       runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
       autosave_check();
       wait_open_held();
-      moved_held_file = h->file;
-      cas_watch       = &h->file->held;
-      cas_failed      = moved_hold_ends;
-      retro_atomic_store_release_int(&cas_armed, 1);
+      moved_held_file  = h->file;
+      moved_hold_ended = false;
+      add_watch        = &h->file->era;
+      add_after        = moved_hold_ends;
+      if (moment != 4)
+         retro_atomic_store_release_int(&add_armed, 1);
    }
    else
    {
@@ -10794,9 +10805,13 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
    else
       items[0].id = "next";
    register_items(items, 1);
-   retro_atomic_store_release_int(&cas_armed, 0);
+   retro_atomic_store_release_int(&add_armed, 0);
    if (moment)
+   {
+      CHECK(moved_hold_ended == (moment != 4),
+            "moved_mid_write: the hold did not end where it should");
       recovery_open_hold(false);
+   }
    else
       retro_atomic_store_release_int(&stat_hold_mode, 0);
    wait_worker_done(h);
@@ -10804,7 +10819,7 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
    fill_bytes(v4, sizeof(v4), 0x44);
    memcpy(blob_state, v4, sizeof(v4));
    blob_len = sizeof(v4);
-   if (moment == 2)
+   if (moment == 2 || moment == 4)
    {
       event_save_files(true, false, false, true, NULL);
       CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -10843,7 +10858,7 @@ static void test_moved_item_mid_write(void)
 {
    unsigned named, moment;
    for (named = 0; named < 2; named++)
-      for (moment = 0; moment < 4; moment++)
+      for (moment = 0; moment < 5; moment++)
       {
          moved_item_mid_write(named, moment, false);
          moved_item_mid_write(named, moment, true);
