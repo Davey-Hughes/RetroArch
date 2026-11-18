@@ -7590,7 +7590,7 @@ static void test_retired_type_change(void)
    unsigned pass;
 
    memset(old, 0x21, sizeof(old));
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       start();
       put(sav_path, old, sizeof(old));
@@ -7611,12 +7611,16 @@ static void test_retired_type_change(void)
       items[0].id     = "b";
       items[0].format = "core:b";
       register_items(items, 1);
+      /* Registered again: the change is no longer the set's to show */
+      if (pass == 2)
+         register_items(items, 1);
       event_save_items_fill(false);
       CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
+                  == (pass != 2)
             && !memcmp(image(), last, sizeof(last)),
             "retired_type_change: not filled from the last image");
       wram[2] = 9;
-      if (pass)
+      if (pass == 1)
          CHECK(save_files() && holds(sav_path, old, sizeof(old)),
                "retired_type_change: written beside its writer");
       retired_release();
