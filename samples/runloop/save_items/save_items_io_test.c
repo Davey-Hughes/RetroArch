@@ -12436,7 +12436,8 @@ static void test_type_change_copy_named_worker(void)
             SAVE_BACKUPS_PLACE_COPIES, true);
       snprintf(line, sizeof(line), "%s|%s", srm_path, dir);
       CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
-            && logged('W', line) == 1, "copy_named_worker: not named");
+            && logged('W', line) == (pass == 2 ? 1u : 0u),
+            "copy_named_worker: not named, or logged from the check");
       if (pass == 0)
       {
          wram[0] ^= 0xff;

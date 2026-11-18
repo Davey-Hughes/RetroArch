@@ -3347,14 +3347,20 @@ static void save_item_take_waiting(const char *path, bool typed)
 }
 
 /* A core-changed copy of @path made for a type change is shown with
- * its folder. */
-static void save_item_told_type(struct save_file *f, const char *path)
+ * its folder; with @log, also in the log. */
+static void save_item_show_type(struct save_file *f, const char *path,
+      bool log)
 {
    int place;
    if (!f || !(place = retro_atomic_exchange_int(&f->type_place, 0)))
       return;
    save_file_place_notice(MSG_SAVE_ITEM_TYPE_CHANGED, path, place - 1,
-         true, true);
+         true, log);
+}
+
+static void save_item_told_type(struct save_file *f, const char *path)
+{
+   save_item_show_type(f, path, true);
 }
 
 /* The core-changed copy @f's claimed type owes is still to be made. */
@@ -4705,7 +4711,7 @@ static void autosave_items_check(void)
       autosave_serve(h);
       save_file_settle_held(h->file);
       save_file_check_notices(h->file, h->path, false);
-      save_item_told_type(h->file, h->path);
+      save_item_show_type(h->file, h->path, false);
       if (     !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || autosave_flush_waiting(h)
             || !autosave_fill_item(h))
@@ -4722,7 +4728,7 @@ static void autosave_items_check(void)
       autosave_t *h = autosave_state.retired[i];
       if (retro_atomic_load_acquire_int(&h->exited))
       {
-         save_item_told_type(h->file, h->path);
+         save_item_show_type(h->file, h->path, false);
          autosave_writer_free(h, false);
       }
       else
