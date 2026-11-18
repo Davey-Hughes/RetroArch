@@ -7813,11 +7813,11 @@ struct retro_save_item
 
    /**
     * Cross-core identity of the bytes. \c NULL means unknown: the frontend
-    * then treats the item as it treats every save today, never as
-    * incompatible with what its file holds. While the content stays loaded,
-    * an untagged item does not clear the tag its file was last written
-    * under: a later tagged item at that file is compared with that tag.
-    * Grammar:
+    * compares no tag for the item, but another storage kind, or another
+    * \c id at another size, is still another type than its file holds.
+    * While the content stays loaded, an untagged item does not clear the
+    * tag its file was last written under: a later tagged item at that file
+    * is compared with that tag. Grammar:
     *   "<system>:<memory>[+<memory>...]"  a raw hardware layout, segments in
     *                                        the listed order ("nes:wram+n163");
     *   "<core>:<name>[+<memory>...]"        a core-private layout, memories
