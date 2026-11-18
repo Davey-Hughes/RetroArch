@@ -3733,7 +3733,7 @@ static bool content_load_item_final(const save_items_set_t *set,
                & SAVE_FILE_UNREADABLE_NOTICED))
          save_file_notice(MSG_SAVE_FILE_UNREADABLE, h->path, true);
    }
-   else if (regs == save_item_files.registrations)
+   if (regs == save_item_files.registrations)
       save_item_files.files[i].took_image = true;
    return ok;
 }
@@ -3826,7 +3826,7 @@ static bool content_load_item_file(const save_items_set_t *set,
    free(buf);
 #ifdef HAVE_THREADS
    /* Its retired writer's last image, landed: as content_load_item_final() */
-   if (ok && w && regs == save_item_files.registrations)
+   if (w && regs == save_item_files.registrations)
       save_item_files.files[i].took_image = true;
 #endif
    return ok;

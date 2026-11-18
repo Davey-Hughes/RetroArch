@@ -9118,6 +9118,110 @@ static void test_fill_beside_flush(void)
    autosave_deinit();
 }
 
+/* A blob refuses its file's last image, still in the retired writer's
+ * hands, and changes before its own worker starts: that worker pays the
+ * refused image's copy and writes the change. */
+static void test_refused_final_progress(void)
+{
+   unsigned char old[12];
+   struct retro_save_item items[2];
+   autosave_t *h;
+   unsigned k;
+
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(sav_path, 2);
+   wram[1] = 0x45;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[1] = 0x46;
+   register_items(NULL, 0);
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   memcpy(blob_state, "prog", 4);
+   retired_release();
+   event_save_items_fill(false);
+   h = save_item_files.files ? save_item_files.files[0].autosave : NULL;
+   CHECK(h != NULL, "refused_final_progress: no worker");
+   if (h)
+   {
+      wait_requested(h);
+      h->interval = 0;
+      for (k = 0; k < 4; k++)
+         capture(h);
+   }
+   CHECK(holds(sav_path, "prog", 4),
+         "refused_final_progress: the change not written");
+   CHECK(copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1,
+         "refused_final_progress: the refused image not copied");
+   autosave_deinit();
+}
+
+/* The same with the last image landed and its writer not reaped: the
+ * change reaches the file by the time the blob leaves. */
+static void test_refused_landed_progress(void)
+{
+   unsigned char old[12];
+   struct retro_save_item items[2];
+   autosave_t *h;
+   autosave_t *w;
+   unsigned k;
+
+   memset(old, 0x21, sizeof(old));
+   start();
+   put(sav_path, old, sizeof(old));
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(w = start_autosave(false)))
+      return;
+   wram[1] = 0x46;
+   register_items(NULL, 0);
+   for (k = 0; k < 5000 && !retro_atomic_load_acquire_int(&w->exited); k++)
+      retro_sleep(1);
+   CHECK(     retro_atomic_load_acquire_int(&w->exited)
+         && autosave_state.num_retired == 1,
+         "refused_landed_progress: the writer not ended, or reaped");
+   items[1] = blob_item("b", sav_path);
+   register_items(items + 1, 1);
+   memcpy(blob_state, "keep", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   memcpy(blob_state, "prog", 4);
+   retired_gone();
+   event_save_items_fill(false);
+   h = save_item_files.files ? save_item_files.files[0].autosave : NULL;
+   CHECK(h != NULL, "refused_landed_progress: no worker");
+   if (h)
+   {
+      wait_requested(h);
+      h->interval = 0;
+      for (k = 0; k < 4; k++)
+         capture(h);
+   }
+   register_items(NULL, 0);
+   retired_gone();
+   CHECK(holds(sav_path, "prog", 4),
+         "refused_landed_progress: the change lost at the leave");
+   CHECK(copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1,
+         "refused_landed_progress: the refused file not copied");
+   autosave_deinit();
+}
+
 static retro_atomic_int_t retire_returned =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t retire_timed_out =
@@ -14289,6 +14393,8 @@ int main(void)
    test_item_writer_retired_at_set();
    test_item_worker_flush();
    test_fill_beside_flush();
+   test_refused_final_progress();
+   test_refused_landed_progress();
    test_late_memory_no_worker();
    test_retire_without_join();
    test_retire_no_memory();
