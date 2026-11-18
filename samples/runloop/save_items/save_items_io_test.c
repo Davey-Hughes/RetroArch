@@ -2065,13 +2065,15 @@ static void test_given_back_unsized(void)
 
 /* An item replacing save RAM that a later call leaves out keeps save
  * RAM retired until its last image is written; then save RAM's own
- * writer takes the file, with no copy and no notice. A menu flush
- * writes the item, and save RAM only once given back. Left out before its first
- * fill, it gives save RAM back at once. */
+ * writer takes the file, copying that image once, with no notice. A
+ * menu flush writes the item, and save RAM only once given back. Left
+ * out before its first fill, it gives save RAM back at once, and the
+ * file save RAM then reads is not copied. */
 static void test_left_out_item_gives_back(void)
 {
    struct retro_save_item items[1];
    unsigned char older[12];
+   unsigned char last[12];
    unsigned char on_disk[16];
 
    start();
@@ -2090,6 +2092,7 @@ static void test_left_out_item_gives_back(void)
    CHECK(holds(srm_path, older, sizeof(older)),
          "gives_back: item not written");
    wram[0]       = 2;
+   memcpy(last, image(), sizeof(last));
    items[0].path = NULL;
    register_items(items, 1);
    CHECK(save_item_files.num_orphans == 1
@@ -2109,9 +2112,11 @@ static void test_left_out_item_gives_back(void)
    save_files();
    CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
          "gives_back: save RAM's next write");
-   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
-         && notice_num == 0,
-         "gives_back: a copy or a notice");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "gives_back: the last image not copied once");
+   CHECK(notice_num == 0, "gives_back: a notice");
 
    start();
    path_init_savefile_rtc(srm_path);
@@ -2126,6 +2131,10 @@ static void test_left_out_item_gives_back(void)
    CHECK(event_load_save_files(false)
          && !memcmp(legacy_ram, on_disk, sizeof(on_disk)),
          "gives_back: save RAM not loaded");
+   legacy_ram[0] ^= 1;
+   save_files();
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "gives_back: a file save RAM read copied");
 }
 
 /* A filled blob replacing save RAM left out when its image cannot be
@@ -2258,6 +2267,95 @@ static void test_left_out_keeps_held(void)
    event_save_files(true, false, true, true, NULL);
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "left_out_held: the held image gone once copies work");
+}
+
+/* Save RAM never read the .srm while an item replaced it: its first
+ * write after the item leaves, with an image (pass 1) or without one,
+ * copies the file once. How: 0 the item was at another file, 1 at the
+ * .srm, 2 another item waits for its fill at the .srm. */
+static void test_left_out_copies_srm(void)
+{
+   unsigned how, pass;
+   unsigned char old[12];
+   struct retro_save_item items[2];
+
+   for (how = 0; how < 3; how++)
+      for (pass = 0; pass < 2; pass++)
+      {
+         start();
+         path_init_savefile_rtc(srm_path);
+         fill_bytes(old, sizeof(old), 0x31);
+         put(srm_path, old, sizeof(old));
+         put(flash_path, "abcd", 4);
+         items[0] = blob_item("flash", how == 1 ? srm_path : flash_path);
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+         register_items(items, 1);
+         event_load_save_files(false);
+         memset(legacy_ram, 9, sizeof(legacy_ram));
+         blob_fail_save = !pass;
+         items[0].path  = NULL;
+         items[1]       = buffer_item("y", srm_path);
+         register_items(items, how == 2 ? 2 : 1);
+         blob_fail_save = false;
+         save_files();
+         CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+               "left_out_copies: save RAM not given back");
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+               && holding(BACKUPS, old, sizeof(old)) == 1,
+               "left_out_copies: the file not copied once");
+         legacy_ram[0] ^= 1;
+         save_files();
+         CHECK(copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1,
+               "left_out_copies: copied again");
+      }
+
+   /* No file: nothing is owed, so a save making no copies writes it */
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(flash_path, "abcd", 4);
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   blob_fail_save = true;
+   items[0].path  = NULL;
+   register_items(items, 1);
+   blob_fail_save = false;
+   event_save_files(true, false, false, false, NULL);
+   CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "left_out_copies: a copy owed with no file");
+}
+
+/* An image a filled item took from the one that left gives save RAM
+ * back too: the file is still copied before it is written over. */
+static void test_left_out_taken_copies_srm(void)
+{
+   unsigned char old[12];
+   struct retro_save_item items[2];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(old, sizeof(old), 0x41);
+   put(srm_path, old, sizeof(old));
+   items[0]               = blob_item("flash", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   blob_state[0] ^= 1;
+   items[0].path  = NULL;
+   register_items(items, 1);
+   items[1]       = blob_item("y", srm_path);
+   register_items(items, 2);
+   event_save_items_fill(false);
+   CHECK(     !save_item_files.num_orphans
+         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "left_out_taken: the image not taken, or save RAM kept");
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   save_files();
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, old, sizeof(old)) == 1,
+         "left_out_taken: the file not copied once");
 }
 
 /* Save RAM the core reports only after it registered: an item at the
@@ -11000,6 +11098,8 @@ int main(void)
    test_left_out_item_gives_back();
    test_left_out_no_image();
    test_left_out_keeps_held();
+   test_left_out_copies_srm();
+   test_left_out_taken_copies_srm();
    test_reported_at_fill();
    test_left_late_copied();
    test_old_file_unlisted();

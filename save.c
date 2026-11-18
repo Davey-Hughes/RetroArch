@@ -3000,6 +3000,17 @@ static void save_item_files_unlink(void)
       save_item_files.orphans[i].file = NULL;
 }
 
+/* Retired, memory @type never read its file: the memory's first write
+ * over it, once given back, copies it first. */
+static void save_item_owe_unread(unsigned type)
+{
+   unsigned k;
+   for (k = 0; task_save_files && k < task_save_files->size; k++)
+      if (     (unsigned)task_save_files->elems[k].attr.i == type
+            && path_is_valid(task_save_files->elems[k].data))
+         save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
+}
+
 static void save_item_orphans_free(void)
 {
    unsigned i;
@@ -3154,6 +3165,7 @@ static void save_item_take_waiting(const char *path, bool typed)
             continue;
          }
          save_file_owe_bits(o->file, o->owe_after);
+         save_item_owe_unread(o->memory);
          save_items_unretire(o->memory);
          free(o->path);
          free(o->data);
@@ -4189,6 +4201,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             save_file_keep_recovery_at(o->file, o->path);
       }
       save_file_owe_bits(o->file, o->owe_after);
+      save_item_owe_unread(o->memory);
       save_items_unretire(o->memory);
       free(o->path);
       free(o->data);
@@ -4760,6 +4773,8 @@ static void save_item_file_close(const save_items_set_t *old,
          if (r->file && memory != RETRO_SAVE_NO_LEGACY_MEMORY)
             retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
                   SAVE_FILE_HELD_NONE);
+         if (r->taken_up)
+            save_item_owe_unread(memory);
          save_items_unretire(memory);
       }
       return;
