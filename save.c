@@ -3306,6 +3306,9 @@ static void save_file_claim(struct save_file *f, const save_item_t *it)
    save_file_type_owed(f);
    f->type_newest_other = save_items_held_other(
          f->type_owed ? &f->type_claim : &f->type_held, it);
+   /* Another type's held image is no older version of this one's */
+   if (f->type_newest_other)
+      save_file_keep_held(f);
    if (!save_items_held_other(&f->type_held, it))
    {
       if (f->type_owed)

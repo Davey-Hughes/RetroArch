@@ -11292,6 +11292,66 @@ static void test_blob_leaves_worker(void)
 }
 #endif
 
+/* One id changing type: each type's held image stays, also when the
+ * first type comes back. */
+static void test_type_record_keeps_held(void)
+{
+   unsigned named;
+   for (named = 0; named < 2; named++)
+   {
+      unsigned char v1[16];
+      unsigned char other[20];
+      unsigned char v2[16];
+      unsigned char v3[16];
+      unsigned char v4[16];
+      struct retro_save_item items[1];
+
+      start();
+      path_mkdir(BLK);
+      path_init_savefile_rtc(blk_srm);
+      fill_bytes(v1, sizeof(v1), 0xb0);
+      put(blk_srm, v1, sizeof(v1));
+      items[0]        = blob_item("flash", blk_srm);
+      items[0].format = "core:a";
+      if (named)
+         items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+      block_copies(true);
+      fill_bytes(v2, sizeof(v2), 0x70);
+      memcpy(blob_state, v2, sizeof(v2));
+      blob_len = sizeof(v2);
+      event_save_files(true, false, false, true, NULL);
+      CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
+            "type_keeps_held: the first image not held");
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      fill_bytes(v3, sizeof(v3), 0x33);
+      memcpy(blob_state, v3, sizeof(v3));
+      blob_len = sizeof(v3);
+      event_save_files(true, false, false, true, NULL);
+      event_save_files(true, false, false, true, NULL);
+      CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
+            && holding("cfg/recovery", v3, sizeof(v3)) == 1,
+            "type_keeps_held: the old type's image replaced");
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      fill_bytes(v4, sizeof(v4), 0x44);
+      memcpy(blob_state, v4, sizeof(v4));
+      blob_len = sizeof(v4);
+      event_save_files(true, false, false, true, NULL);
+      CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
+            && holding("cfg/recovery", v3, sizeof(v3)) == 1
+            && holding("cfg/recovery", v4, sizeof(v4)) == 1,
+            "type_keeps_held: an image replaced when the type came back");
+      block_copies(false);
+   }
+}
+
 /* A type change's copy that cannot be made: the file is never written
  * over, and each image that cannot be written goes to a recovery file.
  * Passes: the save of the files (0); the leaving item's last image
@@ -13182,6 +13242,7 @@ int main(void)
    test_blob_leaves_worker();
    test_unreadable_file_worker();
 #endif
+   test_type_record_keeps_held();
    test_type_change_uncopied();
 #ifdef HAVE_THREADS
    test_item_in_place_worker();
