@@ -2091,38 +2091,26 @@ void save_items_held_follow(save_items_held_t *held, const save_item_t *it)
       held->size = save_items_held_size(it);
 }
 
-/* Marks each frontend-owned item of @set, new or kept, whose file an
- * item of @cur other than its own kept another way, or whose own kept
- * id there changed its format other than by appending or cutting. */
-static void save_items_mark_type_changes(save_items_check_t *c,
-      save_items_set_t *set, const save_items_set_t *cur)
+/* Finds each frontend-owned item of @set whose own kept id changed its
+ * format at its file other than by appending or cutting. */
+static void save_items_find_format_changes(save_items_check_t *c,
+      const save_items_set_t *set, const save_items_set_t *cur)
 {
-   unsigned i, j;
+   unsigned i;
    for (i = 0; i < set->num_items; i++)
    {
-      save_item_t *it = &set->items[i];
-      if (!save_items_frontend_owned(it))
-         continue;
-      if (     it->prev != SAVE_ITEMS_NONE
+      const save_item_t *it = &set->items[i];
+      if (     save_items_frontend_owned(it)
+            && it->prev != SAVE_ITEMS_NONE
             && string_is_equal(cur->items[it->prev].path, it->path)
             && save_items_tags_unrelated(cur->items[it->prev].item.format,
                   it->item.format))
-      {
-         it->type_changed = true;
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_FORMAT,
                RETRO_SAVE_VERDICT_IGNORED,
                "SET_SAVE_INTERFACE, \"Layout changes\"",
                "\"%s\": it was \"%s\" at this file, and a layout changes "
                "only by a trailing \"+<memory>\"; a copy of the file is "
                "kept", it->item.format, cur->items[it->prev].item.format);
-      }
-      for (j = 0; j < cur->num_items; j++)
-         if (     j != it->prev
-               && cur->items[j].path
-               && string_is_equal_case_insensitive(cur->items[j].path,
-                     it->path)
-               && !save_items_same_type(&cur->items[j].item, &it->item))
-            it->type_changed = true;
    }
 }
 
@@ -2521,7 +2509,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    if (cur)
    {
       save_items_match_moves(set, cur);
-      save_items_mark_type_changes(&c, set, cur);
+      save_items_find_format_changes(&c, set, cur);
    }
 
    save_items_check_end(&c);

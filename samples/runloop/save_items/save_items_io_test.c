@@ -4479,9 +4479,8 @@ static void test_type_change_waiting(void)
    items[0].id     = "b";
    items[0].format = "core:b";
    register_items(items, 1);
-   CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
-         && save_item_files.num_orphans == 1,
-         "type_change_waiting: no type change");
+   CHECK(save_item_files.num_orphans == 1,
+         "type_change_waiting: no last image");
    event_save_items_fill(false);
    CHECK(!memcmp(image(), want, sizeof(want)),
          "type_change_waiting: not filled from the last image");
@@ -5444,7 +5443,6 @@ static void test_orphan_no_memory_type_change(void)
  * there copies the file before its first write. */
 static void test_kept_move_type_change(void)
 {
-   const save_items_state_t *st = save_items_state_get_ptr();
    unsigned char want[12];
    unsigned char want_card[6];
    unsigned char at_a[12];
@@ -5464,9 +5462,8 @@ static void test_kept_move_type_change(void)
    memcpy(want_card, card, sizeof(want_card));
    items[0].path = card_path;
    register_items(items, 1);
-   CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
-         && save_item_files.num_orphans == 2,
-         "kept_move: not a type change");
+   CHECK(save_item_files.num_orphans == 2,
+         "kept_move: no last images");
    event_save_items_fill(false);
    CHECK(!memcmp(wram, want_card, sizeof(want_card)),
          "kept_move: not filled from the last image");
@@ -5494,9 +5491,6 @@ static void test_kept_move_type_change(void)
    items[0].path = card_path;
    items[1].path = a_sav;
    register_items(items, 2);
-   CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
-         && save_items_state_get_ptr()->current->items[1].type_changed,
-         "kept_move: the swap not type changes");
    event_save_items_fill(false);
    CHECK(     !memcmp(wram, want_card, sizeof(want_card))
          && !memcmp(card, want, sizeof(card)),
@@ -5518,15 +5512,10 @@ static void test_kept_move_type_change(void)
    items[1].format = "core:c+rtc";
    register_items(items, 2);
    CHECK(     save_item_files.files[0].taken_up
-         && save_item_files.files[1].taken_up
-         && !st->current->items[0].type_changed
-         && !st->current->items[1].type_changed,
+         && save_item_files.files[1].taken_up,
          "kept_move: a grown format not carried");
    items[0].format = "core:b";
    register_items(items, 2);
-   CHECK(     st->current->items[0].type_changed
-         && !st->current->items[1].type_changed,
-         "kept_move: another format not a type change");
    memcpy(at_card, image(), sizeof(at_card));
    wram[6] = 3;
    CHECK(     save_files() && holds(card_path, image(), 12)
@@ -9151,9 +9140,7 @@ static void test_retired_type_change(void)
       if (pass == 2)
          register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(     save_items_state_get_ptr()->current->items[0].type_changed
-                  == (pass != 2)
-            && !memcmp(image(), last, sizeof(last)),
+      CHECK(!memcmp(image(), last, sizeof(last)),
             "retired_type_change: not filled from the last image");
       wram[2] = 9;
       if (pass == 1)

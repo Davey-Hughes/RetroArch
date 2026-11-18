@@ -80,10 +80,6 @@ typedef struct save_item
    unsigned prev;
    /* Index of the same id in the set that replaced this one. */
    unsigned next;
-   /* New to the set or moved, at a file another item of the replaced
-    * set used with another format or size: a safety copy is owed
-    * before its first write. */
-   bool type_changed;
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
