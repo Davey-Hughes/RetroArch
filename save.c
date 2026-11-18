@@ -142,6 +142,8 @@ struct save_file
    /* enum save_file_held; held_path is named before MADE and never
     * changes after */
    retro_atomic_int_t held;
+   /* Set while BUSY: the image being held stays in its file */
+   retro_atomic_int_t held_keep;
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
@@ -207,6 +209,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->type_place, 0);
    retro_atomic_int_init(&f->cut_place, 0);
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
+   retro_atomic_int_init(&f->held_keep, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -366,7 +369,14 @@ static bool save_file_hold(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make)
 {
    bool ok = false;
-   int was = retro_atomic_load_acquire_int(&f->held);
+   int was;
+   if (     retro_atomic_load_acquire_int(&f->held_keep)
+         && (   retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
+                  SAVE_FILE_HELD_NONE)
+             || retro_atomic_load_acquire_int(&f->held)
+                  == SAVE_FILE_HELD_NONE))
+      retro_atomic_store_release_int(&f->held_keep, 0);
+   was = retro_atomic_load_acquire_int(&f->held);
    if (     !len || was == SAVE_FILE_HELD_BUSY
          || (was == SAVE_FILE_HELD_NONE && !make)
          || !retro_atomic_cas_int(&f->held, was, SAVE_FILE_HELD_BUSY))
@@ -390,6 +400,16 @@ static bool save_file_hold(struct save_file *f, const char *path,
    }
    retro_atomic_store_release_int(&f->held, was);
    return ok;
+}
+
+/* The image @f holds stays: the next hold makes another file */
+static void save_file_keep_held(struct save_file *f)
+{
+   if (     f
+         && !retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
+               SAVE_FILE_HELD_NONE)
+         && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_BUSY)
+      retro_atomic_store_release_int(&f->held_keep, 1);
 }
 
 /* @a and @b name the same file: Windows lists a folder's files with a
@@ -4996,6 +5016,9 @@ void event_save_items_registered(void)
       {
          files[next] = save_item_files.files[i];
          files[next].start_failed = false;
+         if (!string_is_equal(old->items[i].item.id,
+                  set->items[next].item.id))
+            save_file_keep_held(save_file_at(set->items[next].path));
 #ifdef HAVE_THREADS
          if (files[next].autosave)
             files[next].autosave->item = next;
