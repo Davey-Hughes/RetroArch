@@ -2802,6 +2802,16 @@ static void test_orphan_recovered_unwritten(void)
             && holding("cfg/recovery", want, sizeof(want)) == 1,
             pass ? "orphan_recovered: not recovered at a synced save"
                  : "orphan_recovered: not recovered before a state load");
+      /* Its own recovery file, not the held one beside it */
+      if (!pass)
+      {
+         struct save_file *f = save_file_at(blk_srm);
+         CHECK(     f
+               && retro_atomic_load_acquire_int(&f->held)
+                  == SAVE_FILE_HELD_NONE
+               && logged('W', "Unsaved progress:") == 1,
+               "orphan_recovered: held before a state load");
+      }
    }
 }
 
