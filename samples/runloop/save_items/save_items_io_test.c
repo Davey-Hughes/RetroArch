@@ -4388,6 +4388,43 @@ static void test_type_change_nowhere(void)
    }
 }
 
+/* The new type's item gone with nothing of its own to write: the old
+ * image's copy alone fails the save, and the reply says so. */
+static void test_type_change_nowhere_gone(void)
+{
+   unsigned char file[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   memcpy(file, image(), sizeof(file));
+   put(blk_srm, file, sizeof(file));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(want, image(), sizeof(want));
+   items[0] = blob_item("b", blk_srm);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   blob_len = 0;
+   register_items(NULL, 0);
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && save_item_files.num_orphans == 1
+         && holds(blk_srm, file, sizeof(file)),
+         "type_nowhere_gone: replied saved");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   block_copies(false);
+   CHECK(     save_files() && !save_item_files.num_orphans
+         && copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BLK "/backups", want, sizeof(want)) == 1,
+         "type_nowhere_gone: the copy is not the last image");
+}
+
 /* Another type at a file whose last image still waits, the set empty
  * between (pass 0): that image is copied before the new item's write.
  * The same tag (1) or none (2) owes no copy. */
@@ -11237,6 +11274,7 @@ int main(void)
    test_type_change_untouched();
    test_waiting_untouched_larger();
    test_type_change_nowhere();
+   test_type_change_nowhere_gone();
    test_type_change_empty_between();
    test_refused_twice();
    test_type_change_twice();
