@@ -139,13 +139,15 @@ struct save_file
    retro_atomic_int_t type_place;
    /* The place of the last cut copy (SAVE_FILE_CUT_COPIED) */
    retro_atomic_int_t cut_place;
-   /* enum save_file_held; held_path is named before MADE and stays
-    * until MADE ends */
+   /* enum save_file_held; held_path is the hold's own (BUSY), others
+    * know its file by held_place and held_name, set before MADE */
    retro_atomic_int_t held;
    /* Counts the moves to another id or type, each image taken at one
     * count; held_era is the held image's */
    retro_atomic_int_t era;
    retro_atomic_int_t held_era;
+   retro_atomic_int_t held_place;
+   retro_atomic_int_t held_name;
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
@@ -220,6 +222,8 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
    retro_atomic_int_init(&f->era, 0);
    retro_atomic_int_init(&f->held_era, 0);
+   retro_atomic_int_init(&f->held_place, 0);
+   retro_atomic_int_init(&f->held_name, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -381,6 +385,16 @@ static int save_file_era(struct save_file *f)
    return f ? retro_atomic_load_acquire_int(&f->era) : 0;
 }
 
+/* Equal for two spellings of one file, as save_file_same_path() */
+static int save_file_held_name(const char *path)
+{
+   uint32_t hash = 5381;
+   for (; *path; path++)
+      hash = hash * 33
+         + (unsigned char)(*path == '\\' ? '/' : TOLOWER(*path));
+   return (int)(hash & 0x7fffffff);
+}
+
 /* @data in a recovery file of its own, the held one being another
  * era's */
 static bool save_file_hold_aside(struct save_file *f, const char *path,
@@ -404,9 +418,10 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
 /* @data, taken at @era and meant for @path, in the session's one
  * recovery file while a copy @path owes fails: made once (with @make),
  * then replaced as the image changes. Never over another era's image.
- * False when no file holds it. */
-static bool save_file_hold(struct save_file *f, const char *path,
-      const void *data, size_t len, bool sync, bool make, int era)
+ * False when no file holds it. @rec, when given, names the held file. */
+static bool save_file_hold_named(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync, bool make, int era,
+      char *rec, size_t rec_len)
 {
    bool ok       = false;
    bool existing = false;
@@ -448,6 +463,10 @@ static bool save_file_hold(struct save_file *f, const char *path,
       {
          was = SAVE_FILE_HELD_MADE;
          retro_atomic_store_release_int(&f->held_era, era);
+         retro_atomic_store_release_int(&f->held_place,
+               (int)save_backups_place_of(f->held_path));
+         retro_atomic_store_release_int(&f->held_name,
+               save_file_held_name(f->held_path));
       }
       /* Another image's file: the next image makes one of its own */
       else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
@@ -459,8 +478,16 @@ static bool save_file_hold(struct save_file *f, const char *path,
                SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_RECOVERY_MADE);
       }
    }
+   if (ok && rec)
+      strlcpy(rec, f->held_path, rec_len);
    retro_atomic_store_release_int(&f->held, was);
    return ok;
+}
+
+static bool save_file_hold(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync, bool make, int era)
+{
+   return save_file_hold_named(f, path, data, len, sync, make, era, NULL, 0);
 }
 
 /* Main thread: a held image of an earlier era stays in its file */
@@ -502,7 +529,8 @@ static bool save_file_unhold(struct save_file *f, const char *rec)
 {
    return   f
          && retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE
-         && save_file_same_path(f->held_path, rec)
+         &&    retro_atomic_load_acquire_int(&f->held_name)
+            == save_file_held_name(rec)
          && retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
             SAVE_FILE_HELD_NONE);
 }
@@ -750,7 +778,7 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
             && !(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_NOTICED)
                & SAVE_FILE_HELD_NOTICED))
          save_file_rec_notice(path,
-               (int)save_backups_place_of(f->held_path), log);
+               retro_atomic_load_acquire_int(&f->held_place), log);
    }
    else if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_NOTICED)
             & SAVE_FILE_BACKUP_NOTICED))
@@ -2765,12 +2793,18 @@ static bool content_save_image(struct save_file *f, const char *path,
          RARCH_WARN("[SRAM] \"%s\" not emptied: it could not be "
                "backed up.\n", path);
       /* At a close: into the session's recovery file, named already */
-      if (     !flush && f
-            && save_file_hold(f, path, data, len, sync, false,
-               save_file_era(f)))
+      if (!flush && f)
       {
-         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", f->held_path);
-         return false;
+         bool held;
+         char *rec = (char*)calloc(1, PATH_MAX_LENGTH);
+         held      = save_file_hold_named(f, path, data, len, sync, false,
+               save_file_era(f), rec, rec ? PATH_MAX_LENGTH : 0);
+         if (held)
+            RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n",
+                  rec && *rec ? rec : path);
+         free(rec);
+         if (held)
+            return false;
       }
       if (     !save_file_recover(f, path, data, len, sync)
             && f)

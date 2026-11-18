@@ -11039,6 +11039,36 @@ static void test_two_writers_one_name(void)
    block_copies(false);
 }
 
+/* Another thread's reads of the held file do not touch held_path, which
+ * the next hold rewrites */
+static void test_held_file_read_outside_hold(void)
+{
+   static char rec[PATH_MAX_LENGTH];
+   unsigned char v2[16];
+   struct save_file *f;
+   size_t i;
+
+   start();
+   path_mkdir(BLK);
+   f = save_file_at(blk_srm);
+   block_copies(true);
+   fill_bytes(v2, sizeof(v2), 0x70);
+   CHECK(save_file_hold(f, blk_srm, v2, sizeof(v2), false, true,
+            save_file_era(f)), "held_read: not held");
+   strlcpy(rec, f->held_path, sizeof(rec));
+   f->held_path[0] = '\0';
+   save_file_backup_notice(f, blk_srm, true, false);
+   CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && strstr(notice_last, "recovery"),
+         "held_read: the notice's folder taken from held_path");
+   /* As a Windows folder listing may spell it */
+   for (i = 0; rec[i]; i++)
+      rec[i] = rec[i] == '/' ? '\\' : TOUPPER(rec[i]);
+   CHECK(save_file_unhold(f, rec),
+         "held_read: the held file not known without held_path");
+   block_copies(false);
+}
+
 /* After a move, a worker's kept images share one held file */
 static void test_moved_item_kept_flush(void)
 {
@@ -14123,6 +14153,7 @@ int main(void)
    test_moved_item_same_bytes();
    test_hold_makes_own_file();
    test_two_writers_one_name();
+   test_held_file_read_outside_hold();
    test_moved_item_kept_flush();
    test_slot_worker_era();
    test_hold_eras();
