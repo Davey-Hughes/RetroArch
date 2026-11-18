@@ -1645,7 +1645,7 @@ static void lane_save_file_case(void)
    string_list_append(task_save_files, "sub/Game.srm", attr);
    string_list_append(task_save_files, "SUB\\game.srm", attr);
 #endif
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
    CHECK(save_file_get(0) && save_file_get(0) == save_file_get(2),
          "by_case: two spellings, two states");
 #ifdef _WIN32

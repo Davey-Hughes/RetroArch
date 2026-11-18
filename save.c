@@ -31,6 +31,9 @@
 #include <retro_atomic.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -167,7 +170,7 @@ static bool save_path_equal(const char *a, const char *b)
    return *a == *b;
 }
 #define SAVE_PATH_EQUAL(a, b) save_path_equal(a, b)
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
 #define SAVE_PATH_EQUAL(a, b) string_is_equal_noncase(a, b)
 #else
 #define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
