@@ -9031,6 +9031,27 @@ static void test_given_back_deinit(void)
          "given_back_deinit: the last image not copied once");
 }
 
+/* The item back while its retired writer still writes its last image:
+ * save RAM stays retired, so that writer's end owes no copy. */
+static void test_given_back_returns_worker(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   if (!given_back_held(items, older, last))
+      return;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   retired_release();
+   wram[0] = 3;
+   save_files();
+   CHECK(     holds(srm_path, image(), 12)
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "given_back_returns_worker: copied with save RAM retired again");
+   autosave_deinit();
+}
+
 /* An item leaving with no image while its worker writes the held
  * recovery file: the image that worker holds stays, and save RAM,
  * given back, is held in a file of its own. */
@@ -11743,6 +11764,7 @@ int main(void)
    test_given_back_autosave();
    test_given_back_reinit();
    test_given_back_deinit();
+   test_given_back_returns_worker();
    test_left_out_worker_keeps_held();
    test_cut_owed_inside_copy();
    test_type_change_copy_named_worker();

@@ -4400,7 +4400,7 @@ static void autosave_writer_free(autosave_t *h, bool log)
    if (hand_held)
       retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_MADE,
             SAVE_FILE_HELD_NONE);
-   save_file_owe_bits(f, owed);
+   save_file_owe_bits(f, save_item_owed_now(f->path, owed));
 }
 
 /* Each item writer's request; then each retired one is freed once
