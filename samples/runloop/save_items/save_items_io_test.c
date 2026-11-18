@@ -3541,6 +3541,124 @@ static void test_orphan_core_other_case(void)
 }
 #endif
 
+/* A core-owned item registered after the card left, before the card's
+ * last image is written: the image is dropped and logged, at the same
+ * file (pass 0) or in a folder selecting it (1). Names that differ by
+ * case (2, 3) are one file on Windows, two where case keeps them apart,
+ * and there the image is written. */
+static void test_orphan_core_after_close(void)
+{
+   char dir[PATH_MAX_LENGTH];
+   char upper_dir[PATH_MAX_LENGTH];
+   char file[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   static const char *const inc[] = { "*.bin", NULL };
+   struct retro_save_item items[1];
+   struct retro_save_item core[1];
+   unsigned pass;
+#if defined(__APPLE__)
+   unsigned passes = 2;
+#else
+   unsigned passes = 4;
+#endif
+#if defined(_WIN32)
+   bool apart      = false;
+#else
+   bool apart      = true;
+#endif
+
+   fill_pathname_join(dir, dir_s, "cards", sizeof(dir));
+   fill_pathname_join(upper_dir, dir_s, "CARDS", sizeof(upper_dir));
+   fill_pathname_join(other, dir, "card.bin", sizeof(other));
+   for (pass = 0; pass < passes; pass++)
+   {
+      bool dropped = pass < 2 || !apart;
+      fill_pathname_join(file, dir, pass == 2 ? "Card.bin" : "card.bin",
+            sizeof(file));
+      start();
+      clear_dir(dir);
+      path_mkdir(dir);
+      put(file, "ABCDEF", 6);
+      items[0] = card_item("card", file);
+      register_items(items, 1);
+      event_load_save_files(false);
+      card[0] = 'z';
+      register_items(NULL, 0);
+      CHECK(save_item_files.num_orphans == 1,
+            "orphan_core_after: no last image waiting");
+      memset(&core[0], 0, sizeof(core[0]));
+      core[0].id            = "core";
+      core[0].label         = "Core";
+      core[0].path          = (pass & 1) ? (pass == 3 ? upper_dir : dir)
+                                         : other;
+      core[0].storage       = (pass & 1) ? RETRO_SAVE_STORAGE_CORE_FOLDER
+                                         : RETRO_SAVE_STORAGE_CORE_FILE;
+      core[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+      core[0].include       = (pass & 1) ? inc : NULL;
+      core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      register_items(core, 1);
+      if (dropped)
+         put(file, "CORE!!!", 7);
+      save_files();
+      CHECK(!save_item_files.num_orphans,
+            "orphan_core_after: the image still waits");
+      if (dropped)
+         CHECK(     holds(file, "CORE!!!", 7)
+               && logged('W', "core-owned") == 1,
+               "orphan_core_after: written over the core's file");
+      else
+         CHECK(     holds(file, "zBCDEF", 6)
+               && !logged('W', "core-owned"),
+               "orphan_core_after: another file's image not written");
+      fill_pathname_join(file, dir, "backups", sizeof(file));
+      clear_dir(file);
+      path_rmdir(file);
+      clear_dir(dir);
+      path_rmdir(dir);
+   }
+
+   /* The memory a left-out item's image retired: given back, unless its
+    * own file is the core's now */
+   for (pass = 0; pass < 2; pass++)
+   {
+      const char *path = pass ? srm_path : a_sav;
+      start();
+      legacy_size = 12;
+      path_init_savefile_rtc(srm_path);
+      items[0]               = buffer_item("srm", path);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0]       = 1;
+      items[0].path = NULL;
+      register_items(items, 1);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "orphan_core_after: the left-out image not waiting");
+      memset(&core[0], 0, sizeof(core[0]));
+      core[0].id            = "core";
+      core[0].label         = "Core";
+      core[0].path          = path;
+      core[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+      core[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+      core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      register_items(core, 1);
+      put(path, "CORE!!!", 7);
+      memset(legacy_ram, 9, 12);
+      save_files();
+      save_files();
+      CHECK(holds(path, "CORE!!!", 7),
+            "orphan_core_after: the memory's image over the core's file");
+      CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+                  == (pass == 1)
+            && !logged('W', "reported only now"),
+            "orphan_core_after: the memory's retirement");
+      if (!pass)
+         CHECK(holds(srm_path, legacy_ram, 12),
+               "orphan_core_after: the memory not given back");
+   }
+}
+
 /* A card inserted while the game runs, its file on disk: a save of the
  * files before its fill leaves the file alone, the fill reads it. The
  * same id moved reads that file; with no file, the item is taken up as
@@ -6450,6 +6568,7 @@ static void test_ownership(void)
    char core_dat[PATH_MAX_LENGTH], card_dir[PATH_MAX_LENGTH];
    char card_file[PATH_MAX_LENGTH], cardx[PATH_MAX_LENGTH];
    char tmp_bin[PATH_MAX_LENGTH], srm_upper[PATH_MAX_LENGTH];
+   char core_upper[PATH_MAX_LENGTH];
    struct retro_save_item items[4];
 
    start();
@@ -6460,6 +6579,8 @@ static void test_ownership(void)
    fill_pathname_join(tmp_bin, dir_s, "tmp.bin", sizeof(tmp_bin));
    strlcpy(srm_upper, srm_path, sizeof(srm_upper));
    upper(srm_upper);
+   strlcpy(core_upper, core_dat, sizeof(core_upper));
+   upper(core_upper);
    items[0] = buffer_item("srm", srm_path);
    memset(&items[1], 0, sizeof(items[1]));
    items[1].id            = "core";
@@ -6488,6 +6609,7 @@ static void test_ownership(void)
       | SAVE_LOAD_HOLD_PENDING;
    CHECK(     !content_savefile_is_live(srm_path)
          && content_savefile_is_live(core_dat)
+         && content_savefile_is_live(core_upper)
          && content_savefile_is_live(card_file),
          "ownership: held, not only what the core writes itself");
    runloop_st.save_load_hold = 0;
@@ -14727,6 +14849,7 @@ int main(void)
 #if !defined(_WIN32) && !defined(__APPLE__)
    test_orphan_core_other_case();
 #endif
+   test_orphan_core_after_close();
    test_late_fill();
    test_orphan_no_memory();
    test_orphan_waits_for_copy();

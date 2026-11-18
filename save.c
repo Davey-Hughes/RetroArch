@@ -3178,6 +3178,8 @@ static int save_item_owed_now(const char *path, int owed)
    return owed;
 }
 
+static bool save_item_memory_core_owned(unsigned type);
+
 static void save_item_orphans_free(void)
 {
    unsigned i;
@@ -4472,6 +4474,10 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             continue;
          }
       }
+      else if (save_items_core_written_file(o->path))
+         RARCH_WARN("[SRAM] \"%s\" is a core-owned item's file now: the "
+               "last image of the item that left it is not written.\n",
+               o->path);
       else if (!save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
       {
@@ -4498,8 +4504,11 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             save_file_keep_recovery_at(o->file, o->path);
       }
       save_file_owe_bits(o->file, o->owe_after);
-      save_item_owe_unread(o->memory);
-      save_items_unretire(o->memory);
+      if (!save_item_memory_core_owned(o->memory))
+      {
+         save_item_owe_unread(o->memory);
+         save_items_unretire(o->memory);
+      }
       free(o->path);
       free(o->data);
    }
