@@ -3925,6 +3925,45 @@ static void test_orphan_failed_gives_back(void)
    }
 }
 
+/* An item filled from the image waiting at its file gives that image's
+ * memory back, unless a core-owned item holds the memory's file now. */
+static void test_waiting_taken_core_owned(void)
+{
+   struct retro_save_item items[2];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = card_item("card", card_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   card[0]       = 7;
+   items[0].path = NULL;
+   register_items(items, 1);
+   CHECK(     save_item_files.num_orphans == 1
+         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "waiting_core: no image waits");
+   items[0] = card_item("card", card_path);
+   memset(&items[1], 0, sizeof(items[1]));
+   items[1].id            = "core";
+   items[1].label         = "Core";
+   items[1].path          = srm_path;
+   items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   register_items(items, 2);
+   event_save_items_fill(false);
+   CHECK(     !save_item_files.num_orphans
+         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "waiting_core: save RAM given back with the core's file");
+   put(srm_path, "CORE!!!", 7);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   save_files();
+   CHECK(     holds(srm_path, "CORE!!!", 7)
+         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "waiting_core: save RAM written over the core's file");
+}
+
 /* Saves off gave save RAM back, and the left-out item's image lands
  * only after save RAM's first write: the .srm is still copied once. */
 static void test_orphan_lands_after_given_back(void)
@@ -15530,6 +15569,7 @@ int main(void)
    test_orphan_lands_after_given_back();
    test_orphan_held_file_kept();
    test_orphan_failed_gives_back();
+   test_waiting_taken_core_owned();
    test_orphan_recovered_unwritten();
    test_final_write();
    test_final_write_synced();

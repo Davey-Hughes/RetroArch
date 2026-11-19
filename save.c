@@ -3174,17 +3174,6 @@ static void save_item_files_unlink(void)
       save_item_files.orphans[i].file = NULL;
 }
 
-/* Retired, memory @type never read its file: the memory's first write
- * over it, once given back, copies it first. */
-static void save_item_owe_unread(unsigned type)
-{
-   unsigned k;
-   for (k = 0; task_save_files && k < task_save_files->size; k++)
-      if (     (unsigned)task_save_files->elems[k].attr.i == type
-            && path_is_valid(task_save_files->elems[k].data))
-         save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
-}
-
 /* @owed, less the give-back's copy while a memory at @path is retired
  * again: the item retiring it owes that copy when it leaves. */
 static int save_item_owed_now(const char *path, int owed)
@@ -3198,6 +3187,29 @@ static int save_item_owed_now(const char *path, int owed)
 }
 
 static bool save_item_memory_core_owned(unsigned type);
+static void save_item_owe_given_back(unsigned type);
+
+/* Memory @type writes its files again, unless one is a core-owned
+ * item's. With @owe, each is copied before that first write. */
+static bool save_item_give_back(unsigned type, bool owe)
+{
+   if (save_item_memory_core_owned(type))
+      return false;
+   save_items_unretire(type);
+   if (owe)
+      save_item_owe_given_back(type);
+   return true;
+}
+
+/* The memories of the @num orphans just gone from the list: only now
+ * does a lookup there find none of them. */
+static void save_item_orphans_give_back(unsigned *types, unsigned num)
+{
+   unsigned i;
+   for (i = 0; i < num; i++)
+      save_item_give_back(types[i], true);
+   free(types);
+}
 
 static void save_item_orphans_free(void)
 {
@@ -3325,6 +3337,9 @@ static bool save_file_owes_type(struct save_file *f, const char *path)
 static void save_item_take_waiting(const char *path, bool typed)
 {
    unsigned i, k;
+   unsigned gone                   = 0;
+   unsigned *back                  = (unsigned*)malloc(
+         (save_item_files.num_orphans + 1) * sizeof(*back));
    struct save_item_orphan *newest = save_item_waiting(path);
    for (i = k = 0; i < save_item_files.num_orphans; i++)
    {
@@ -3358,8 +3373,8 @@ static void save_item_take_waiting(const char *path, bool typed)
          }
          save_file_owe_bits(o->file,
                save_item_owed_now(o->path, o->owe_after));
-         save_item_owe_unread(o->memory);
-         save_items_unretire(o->memory);
+         if (back)
+            back[gone++] = o->memory;
          free(o->path);
          free(o->data);
          continue;
@@ -3367,6 +3382,7 @@ static void save_item_take_waiting(const char *path, bool typed)
       save_item_files.orphans[k++] = *o;
    }
    save_item_files.num_orphans = k;
+   save_item_orphans_give_back(back, gone);
 }
 
 /* A core-changed copy of @path made for a type change is shown with
@@ -3942,8 +3958,6 @@ static void save_item_check_memory_size(const save_items_set_t *set,
          (unsigned long)len);
 }
 
-static void save_item_owe_given_back(unsigned type);
-
 /* Before an item's first fill, the legacy memories the core reports
  * now may leave it out, as at the call. Left out while the content
  * loads, its file goes back to that memory's own reading, and is
@@ -4494,7 +4508,10 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       bool flush)
 {
    unsigned i, k;
-   bool ret = true;
+   unsigned gone  = 0;
+   unsigned *back = (unsigned*)malloc(
+         (save_item_files.num_orphans + 1) * sizeof(*back));
+   bool ret       = true;
    for (i = k = 0; i < save_item_files.num_orphans; i++)
    {
       struct save_item_orphan *o = &save_item_files.orphans[i];
@@ -4556,17 +4573,15 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             save_file_keep_recovery_at(o->file, o->path);
       }
       save_file_owe_bits(o->file, o->owe_after);
-      if (!save_item_memory_core_owned(o->memory))
-      {
-         save_item_owe_unread(o->memory);
-         save_items_unretire(o->memory);
-      }
+      if (back)
+         back[gone++] = o->memory;
       free(o->path);
       free(o->data);
    }
    save_item_files.num_orphans = k;
    if (!k)
       save_item_orphans_free();
+   save_item_orphans_give_back(back, gone);
    return ret;
 }
 
@@ -5152,20 +5167,16 @@ static void save_item_file_close(const save_items_set_t *old,
        * cut put in front of the next item's tail are not the file's. */
       if (!r->taken_up)
          save_items_drop_tail(it->next);
-      if (!save_item_memory_core_owned(memory))
+      /* The next write must not replace the image held */
+      if (save_item_give_back(memory, false) && r->file)
       {
-         /* The next write must not replace the image held */
-         if (r->file)
-         {
 #ifdef HAVE_THREADS
-            if (h)
-               h->hand_held = true;
-            else
+         if (h)
+            h->hand_held = true;
+         else
 #endif
-               retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
-                     SAVE_FILE_HELD_NONE);
-         }
-         save_items_unretire(memory);
+            retro_atomic_cas_int(&r->file->held, SAVE_FILE_HELD_MADE,
+                  SAVE_FILE_HELD_NONE);
       }
       return;
    }
@@ -5700,13 +5711,8 @@ void event_seed_recovered_save_files(void)
  * back, and owes its file a copy before it first writes there. */
 static void save_item_orphan_give_back(struct save_item_orphan *o)
 {
-   unsigned memory = o->memory;
-   if (     memory == RETRO_SAVE_NO_LEGACY_MEMORY
-         || save_item_memory_core_owned(memory))
-      return;
-   o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
-   save_items_unretire(memory);
-   save_item_owe_given_back(memory);
+   if (save_item_give_back(o->memory, true))
+      o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
 }
 
 void event_recover_save_files(bool sync)
