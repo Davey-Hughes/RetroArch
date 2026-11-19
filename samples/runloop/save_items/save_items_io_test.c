@@ -17332,9 +17332,6 @@ static void test_snapshot_close_handed_worker(void)
    }
 }
 
-/* A settled save of the files handed to its file's retired writer,
- * the item with no live worker: the close keeps the image the retired
- * writer wrote. */
 /* The held rename let go; the worker's next one held */
 static void worker_rename_next(void)
 {
@@ -17349,6 +17346,9 @@ static void worker_rename_next(void)
    wait_rename_held();
 }
 
+/* A settled save of the files handed to its file's retired writer,
+ * the item with no live worker: the close keeps the image the retired
+ * writer wrote. */
 static void test_snapshot_close_handed_retired(void)
 {
    unsigned char newer[12];
