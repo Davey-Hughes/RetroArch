@@ -9614,7 +9614,7 @@ static void test_ram_item_held_one_notice(void)
    /* A folder in its place, not empty: no rename can take it */
    filestream_delete(held);
    path_mkdir(held);
-   snprintf(inner, sizeof(inner), "%s/x", held);
+   fill_pathname_join(inner, held, "x", sizeof(inner));
    put(inner, "x", 1);
    legacy_ram[0] = 2;
    card[0]       = 2;
