@@ -9901,12 +9901,15 @@ void test_commit_wait(retro_eventcount_t *ec, int key)
  * wait for a check; each rest ends at once. Set while no worker runs. */
 static bool fake_clock;
 static int64_t fake_now;
+/* The last rest a worker asked for there, in usec */
+static retro_atomic_int_t fake_rest = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
       int64_t timeout_us)
 {
    if (!fake_clock)
       return retro_eventcount_commit_wait_timeout(ec, key, timeout_us);
+   retro_atomic_store_release_int(&fake_rest, (int)timeout_us);
    retro_eventcount_cancel_wait(ec);
    return false;
 }
@@ -10709,6 +10712,33 @@ static void test_settle_changed_asked(void)
    CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
          "settle_changed_asked: not written at the next quiet check");
    settle_end();
+}
+
+/* The rest after a check's asked copy: 2 s, over 1 MiB too */
+static void test_settle_asked_rest(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool big = pass != 0;
+      autosave_t *h;
+      int w;
+      if (!(h = settle_start(SETTLE_GEN | (big ? SETTLE_BIG : 0), 10)))
+         return;
+      w = writes();
+      settle_change(1);
+      capture(h);
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      capture(h);
+      CHECK(writes() == w + 1 && settle_holds(big),
+            "settle_asked_rest: not written");
+      CHECK(     retro_atomic_load_acquire_int(&fake_rest)
+              == AUTOSAVE_SETTLE_USEC,
+            big ? "settle_asked_rest: over 1 MiB, not 2 s"
+                : "settle_asked_rest: not 2 s");
+      settle_end();
+   }
 }
 
 /* Not quiet while can_snapshot() says the game is saving, up to 10 s
@@ -17730,6 +17760,7 @@ int main(void)
    test_snapshot_cap();
    test_settle_burst();
    test_settle_changed_asked();
+   test_settle_asked_rest();
    test_settle_mid_save();
    test_settle_frames();
    test_settle_busy();

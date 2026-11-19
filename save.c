@@ -1689,7 +1689,7 @@ static void autosave_thread(void *data)
          bool due;
          settle           =    save->interval
                             && save->interval <= AUTOSAVE_SETTLE_INTERVAL
-                            && (   checked
+                            && (   checked || asked
                                 || save->snapshot_size <= AUTOSAVE_SETTLE_SIZE);
          if (asked && !checked)
             due = true;
