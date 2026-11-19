@@ -5798,6 +5798,44 @@ static void test_waiting_untouched_larger(void)
          "untouched_larger: the change not written");
 }
 
+/* Two items change type at once, copies blocked, both unchanged since
+ * their fill: each image's recovery file is reused by its item's write
+ * in the same save, which tells the folder once. */
+static void test_two_types_one_notice(void)
+{
+   unsigned char old[12];
+   unsigned char oldc[6];
+   struct retro_save_item items[2];
+
+   memset(old, 0x21, sizeof(old));
+   memset(oldc, 0x31, sizeof(oldc));
+   start();
+   path_mkdir(BLK);
+   put(blk_srm, old, sizeof(old));
+   put(blk_flash, oldc, sizeof(oldc));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   items[1]        = card_item("c", blk_flash);
+   items[1].format = "core:c";
+   register_items(items, 2);
+   event_load_save_files(false);
+   block_copies(true);
+   wram[1]         = 0x44;
+   card[1]         = 0x66;
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   items[1].id     = "d";
+   items[1].format = "core:d";
+   register_items(items, 2);
+   event_save_items_fill(false);
+   notice_num = 0;
+   save_files();
+   block_copies(false);
+   CHECK(     recovered() == 2 && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED),
+         "two_types_one_notice: not one notice for the folder");
+}
+
 /* A type change's old image that can be neither copied nor recovered
  * stays in memory, the file held, until a save can copy it. */
 static void test_type_change_nowhere(void)
@@ -17261,6 +17299,7 @@ int main(void)
    test_type_change_untouched();
    test_waiting_untouched_larger();
    test_type_change_nowhere();
+   test_two_types_one_notice();
    test_type_change_nowhere_gone();
    test_type_change_empty_between();
    test_type_record_gap();

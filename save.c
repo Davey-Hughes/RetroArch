@@ -822,13 +822,13 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    free(dir);
 }
 
-/* While a save of the files writes: the recovery file it last named,
- * not shown again by that save, and the first file whose recovery it
+/* While a save of the files writes: the recovery files it named, not
+ * shown again by that save, and the first file whose recovery it
  * names, told once it ends, for the files after it in that folder
  * too. */
 static unsigned save_files_rec_depth;
 static bool save_items_rec_once;
-static char *save_items_rec_shown;
+static struct string_list *save_items_rec_shown;
 static char *save_files_rec_path;
 static char *save_files_rec_dir;
 static bool save_files_rec_more;
@@ -855,7 +855,7 @@ static void save_files_rec_end(void)
    save_files_rec_more  = false;
    save_files_rec_log   = false;
    save_items_rec_once  = false;
-   free(save_items_rec_shown);
+   string_list_free(save_items_rec_shown);
    save_items_rec_shown = NULL;
 }
 
@@ -2705,6 +2705,16 @@ static bool content_load_ram_file(unsigned slot)
    return success;
 }
 
+/* @rec was named by this save of the files */
+static bool save_items_rec_named(const char *rec)
+{
+   size_t i;
+   for (i = 0; save_items_rec_shown && i < save_items_rec_shown->size; i++)
+      if (save_file_same_path(rec, save_items_rec_shown->elems[i].data))
+         return true;
+   return false;
+}
+
 /* The image a close or flush write could not put in @path goes to a
  * recovery file, uncompressed; either way the user is told. An erase
  * leaves nothing to recover. False when it is lost. */
@@ -2725,17 +2735,18 @@ static bool save_file_recover(struct save_file *f, const char *path,
                && save_file_held_told(f, rec);
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
       }
-      if (     !named
-            && (   !save_items_rec_shown
-                || !save_file_same_path(rec, save_items_rec_shown)))
+      if (!named && !save_items_rec_named(rec))
          save_file_rec_notice(path, save_backups_place_of(rec), true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       made = true;
-      if (save_items_rec_once)
+      if (save_items_rec_once && !save_items_rec_named(rec))
       {
-         free(save_items_rec_shown);
-         save_items_rec_shown = rec;
-         rec                  = NULL;
+         union string_list_elem_attr attr;
+         attr.i = 0;
+         if (!save_items_rec_shown)
+            save_items_rec_shown = string_list_new();
+         if (save_items_rec_shown)
+            string_list_append(save_items_rec_shown, rec, attr);
       }
    }
    else
