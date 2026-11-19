@@ -6226,6 +6226,20 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
                     && save_items_generation(set, i) == r->aside_generation))
          save_item_take(set, i, &r->aside, &r->aside_size, true);
    }
+   /* Saves off, no frame run: what the unload changes in a flagged
+    * item is recovered at the final write. */
+   for (i = 0; take && !is_sram_used && set && i < save_item_files.num; i++)
+   {
+      size_t len;
+      void *image;
+      struct save_file *f = save_item_rec_file(set, i);
+      if (     !f || (f->rec_flags & SAVE_FILE_REC_RAN)
+            || !(set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+         continue;
+      image = save_item_image(set, i, &len);
+      save_file_seed_rec(f, image, len);
+      free(image);
+   }
 }
 
 /* After retro_unload_game(): the session's last write, synced, the

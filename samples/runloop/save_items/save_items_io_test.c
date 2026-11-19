@@ -4800,6 +4800,51 @@ static void test_final_write_saves_off_departed(void)
    }
 }
 
+/* Saves off, closed before the first frame: an UNLOAD_WRITES item's
+ * power-off write is recovered, synced. Pass 1: it changed nothing;
+ * 2: a frame ran and changed it, the unload did not. */
+static void test_final_write_saves_off_no_frame(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char want[sizeof(card)];
+      struct retro_save_item items[1];
+
+      start();
+      items[0]       = card_item("card", card_path);
+      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass == 2)
+      {
+         event_seed_recovered_save_files();
+         card[1] = 8;
+      }
+      event_save_items_unloading(false, true);
+      if (!pass)
+         card[0] = 7;
+      memcpy(want, card, sizeof(want));
+      event_save_items_final(false, false, true);
+      if (pass == 1)
+         CHECK(!recovered(),
+               "final_write_saves_off_no_frame: an unchanged image "
+               "recovered");
+      else
+         CHECK(     recovered() == 1
+               && holding("cfg/recovery", want, sizeof(want)) == 1
+               && !(save_item_files.files[0].file->rec_flags
+                  & SAVE_FILE_REC_UNSYNCED),
+               pass ? "final_write_saves_off_no_frame: a frame's change "
+                      "not recovered"
+                    : "final_write_saves_off_no_frame: the power-off write "
+                      "not recovered");
+      CHECK(!exists(card_path),
+            "final_write_saves_off_no_frame: written with saves off");
+      event_save_items_deinit();
+   }
+}
+
 /* A SET from inside retro_unload_game() reads nothing of an item not
  * flagged UNLOAD_WRITES, as the core may have freed it: the item
  * leaves with its image from before the unload, or its file keeps its
@@ -17368,6 +17413,7 @@ int main(void)
    test_close_while_held_writes_nothing();
    test_final_write_saves_off();
    test_final_write_saves_off_departed();
+   test_final_write_saves_off_no_frame();
    test_set_in_unload();
    test_cut_in_unload();
    test_snapshot_close_unthreaded();
