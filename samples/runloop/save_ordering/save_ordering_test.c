@@ -534,6 +534,35 @@ static void lane_free(void)
    printf("[%s] free\n", failures == before ? "ok" : "FAIL");
 }
 
+/* A SET inside retro_unload_game() that drops UNLOAD_WRITES after the
+ * power-off write, the buffer then freed, or adds it before: the close
+ * writes that write. */
+static void lane_unload_set(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static const char *const modes[] = { "unflag", "flagin" };
+   char srm[PATH_MAX_LENGTH];
+   unsigned char want[SRM_SIZE];
+   unsigned before = failures;
+   unsigned i;
+
+   memset(want, 0, sizeof(want));
+   want[0] = 0x5a;
+   want[2] = 0x77;
+   for (i = 0; i < 2; i++)
+   {
+      lane_file(srm, modes[i], "srm");
+      mode_start(modes[i], bin);
+      core_wram()[2] = 0x77;
+      switch_to(idle_bin);
+      CHECK(file_holds(srm, want, sizeof(want)),
+            "%s: the power-off write lost", modes[i]);
+      filestream_delete(bin);
+      filestream_delete(srm);
+   }
+   printf("[%s] unload_set\n", failures == before ? "ok" : "FAIL");
+}
+
 /* The close's image: @from, with idle's unload 0x5a and the game's
  * 0x77. */
 static void after_close(unsigned char *want, const unsigned char *from)
@@ -1614,6 +1643,7 @@ int main(int argc, char *argv[])
    lane_late();
    lane_close();
    lane_free();
+   lane_unload_set();
    lane_layout();
    lane_quiet();
    lane_layout2();

@@ -4,8 +4,9 @@
 # Like cloudsync_unload, this links the SHIPPING objects of a built
 # RetroArch with only main() replaced, and task_cloud_sync_in_progress
 # wrapped. The core it loads (save_core.so) is built here too. With
-# SANITIZER set (as for make), save.c and runloop.c, which hold the
-# close and the save writers, are built here with it.
+# SANITIZER set (as for make), save.c, runloop.c and save_items.c, which
+# hold the close, the save writers and the core's SETs, are built here
+# with it.
 #
 # Requires a completed NON-Qt build, from the repo root:
 #
@@ -36,7 +37,7 @@ trap 'rm -f "$cc_line" "$ld_line" "$dry"' EXIT
 # stays. Only this directory's own outputs are written.
 changed="-W retroarch.c"
 if [ -n "${SANITIZER:-}" ]; then
-   changed="$changed -W save.c -W runloop.c"
+   changed="$changed -W save.c -W runloop.c -W save_items.c"
 fi
 make -n $changed 2>/dev/null > "$dry" \
    || { echo "make -n failed (reconfigure?)" >&2; exit 1; }
@@ -55,13 +56,15 @@ sed -e "s#-o obj-unix/release/retroarch\.o#-o $out/harness_main.o#" \
 
 save_o=obj-unix/release/save.o
 runloop_o=obj-unix/release/runloop.o
+save_items_o=obj-unix/release/save_items.o
 if [ -n "${SANITIZER:-}" ]; then
-   for src in save runloop; do
+   for src in save runloop save_items; do
       grep -E "\-o obj-unix/release/$src\.o" "$dry" | head -1 \
          | sed "s#-o obj-unix/release/$src\.o#-o $out/$src.o#" | sh
    done
    save_o=$out/save.o
    runloop_o=$out/runloop.o
+   save_items_o=$out/save_items.o
 fi
 
 grep -E ' -o retroarch ' "$dry" | tail -1 > "$ld_line"
@@ -73,6 +76,7 @@ fi
 sed -e "s#obj-unix/release/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
     -e "s# obj-unix/release/save\.o # $save_o #" \
     -e "s# obj-unix/release/runloop\.o # $runloop_o #" \
+    -e "s# obj-unix/release/save_items\.o # $save_items_o #" \
     -e "s#-o retroarch #-o $out/save_ordering_test -Wl,--wrap=task_cloud_sync_in_progress #" \
    "$ld_line" | sh
 

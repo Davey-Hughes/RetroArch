@@ -226,10 +226,11 @@ jobs:
           # A core's save items are filled before loaded() and the
           # first retro_run(), and written after retro_unload_game()
           # and before retro_deinit(), on a close, a content switch
-          # and a quit. The second run has save.c and runloop.c, which
-          # hold the close and the save writers, built with the
-          # sanitizers: nothing may read a save file's record or an
-          # item's buffer after the close frees it.
+          # and a quit. The second run has save.c, runloop.c and
+          # save_items.c, which hold the close, the save writers and
+          # the core's SETs, built with the sanitizers: nothing may
+          # read a save file's record or an item's buffer after the
+          # close frees it.
           #
           # Shares the non-Qt build made above.
           samples/runloop/save_ordering/build.sh

@@ -6,7 +6,9 @@
  * the first byte of <path>. save_core_late_register() makes a later
  * retro_run() register a third item, "card", mid-game. The srm item is
  * flagged UNLOAD_WRITES, except in mode "free", where retro_unload_game()
- * frees its buffer. */
+ * frees its buffer. Mode "unflag" drops the flag in a SET inside
+ * retro_unload_game(), after the power-off write, then frees the buffer;
+ * "flagin" adds it there, before that write. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +45,7 @@ static int late_after_rollback;
 static int late_rolled;
 static int in_set;
 static int ran;
+static int unloading;
 /* "mode:<word>" content: the layout lanes. */
 static char mode[16];
 static int rereg_legacy;
@@ -202,6 +205,10 @@ static void register_items(unsigned n)
    items[0].num_segments  = 2;
    items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
    items[0].flags         = freed ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   if (!strcmp(mode, "unflag"))
+      items[0].flags       = unloading ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   if (!strcmp(mode, "flagin"))
+      items[0].flags       = unloading ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    items[1]               = items[0];
    items[1].id            = "eep";
    items[1].path          = "eep";
@@ -480,6 +487,7 @@ bool retro_load_game(const struct retro_game_info *game)
    char line[600];
 
    ran         = 0;
+   unloading   = 0;
    runs        = 0;
    busy        = 0;
    eep_ready   = 0;
@@ -497,7 +505,8 @@ bool retro_load_game(const struct retro_game_info *game)
    log_line(line);
    if (game && game->path)
       check_file(game->path);
-   if (!strcmp(mode, "free") && !(freed = (uint8_t*)calloc(1, WRAM_SIZE)))
+   if (     (!strcmp(mode, "free") || !strcmp(mode, "unflag"))
+         && !(freed = (uint8_t*)calloc(1, WRAM_SIZE)))
       return false;
 
    memset(&fi, 0, sizeof(fi));
@@ -540,7 +549,15 @@ bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t
  * item, whose image is taken before. */
 void retro_unload_game(void)
 {
+   unloading = 1;
+   if (!strcmp(mode, "flagin"))
+      register_items(2);
    wram[0] = 0x5a;
+   if (!strcmp(mode, "unflag"))
+   {
+      freed[0] = 0x5a;
+      register_items(2);
+   }
    eep[0]  = 0xa5;
    if (freed)
    {

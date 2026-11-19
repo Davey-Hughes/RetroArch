@@ -5033,6 +5033,63 @@ static void test_cut_in_unload(void)
    }
 }
 
+/* A SET inside retro_unload_game() that drops UNLOAD_WRITES after the
+ * power-off write: the item is read at the SET, never after it, as
+ * the core may then free it. */
+static void test_unload_drops_flag(void)
+{
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   struct retro_save_segment seg;
+   unsigned char *heap = (unsigned char*)malloc(12);
+
+   if (!heap)
+      return;
+   start();
+   memset(heap, 0x11, 12);
+   seg.data              = heap;
+   seg.size              = 12;
+   items[0]              = buffer_item("srm", srm_path);
+   items[0].segments     = &seg;
+   items[0].num_segments = 1;
+   items[0].flags        = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 1);
+   event_load_save_files(false);
+   heap[2] = 0x77;
+   event_save_items_unloading(true, false);
+   /* retro_unload_game(): the power-off write, the SET, the free */
+   heap[0] = 0x5a;
+   memcpy(want, heap, sizeof(want));
+   items[0].flags = 0;
+   register_items(items, 1);
+   free(heap);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, want, sizeof(want)),
+         "unload_drops_flag: the power-off write lost");
+   event_save_items_deinit();
+}
+
+/* A SET inside retro_unload_game() that adds UNLOAD_WRITES before the
+ * power-off write: the image after the unload is written. */
+static void test_unload_adds_flag(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[2] = 0x77;
+   event_save_items_unloading(true, false);
+   items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 1);
+   wram[0] = 0x5a;
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12),
+         "unload_adds_flag: the power-off write lost");
+   event_save_items_deinit();
+}
+
 #define KEPT "Kept the last finished save"
 
 /* No worker: the close's save writes the image while can_snapshot()
@@ -17663,6 +17720,8 @@ int main(void)
    test_final_write_saves_off_no_frame();
    test_set_in_unload();
    test_cut_in_unload();
+   test_unload_drops_flag();
+   test_unload_adds_flag();
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
