@@ -103,11 +103,13 @@ void save_core_late_register(unsigned frames, const char *path,
 static void log_line(const char *line)
 {
    size_t len = strlen(log_buf);
-   if (len + strlen(line) + 2 < sizeof(log_buf))
+   if (len + strlen(line) + 2 > sizeof(log_buf))
    {
-      strcpy(log_buf + len, line);
-      strcat(log_buf, "\n");
+      fprintf(stderr, "FAIL save_core.c: the log is full at \"%s\"\n", line);
+      abort();
    }
+   strcpy(log_buf + len, line);
+   strcat(log_buf, "\n");
 }
 
 static unsigned sum(const uint8_t *a, size_t n, const uint8_t *b, size_t m)
