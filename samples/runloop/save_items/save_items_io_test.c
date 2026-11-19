@@ -5332,8 +5332,7 @@ static void test_unload_leaves_settled(void)
 
 /* No worker: the close's save writes the image while can_snapshot()
  * says true, and the final write, the game still saving it, keeps that
- * image, logged once. Pass 1: a frame runs between them, so the final
- * write takes the image now (M25). */
+ * image, logged once. Pass 1: a frame runs between them. */
 static void test_snapshot_close_unthreaded(void)
 {
    unsigned char settled[12];
@@ -5357,15 +5356,57 @@ static void test_snapshot_close_unthreaded(void)
       wram[1]        = 2;
       event_save_items_unloading(true, false);
       event_save_items_final(true, false, false);
-      CHECK(     holds(srm_path, pass ? image() : settled, 12)
-            && logged('I', KEPT) == !pass && snapshot_calls == 2,
-            pass ? "close_unthreaded: kept across a frame"
+      CHECK(     holds(srm_path, settled, 12)
+            && logged('I', KEPT) == 1 && snapshot_calls == 2,
+            pass ? "close_unthreaded: not kept across a frame"
                  : "close_unthreaded: the settled image not kept");
-      CHECK(     holding("cfg/recovery", image(), 12) == (unsigned)!pass
-            && recovered() == (unsigned)!pass
-            && notices(MSG_SAVE_RECOVERY_NEWER) == (unsigned)!pass
-            && notice_num == (unsigned)!pass,
+      CHECK(     holding("cfg/recovery", image(), 12) == 1
+            && recovered() == 1
+            && notices(MSG_SAVE_RECOVERY_NEWER) == 1
+            && notice_num == 1,
             "close_unthreaded: the image now not set aside once");
+      event_save_items_deinit();
+   }
+}
+
+/* No worker: frames after a finished save, then the game starts a
+ * write and the content closes in the real order. The file keeps the
+ * finished save; the image now goes to one recovery file. Pass 0: an
+ * unsynced save; 1: a synced one; 2: a save while saving comes first. */
+static void test_unthreaded_kept_across_frames(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char settled[12], torn[12];
+      struct retro_save_item items[1];
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 1;
+      memcpy(settled, image(), sizeof(settled));
+      event_save_files(true, false, pass == 1, true, NULL);
+      ran(60.0);
+      snapshot_ready = false;
+      wram[1]        = 2;
+      memcpy(torn, image(), sizeof(torn));
+      if (pass == 2)
+      {
+         event_save_files(true, false, false, true, NULL);
+         CHECK(holds(srm_path, settled, 12),
+               "unthreaded_frames: a save while saving wrote the image");
+         ran(60.0);
+      }
+      save_files();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, settled, 12) && logged('I', KEPT),
+            "unthreaded_frames: the finished save not kept");
+      CHECK(     holding("cfg/recovery", torn, 12) == 1
+            && recovered() == 1,
+            "unthreaded_frames: the image now not set aside once");
       event_save_items_deinit();
    }
 }
@@ -17102,7 +17143,7 @@ static void test_snapshot_close(void)
          "snapshot_close: kept after a failed write");
    event_save_items_deinit();
 
-   /* Autosave stopped mid-game, then a frame ran: the image now. */
+   /* Autosave stopped mid-game, then a frame ran: kept. */
    start();
    use_can_snapshot = true;
    register_items(items, 1);
@@ -17111,14 +17152,18 @@ static void test_snapshot_close(void)
       return;
    wram[0] = 1;
    capture(h);
+   memcpy(done, image(), sizeof(done));
    autosave_deinit();
    core_frames(1, 60.0);
    snapshot_ready = false;
    wram[0]        = 2;
    close_items();
-   CHECK(     holds(srm_path, image(), 12) && saved(srm_path) == 1
-         && !logged('I', KEPT),
-         "snapshot_close: kept across a frame");
+   CHECK(     holds(srm_path, done, 12) && !saved(srm_path)
+         && logged('I', KEPT) == 1,
+         "snapshot_close: not kept across a frame");
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && recovered() == 1,
+         "snapshot_close: the image now not set aside across a frame");
    event_save_items_deinit();
 
    /* The same with a snapshot its stopped worker had not written. */
@@ -18088,6 +18133,7 @@ int main(void)
    test_unload_adds_flag_settled();
    test_unload_leaves_settled();
    test_snapshot_close_unthreaded();
+   test_unthreaded_kept_across_frames();
    test_close_aside();
    test_close_aside_one_take();
    test_close_aside_refused();

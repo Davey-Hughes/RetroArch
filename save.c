@@ -3212,8 +3212,8 @@ struct save_item_file
    bool unloading;
    /* unload was taken while can_snapshot() said true, save RAM in use */
    bool unload_settled;
-   /* Since the last frame, its file holds an image taken while
-    * can_snapshot() said true; kept since then, and said so */
+   /* Its file holds an image taken while can_snapshot() said true;
+    * since the last frame, kept and said so */
    bool settled;
    bool kept_told;
    /* Since the last frame, an aside was told, and a lost one logged */
@@ -4330,7 +4330,6 @@ void event_save_items_ran(void)
    /* The game has moved on from what each file keeps. */
    for (i = 0; i < save_item_files.num; i++)
    {
-      save_item_files.files[i].settled     = false;
       save_item_files.files[i].kept_told   = false;
       save_item_files.files[i].aside_told  = false;
       save_item_files.files[i].lost_told   = false;
