@@ -236,7 +236,7 @@ jobs:
           samples/runloop/save_ordering/build.sh
           ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
           SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
-          ASAN_OPTIONS=detect_leaks=0 \
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
             ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
           make -C samples/runloop/save_ordering clean
 
