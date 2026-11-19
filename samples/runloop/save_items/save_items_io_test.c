@@ -9096,6 +9096,126 @@ static void test_same_name_bounded(void)
    }
 }
 
+#if defined(SAVE_BACKUPS_PATH_MAX)
+#define TEST_PATH_MAX SAVE_BACKUPS_PATH_MAX
+#elif defined(_WIN32) && !defined(_XBOX)
+#define TEST_PATH_MAX 259
+#endif
+
+/* A config folder in which a recovery file of a ".sav" with core
+ * "as_core" keeps @keep bytes of its game under the path limit; false
+ * where there is none. */
+static bool deep_cfg(char *s, size_t len, size_t keep)
+{
+#ifdef TEST_PATH_MAX
+   size_t have;
+   /* What save_backups_game_room() holds besides the folder, then
+    * "/recovery" and the slash after it */
+   size_t want = TEST_PATH_MAX - 77 - keep - 10;
+   path_mkdir("cfg");
+   strlcpy(s, "cfg", len);
+   if (!path_resolve_realpath(s, len, false))
+      return false;
+   have = strlen(s);
+   if (have + 2 > want || want >= len)
+      return false;
+   s[have++] = '/';
+   while (have < want)
+      s[have++] = 'd';
+   s[have] = '\0';
+   return path_mkdir(s);
+#else
+   (void)s;
+   (void)len;
+   (void)keep;
+   return false;
+#endif
+}
+
+/* Two saves whose names differ only past what their recovery files keep
+ * of them: each image stays in a file the other never replaces. A deep
+ * recovery folder under the path limit cuts them, elsewhere a long core
+ * name. Rows: the folder and core known at the registration (0), only
+ * after it (1). */
+static void test_same_name_cut(void)
+{
+   enum { IMAGE = 16 };
+   static char one[PATH_MAX_LENGTH];
+   static char two[PATH_MAX_LENGTH];
+   static char cfg[PATH_MAX_LENGTH];
+   static char rec[PATH_MAX_LENGTH];
+   static char core[101];
+   static unsigned char a[IMAGE], b[IMAGE];
+   static struct retro_save_segment sa, sb;
+   unsigned row;
+   for (row = 0; row < 2; row++)
+   {
+      char name[64];
+      char msg[96];
+      unsigned char old[IMAGE], x[IMAGE], y[IMAGE], other[IMAGE + 4];
+      struct retro_save_item items[2];
+      start();
+      strlcpy(core, "as_core", sizeof(core));
+      if (!deep_cfg(cfg, sizeof(cfg), 30))
+      {
+         strlcpy(cfg, "cfg", sizeof(cfg));
+         memset(core, 'c', 100);
+         core[100] = '\0';
+      }
+      fill_pathname_join(rec, cfg, "recovery", sizeof(rec));
+      clear_dir(rec);
+      path_mkdir(BLK);
+      path_mkdir(BLK "/one");
+      path_mkdir(BLK "/two");
+      memset(name, 'n', 50);
+      strlcpy(name + 50, "1.sav", sizeof(name) - 50);
+      fill_pathname_join(one, BLK "/one", name, sizeof(one));
+      name[50] = '2';
+      fill_pathname_join(two, BLK "/two", name, sizeof(two));
+      memset(old, 0x0f, sizeof(old));
+      memset(x, 0x58, sizeof(x));
+      memset(y, 0x59, sizeof(y));
+      memset(other, 0xee, sizeof(other));
+      put(one, old, sizeof(old));
+      put(two, old, sizeof(old));
+      put(BLK "/one/backups", "x", 1);
+      put(BLK "/two/backups", "x", 1);
+      if (!row)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, cfg, NULL, core);
+      sa.data  = a;
+      sa.size  = IMAGE;
+      sb.data  = b;
+      sb.size  = IMAGE;
+      items[1]              = buffer_item("a", one);
+      items[1].segments     = &sa;
+      items[1].num_segments = 1;
+      items[0]              = buffer_item("b", two);
+      items[0].segments     = &sb;
+      items[0].num_segments = 1;
+      register_items(items, 2);
+      if (row)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, cfg, NULL, core);
+      event_load_save_files(false);
+      put(one, other, sizeof(other));
+      memcpy(a, x, IMAGE);
+      event_save_files(true, false, false, true, NULL);
+      put(two, other, sizeof(other));
+      memcpy(b, x, IMAGE);
+      event_save_files(true, false, false, true, NULL);
+      memcpy(a, y, IMAGE);
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      event_save_items_deinit();
+      snprintf(msg, sizeof(msg), "same_name_cut %u: the second save's image "
+            "lost", row);
+      CHECK(holding(rec, x, IMAGE) >= 1, msg);
+      snprintf(msg, sizeof(msg), "same_name_cut %u: the last image lost",
+            row);
+      CHECK(holding(rec, y, IMAGE) >= 1, msg);
+   }
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+}
+
 #ifdef HAVE_THREADS
 /* Entries to and returns from a worker's wait; wait_ec is notified at
  * each entry. */
@@ -16380,6 +16500,7 @@ int main(void)
    test_orphan_no_file_one_image();
    test_orphan_no_file_told();
    test_same_name_bounded();
+   test_same_name_cut();
    test_orphan_left_told_next_load();
    test_waiting_taken_core_owned();
    test_orphan_recovered_unwritten();

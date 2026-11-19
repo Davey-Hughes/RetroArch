@@ -1648,6 +1648,62 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
    return save_backups_find_mine(s, len, path, mtime, NULL, NULL);
 }
 
+/* Recovery files of games @a and @b in @dir begin alike */
+static bool save_backups_alike_in(const char *dir, const char *a,
+      const char *b, const char *field)
+{
+   size_t i, na, nb;
+   bool ma, mb;
+   long units     = save_backups_dir_units(dir);
+   const char *ea = save_backups_ext(a);
+   const char *eb = save_backups_ext(b);
+   na             = save_backups_game_fit(units, a, (size_t)(ea - a), field,
+         ea, &ma);
+   nb             = save_backups_game_fit(units, b, (size_t)(eb - b), field,
+         eb, &mb);
+   if (na + ma != nb + mb)
+      return false;
+   for (i = 0; i < na + ma; i++)
+      if (     (i < na ? a[i] : SAVE_BACKUPS_CUT_MARK)
+            != (i < nb ? b[i] : SAVE_BACKUPS_CUT_MARK))
+         return false;
+   return true;
+}
+
+bool save_backups_recovery_alike(const char *a, const char *b)
+{
+   unsigned i;
+   bool alike     = false;
+   char *dir      = NULL;
+   char *field    = NULL;
+   const char *ba = path_basename_nocompression(a);
+   const char *bb = path_basename_nocompression(b);
+   if (     !string_is_equal(save_backups_ext(ba), save_backups_ext(bb))
+         || !(dir = (char*)malloc(2 * PATH_MAX_LENGTH))
+         || !(field = save_backups_core_field(
+               save_backups_roots[SAVE_BACKUPS_ROOT_CORE])))
+   {
+      free(dir);
+      return false;
+   }
+   if (     save_backups_dir(dir, PATH_MAX_LENGTH, a)
+         && save_backups_dir(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH, b)
+         && string_is_equal(dir, dir + PATH_MAX_LENGTH))
+      alike = save_backups_alike_in(dir, ba, bb, field);
+   for (i = SAVE_BACKUPS_ROOT_CONFIG;
+         !alike && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
+   {
+      if (!save_backups_roots[i])
+         continue;
+      fill_pathname_join(dir, save_backups_roots[i],
+            SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
+      alike = save_backups_alike_in(dir, ba, bb, field);
+   }
+   free(dir);
+   free(field);
+   return alike;
+}
+
 enum save_folders_key
 {
    SAVE_FOLDERS_DEVICE = 0,

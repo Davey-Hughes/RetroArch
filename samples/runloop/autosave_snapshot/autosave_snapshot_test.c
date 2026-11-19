@@ -239,6 +239,13 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
 
+bool save_backups_recovery_alike(const char *a, const char *b)
+{
+   (void)a;
+   (void)b;
+   return false;
+}
+
 /* save_file_hold()'s: no recovery file is made here, so none holds an
  * image or is replaced. */
 bool filestream_matches_buf(const char *path, const void *data, size_t len)

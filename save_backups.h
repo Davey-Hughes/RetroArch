@@ -280,6 +280,10 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime);
 
+/* Whether recovery files of @a and @b can go by one name: in a folder
+ * both are looked for in, a cut leaves the same game and extension */
+bool save_backups_recovery_alike(const char *a, const char *b);
+
 #define SAVE_BACKUPS_FOLDERS_FILE "save_folders.json"
 
 /* <config>/save_folders.json: adds the save and state roots as an

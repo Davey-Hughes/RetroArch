@@ -212,6 +212,20 @@ static bool save_path_equal(const char *a, const char *b)
 #define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
 #endif
 
+/* @f and @g, when their recovery files can go by one name */
+static void save_file_share_name(struct save_file *f, struct save_file *g)
+{
+   if (     (   !(retro_atomic_load_acquire_int(&f->flags)
+               & SAVE_FILE_NAME_SHARED)
+             || !(retro_atomic_load_acquire_int(&g->flags)
+               & SAVE_FILE_NAME_SHARED))
+         && save_backups_recovery_alike(f->path, g->path))
+   {
+      retro_atomic_fetch_or_int(&g->flags, SAVE_FILE_NAME_SHARED);
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_NAME_SHARED);
+   }
+}
+
 /* Main thread: @path's state, made at its first use and kept until
  * path_deinit_savefile(); never moved, as workers hold it. */
 static struct save_file *save_file_at(const char *path)
@@ -258,14 +272,8 @@ static struct save_file *save_file_at(const char *path)
    f->given_back  = false;
    f->given_up_tag  = NULL;
    f->given_up_from = 0;
-   /* A long name is cut in its recovery files' names */
    for (g = save_file_list; g; g = g->next)
-      if (!strncmp(path_basename_nocompression(g->path),
-            path_basename_nocompression(path), 64))
-      {
-         retro_atomic_fetch_or_int(&g->flags, SAVE_FILE_NAME_SHARED);
-         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_NAME_SHARED);
-      }
+      save_file_share_name(f, g);
    f->next        = save_file_list;
    save_file_list = f;
    return f;
@@ -6079,6 +6087,8 @@ static bool save_file_of_item(const struct save_file *f)
 bool event_load_save_files(bool is_sram_load_disabled)
 {
    unsigned i;
+   struct save_file *f;
+   struct save_file *g;
    bool ret = false;
 
 #ifdef HAVE_THREADS
@@ -6087,6 +6097,12 @@ bool event_load_save_files(bool is_sram_load_disabled)
 #endif
    if (!task_save_files)
       return false;
+
+   /* The recovery folders and core are set now, maybe not at the
+    * registration */
+   for (f = save_file_list; f; f = f->next)
+      for (g = f->next; g; g = g->next)
+         save_file_share_name(f, g);
 
    ret = content_load_items(is_sram_load_disabled);
 
