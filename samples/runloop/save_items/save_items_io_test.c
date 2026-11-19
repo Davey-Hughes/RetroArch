@@ -3923,6 +3923,29 @@ static void test_orphan_failed_gives_back(void)
       CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
             "failed_gives_back: the image's file lost");
    }
+
+   /* In no file: the memory stays retired */
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   put(blk_srm, file, sizeof(file));
+   items[0]               = buffer_item("srm", blk_srm);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   put(blk_srm, other, sizeof(other));
+   wram[0] = 9;
+   block_copies(true);
+   path_rmdir("cfg/recovery");
+   put("cfg/recovery", "x", 1);
+   items[0].path = NULL;
+   register_items(items, 1);
+   save_files();
+   filestream_delete("cfg/recovery");
+   block_copies(false);
+   CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+         && holds(blk_srm, other, sizeof(other)),
+         "failed_gives_back: given back with its image in no file");
 }
 
 /* An item filled from the image waiting at its file gives that image's
