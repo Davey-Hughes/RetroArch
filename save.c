@@ -4986,6 +4986,8 @@ static bool autosave_fill_item(autosave_t *h)
    if (!save_items_copy_out(set, h->item, h->snapshot, len))
    {
       save_item_blob_unsaved(set, h->item, len, false);
+      /* Zeroed or part written: not a copy the close may write */
+      h->snapshot_last = false;
       return false;
    }
    if (set->iface.get_generation)

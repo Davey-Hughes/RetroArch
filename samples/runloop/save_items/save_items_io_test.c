@@ -404,6 +404,8 @@ static size_t blob_len;
 static size_t blob_short;
 static bool blob_refuse;
 static bool blob_fail_save;
+/* A failing blob_save() writes part of the buffer first */
+static bool blob_partial;
 static unsigned blob_sizes;
 static unsigned blob_saves;
 
@@ -473,7 +475,11 @@ static bool RETRO_CALLCONV blob_save(unsigned item, void *buf, size_t len)
    blob_saves++;
    reregister_inside(REREG_SAVE);
    if (blob_fail_save)
+   {
+      if (blob_partial)
+         memcpy(buf, "PART", len < 4 ? len : 4);
       return false;
+   }
    memcpy(buf, blob_state, blob_short && blob_short < len ? blob_short : len);
    return true;
 }
@@ -16181,6 +16187,52 @@ static void test_snapshot_close(void)
    event_save_items_deinit();
 }
 
+/* A copy still settling, zeroed by a later check whose blob_save()
+ * fails, is not the close's to write: the image now is, as no finished
+ * copy is left. Pass 1: blob_save() wrote part of it first. */
+static void test_snapshot_close_copy_failed(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      fake_clock                  = true;
+      fake_now                    = 1000000000;
+      use_can_snapshot            = true;
+      blob_partial                = pass == 1;
+      video_st.av_info.timing.fps = 60.0;
+      items[0] = blob_item("flash", flash_path);
+      put(flash_path, "abcdef", 6);
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(autosave_init(false, 1), "snapshot_close_copy_failed: autosave_init");
+      if (!(h = save_item_files.files[0].autosave))
+         break;
+      wait_requested(h);
+      blob_state[0] = 'X';
+      runloop_st.core_frames += 30;
+      capture(h);
+      blob_fail_save = true;
+      runloop_st.core_frames += 30;
+      capture(h);
+      blob_fail_save = false;
+      snapshot_ready = false;
+      blob_state[0]  = 'Y';
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(flash_path, "Ybcdef", 6)
+            && !copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0),
+            pass ? "snapshot_close_copy_failed: a half-written copy written"
+                 : "snapshot_close_copy_failed: a zeroed copy written");
+      event_save_items_deinit();
+   }
+   fake_clock   = false;
+   blob_partial = false;
+}
+
 /* The close writes the image now because the file owes its copy: the
  * final write keeps that image only if it was taken while the game said
  * true. Pass 0: it was not, so the image after it is written. Pass 1:
@@ -17065,6 +17117,7 @@ int main(void)
    test_type_record_leaves();
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
+   test_snapshot_close_copy_failed();
    test_snapshot_close_owed();
    test_snapshot_close_superseded();
    test_snapshot_close_main_settled();
