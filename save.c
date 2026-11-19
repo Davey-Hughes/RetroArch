@@ -429,17 +429,22 @@ static int save_file_held_name(const char *path)
    return (int)(hash & 0x7fffffff);
 }
 
+/* @f made recovery file @rec */
+static bool save_file_made(const char *rec, void *data)
+{
+   struct save_file *f = (struct save_file*)data;
+   int name            = save_file_held_name(rec);
+   return   name == retro_atomic_load_acquire_int(&f->rec_name)
+         || name == retro_atomic_load_acquire_int(&f->held_name)
+         || name == retro_atomic_load_acquire_int(&f->aside_name);
+}
+
 /* Recovery file @rec, found holding @f's image, stays as it is: @f made
  * it, or no other save goes by its name. */
 static bool save_file_found_safe(struct save_file *f, const char *rec)
 {
-   int name;
-   if (!(retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED))
-      return true;
-   name = save_file_held_name(rec);
-   return   name == retro_atomic_load_acquire_int(&f->rec_name)
-         || name == retro_atomic_load_acquire_int(&f->held_name)
-         || name == retro_atomic_load_acquire_int(&f->aside_name);
+   return   !(retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED)
+         || save_file_made(rec, f);
 }
 
 /* save_backups_recover(), or with @away save_backups_recover_away(),
@@ -450,11 +455,9 @@ static size_t save_file_recover_own(struct save_file *f, char *rec,
 {
    size_t made;
    if (     f
-         && (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED)
-         && save_backups_find_recovery(rec, rec_len, path, INT64_MIN)
-         && filestream_matches_buf(rec, data, len)
-         && !save_file_found_safe(f, rec))
-      made = save_backups_recover_new(rec, rec_len, path, data, len, sync);
+         && (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED))
+      made = save_backups_recover_mine(rec, rec_len, path, data, len, sync,
+            !away, save_file_made, f);
    else if (away)
       made = save_backups_recover_away(rec, rec_len, path, data, len, sync);
    else

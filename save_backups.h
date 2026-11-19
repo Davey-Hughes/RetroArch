@@ -266,6 +266,15 @@ size_t save_backups_recover_found(char *s, size_t len, const char *path,
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
+/* Whether the caller made the recovery file @file */
+typedef bool (*save_backups_mine_t)(const char *file, void *data);
+
+/* As save_backups_recover(), or without @beside
+ * save_backups_recover_away(), where only a file @mine takes serves */
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data);
+
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any), from where save_backups_recover() writes; its length, or 0. */
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,

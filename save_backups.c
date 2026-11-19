@@ -1458,16 +1458,22 @@ size_t save_backups_place_dir(char *s, size_t len, const char *path,
          SAVE_BACKUPS_RECOVERY_DIR, len);
 }
 
-/* Whether the newest recovery file of @path, its path in @s, holds
- * @data. @sync: it may not have been synced when written, so it is now,
- * and false if that fails. */
+static size_t save_backups_find_mine(char *s, size_t len,
+      const char *path, int64_t mtime, save_backups_mine_t mine,
+      void *mine_data);
+
+/* Whether the newest recovery file of @path that @mine takes (any
+ * without), its path in @s, holds @data. @sync: it may not have been
+ * synced when written, so it is now, and false if that fails. */
 static bool save_backups_recovered(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool beside)
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
 {
    bool ok;
    char *dir;
    RFILE *file;
-   if (     !save_backups_find_recovery(s, len, path, INT64_MIN)
+   if (     !save_backups_find_mine(s, len, path, INT64_MIN, mine,
+               mine_data)
          || !filestream_matches_buf(s, data, data_len))
       return false;
    /* Newer than the save again, so it is announced. Away from a missing
@@ -1495,13 +1501,14 @@ static bool save_backups_recovered(char *s, size_t len, const char *path,
 
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside, bool fresh,
-      bool *existing)
+      bool *existing, save_backups_mine_t mine, void *mine_data)
 {
    unsigned i;
    char *dir;
    bool made = false;
    if (     !fresh
-         && save_backups_recovered(s, len, path, data, data_len, sync, beside))
+         && save_backups_recovered(s, len, path, data, data_len, sync, beside,
+            mine, mine_data))
    {
       if (existing)
          *existing = true;
@@ -1535,14 +1542,14 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, true,
-         false, NULL);
+         false, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, NULL);
+         false, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
@@ -1550,21 +1557,29 @@ size_t save_backups_recover_found(char *s, size_t len, const char *path,
 {
    *existing = false;
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, existing);
+         false, existing, NULL, NULL);
 }
 
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         true, NULL);
+         true, NULL, NULL, NULL);
+}
+
+size_t save_backups_recover_mine(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
+{
+   return save_backups_recover_in(s, len, path, data, data_len, sync, beside,
+         false, NULL, mine, mine_data);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.
  * Times may be whole seconds: on a tie, the later name. */
 static void save_backups_newest_unsaved(char *s, size_t len,
       const char *dir, const char *base, const char *field, const char *ext,
-      int64_t *newest)
+      int64_t *newest, save_backups_mine_t mine, void *mine_data)
 {
    size_t i;
    bool mark;
@@ -1581,6 +1596,7 @@ static void save_backups_newest_unsaved(char *s, size_t len,
       if (     save_backups_of(path_basename_nocompression(file), &name,
                   base, game_len, mark, ext)
             && name.reason == SAVE_BACKUP_UNSAVED
+            && (!mine || mine(file, mine_data))
             && path_get_mtime(file, &t)
             && (t > *newest
                || (  t == *newest && *s
@@ -1595,8 +1611,9 @@ static void save_backups_newest_unsaved(char *s, size_t len,
       string_list_free(list);
 }
 
-size_t save_backups_find_recovery(char *s, size_t len, const char *path,
-      int64_t mtime)
+static size_t save_backups_find_mine(char *s, size_t len,
+      const char *path, int64_t mtime, save_backups_mine_t mine,
+      void *mine_data)
 {
    unsigned i;
    char *dir        = (char*)malloc(PATH_MAX_LENGTH);
@@ -1609,7 +1626,7 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
    {
       if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
          save_backups_newest_unsaved(s, len, dir, base, field, ext,
-               &mtime);
+               &mtime, mine, mine_data);
       for (i = SAVE_BACKUPS_ROOT_CONFIG; i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
       {
          if (!save_backups_roots[i])
@@ -1617,12 +1634,18 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
          fill_pathname_join(dir, save_backups_roots[i],
                SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
          save_backups_newest_unsaved(s, len, dir, base, field, ext,
-               &mtime);
+               &mtime, mine, mine_data);
       }
    }
    free(dir);
    free(field);
    return strlen(s);
+}
+
+size_t save_backups_find_recovery(char *s, size_t len, const char *path,
+      int64_t mtime)
+{
+   return save_backups_find_mine(s, len, path, mtime, NULL, NULL);
 }
 
 enum save_folders_key

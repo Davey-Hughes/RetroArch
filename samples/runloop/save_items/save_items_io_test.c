@@ -8989,6 +8989,113 @@ static void test_ram_memory_item_held_said(void)
    block_copies(false);
 }
 
+/* Two saves of one file name and equal bytes whose writes or copies
+ * keep failing: each keeps one recovery file of its own. Routes: copies
+ * fail at synced saves (0) or state-load flushes (1), writes fail (2),
+ * two .srm slots of one name (3). */
+static void test_same_name_bounded(void)
+{
+   enum { IMAGE = 16, ROUNDS = 6 };
+   static char one[PATH_MAX_LENGTH];
+   static char two[PATH_MAX_LENGTH];
+   static unsigned char a[IMAGE], b[IMAGE];
+   static struct retro_save_segment sa, sb;
+   unsigned route;
+   for (route = 0; route < 4; route++)
+   {
+      char msg[96];
+      char counts[48];
+      unsigned r;
+      unsigned most = 0;
+      unsigned char old[IMAGE], x[IMAGE], other[IMAGE + 4];
+      struct retro_save_item items[2];
+      start();
+      path_mkdir(BLK);
+      path_mkdir(BLK "/one");
+      path_mkdir(BLK "/two");
+      fill_pathname_join(one, dir_s,
+            route == 3 ? "blk/one/card.srm" : "blk/one/card.sav", sizeof(one));
+      fill_pathname_join(two, dir_s,
+            route == 3 ? "blk/two/card.srm" : "blk/two/card.sav", sizeof(two));
+      memset(old, 0x0f, sizeof(old));
+      memset(x, 0x58, sizeof(x));
+      memset(other, 0xee, sizeof(other));
+      put(BLK "/one/backups", "x", 1);
+      put(BLK "/two/backups", "x", 1);
+      if (route == 3)
+      {
+         union string_list_elem_attr attr;
+         attr.i = RETRO_MEMORY_SAVE_RAM;
+         string_list_append(task_save_files, one, attr);
+         attr.i = SUB_MEMORY;
+         string_list_append(task_save_files, two, attr);
+         legacy_size = IMAGE;
+         event_load_save_files(false);
+         memcpy(legacy_ram, x, IMAGE);
+      }
+      else
+      {
+         put(one, old, sizeof(old));
+         put(two, old, sizeof(old));
+         sa.data  = a;
+         sa.size  = IMAGE;
+         sb.data  = b;
+         sb.size  = IMAGE;
+         items[0]              = buffer_item("a", one);
+         items[0].segments     = &sa;
+         items[0].num_segments = 1;
+         items[1]              = buffer_item("b", two);
+         items[1].segments     = &sb;
+         items[1].num_segments = 1;
+         register_items(items, 2);
+         event_load_save_files(false);
+         memcpy(a, x, IMAGE);
+         memcpy(b, x, IMAGE);
+      }
+      if (route >= 2)
+      {
+         block_write(one, true);
+         block_write(two, true);
+      }
+      else
+      {
+         put(one, other, sizeof(other));
+         put(two, other, sizeof(other));
+      }
+      counts[0] = '\0';
+      for (r = 0; r < ROUNDS; r++)
+      {
+         char n[8];
+         if (route == 1)
+            event_flush_save_files(true, false,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         else
+            event_save_files(true, false, route != 2, true, NULL);
+         if (recovered() > most)
+            most = recovered();
+         snprintf(n, sizeof(n), " %u", recovered());
+         strlcat(counts, n, sizeof(counts));
+      }
+      snprintf(msg, sizeof(msg), "same_name_bounded %u: files%s", route,
+            counts);
+      CHECK(most <= 2, msg);
+      snprintf(msg, sizeof(msg), "same_name_bounded %u: the image lost",
+            route);
+      CHECK(holding("cfg/recovery", x, IMAGE) >= 1, msg);
+      if (route != 3)
+      {
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         event_save_items_deinit();
+      }
+      if (route >= 2)
+      {
+         block_write(one, false);
+         block_write(two, false);
+      }
+   }
+}
+
 #ifdef HAVE_THREADS
 /* Entries to and returns from a worker's wait; wait_ec is notified at
  * each entry. */
@@ -16272,6 +16379,7 @@ int main(void)
    test_orphan_no_file_close();
    test_orphan_no_file_one_image();
    test_orphan_no_file_told();
+   test_same_name_bounded();
    test_orphan_left_told_next_load();
    test_waiting_taken_core_owned();
    test_orphan_recovered_unwritten();
