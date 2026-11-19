@@ -17302,6 +17302,60 @@ static void test_snapshot_close_refused_retired(void)
    }
 }
 
+/* A state load's image the retired writer refuses goes to a recovery
+ * file only: the close after the load, the game still saving and no
+ * frame run, writes the loaded memory, not the image it replaced. */
+static void test_state_load_refused_retired(void)
+{
+   unsigned char newer[12];
+   unsigned char refused[12];
+   unsigned char loaded[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(save_files() && !exists(srm_path),
+         "state_load_refused: written beside its writer");
+   worker_rename_next();
+   wram[0] = 4;
+   memcpy(refused, image(), sizeof(refused));
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(     !holds(srm_path, newer, 12) && !saved(srm_path)
+         && holding(BACKUPS, refused, 12) == 1,
+         "state_load_refused: the flush written beside its writer, or not "
+         "recovered");
+   snapshot_ready = false;
+   wram[0]        = 5;
+   memcpy(loaded, image(), sizeof(loaded));
+   retired_release();
+   CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
+         && !save_item_files.files[0].autosave,
+         "state_load_refused: the hand taken");
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, loaded, 12)
+         && !holds(srm_path, refused, 12),
+         "state_load_refused: the replaced image over the loaded memory");
+   event_save_items_deinit();
+}
+
 /* The close writes the image lent to it, then sets the image now
  * aside. Pass 0: a stopped worker's, at the final write; 1: the same
  * at the close's save of the files; 2: one its retired writer
@@ -17772,6 +17826,7 @@ int main(void)
    test_snapshot_close_handed_worker();
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
+   test_state_load_refused_retired();
    test_close_aside_stopped();
    test_close_aside_untouched();
    test_close_aside_exact_tail();
