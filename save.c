@@ -1752,6 +1752,8 @@ static void autosave_thread(void *data)
  * autosave_new_writer:
  * @path            : path to autosave file
  * @data            : pointer to buffer
+ * @image           : NULL, or @data in a malloc'd block the writer keeps
+ *                    as its buffer when it returns one
  * @len             : size of @data buffer
  * @interval        : interval at which saves should be performed.
  * @type            : the RETRO_MEMORY_* id @data was read from
@@ -1766,7 +1768,7 @@ static void autosave_thread(void *data)
  * NULL.
  **/
 static autosave_t *autosave_new_writer(const char *path,
-      const void *data, size_t len,
+      const void *data, void *image, size_t len,
       unsigned interval, bool compress, unsigned type, unsigned item,
       bool unwritten, struct save_file *file)
 {
@@ -1895,7 +1897,7 @@ static autosave_t *autosave_new_writer(const char *path,
    free(target);
 
    /* At least a byte: malloc(0) may return NULL. */
-   if (!(buf = malloc(len ? len : 1)))
+   if (!(buf = image ? image : malloc(len ? len : 1)))
    {
       free(handle->tmp_path);
       free(handle->path);
@@ -1905,7 +1907,8 @@ static autosave_t *autosave_new_writer(const char *path,
 
    handle->buffer                = buf;
 
-   memcpy(handle->buffer, data, handle->bufsize);
+   if (!image)
+      memcpy(handle->buffer, data, handle->bufsize);
 
    handle->snapshot              = malloc(len ? len : 1);
    handle->flush_buf[0]          = malloc(len ? len : 1);
@@ -1928,7 +1931,8 @@ static autosave_t *autosave_new_writer(const char *path,
          retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
       free(handle->path);
-      free(handle->buffer);
+      if (!image)
+         free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -1944,7 +1948,8 @@ static autosave_t *autosave_new_writer(const char *path,
       retro_eventcount_free(&handle->ec);
       free(handle->tmp_path);
       free(handle->path);
-      free(handle->buffer);
+      if (!image)
+         free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -1957,8 +1962,8 @@ static autosave_t *autosave_new(const char *path,
       unsigned interval, bool compress, unsigned type, bool unwritten,
       struct save_file *file)
 {
-   return autosave_new_writer(path, data, len, interval, compress, type,
-         SAVE_ITEMS_NONE, unwritten, file);
+   return autosave_new_writer(path, data, NULL, len, interval, compress,
+         type, SAVE_ITEMS_NONE, unwritten, file);
 }
 
 /* The notices for what the worker raised: autosave's once per session,
@@ -5208,7 +5213,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
          r->copy_crc_size = len;
       }
       /* Written at its first check after a change its start missed */
-      h = autosave_new_writer(it->path, image, len,
+      h = autosave_new_writer(it->path, image, image, len,
             autosave_state.interval,
             save_item_stored_encoded(it, autosave_state.compress),
             SAVE_ITEMS_NONE, i,
@@ -5217,7 +5222,8 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
                && (len != r->initial_size || crc != r->initial_crc)),
             r->file);
    }
-   free(image);
+   if (!h)
+      free(image);
    if (h)
    {
       r->took_image       = false;
