@@ -1114,7 +1114,8 @@ static void test_memory_size(void)
 }
 
 /* A blob over its max_size names the sizes, a false blob_save() says
- * so, once each; a short blob_save() leaves zeros. */
+ * so, once each, and the save says it is only in memory; a short
+ * blob_save() leaves zeros. */
 static void test_blob_unsaved_logged(void)
 {
    struct retro_save_item items[1];
@@ -1126,7 +1127,9 @@ static void test_blob_unsaved_logged(void)
    blob_len = 7;
    register_items(items, 1);
    event_load_save_files(false);
-   CHECK(!save_files() && !save_files(), "unsaved: over max_size saved");
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && !event_save_files_held() && !save_files(),
+         "unsaved: over max_size saved, or not said only in memory");
    CHECK(logged('W', "\"flash\": blob_size = 7: over its max_size 4. See "
          "libretro.h, retro_save_item::max_size.") == 1
          && logged('W', "is not saved") == 1,
@@ -1139,7 +1142,9 @@ static void test_blob_unsaved_logged(void)
    register_items(items, 1);
    event_load_save_files(false);
    blob_fail_save = true;
-   CHECK(!save_files() && !save_files(), "unsaved: a false blob_save()");
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && !event_save_files_held() && !save_files(),
+         "unsaved: a false blob_save(), or not said only in memory");
    CHECK(logged('W', "\"flash\": blob_save = false for 6 bytes. See "
          "libretro.h, retro_save_blob_save_t.") == 1,
          "unsaved: a false blob_save() not logged once");
@@ -8916,6 +8921,26 @@ static void test_item_flush_points(void)
          "flush: a failure shown twice, or a kept image recovered");
    event_flush_kept_save_files(true, false);
    CHECK(holds(srm_path, image(), 12), "flush: not written once it can be");
+}
+
+/* A save of the files whose write fails says the image is only in
+ * memory; the next one writes it. */
+static void test_explicit_write_fails_reply(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   block_write(srm_path, true);
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "explicit_write_fails: not said only in memory");
+   block_write(srm_path, false);
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "explicit_write_fails: not written once it can be");
 }
 
 /* The flush before a state load writes an item after the copies its
@@ -17288,6 +17313,7 @@ int main(void)
    test_item_write_keeps_old_on_failed_rename();
    test_item_changed_elsewhere();
    test_item_flush_points();
+   test_explicit_write_fails_reply();
    test_state_load_backs_up_item();
    test_item_cut_noticed();
    test_item_held_unsynced();

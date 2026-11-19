@@ -1589,6 +1589,39 @@ static void lane_flush_write_fails_sync(void)
    clean();
 }
 
+/* With no worker, a save of the files whose write fails: its image goes
+ * to a recovery file, and the save says it is only in memory. */
+static void lane_explicit_write_fails(void)
+{
+   static unsigned char disk[BIG], ram[BIG], m1[BIG];
+   char newest[PATH_MAX_LENGTH];
+
+   clean();
+   fill(disk, BIG, 67);
+   fill(m1, BIG, 68);
+   put(SAVE, disk, BIG);
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false), "explicit_write_fails: no load");
+   use_test_vfs(true);
+   set_vfs(4096, false);
+
+   memcpy(ram, m1, BIG);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "explicit_write_fails: not said only in memory");
+   CHECK(holds(SAVE, disk, BIG), "explicit_write_fails: the save changed");
+   CHECK(copies("backups", SAVE_BACKUP_UNSAVED, newest, sizeof(newest)) == 1
+         && holds(newest, m1, BIG),
+         "explicit_write_fails: the image is not in one recovery file");
+   set_vfs(0, false);
+   use_test_vfs(false);
+   path_deinit_savefile();
+   clean();
+}
+
 /* Two entries naming one file share its state: a copy owed through one
  * is made before the other writes the file. */
 static void lane_save_file_by_path(void)
@@ -7329,6 +7362,7 @@ int main(int argc, char **argv)
    LANE(lane_state_load_keeps_first_sync);
    LANE(lane_flush_copy_fails_sync);
    LANE(lane_flush_write_fails_sync);
+   LANE(lane_explicit_write_fails);
    LANE(lane_flush_same_image_sync);
    LANE(lane_changed_elsewhere_close);
    LANE(lane_changed_elsewhere_appeared);

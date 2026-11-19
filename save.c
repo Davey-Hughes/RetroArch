@@ -3034,6 +3034,7 @@ fail:
       save_file_keep(f, save_file_stat(path), false);
    if (rewrite)
       save_files_unsynced = true;
+   save_files_in_memory = true;
    RARCH_ERR("[SRAM] %s.\n",
          msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM));
    if (kept)
@@ -4387,8 +4388,11 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
          return true;
       save_item_blob_unsaved(set, i, *len, true);
       if (!aside)
+      {
+         save_files_in_memory = true;
          RARCH_ERR("[SRAM] %s \"%s\".\n",
                msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      }
       else if (!over)
          RARCH_WARN("[SRAM] No memory to set aside the image now of "
                "\"%s\".\n", it->path);
@@ -4408,6 +4412,7 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
       }
       else
       {
+         save_files_in_memory = true;
          save_item_blob_unsaved(set, i, *len, false);
          RARCH_ERR("[SRAM] %s \"%s\".\n",
                msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
