@@ -3159,6 +3159,10 @@ struct save_item_file
    /* Since the last frame, an aside was told, and a lost one logged */
    bool aside_told;
    bool lost_told;
+   /* Since the last frame, a synced save set its image aside at this
+    * generation */
+   uint64_t aside_generation;
+   bool aside_taken;
    /* A settled image not written, its stopped worker's or one its
     * retired writer refused: the next save writes it while the game
     * still saves */
@@ -4250,6 +4254,7 @@ void event_save_items_ran(void)
       save_item_files.files[i].kept_told  = false;
       save_item_files.files[i].aside_told = false;
       save_item_files.files[i].lost_told  = false;
+      save_item_files.files[i].aside_taken = false;
       free(save_item_files.files[i].stopped);
       save_item_files.files[i].stopped   = NULL;
    }
@@ -4578,15 +4583,25 @@ static bool content_save_item_file(const save_items_set_t *set,
 {
    size_t len;
    void *data;
-   bool ready = save_items_can_snapshot(set, i);
+   struct save_item_file *r = &save_item_files.files[i];
+   bool ready               = save_items_can_snapshot(set, i);
    /* A state load replaces the image next: written as it is. */
    if (save_item_keeps(set, i, ready || flush, &data, &len))
    {
       bool ok = !data || save_item_put(set, i, data, len, compress, sync,
             rewrite, copy, flush, kept, owed, true);
       /* A close's or a suspend's save: the image now goes aside */
-      if (sync && !kept && save_item_take(set, i, &data, &len))
-         save_item_aside(set, i, data, len);
+      if (sync && !kept)
+      {
+         uint64_t gen = save_items_generation(set, i);
+         if (save_item_take(set, i, &data, &len))
+         {
+            r->aside_generation = gen;
+            r->aside_taken      =    set->iface.get_generation
+                                  && !r->generation_stuck;
+            save_item_aside(set, i, data, len);
+         }
+      }
       return ok;
    }
    if (!save_item_take(set, i, &data, &len))
@@ -6056,7 +6071,10 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
       if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
                &r->unload, &r->unload_size))
          save_item_take(set, i, &r->unload, &r->unload_size);
-      else if (is_sram_used)
+      /* Not again when the close's save set it aside unchanged */
+      else if (     is_sram_used
+               && !(   r->aside_taken
+                    && save_items_generation(set, i) == r->aside_generation))
          save_item_take(set, i, &r->aside, &r->aside_size);
    }
 }

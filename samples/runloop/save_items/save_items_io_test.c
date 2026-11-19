@@ -4911,6 +4911,45 @@ static void test_close_aside(void)
    }
 }
 
+/* A kept item's image is copied once at a close when get_generation
+ * says it did not change since the close's save sets it aside, and
+ * twice without get_generation. */
+static void test_close_aside_one_take(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned saves;
+      char msg[96];
+      struct retro_save_item items[1];
+
+      start();
+      use_can_snapshot = true;
+      use_generation   = !pass;
+      put(flash_path, "abcd", 4);
+      items[0] = blob_item("flash", flash_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      blob_state[0] = 'b';
+      generation++;
+      CHECK(save_files() && holds(flash_path, "bbcd", 4),
+            "close_aside_one_take: the settled save");
+      snapshot_ready = false;
+      blob_state[1]  = 'c';
+      generation++;
+      saves          = blob_saves;
+      save_files();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      snprintf(msg, sizeof(msg), "close_aside_one_take: %u copies, %s",
+            blob_saves - saves, pass ? "no generation" : "a generation");
+      CHECK(     blob_saves - saves == (pass ? 2u : 1u)
+            && holds(flash_path, "bbcd", 4)
+            && holding("cfg/recovery", "bccd", 4) == 1, msg);
+      event_save_items_deinit();
+   }
+}
+
 /* A synced save of the files (a suspend's) sets aside the image it
  * keeps from the file; an explicit save and a kept flush do not. */
 static void test_suspend_aside(void)
@@ -16625,6 +16664,7 @@ int main(void)
    test_final_write_saves_off();
    test_snapshot_close_unthreaded();
    test_close_aside();
+   test_close_aside_one_take();
    test_suspend_aside();
    test_save_no_image();
    test_close_unfilled();
