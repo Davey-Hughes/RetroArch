@@ -4250,13 +4250,13 @@ void event_save_items_ran(void)
    /* The game has moved on from what each file keeps. */
    for (i = 0; i < save_item_files.num; i++)
    {
-      save_item_files.files[i].settled    = false;
-      save_item_files.files[i].kept_told  = false;
-      save_item_files.files[i].aside_told = false;
-      save_item_files.files[i].lost_told  = false;
+      save_item_files.files[i].settled     = false;
+      save_item_files.files[i].kept_told   = false;
+      save_item_files.files[i].aside_told  = false;
+      save_item_files.files[i].lost_told   = false;
       save_item_files.files[i].aside_taken = false;
       free(save_item_files.files[i].stopped);
-      save_item_files.files[i].stopped   = NULL;
+      save_item_files.files[i].stopped     = NULL;
    }
 }
 
@@ -4599,9 +4599,11 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
       }
    }
    else
+   {
       /* Synced, as a new one would be */
       save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path, data, len,
             true, true);
+   }
    free(rec);
    free(data);
 }
