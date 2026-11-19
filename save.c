@@ -4556,8 +4556,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          if (!ok)
          {
             ret = false;
-            /* Not recovered: it waits for the next save, as save RAM's
-             * image stays in memory. */
+            /* It waits for the next save, as save RAM's memory does */
             if (!sync && !flush)
             {
                save_item_files.orphans[k++] = *o;
