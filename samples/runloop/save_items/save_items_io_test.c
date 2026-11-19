@@ -4885,6 +4885,67 @@ static void test_final_write_saves_off_type_no_frame(void)
    }
 }
 
+/* As final_write_saves_off_no_frame, a SET inside the unload adding
+ * UNLOAD_WRITES before the power-off write. Passes 2 and 3: at a
+ * filled item's file, as final_write_saves_off_type_no_frame. Odd
+ * passes write nothing. */
+static void test_final_write_saves_off_flag_in_unload(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char want[sizeof(card)];
+      struct retro_save_item items[1];
+      bool other = pass > 1;
+      bool wrote = !(pass & 1);
+
+      start();
+      if (other)
+      {
+         memset(card, 0, sizeof(card));
+         put(card_path, "abcdef", 6);
+         items[0]        = card_item("a", card_path);
+         items[0].format = "core:a";
+         register_items(items, 1);
+         event_load_save_files(false);
+         card[1]         = 0x44;
+         items[0]        = buffer_item("b", card_path);
+         items[0].format = "core:b";
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      else
+      {
+         items[0] = card_item("card", card_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+      }
+      event_save_items_unloading(false, true);
+      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      if (wrote && other)
+         wram[0] = 0x5a;
+      else if (wrote)
+         card[0] = 7;
+      memcpy(want, card, sizeof(want));
+      event_save_items_final(false, false, true);
+      CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+                 == (unsigned)wrote
+            && (!wrote || (other
+                  ? holding("cfg/recovery", image(), 12)
+                  : holding("cfg/recovery", want, sizeof(want))) == 1)
+            && (!wrote || !(save_item_files.files[0].file->rec_flags
+                  & SAVE_FILE_REC_UNSYNCED)),
+            wrote ? "final_write_saves_off_flag_in_unload: the power-off "
+                    "write not recovered alone"
+                  : "final_write_saves_off_flag_in_unload: recovered with "
+                    "nothing written");
+      CHECK(other ? holds(card_path, "abcdef", 6) : !exists(card_path),
+            "final_write_saves_off_flag_in_unload: written with saves off");
+      event_save_items_deinit();
+   }
+}
+
 /* A SET from inside retro_unload_game() reads nothing of an item not
  * flagged UNLOAD_WRITES, as the core may have freed it: the item
  * leaves with its image from before the unload, or its file keeps its
@@ -17856,6 +17917,7 @@ int main(void)
    test_final_write_saves_off_departed();
    test_final_write_saves_off_no_frame();
    test_final_write_saves_off_type_no_frame();
+   test_final_write_saves_off_flag_in_unload();
    test_set_in_unload();
    test_cut_in_unload();
    test_unload_drops_flag();

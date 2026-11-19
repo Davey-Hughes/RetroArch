@@ -5764,6 +5764,11 @@ static void save_item_owe_given_back(unsigned type)
    }
 }
 
+static struct save_file *save_item_rec_file(const save_items_set_t *set,
+      unsigned i);
+static void save_item_seed_unload(struct save_file *f, const void *data,
+      size_t len);
+
 void event_save_items_registered(void)
 {
    unsigned i;
@@ -5833,6 +5838,11 @@ void event_save_items_registered(void)
          save_item_take_unload(set, i);
       else
       {
+         struct save_file *f = save_item_rec_file(set, i);
+         if (     save_item_files.unload_take
+               && !save_item_files.unload_aside
+               && f && !(f->rec_flags & SAVE_FILE_REC_RAN))
+            save_item_seed_unload(f, r->unload, r->unload_size);
          /* The final write lends it again, unless a newer one came */
          if (r->unload_stopped && !r->stopped)
          {
@@ -6270,6 +6280,22 @@ void event_recover_save_files(bool sync)
    }
 }
 
+/* Saves off, no frame run: @data is @f's image before the unload, and
+ * what left @f did so before the first frame: nothing of it to
+ * recover */
+static void save_item_seed_unload(struct save_file *f, const void *data,
+      size_t len)
+{
+   unsigned k;
+   for (k = 0; k < save_item_files.num_orphans; k++)
+   {
+      struct save_item_orphan *o = &save_item_files.orphans[k];
+      if ((o->file ? o->file : save_file_at(o->path)) == f)
+         o->rec_synced = true;
+   }
+   save_file_seed_rec(f, data, len);
+}
+
 /* Just before retro_unload_game(): each frontend-owned item's image
  * for the final write, as the core may free its buffers while
  * unloading. One flagged UNLOAD_WRITES is taken after it instead. */
@@ -6293,22 +6319,13 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    for (i = 0; take && !is_sram_used && set && i < save_item_files.num; i++)
    {
       size_t len;
-      unsigned k;
       void *image;
       struct save_file *f = save_item_rec_file(set, i);
       if (     !f || (f->rec_flags & SAVE_FILE_REC_RAN)
             || !(set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
-      /* What left its file did so before the first frame: nothing of
-       * it to recover */
-      for (k = 0; k < save_item_files.num_orphans; k++)
-      {
-         struct save_item_orphan *o = &save_item_files.orphans[k];
-         if ((o->file ? o->file : save_file_at(o->path)) == f)
-            o->rec_synced = true;
-      }
       image = save_item_image(set, i, &len);
-      save_file_seed_rec(f, image, len);
+      save_item_seed_unload(f, image, len);
       free(image);
    }
 }

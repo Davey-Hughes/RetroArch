@@ -1020,6 +1020,59 @@ static void backups_block(bool on)
       filestream_delete(p);
 }
 
+static bool flagin_loaded(void)
+{
+   return !runloop_state_get_ptr()->content_switching
+      && content_running()
+      && strstr(core_log() + log_mark, "load flagin_off.bin");
+}
+
+/* flagin with no usable save folder, closed before its first frame:
+ * the power-off write goes to a recovery file. */
+static void lane_flagin_off(void)
+{
+   content_ctx_info_t info;
+   char bin[PATH_MAX_LENGTH];
+   char off[PATH_MAX_LENGTH];
+   char conf[DIR_MAX_LENGTH];
+   unsigned char want[SRM_SIZE];
+   unsigned before = failures;
+   char *dir_conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   size_t at;
+
+   lane_file(bin, "flagin_off", "bin");
+   /* A file: no folder can be made under it. */
+   lane_file(off, "flagin_off", "dir");
+   filestream_write_file(bin, "mode:flagin", 11);
+   filestream_write_file(off, "x", 1);
+   strlcpy(conf, dir_conf, sizeof(conf));
+   fill_pathname_join(dir_conf, off, "saves", DIR_MAX_LENGTH);
+   memset(&info, 0, sizeof(info));
+   ra_log_start();
+   at       = ra_log_mark;
+   log_mark = strlen(core_log());
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "flagin_off: did not start");
+   run_until(flagin_loaded);
+   CHECK(flagin_loaded(), "flagin_off: did not load");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   strlcpy(dir_conf, conf, DIR_MAX_LENGTH);
+   CHECK(     strstr(core_log() + log_mark, "unload\ndeinit\n")
+         && !strstr(core_log() + log_mark, "run\n"),
+         "flagin_off: not closed before its first frame:\n%s",
+         core_log() + log_mark);
+   memset(want, 0, sizeof(want));
+   want[0] = 0x5a;
+   CHECK(     log_count("Unsaved progress") == 1
+         && recovered(&at, want, sizeof(want)),
+         "flagin_off: the power-off write not recovered alone");
+   filestream_delete(bin);
+   filestream_delete(off);
+   printf("[%s] flagin_off\n", failures == before ? "ok" : "FAIL");
+}
+
 /* typewait whose copy can never be made: the file is never written
  * over, the failed copy sends the taken image to a recovery file of
  * its own, and each later write of the item's image goes to another;
@@ -1644,6 +1697,7 @@ int main(int argc, char *argv[])
    lane_close();
    lane_free();
    lane_unload_set();
+   lane_flagin_off();
    lane_layout();
    lane_quiet();
    lane_layout2();
