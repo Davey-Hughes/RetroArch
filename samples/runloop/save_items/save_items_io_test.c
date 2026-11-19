@@ -10123,6 +10123,12 @@ static bool wait_puts(int n)
    return false;
 }
 
+/* worker_rename() named @h's temporary: worker_puts counts no other */
+static bool worker_named(const autosave_t *h)
+{
+   return string_is_equal(worker_temp, h->tmp_path);
+}
+
 static void wait_rename_held(void)
 {
    unsigned i;
@@ -11264,6 +11270,8 @@ static void test_item_writer_retired_at_set(void)
    if (!(h = start_autosave(false)))
       return;
    worker_rename(srm_path, 2);
+   CHECK(worker_named(h),
+         "retired_at_set: worker_temp not the worker's temporary");
    wram[0] = 1;
    autosave_lock();
    autosave_unlock();
@@ -11297,6 +11305,8 @@ static void test_item_worker_flush(void)
    worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
+   CHECK(worker_named(h),
+         "worker_flush: worker_temp not the worker's temporary");
    wram[0] = 1;
    event_flush_kept_save_files(true, false);
    CHECK(wait_puts(1) && holds(srm_path, image(), 12) && !saved(srm_path),
@@ -11338,6 +11348,8 @@ static autosave_t *retire_held(struct retro_save_item *items,
    if (!(h = start_autosave(false)))
       return NULL;
    worker_rename(srm_path, 2);
+   CHECK(worker_named(h),
+         "retire_held: worker_temp not the worker's temporary");
    wram[0] = 1;
    memcpy(last, image(), 12);
    register_items(NULL, 0);
@@ -11714,6 +11726,8 @@ static void test_retire_without_join(void)
    if (!(h = start_autosave(false)))
       return;
    worker_rename(srm_path, 2);
+   CHECK(worker_named(h),
+         "retire_without_join: worker_temp not the worker's temporary");
    wram[2] = 7;
    autosave_lock();
    autosave_unlock();
@@ -11747,13 +11761,16 @@ static void test_retire_without_join(void)
 static void test_retire_no_memory(void)
 {
    struct retro_save_item items[1];
+   autosave_t *h;
    start();
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
    worker_rename(srm_path, 0);
-   if (!start_autosave(false))
+   if (!(h = start_autosave(false)))
       return;
+   CHECK(worker_named(h),
+         "retire_no_memory: worker_temp not the worker's temporary");
    wram[0] = 1;
    fail_malloc_size   = 12;
    fail_save_reallocs = true;
@@ -11956,6 +11973,8 @@ static void test_left_out_back_retired(void)
    worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
+   CHECK(worker_named(h),
+         "left_out_back_retired: worker_temp not the worker's temporary");
    wram[0] = 1;
    memcpy(older, image(), sizeof(older));
    capture(h);
@@ -12069,6 +12088,8 @@ static void test_waiting_image(void)
    worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
+   CHECK(worker_named(h),
+         "waiting_image: worker_temp not the worker's temporary");
    capture(h);
    CHECK(wait_puts(1) && holds(srm_path, want, 12) && !saved(srm_path),
          "waiting_image: the orphan's image not written by the worker");
@@ -15735,8 +15756,11 @@ static void test_type_change_uncopied(void)
 #ifdef HAVE_THREADS
       if (pass == 3)
          worker_rename(blk_srm, 0);
-      if (pass >= 2 && pass != 5 && !start_autosave(false))
+      if (pass >= 2 && pass != 5 && !(h = start_autosave(false)))
          return;
+      if (pass == 3)
+         CHECK(worker_named(h),
+               "type_change_uncopied: worker_temp not the worker's temporary");
 #endif
       wram[1]         = 0x44;
       memcpy(want, image(), sizeof(want));
@@ -16219,6 +16243,8 @@ static void test_item_flush_points_worker(void)
    worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
       return;
+   CHECK(worker_named(h),
+         "flush_worker: worker_temp not the worker's temporary");
    h->interval = 100;
    autosave_lock();
    autosave_unlock();
@@ -16278,6 +16304,8 @@ static void test_state_load_backs_up_item_worker(void)
          worker_rename(srm_path, 0);
       if (!(h = start_autosave(false)))
          break;
+      CHECK(in_place_srm || worker_named(h),
+            "state_load_worker: worker_temp not the worker's temporary");
       h->interval = 100;
       autosave_lock();
       autosave_unlock();
@@ -16335,6 +16363,8 @@ static void test_flush_both_slots_out(void)
          open_hold(true);
       else
          worker_rename(srm_path, 2);
+      CHECK(in_place_srm || worker_named(h),
+            "both_slots_out: worker_temp not the worker's temporary");
       wram[0] = 1;
       event_flush_save_files(true, false, bsl);
       if (in_place_srm)
@@ -16389,6 +16419,8 @@ static void test_flush_both_out_same(void)
    autosave_lock();
    autosave_unlock();
    worker_rename(srm_path, 2);
+   CHECK(worker_named(h),
+         "both_out_same: worker_temp not the worker's temporary");
    wram[0] = 1;
    event_flush_save_files(true, false, bsl);
    wait_rename_held();
