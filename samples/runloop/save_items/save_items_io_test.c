@@ -3864,6 +3864,67 @@ static void test_orphan_held_file_kept(void)
    }
 }
 
+/* A departed item's image held or recovered after a failed write:
+ * save RAM gets its memory back, its first write pays the copy of the
+ * .srm it never read, and the image stays in its file (pass 1: the
+ * session's held file, which save RAM's own failed write must spare). */
+static void test_orphan_failed_gives_back(void)
+{
+   unsigned char file[12], other[16], want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      path_init_savefile_rtc(blk_srm);
+      fill_bytes(file, sizeof(file), 0xb0);
+      put(blk_srm, file, sizeof(file));
+      items[0]               = buffer_item("srm", blk_srm);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+      memset(wram, 0x40 + pass, sizeof(wram));
+      memset(iram, 0x50, sizeof(iram));
+      memcpy(want, image(), sizeof(want));
+      block_copies(true);
+      items[0].path = NULL;
+      register_items(items, 1);
+      if (pass)
+      {
+         event_save_files(true, false, false, true, NULL);
+         CHECK(     save_item_files.num_orphans == 1
+               && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+               "failed_gives_back: given back while the image waits");
+      }
+      memset(legacy_ram, 9, sizeof(legacy_ram));
+      save_files();
+      block_copies(false);
+      CHECK(     !save_item_files.num_orphans
+            && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "failed_gives_back: save RAM still retired");
+      CHECK(holds(blk_srm, other, sizeof(other)),
+            "failed_gives_back: written without the copy");
+      CHECK(     retro_atomic_load_acquire_int(&save_file_at(blk_srm)->owed)
+               & (1 << SAVE_BACKUP_NOT_LOADED),
+            "failed_gives_back: the .srm's copy not owed");
+      CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
+            "failed_gives_back: save RAM's write took the image's file");
+      legacy_ram[0] = 1;
+      save_files();
+      save_files();
+      CHECK(holds(blk_srm, legacy_ram, sizeof(legacy_ram)),
+            "failed_gives_back: save RAM never written");
+      CHECK(holding(BLK "/backups", other, sizeof(other)) == 1,
+            "failed_gives_back: the .srm not copied once");
+      CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
+            "failed_gives_back: the image's file lost");
+   }
+}
+
 /* Saves off gave save RAM back, and the left-out item's image lands
  * only after save RAM's first write: the .srm is still copied once. */
 static void test_orphan_lands_after_given_back(void)
@@ -15468,6 +15529,7 @@ int main(void)
    test_orphan_waits_for_copy();
    test_orphan_lands_after_given_back();
    test_orphan_held_file_kept();
+   test_orphan_failed_gives_back();
    test_orphan_recovered_unwritten();
    test_final_write();
    test_final_write_synced();

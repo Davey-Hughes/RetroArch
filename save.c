@@ -4476,6 +4476,20 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
 
 /* The last images of items that left, before anything else writes
  * their files. Without @copy, one to copy for a type change waits. */
+/* @o's image, its write failed, is in a recovery file */
+static bool save_item_orphan_kept(const struct save_item_orphan *o,
+      bool sync)
+{
+   bool existing;
+   bool kept = !o->len;
+   char *rec = kept ? NULL : (char*)malloc(PATH_MAX_LENGTH);
+   if (rec)
+      kept   = save_backups_recover_found(rec, PATH_MAX_LENGTH, o->path,
+            o->data, o->len, sync, &existing) != 0;
+   free(rec);
+   return kept;
+}
+
 static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       bool flush)
 {
@@ -4530,12 +4544,15 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             if (!flush && o->file)
                retro_atomic_cas_int(&o->file->held, SAVE_FILE_HELD_MADE,
                      SAVE_FILE_HELD_NONE);
-            save_file_owe_bits(o->file, o->owe_after);
-            free(o->path);
-            free(o->data);
-            continue;
+            if (!save_item_orphan_kept(o, sync))
+            {
+               save_file_owe_bits(o->file, o->owe_after);
+               free(o->path);
+               free(o->data);
+               continue;
+            }
          }
-         if (sync)
+         else if (sync)
             save_file_keep_recovery_at(o->file, o->path);
       }
       save_file_owe_bits(o->file, o->owe_after);
