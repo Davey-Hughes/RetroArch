@@ -11683,6 +11683,49 @@ static void test_explicit_save_refused_retired(void)
    autosave_deinit();
 }
 
+/* As explicit_refused_retired, nothing changed: the writer writes this
+ * very image, so the save is not refused. Pass 1: a state load's flush,
+ * not recovered, its copy owed once the image is written. */
+static void test_explicit_save_same_retired(void)
+{
+   unsigned char last[12];
+   char copy[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      if (!retire_held(items, last))
+         return;
+      notice_num = 0;
+      if (pass)
+      {
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         CHECK(     !recovered() && !notice_num
+               && !event_save_files_in_memory(),
+               "explicit_same_retired: the image being written recovered");
+      }
+      else
+         CHECK(     event_save_files(true, false, false, true, NULL)
+               && !event_save_files_in_memory() && !event_save_files_held()
+               && !notice_num,
+               "explicit_same_retired: the image being written said in "
+               "memory");
+      retired_release();
+      if (pass)
+         wram[0] = 2;
+      CHECK(save_files() && holds(srm_path, image(), 12),
+            "explicit_same_retired: not written after");
+      if (pass)
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, copy,
+                     sizeof(copy)) == 1
+               && holds(copy, last, 12),
+               "explicit_same_retired: the state load's copy not made");
+      autosave_deinit();
+   }
+}
+
 /* The newest image held by a left-out item's retired writer rather
  * than an orphan: the item back at its file is filled from it, and the
  * writer writes it once. */
@@ -17574,6 +17617,7 @@ int main(void)
    test_retired_then_new_item();
    test_save_files_hands_to_retired();
    test_explicit_save_refused_retired();
+   test_explicit_save_same_retired();
    test_left_out_back_retired();
    test_retired_other_spelling();
    test_waiting_image();

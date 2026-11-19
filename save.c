@@ -2409,6 +2409,8 @@ static bool autosave_flush(autosave_t *handle, const void *data,
    return took;
 }
 
+static void autosave_owe_final(autosave_t *h, int owed);
+
 /* Main thread: @data takes the place of retired writer @h's last
  * image, or follows it once written, less its last @drop bytes once
  * copied for the cut; @owed is owed once it is. Copies;
@@ -2426,7 +2428,15 @@ static int autosave_hand(autosave_t *h, const void *data, size_t len,
       if (w & AUTOSAVE_FLUSH_CLOSED)
          return 0;
       if (w & (AUTOSAVE_FLUSH_OUT | ~AUTOSAVE_FLUSH_BITS))
-         return -1;
+      {
+         /* Handed if that image is this one: only this thread fills it */
+         if (     !(w & AUTOSAVE_FLUSH_FULL)
+               || h->final_size != len || h->final_drop != drop
+               || memcmp(h->final, data, len))
+            return -1;
+         autosave_owe_final(h, owed);
+         return 1;
+      }
    } while (!retro_atomic_cas_int(&h->final_state, w,
             AUTOSAVE_FLUSH_NEWEST));
    if (len > h->final_cap)
