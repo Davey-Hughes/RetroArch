@@ -5841,7 +5841,8 @@ static void test_type_change_nowhere(void)
 }
 
 /* The new type's item gone with nothing of its own to write: the old
- * image's copy alone fails the save, and the reply says so. */
+ * image's copy alone fails the save, and the reply says it is only in
+ * memory. */
 static void test_type_change_nowhere_gone(void)
 {
    unsigned char file[12];
@@ -5866,9 +5867,10 @@ static void test_type_change_nowhere_gone(void)
    block_copies(true);
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
    CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held()
          && save_item_files.num_orphans == 1
          && holds(blk_srm, file, sizeof(file)),
-         "type_nowhere_gone: replied saved");
+         "type_nowhere_gone: replied saved, or not in memory");
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    block_copies(false);
    CHECK(     save_files() && !save_item_files.num_orphans

@@ -4846,7 +4846,8 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          }
          if (!save_item_copy_taken(o, sync))
          {
-            ret = false;
+            ret                  = false;
+            save_files_in_memory = true;
             save_item_files.orphans[k++] = *o;
             continue;
          }
