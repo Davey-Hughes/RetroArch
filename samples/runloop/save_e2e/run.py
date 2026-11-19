@@ -5,7 +5,7 @@ lanes on Windows).
 Null drivers, no display, audio off, every folder RetroArch uses and
 XDG_CONFIG_HOME/HOME inside a fresh run folder per run.  Build the core
 and the shim first: make -C samples/runloop/save_e2e.  On Windows, the
-core only: make CC=x86_64-w64-mingw32-gcc save_e2e_core.dll.
+cores only: make CC=x86_64-w64-mingw32-gcc save_e2e_core.dll save_core.dll.
 
   run.py --retroarch ./retroarch --run-dir <dir> [--lane L] [--runs N]
 """
@@ -1963,8 +1963,7 @@ POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
                'folder_off_unchanged', 'relative_default_config',
-               'archive_member_same_name_7z',
-               'archive_member_old_folder_item'} | set(HELD_LANES)
+               'archive_member_same_name_7z'} | set(HELD_LANES)
 
 
 def main():
@@ -1974,7 +1973,8 @@ def main():
     p.add_argument('--core', type=Path, default=HERE / (
         'save_e2e_core.dll' if WINDOWS else 'save_e2e_core.so'))
     p.add_argument('--shim', type=Path, default=HERE / 'stall_shim.so')
-    p.add_argument('--item-core', type=Path, default=HERE / 'save_core.so')
+    p.add_argument('--item-core', type=Path, default=HERE / (
+        'save_core.dll' if WINDOWS else 'save_core.so'))
     p.add_argument('--lane', action='append', choices=sorted(LANES))
     p.add_argument('--runs', type=int, default=1)
     p.add_argument('--frames', type=int, default=0,
