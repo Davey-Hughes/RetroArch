@@ -2997,7 +2997,7 @@ static bool content_save_image(struct save_file *f, const char *path,
             & SAVE_FILE_CHANGED_NOTICED))
       save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, path,
             retro_atomic_load_acquire_int(&f->copy_place), true, true);
-   /* W1: a shorter write, an old core's often */
+   /* A shorter write, often an old core's, copied the file first */
    if (     f
          && (retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_CUT_COPIED)
             & SAVE_FILE_CUT_COPIED))
@@ -3715,8 +3715,7 @@ static void save_item_blob_unsaved(const save_items_set_t *set,
 }
 
 /* A buffer item keeps what its file holds past it; without memory for
- * that, the first write that cuts the file copies it (Part A owes
- * "cut" below the size loaded). */
+ * that, the first write below the size loaded copies the file. */
 static void save_item_keep_tail(unsigned i, const char *path,
       const void *buf, size_t rc, size_t len)
 {
