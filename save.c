@@ -2397,7 +2397,13 @@ static bool autosave_flush(autosave_t *handle, const void *data,
        * the other first: the next turn fills. */
       if (     (w & AUTOSAVE_FLUSH_FULL)
             && retro_atomic_cas_int(&handle->flush[!fill], w, w | owed))
+      {
+         /* Taken if that slot holds it: only this thread fills a slot */
+         took =    handle->flush_size[!fill] == len
+                && handle->flush_drop[!fill] == drop
+                && !memcmp(handle->flush_buf[!fill], data, len);
          break;
+      }
    }
    retro_eventcount_notify(&handle->ec);
    return took;

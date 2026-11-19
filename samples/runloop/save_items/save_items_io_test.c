@@ -16114,6 +16114,41 @@ static void test_flush_both_slots_out(void)
    in_place_srm = false;
 }
 
+/* As both_slots_out, the third load's image the second's: the slot
+ * filled last holds it, so no recovery file and no notice. */
+static void test_flush_both_out_same(void)
+{
+   unsigned char second[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   h->interval = 100;
+   autosave_lock();
+   autosave_unlock();
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   event_flush_save_files(true, false, bsl);
+   wait_rename_held();
+   wram[0] = 2;
+   memcpy(second, image(), sizeof(second));
+   event_flush_save_files(true, false, bsl);
+   notice_num = 0;
+   event_flush_save_files(true, false, bsl);
+   CHECK(!recovered() && !notice_num,
+         "both_out_same: the image the slot holds recovered");
+   worker_rename(NULL, 0);
+   CHECK(wait_holds(srm_path, second, 12),
+         "both_out_same: the second load's image not written");
+   autosave_deinit();
+}
+
 /* An item that changed the file's type leaves with its worker: its last
  * image waits behind the one copy owed, with copies and recovery files
  * blocked (pass 1), copies blocked (pass 2) or neither (pass 0). */
@@ -17617,6 +17652,7 @@ int main(void)
    test_item_flush_points_worker();
    test_state_load_backs_up_item_worker();
    test_flush_both_slots_out();
+   test_flush_both_out_same();
    test_type_record_leaves();
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
