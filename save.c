@@ -4500,12 +4500,11 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
 static bool save_item_orphan_kept(const struct save_item_orphan *o,
       bool sync)
 {
-   bool existing;
    bool kept = !o->len;
    char *rec = kept ? NULL : (char*)malloc(PATH_MAX_LENGTH);
    if (rec)
-      kept   = save_backups_recover_found(rec, PATH_MAX_LENGTH, o->path,
-            o->data, o->len, sync, &existing) != 0;
+      kept   = save_backups_recover_away(rec, PATH_MAX_LENGTH, o->path,
+            o->data, o->len, sync) != 0;
    free(rec);
    return kept;
 }
