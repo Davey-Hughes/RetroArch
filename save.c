@@ -3205,6 +3205,8 @@ struct save_item_file
    void *aside;
    size_t aside_size;
    bool unloading;
+   /* unload is its stopped image, lent */
+   bool unload_stopped;
    /* Since the last frame, its file holds an image taken while
     * can_snapshot() said true; kept since then, and said so */
    bool settled;
@@ -5716,17 +5718,22 @@ static void save_item_take_unload(const save_items_set_t *set, unsigned i)
 {
    struct save_item_file *r = &save_item_files.files[i];
    /* Taken or not, a SET inside the unload reads none of it */
-   r->unloading = true;
+   r->unloading      = true;
+   r->unload_stopped = false;
    if (!save_item_files.unload_take)
       return;
    if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
             &r->unload, &r->unload_size))
       save_item_take(set, i, &r->unload, &r->unload_size, false);
-   /* Not again when the close's save set it aside unchanged */
-   else if (     save_item_files.unload_aside
+   else
+   {
+      r->unload_stopped = r->unload != NULL;
+      /* Not again when the close's save set it aside unchanged */
+      if (     save_item_files.unload_aside
             && !(   r->aside_taken
                  && save_items_generation(set, i) == r->aside_generation))
-      save_item_take(set, i, &r->aside, &r->aside_size, true);
+         save_item_take(set, i, &r->aside, &r->aside_size, true);
+   }
 }
 
 /* Memory @type, given back after the load passed over its files: each
@@ -5826,6 +5833,13 @@ void event_save_items_registered(void)
          save_item_take_unload(set, i);
       else
       {
+         /* The final write lends it again, unless a newer one came */
+         if (r->unload_stopped && !r->stopped)
+         {
+            r->stopped      = r->unload;
+            r->stopped_size = r->unload_size;
+            r->unload       = NULL;
+         }
          free(r->unload);
          free(r->aside);
          r->unload    = NULL;

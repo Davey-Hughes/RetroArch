@@ -17606,6 +17606,70 @@ static void test_close_aside_stopped(void)
    }
 }
 
+/* A SET inside the unload adding UNLOAD_WRITES while the image its
+ * retired writer refused waits, the game still saving: as for an item
+ * flagged throughout (pass 1), the file gets that image and the later
+ * ones go aside. */
+static void test_unload_adds_flag_stopped(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char refused[12];
+      unsigned char mid[12];
+      unsigned char off[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(srm_path, 2);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      wram[0] = 2;
+      register_items(NULL, 0);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      snapshot_ready = true;
+      wram[0]        = 3;
+      save_files();
+      worker_rename_next();
+      wram[0] = 4;
+      memcpy(refused, image(), sizeof(refused));
+      save_files();
+      snapshot_ready = false;
+      wram[0]        = 5;
+      memcpy(mid, image(), sizeof(mid));
+      save_files();
+      event_save_items_unloading(true, false);
+      /* retro_unload_game(): the SET, the power-off write */
+      if (!pass)
+      {
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+         register_items(items, 1);
+      }
+      wram[0] = 6;
+      memcpy(off, image(), sizeof(off));
+      retired_release();
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, refused, 12) && image_files(refused, 12) == 1,
+            "unload_adds_flag_stopped: not the last finished save");
+      CHECK(     holding("cfg/recovery", mid, 12) == 1
+            && holding("cfg/recovery", off, 12) == 1,
+            "unload_adds_flag_stopped: an image not set aside");
+      event_save_items_deinit();
+   }
+}
+
 /* A stopped worker's snapshot of an item the game never touched: no
  * file, and the close sets nothing aside. */
 static void test_close_aside_untouched(void)
@@ -18016,6 +18080,7 @@ int main(void)
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
    test_close_aside_stopped();
+   test_unload_adds_flag_stopped();
    test_close_aside_untouched();
    test_close_aside_exact_tail();
 #endif
