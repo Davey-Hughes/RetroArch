@@ -11532,7 +11532,8 @@ static void test_save_files_hands_to_retired(void)
 }
 
 /* An unsynced SAVE_FILES while the retired writer writes its last
- * image: not saved, only in memory; the next save writes it. */
+ * image: not saved, only in memory; the next save writes it (synced,
+ * so no later lane rewrites). */
 static void test_explicit_save_refused_retired(void)
 {
    unsigned char last[12];
@@ -11550,8 +11551,7 @@ static void test_explicit_save_refused_retired(void)
    retired_release();
    CHECK(holds(srm_path, last, 12),
          "explicit_refused_retired: the last image not written");
-   CHECK(     event_save_files(true, false, false, true, NULL)
-         && holds(srm_path, newer, 12),
+   CHECK(save_files() && holds(srm_path, newer, 12),
          "explicit_refused_retired: the newer image not written after");
    autosave_deinit();
 }
@@ -11732,8 +11732,9 @@ static void test_waiting_image(void)
       CHECK(blob_len == 4 && !memcmp(blob_state, "keep", 4),
             "waiting_image: the refused image taken");
       if (early)
-         CHECK(save_files() && holds(sav_path, old, sizeof(old)),
-               "waiting_image: written beside its writer");
+         CHECK(     !save_files() && event_save_files_in_memory()
+               && holds(sav_path, old, sizeof(old)),
+               "waiting_image: written beside its writer, or said saved");
       retired_release();
       CHECK(holds(sav_path, want, 12),
             "waiting_image: the writer's refused image not written");
@@ -11842,8 +11843,9 @@ static void test_retired_type_change(void)
             "retired_type_change: not filled from the last image");
       wram[2] = 9;
       if (pass == 1)
-         CHECK(save_files() && holds(sav_path, old, sizeof(old)),
-               "retired_type_change: written beside its writer");
+         CHECK(     !save_files() && event_save_files_in_memory()
+               && holds(sav_path, old, sizeof(old)),
+               "retired_type_change: written beside its writer, or said saved");
       retired_release();
       CHECK(holds(sav_path, last, sizeof(last)),
             "retired_type_change: the last image not written");
@@ -11915,7 +11917,8 @@ static void test_two_type_changes_retired(void)
       wram[3] = 5;
       if (!pass)
       {
-         CHECK(     save_files() && save_item_files.num_orphans == 1
+         CHECK(     !save_files() && event_save_files_in_memory()
+               && save_item_files.num_orphans == 1
                && autosave_state.num_retired == 1,
                "two_changes_retired: copied or written beside the writer");
          writer_ended(h);
@@ -12220,8 +12223,9 @@ static void test_save_files_retired_copy(void)
    CHECK(!memcmp(image(), zero, sizeof(zero)),
          "save_files_retired_copy: not filled from the last image");
    wram[1] = 7;
-   CHECK(save_files() && holds(sav_path, old, sizeof(old)),
-         "save_files_retired_copy: written beside its writer");
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && holds(sav_path, old, sizeof(old)),
+         "save_files_retired_copy: written beside its writer, or said saved");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, newest, sizeof(newest))
             == 1
          && holds(newest, old, sizeof(old)),
@@ -17003,9 +17007,9 @@ static void test_snapshot_close_refused_retired(void)
       worker_rename_next();
       wram[0] = 4;
       memcpy(refused, image(), sizeof(refused));
-      CHECK(     save_files() && !holds(srm_path, newer, 12)
-            && !saved(srm_path),
-            "close_refused_retired: written beside its writer");
+      CHECK(     !save_files() && event_save_files_in_memory()
+            && !holds(srm_path, newer, 12) && !saved(srm_path),
+            "close_refused_retired: written beside its writer, or said saved");
       snapshot_ready = false;
       wram[0]        = 5;
       memcpy(mid, image(), sizeof(mid));
@@ -17075,8 +17079,9 @@ static void test_close_aside_stopped(void)
          worker_rename_next();
          wram[0] = 4;
          memcpy(lent, image(), sizeof(lent));
-         CHECK(save_files() && !saved(srm_path),
-               "close_aside_stopped: written beside its writer");
+         CHECK(     !save_files() && event_save_files_in_memory()
+               && !saved(srm_path),
+               "close_aside_stopped: written beside its writer, or said saved");
          retired_release();
       }
       snapshot_ready = false;
