@@ -101,7 +101,9 @@ enum save_file_flags
    SAVE_FILE_BACKUP_HELD        = (1 << 16),
    SAVE_FILE_CUT_COPIED         = (1 << 17),
    /* Its image is in a file another image made */
-   SAVE_FILE_HELD_FOUND         = (1 << 18)
+   SAVE_FILE_HELD_FOUND         = (1 << 18),
+   /* Another save's recovery files go by the same name */
+   SAVE_FILE_NAME_SHARED        = (1 << 19)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -157,6 +159,8 @@ struct save_file
    /* save_file_held_name() of the file the last aside made: no hold
     * replaces it */
    retro_atomic_int_t aside_name;
+   /* save_file_held_name() of the last recovery file it was kept in */
+   retro_atomic_int_t rec_name;
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
@@ -213,6 +217,7 @@ static bool save_path_equal(const char *a, const char *b)
 static struct save_file *save_file_at(const char *path)
 {
    struct save_file *f;
+   struct save_file *g;
    if (!path)
       return NULL;
    for (f = save_file_list; f; f = f->next)
@@ -241,6 +246,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held_name, 0);
    retro_atomic_int_init(&f->held_told, 0);
    retro_atomic_int_init(&f->aside_name, 0);
+   retro_atomic_int_init(&f->rec_name, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -252,6 +258,14 @@ static struct save_file *save_file_at(const char *path)
    f->given_back  = false;
    f->given_up_tag  = NULL;
    f->given_up_from = 0;
+   /* A long name is cut in its recovery files' names */
+   for (g = save_file_list; g; g = g->next)
+      if (!strncmp(path_basename_nocompression(g->path),
+            path_basename_nocompression(path), 64))
+      {
+         retro_atomic_fetch_or_int(&g->flags, SAVE_FILE_NAME_SHARED);
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_NAME_SHARED);
+      }
    f->next        = save_file_list;
    save_file_list = f;
    return f;
@@ -415,6 +429,42 @@ static int save_file_held_name(const char *path)
    return (int)(hash & 0x7fffffff);
 }
 
+/* Recovery file @rec, found holding @f's image, stays as it is: @f made
+ * it, or no other save goes by its name. */
+static bool save_file_found_safe(struct save_file *f, const char *rec)
+{
+   int name;
+   if (!(retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED))
+      return true;
+   name = save_file_held_name(rec);
+   return   name == retro_atomic_load_acquire_int(&f->rec_name)
+         || name == retro_atomic_load_acquire_int(&f->held_name)
+         || name == retro_atomic_load_acquire_int(&f->aside_name);
+}
+
+/* save_backups_recover(), or with @away save_backups_recover_away(),
+ * in a file of @f's own when another save's may be replaced. */
+static size_t save_file_recover_own(struct save_file *f, char *rec,
+      size_t rec_len, const char *path, const void *data, size_t len,
+      bool sync, bool away)
+{
+   size_t made;
+   if (     f
+         && (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_NAME_SHARED)
+         && save_backups_find_recovery(rec, rec_len, path, INT64_MIN)
+         && filestream_matches_buf(rec, data, len)
+         && !save_file_found_safe(f, rec))
+      made = save_backups_recover_new(rec, rec_len, path, data, len, sync);
+   else if (away)
+      made = save_backups_recover_away(rec, rec_len, path, data, len, sync);
+   else
+      made = save_backups_recover(rec, rec_len, path, data, len, sync);
+   if (made && f)
+      retro_atomic_store_release_int(&f->rec_name,
+            save_file_held_name(rec));
+   return made;
+}
+
 /* @data in a recovery file no hold replaces, the held one being another
  * era's */
 static bool save_file_hold_aside(struct save_file *f, const char *path,
@@ -488,12 +538,19 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
             data, len, sync, &existing))
    {
       ok = true;
-      retro_atomic_store_release_int(&f->held_place,
-            (int)save_backups_place_of(f->held_path));
+      if (existing && !save_file_found_safe(f, f->held_path))
+      {
+         existing = false;
+         ok       = save_backups_recover_new(f->held_path, PATH_MAX_LENGTH,
+               path, data, len, sync) != 0;
+      }
+      if (ok)
+         retro_atomic_store_release_int(&f->held_place,
+               (int)save_backups_place_of(f->held_path));
       /* Another image's file: the next image makes one of its own */
-      if (existing)
+      if (ok && existing)
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HELD_FOUND);
-      else
+      else if (ok)
       {
          was = SAVE_FILE_HELD_MADE;
          retro_atomic_store_release_int(&f->held_era, era);
@@ -1253,8 +1310,8 @@ static void autosave_recover(autosave_t *save, const void *image,
    bool named = false;
    if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH)))
-      made = save_backups_recover(rec, PATH_MAX_LENGTH, save->path, image,
-            len, true) != 0;
+      made = save_file_recover_own(save->file, rec, PATH_MAX_LENGTH,
+            save->path, image, len, true, false) != 0;
    if (made && save->file)
    {
       named =  save_file_unhold(save->file, rec)
@@ -2640,8 +2697,8 @@ static bool save_file_recover(struct save_file *f, const char *path,
    char *rec  = NULL;
    if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH))
-         && save_backups_recover(rec, PATH_MAX_LENGTH, path, data, len,
-               sync))
+         && save_file_recover_own(f, rec, PATH_MAX_LENGTH, path, data, len,
+               sync, false))
    {
       if (f)
       {
@@ -4458,12 +4515,13 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
    }
    if (     !save_backups_find_recovery(rec, PATH_MAX_LENGTH, path,
                INT64_MIN)
-         || !filestream_matches_buf(rec, data, len))
+         || !filestream_matches_buf(rec, data, len)
+         || (r->file && !save_file_found_safe(r->file, rec)))
    {
-      if (     save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data,
-                  len, true)
-            || save_backups_recover(rec, PATH_MAX_LENGTH, path, data, len,
-                  true))
+      if (     save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path,
+                  data, len, true, true)
+            || save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path,
+                  data, len, true, false))
       {
          /* Newer than the save, or the next load misses it (FAT: 2 s) */
          if (     path_get_mtime(path, &saved)
@@ -4548,8 +4606,8 @@ static bool save_item_orphan_kept(const struct save_item_orphan *o,
    bool kept = !o->len;
    char *rec = kept ? NULL : (char*)malloc(PATH_MAX_LENGTH);
    if (rec)
-      kept   = save_backups_recover_away(rec, PATH_MAX_LENGTH, o->path,
-            o->data, o->len, sync) != 0;
+      kept   = save_file_recover_own(o->file, rec, PATH_MAX_LENGTH, o->path,
+            o->data, o->len, sync, true) != 0;
    free(rec);
    return kept;
 }
@@ -5671,8 +5729,8 @@ static bool save_file_recover_crc(struct save_file *f, const char *path,
       return true;
    if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
-   if (save_backups_recover_away(rec, PATH_MAX_LENGTH, path, data, len,
-            sync))
+   if (save_file_recover_own(f, rec, PATH_MAX_LENGTH, path, data, len,
+            sync, true))
    {
       made = true;
       save_file_unhold(f, rec);

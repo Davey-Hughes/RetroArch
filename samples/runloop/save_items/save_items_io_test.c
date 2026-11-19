@@ -12786,6 +12786,164 @@ static void hold_moves_on(void)
    save_file_keep_held(hold_file);
 }
 
+/* Saves of one file name find each other's recovery files: each image
+ * stays in a file no other save replaces. */
+static void test_same_name_recovery(void)
+{
+   enum { TWO_FIRST, ONE_FIRST, TWO_LEAVES, CLOSE_ONLY, LONG_NAMES, LEFT_WRITE,
+      SAVES_OFF, MID_SESSION, OWN_HOLD, OWN_FLUSH, ROWS };
+   enum { IMAGE = 16 };
+   static char one[PATH_MAX_LENGTH];
+   static char two[PATH_MAX_LENGTH];
+   static unsigned char a[IMAGE], b[IMAGE];
+   static struct retro_save_segment sa, sb;
+   unsigned c;
+   for (c = 0; c < ROWS; c++)
+   {
+      char msg[96];
+      unsigned char old[IMAGE], x[IMAGE], y[IMAGE], other[IMAGE + 4];
+      struct retro_save_item items[2];
+      unsigned at_one = c == TWO_FIRST || c == CLOSE_ONLY
+         || c == LONG_NAMES || c == LEFT_WRITE || c == SAVES_OFF
+         || c == MID_SESSION ? 1 : 0;
+      start();
+      path_mkdir(BLK);
+      path_mkdir(BLK "/one");
+      path_mkdir(BLK "/two");
+      fill_pathname_join(one, dir_s, "blk/one/card.sav", sizeof(one));
+      fill_pathname_join(two, dir_s, "blk/two/card.sav", sizeof(two));
+      if (c == LONG_NAMES)
+      {
+         /* Past what a recovery file's name keeps of them */
+         static char name[220];
+         memset(name, 'n', 200);
+         strlcpy(name + 200, "1.sav", sizeof(name) - 200);
+         fill_pathname_join(one, BLK "/one", name, sizeof(one));
+         name[200] = '2';
+         fill_pathname_join(two, BLK "/two", name, sizeof(two));
+      }
+      memset(old, 0x0f, sizeof(old));
+      memset(x, 0x58, sizeof(x));
+      memset(y, 0x59, sizeof(y));
+      memset(other, 0xee, sizeof(other));
+      put(one, old, sizeof(old));
+      put(two, old, sizeof(old));
+      /* No copy can be made there */
+      put(BLK "/one/backups", "x", 1);
+      put(BLK "/two/backups", "x", 1);
+      sa.data  = a;
+      sa.size  = IMAGE;
+      sb.data  = b;
+      sb.size  = IMAGE;
+      items[at_one]                = buffer_item("a", one);
+      items[at_one].segments       = &sa;
+      items[at_one].num_segments   = 1;
+      items[1 - at_one]            = buffer_item("b", two);
+      items[1 - at_one].segments   = &sb;
+      items[1 - at_one].num_segments = 1;
+      register_items(items, 2);
+      event_load_save_files(false);
+      if (c == OWN_FLUSH)
+      {
+         put(two, other, sizeof(other));
+         memcpy(b, x, IMAGE);
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         snprintf(msg, sizeof(msg), "same_name %u: %u files for one image",
+               c, recovered());
+         CHECK(recovered() == 1 && holding("cfg/recovery", x, IMAGE) == 1,
+               msg);
+         continue;
+      }
+      put(one, other, sizeof(other));
+      memcpy(a, x, IMAGE);
+      event_save_files(true, false, false, true, NULL);
+      if (c == OWN_HOLD)
+      {
+         event_save_files(true, false, false, true, NULL);
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         event_save_items_deinit();
+         snprintf(msg, sizeof(msg), "same_name %u: %u files for one image",
+               c, recovered());
+         CHECK(recovered() == 1 && holding("cfg/recovery", x, IMAGE) == 1,
+               msg);
+         continue;
+      }
+      if (c == SAVES_OFF)
+         event_seed_recovered_save_files();
+      if (c == LEFT_WRITE)
+         block_write(two, true);
+      else if (c != SAVES_OFF)
+         put(two, other, sizeof(other));
+      memcpy(b, x, IMAGE);
+      if (c == SAVES_OFF)
+         event_recover_save_files(true);
+      else if (c == LEFT_WRITE)
+         register_items(items + 1, 1);
+      else if (c != CLOSE_ONLY)
+         event_save_files(true, false, false, true, NULL);
+      if (c == TWO_LEAVES)
+      {
+         register_items(items, 1);
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      }
+      memcpy(a, y, IMAGE);
+      if (c == MID_SESSION)
+      {
+         event_save_files(true, false, false, true, NULL);
+         CHECK(holding("cfg/recovery", x, IMAGE) >= 1,
+               "same_name: a hold replaced the file another save counts on");
+      }
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      event_save_items_deinit();
+      if (c == LEFT_WRITE)
+         block_write(two, false);
+      snprintf(msg, sizeof(msg), "same_name %u: the second save's image lost",
+            c);
+      CHECK(holding("cfg/recovery", x, IMAGE) >= 1, msg);
+      snprintf(msg, sizeof(msg), "same_name %u: the last image lost", c);
+      CHECK(holding("cfg/recovery", y, IMAGE) >= 1, msg);
+   }
+}
+
+/* A save counts on the recovery files it made itself */
+static void test_same_name_own_files(void)
+{
+   enum { IMAGE = 16 };
+   static char one[PATH_MAX_LENGTH];
+   static char two[PATH_MAX_LENGTH];
+   unsigned char x[IMAGE];
+   unsigned pass;
+   memset(x, 0x58, sizeof(x));
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct save_file *f;
+      start();
+      path_mkdir(BLK);
+      path_mkdir(BLK "/one");
+      path_mkdir(BLK "/two");
+      fill_pathname_join(one, dir_s, "blk/one/card.sav", sizeof(one));
+      fill_pathname_join(two, dir_s, "blk/two/card.sav", sizeof(two));
+      if (!(f = save_file_at(one)) || !save_file_at(two))
+      {
+         CHECK(0, "same_name_own: no file state");
+         return;
+      }
+      CHECK(pass ? save_file_hold_aside(f, one, x, IMAGE, true)
+            : save_file_hold(f, one, x, IMAGE, true, true, save_file_era(f)),
+            "same_name_own: not held");
+      CHECK(     save_file_recover(f, one, x, IMAGE, true)
+            && recovered() == 1,
+            pass ? "same_name_own: its aside not counted on"
+                 : "same_name_own: its held file not counted on");
+   }
+}
+
 /* save_file_hold() never puts one era's image over another's */
 static void test_hold_eras(void)
 {
@@ -15880,6 +16038,8 @@ int main(void)
    test_moved_item_kept_flush();
    test_slot_worker_era();
    test_hold_eras();
+   test_same_name_recovery();
+   test_same_name_own_files();
    test_left_out_at_fill_worker();
    test_cut_owed_inside_copy();
    test_refused_image_keeps_type_debt();
