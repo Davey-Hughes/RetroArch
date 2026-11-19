@@ -2411,13 +2411,14 @@ static void lane_flush_with_snapshot(void)
 }
 
 /* A second flush queues behind the first and both are written in
- * order, each owing its own copy. A third, with both out, adds only
- * what it owes to the waiting one: its image is written nowhere. */
+ * order, each owing its own copy. A third, with both out, adds what it
+ * owes to the waiting one; its image goes to a recovery file. */
 static void lane_flush_queue(void)
 {
    static unsigned char disk[BIG], ram[BIG], p1[BIG], p2[BIG], p3[BIG],
                         l1[BIG], p4[BIG], p5[BIG], p6[BIG];
    char newest[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
    const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
 
    fill_id(disk, BIG, 74, 'D');
@@ -2439,6 +2440,9 @@ static void lane_flush_queue(void)
    event_flush_save_files(true, false, bsl);
    memcpy(ram, l1, BIG);
    CHECK(holds(SAVE, disk, BIG), "queue: written while held");
+   CHECK(copies("backups", SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+         && holds(rec, p3, BIG),
+         "queue: the third image not in a recovery file");
 
    retro_atomic_store_release_int(&gate_open, 1);
    wait_flushed();
@@ -2474,12 +2478,16 @@ static void lane_flush_queue(void)
    CHECK(holds(SAVE, p6, BIG), "queue: a later flush not written");
    CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 2,
          "queue: a copy for a flush that owed none");
-   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 2,
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 3,
          "queue: another copy");
    CHECK(logged('I', "is backed up before its next write") == 2
          && logged('I', "Backed up") == 2,
          "queue: not one log line per load and per copy");
-   CHECK(quiet(), "queue: a recovery file, notice or warning");
+   CHECK(     notice_num == 1 && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+         && logged('W', "") == 2 && logged('W', "Unsaved progress") == 1
+         && !logged('E', "")
+         && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "queue: the recovery not told once, or another notice or warning");
    CHECK(main_write_opens == 0, "queue: the main thread wrote");
    flush_lane_end();
 }
@@ -3502,9 +3510,9 @@ static void lane_in_place_resized(void)
    CHECK(wait_stalled(), "in place resized: the worker did not stop");
    memcpy(ram, m2, BIG);
    core_size = BIG / 2;
-   CHECK(   !event_save_files(true, false, true, true, NULL)
-         && event_save_files_in_memory() && !event_save_files_held(),
-         "in place resized: said saved, or not in memory");
+   event_save_files(true, false, true, true, NULL);
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "in place resized: not said only in memory");
    stall(0);
    wait_requested();
    autosave_check();
@@ -3516,6 +3524,54 @@ static void lane_in_place_resized(void)
    VFS_UNLOCK();
    CHECK(holds(SAVE, m2, BIG / 2), "in place resized: the newest not last");
    CHECK(!notice_num, "in place resized: told");
+   flush_lane_end();
+   in_place_saves = false;
+}
+
+/* A save written in place whose worker holds two SAVE_FILES images
+ * besides its own: a third goes to a recovery file, and the save says
+ * it is only in memory. */
+static void lane_in_place_both_out(void)
+{
+   static unsigned char disk[BIG], ram[BIG], s1[BIG], m1[BIG], m2[BIG],
+                        m3[BIG];
+   char rec[PATH_MAX_LENGTH];
+
+   fill_id(disk, BIG, 136, 'D');
+   fill_id(s1, BIG, 137, 'A');
+   fill_id(m1, BIG, 138, 'B');
+   fill_id(m2, BIG, 139, 'C');
+   fill_id(m3, BIG, 140, 'E');
+   flush_lane_begin(disk, ram);
+   in_place_saves = true;
+   start(ram, BIG, false);
+   VFS_LOCK();
+   worker_save_opens = 0;
+   VFS_UNLOCK();
+
+   memcpy(ram, s1, BIG);
+   stall(6);
+   autosave_check();
+   CHECK(wait_stalled(), "in place both out: the worker did not stop");
+   memcpy(ram, m1, BIG);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!event_save_files_in_memory() && !event_save_files_held(),
+         "in place both out: the first not handed over");
+   memcpy(ram, m2, BIG);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!event_save_files_in_memory() && !event_save_files_held(),
+         "in place both out: the second not handed over");
+   memcpy(ram, m3, BIG);
+   event_save_files(true, false, false, true, NULL);
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "in place both out: not said only in memory");
+   CHECK(copies("backups", SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+         && holds(rec, m3, BIG),
+         "in place both out: the third image not in a recovery file");
+   stall(0);
+   wait_flushed();
+   wait_requested();
+   CHECK(holds(SAVE, m2, BIG), "in place both out: the second not last");
    flush_lane_end();
    in_place_saves = false;
 }
@@ -7310,6 +7366,7 @@ int main(int argc, char **argv)
    LANE(lane_long_name_keeps_stat);
    LANE(lane_in_place_save_files);
    LANE(lane_in_place_resized);
+   LANE(lane_in_place_both_out);
    LANE(lane_in_place_write_fails);
    LANE(lane_in_place_failed_then);
    LANE(lane_flush_points_queue);

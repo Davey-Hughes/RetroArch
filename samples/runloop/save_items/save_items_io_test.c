@@ -14161,6 +14161,64 @@ static void test_item_write_hands_to_worker_changed(void)
    autosave_deinit();
 }
 
+/* As the two lanes above, the worker's slots filled by two saves handed
+ * to it: a third goes to a recovery file and says it is only in memory.
+ * Pass 0 drops an end (save_item_write()), pass 1 none
+ * (content_save_image()). */
+static void test_hand_off_both_slots_out(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16], other[16], third[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      unsigned k;
+      int64_t mtime = 0;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x20);
+      fill_bytes(other, sizeof(other), 0x90);
+      put(sav_path, file, pass ? 12 : sizeof(file));
+      CHECK(     !pass || (path_get_mtime(sav_path, &mtime)
+               && path_set_mtime(sav_path, mtime - 60)),
+            "hand_off_both_out: cannot age the file");
+      items[0] = buffer_item("a", sav_path);
+      if (!pass)
+         items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass)
+         put(sav_path, other, sizeof(other));
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      for (k = 0; k < 2; k++)
+      {
+         wram[1] = (unsigned char)(k + 2);
+         CHECK(     event_save_files(true, false, false, true, NULL)
+               && !event_save_files_in_memory(),
+               "hand_off_both_out: not handed to the worker");
+      }
+      wram[1] = 9;
+      memcpy(third, image(), sizeof(third));
+      CHECK(     !event_save_files(true, false, false, true, NULL)
+            && event_save_files_in_memory() && !event_save_files_held(),
+            "hand_off_both_out: said saved, or not in memory");
+      CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+               == 1
+            && (!pass || image_files(third, sizeof(third)) == 1),
+            "hand_off_both_out: the third image not in a recovery file");
+      copy_rename(false);
+      wait_worker_done(h);
+      autosave_deinit();
+   }
+}
+
 /* A save of the files whose cut copy cannot be made, an EXACT_SIZE
  * item's worker idle: no claim, so the main thread writes it at once,
  * its end kept, and says so; nothing is handed to the worker. */
@@ -15797,6 +15855,67 @@ static void test_state_load_backs_up_item_worker(void)
    in_place_srm = false;
 }
 
+/* The worker writes one state load's image and holds the next: a third
+ * load's image goes to a recovery file; in place (pass 1), a SAVE_FILES
+ * then too, and says it is only in memory. */
+static void test_flush_both_slots_out(void)
+{
+   unsigned char second[12], third[12], fourth[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+   autosave_t *h;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      in_place_srm = pass == 1;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         break;
+      h->interval = 100;
+      autosave_lock();
+      autosave_unlock();
+      if (in_place_srm)
+         open_hold(true);
+      else
+         worker_rename(srm_path, 2);
+      wram[0] = 1;
+      event_flush_save_files(true, false, bsl);
+      if (in_place_srm)
+         wait_open_held();
+      else
+         wait_rename_held();
+      wram[0] = 2;
+      memcpy(second, image(), sizeof(second));
+      event_flush_save_files(true, false, bsl);
+      wram[0] = 3;
+      memcpy(third, image(), sizeof(third));
+      event_flush_save_files(true, false, bsl);
+      CHECK(image_files(third, 12) == 1,
+            "both_slots_out: the third load's image not in one file");
+      if (in_place_srm)
+      {
+         wram[0] = 4;
+         memcpy(fourth, image(), sizeof(fourth));
+         CHECK(     !event_save_files(true, false, false, true, NULL)
+               && event_save_files_in_memory()
+               && !event_save_files_held()
+               && image_files(fourth, 12) == 1,
+               "both_slots_out: said saved, or the image in no file");
+         open_hold(false);
+      }
+      else
+         worker_rename(NULL, 0);
+      CHECK(wait_holds(srm_path, second, 12),
+            "both_slots_out: the second load's image not written");
+      autosave_deinit();
+   }
+   in_place_srm = false;
+}
+
 /* An item that changed the file's type leaves with its worker: its last
  * image waits behind the one copy owed, with copies and recovery files
  * blocked (pass 1), copies blocked (pass 2) or neither (pass 0). */
@@ -17237,6 +17356,7 @@ int main(void)
    test_cut_owed_during_claim();
    test_item_write_hands_to_worker();
    test_item_write_hands_to_worker_changed();
+   test_hand_off_both_slots_out();
    test_item_write_cut_unpaid_stays();
    test_given_back_autosave();
    test_given_back_reinit();
@@ -17293,6 +17413,7 @@ int main(void)
    test_item_main_write_landed();
    test_item_flush_points_worker();
    test_state_load_backs_up_item_worker();
+   test_flush_both_slots_out();
    test_type_record_leaves();
    test_state_load_backs_up_item_retired();
    test_snapshot_close();

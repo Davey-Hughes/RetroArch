@@ -2359,10 +2359,12 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
  * replaces a kept or backed up image the worker has not taken from the
  * slot filled last. With both slots out otherwise, only @owed is added,
  * to the one filled last; a kept image is left out, as the worker asks
- * for a copy once they are written. Copies; never waits. */
-static void autosave_flush(autosave_t *handle, const void *data,
+ * for a copy once they are written. Copies; never waits. False when
+ * the image was not taken. */
+static bool autosave_flush(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled)
 {
+   bool took     = false;
    unsigned fill = handle->flush_fill;
    handle->snapshot_last  = false;
    handle->newest_settled = settled;
@@ -2375,7 +2377,7 @@ static void autosave_flush(autosave_t *handle, const void *data,
          /* Fails only when the worker has just taken it. */
          if (!retro_atomic_cas_int(&handle->flush[!fill], w, 0))
             continue;
-         autosave_fill(handle, !fill, data, len, drop,
+         took = autosave_fill(handle, !fill, data, len, drop,
                owed | ((w & AUTOSAVE_FLUSH_PAID)
                   ? 0 : handle->flush_owed[!fill])
                | (w & ~AUTOSAVE_FLUSH_BITS), kept, settled);
@@ -2384,8 +2386,8 @@ static void autosave_flush(autosave_t *handle, const void *data,
       if (!(retro_atomic_load_acquire_int(&handle->flush[fill])
             & AUTOSAVE_FLUSH_FULL))
       {
-         if (autosave_fill(handle, fill, data, len, drop, owed, kept,
-                  settled))
+         if ((took = autosave_fill(handle, fill, data, len, drop, owed,
+                  kept, settled)))
             handle->flush_fill = !fill;
          break;
       }
@@ -2398,6 +2400,7 @@ static void autosave_flush(autosave_t *handle, const void *data,
          break;
    }
    retro_eventcount_notify(&handle->ec);
+   return took;
 }
 
 /* Main thread: @data takes the place of retired writer @h's last
@@ -2741,6 +2744,18 @@ static bool save_file_recover(struct save_file *f, const char *path,
    return made;
 }
 
+#ifdef HAVE_THREADS
+/* An image a worker did not take goes to a recovery file; a save of
+ * the files says it is only in memory. */
+static bool autosave_flush_refused(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync)
+{
+   save_file_recover(f, path, data, len, sync);
+   save_files_in_memory = true;
+   return false;
+}
+#endif
+
 /* Unsaved progress from an earlier session newer than the save, once a
  * session. */
 static void save_file_check_recovery_at(struct save_file *f,
@@ -2891,8 +2906,9 @@ static bool content_save_image(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (((1 << SAVE_BACKUP_REASON_LAST) - 1) << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, 0, 0, false,
-               worker->wrote_settled);
+         if (!autosave_flush(worker, data, len, 0, 0, false,
+               worker->wrote_settled))
+            return autosave_flush_refused(f, path, data, len, sync);
          content_save_written();
          return true;
       }
@@ -3081,8 +3097,10 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
       retro_ctx_memory_info_t live;
       if ((handle = autosave_flushable(slot, &live)))
       {
-         autosave_flush(handle, live.data, live.size, 0, 0, false,
-               false);
+         if (!autosave_flush(handle, live.data, live.size, 0, 0, false,
+               false))
+            return autosave_flush_refused(f, ram.path, live.data,
+                  live.size, sync);
          content_save_written();
          return true;
       }
@@ -4292,10 +4310,12 @@ static bool save_item_write(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
       {
-         autosave_flush(worker, data, len, *drop, 0, false,
+         bool took = autosave_flush(worker, data, len, *drop, 0, false,
                worker->wrote_settled);
+         *drop     = 0;
+         if (!took)
+            return autosave_flush_refused(f, path, data, len, sync);
          content_save_written();
-         *drop = 0;
          return true;
       }
 #endif
@@ -4468,10 +4488,15 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    if (     r->autosave && !autosave_quitting(r->autosave)
          && (kept || owed || filestream_atomic_in_place(it->path)))
    {
-      autosave_flush(r->autosave, data, len, drop, owed, kept, settled);
-      content_save_written();
+      bool took =    autosave_flush(r->autosave, data, len, drop, owed,
+                        kept, settled)
+                  || kept;
+      if (took)
+         content_save_written();
+      else
+         autosave_flush_refused(r->file, it->path, data, len, sync);
       free(data);
-      return true;
+      return took;
    }
    live = autosave_main_write_handle(r->autosave);
    if (r->autosave)
@@ -5887,9 +5912,14 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
 #ifdef HAVE_THREADS
       if (handle)
       {
-         autosave_flush(handle, mem_info.data, mem_info.size, 0, bits,
-               kept, false);
-         content_save_written();
+         if (     autosave_flush(handle, mem_info.data, mem_info.size, 0,
+                     bits, kept, false)
+               || kept)
+            content_save_written();
+         else
+            autosave_flush_refused(save_file_get(i),
+                  task_save_files->elems[i].data, mem_info.data,
+                  mem_info.size, false);
          continue;
       }
 #endif
