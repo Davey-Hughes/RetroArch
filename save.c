@@ -5434,9 +5434,18 @@ static void save_item_file_close(const save_items_set_t *old,
          }
       }
    }
+   /* Inside retro_unload_game() its buffers may be gone: its image
+    * from before the unload, if any, is written. */
+   if (keep && r->unloading)
+   {
+      image     = r->unload;
+      len       = r->unload_size;
+      r->unload = NULL;
+      keep      = image != NULL;
+   }
    /* Its segments are readable, and a blob is saved, only during this
     * SET_SAVE_INTERFACE. */
-   if (     keep
+   if (     keep && !r->unloading
          && (len = save_items_size(old, i) + took)
          && (image = len <= room_cap ? room : malloc(len)))
    {
@@ -5479,6 +5488,13 @@ static void save_item_file_close(const save_items_set_t *old,
       }
       return;
    }
+   if (r->unloading)
+   {
+      if (     (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+            && took + it->tail_size <= len)
+         drop = took + it->tail_size;
+   }
+   else
    {
       size_t own = len - took - it->tail_size;
       if (took)
@@ -5661,7 +5677,8 @@ void event_save_items_registered(void)
       {
          save_item_file_close(old, i, set);
          free(save_item_files.files[i].unload);
-         free(save_item_files.files[i].aside);
+         save_item_aside(old, i, save_item_files.files[i].aside,
+               save_item_files.files[i].aside_size);
          free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
@@ -6088,9 +6105,9 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
-   if (     !task_save_files || !(is_sram_used || saves_off)
-         || runloop_state_get_ptr()->save_load_hold)
-      return;
+   bool take                   =    task_save_files
+                                 && (is_sram_used || saves_off)
+                                 && !runloop_state_get_ptr()->save_load_hold;
    for (i = 0; set && i < save_item_files.num; i++)
    {
       struct save_item_file *r = &save_item_files.files[i];
@@ -6098,7 +6115,10 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
             || !save_items_frontend_owned(&set->items[i])
             || (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
+      /* Taken or not, a SET inside the unload reads none of it */
       r->unloading = true;
+      if (!take)
+         continue;
       if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
                &r->unload, &r->unload_size))
          save_item_take(set, i, &r->unload, &r->unload_size, false);

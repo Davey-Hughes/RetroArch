@@ -4620,17 +4620,18 @@ static void test_final_write(void)
    event_save_items_deinit();
 
    /* A SET from inside retro_unload_game(): the item leaves as an
-    * orphan with its image then; the one taken before is freed. */
+    * orphan with its image from before the unload. */
    start();
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
    wram[0] = 8;
+   memcpy(before, image(), sizeof(before));
    event_save_items_unloading(true, false);
    wram[0] = 9;
    register_items(NULL, 0);
    event_save_items_final(true, false, false);
-   CHECK(holds(srm_path, image(), 12) && !save_item_files.num_orphans,
+   CHECK(holds(srm_path, before, 12) && !save_item_files.num_orphans,
          "final_write: an item left inside the unload not written");
    event_save_items_deinit();
 }
@@ -4732,6 +4733,112 @@ static void test_final_write_saves_off(void)
          && !exists(srm_path) && !exists(card_path),
          "final_write_saves_off: the last images not recovered");
    event_save_items_deinit();
+}
+
+/* A SET from inside retro_unload_game() reads nothing of an item not
+ * flagged UNLOAD_WRITES, as the core may have freed it: the item
+ * leaves with its image from before the unload, or its file keeps its
+ * last finished save and the image then goes aside. A flagged item is
+ * read at the SET. */
+static void test_set_in_unload(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 7; pass++)
+   {
+      unsigned char before[12], settled[12], file[16];
+      struct retro_save_item items[1];
+      struct retro_save_segment seg;
+      unsigned char *heap = NULL;
+      bool sram           = pass != 2;
+
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      if (pass == 0)
+      {
+         heap = (unsigned char*)malloc(12);
+         memset(heap, 0x11, 12);
+         seg.data              = heap;
+         seg.size              = 12;
+         items[0].segments     = &seg;
+         items[0].num_segments = 1;
+      }
+      if (pass == 1 || pass == 2)
+      {
+         put(flash_path, "abcd", 4);
+         items[0] = blob_item("flash", flash_path);
+      }
+      if (pass == 3)
+         use_can_snapshot = true;
+      if (pass == 5)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      if (pass == 6)
+      {
+         fill_bytes(file, sizeof(file), 0x40);
+         put(srm_path, file, sizeof(file));
+         items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      }
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0]       = 1;
+      blob_state[0] = 'b';
+      memcpy(settled, image(), sizeof(settled));
+      if (pass == 3 || pass == 4)
+         save_files();
+      if (pass == 3)
+         snapshot_ready = false;
+      if (pass == 4)
+         fail_malloc_size = 12;
+      wram[1] = 2;
+      if (pass == 0)
+         memset(heap, 0x22, 12);
+      memcpy(before, pass ? image() : heap, sizeof(before));
+      event_save_items_unloading(sram, false);
+      fail_malloc_size = 0;
+      /* retro_unload_game(): frees or changes its buffers, then SETs */
+      free(heap);
+      wram[2]           = 3;
+      blob_state[1]     = 'c';
+      core_calls_in_set = 0;
+      register_items(NULL, 0);
+      if (pass == 1 || pass == 2)
+         CHECK(!core_calls_in_set, "set_in_unload: the blob saved in the SET");
+      event_save_items_final(sram, false, false);
+      switch (pass)
+      {
+         case 0:
+            CHECK(holds(srm_path, before, 12) && !save_item_files.num_orphans,
+                  "set_in_unload: not the image before the unload");
+            break;
+         case 1:
+            CHECK(holds(flash_path, "bbcd", 4),
+                  "set_in_unload: not the blob's image before the unload");
+            break;
+         case 2:
+            CHECK(holds(flash_path, "abcd", 4) && !recovered(),
+                  "set_in_unload: written with save RAM not in use");
+            break;
+         case 3:
+            CHECK(     holds(srm_path, settled, 12)
+                  && holding("cfg/recovery", before, 12) == 1
+                  && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+                  "set_in_unload: the kept image's aside lost");
+            break;
+         case 4:
+            CHECK(     holds(srm_path, settled, 12) && errors() == 1
+                  && !recovered(),
+                  "set_in_unload: read after a failed take");
+            break;
+         case 5:
+            CHECK(holds(srm_path, image(), 12),
+                  "set_in_unload: a flagged item not read at the SET");
+            break;
+         default:
+            CHECK(holds(srm_path, before, 12),
+                  "set_in_unload: an EXACT_SIZE item's end written");
+            break;
+      }
+      event_save_items_deinit();
+   }
 }
 
 #define KEPT "Kept the last finished save"
@@ -16758,6 +16865,7 @@ int main(void)
    test_final_write_synced();
    test_close_while_held_writes_nothing();
    test_final_write_saves_off();
+   test_set_in_unload();
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
