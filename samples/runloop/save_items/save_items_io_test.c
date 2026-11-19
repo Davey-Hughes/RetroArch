@@ -3822,6 +3822,48 @@ static void test_orphan_recovered_unwritten(void)
    }
 }
 
+/* A failed write at a synced save or kept flush can land in the
+ * session's held file as the orphan goes: no later hold replaces it. */
+static void test_orphan_held_file_kept(void)
+{
+   unsigned char file[12], other[16], want[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0xb0);
+      put(blk_srm, file, sizeof(file));
+      items[0] = buffer_item("srm", blk_srm);
+      register_items(items, 1);
+      event_load_save_files(false);
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+      wram[0] = (unsigned char)(4 + pass);
+      memcpy(want, image(), sizeof(want));
+      register_items(NULL, 0);
+      block_copies(true);
+      event_save_files(true, false, false, true, NULL);
+      if (pass)
+         event_flush_kept_save_files(true, false);
+      else
+         save_files();
+      CHECK(     !save_item_files.num_orphans
+            && holding("cfg/recovery", want, sizeof(want)) == 1,
+            "orphan_held: the image not held as the orphan went");
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[0] = 7;
+      event_save_files(true, false, false, true, NULL);
+      block_copies(false);
+      CHECK(holding("cfg/recovery", want, sizeof(want)) == 1,
+            pass ? "orphan_held: replaced after a kept flush"
+                 : "orphan_held: replaced after a synced save");
+   }
+}
+
 /* Saves off gave save RAM back, and the left-out item's image lands
  * only after save RAM's first write: the .srm is still copied once. */
 static void test_orphan_lands_after_given_back(void)
@@ -15425,6 +15467,7 @@ int main(void)
    test_orphan_no_memory();
    test_orphan_waits_for_copy();
    test_orphan_lands_after_given_back();
+   test_orphan_held_file_kept();
    test_orphan_recovered_unwritten();
    test_final_write();
    test_final_write_synced();

@@ -4526,6 +4526,10 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
                save_item_files.orphans[k++] = *o;
                continue;
             }
+            /* The held file may be all that has this image now */
+            if (!flush && o->file)
+               retro_atomic_cas_int(&o->file->held, SAVE_FILE_HELD_MADE,
+                     SAVE_FILE_HELD_NONE);
             save_file_owe_bits(o->file, o->owe_after);
             free(o->path);
             free(o->data);
