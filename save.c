@@ -4573,6 +4573,10 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
          r->lost_told  = true;
       }
    }
+   else
+      /* Synced, as a new one would be */
+      save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path, data, len,
+            true, true);
    free(rec);
    free(data);
 }

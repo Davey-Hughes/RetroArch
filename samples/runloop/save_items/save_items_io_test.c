@@ -7338,12 +7338,19 @@ static retro_atomic_int_t open_hold_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t open_held =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Opens of recovery files to sync them in place, while open_hooked */
+static retro_atomic_int_t recovery_syncs =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
 static struct retro_vfs_interface rename_iface;
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+   if (     mode == (RETRO_VFS_FILE_ACCESS_WRITE
+               | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
+         && strstr(path, "recovery"))
+      retro_atomic_fetch_add_int(&recovery_syncs, 1);
    /* Mode 3: only the first of the opens of recovery files is held */
    if (     hold == 3
          && !(   (mode & RETRO_VFS_FILE_ACCESS_WRITE)
@@ -7497,6 +7504,35 @@ static void fail_writes_of(const char *bytes)
 {
    failing_bytes = bytes;
    rename_vfs();
+}
+
+/* An image already in the newest recovery file: a synced save syncs
+ * that file again, and makes or tells nothing new. */
+static void test_aside_found_synced(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files(), "aside_found_synced: the settled save");
+   snapshot_ready = false;
+   wram[1]        = 2;
+   CHECK(     save_files() && recovered() == 1
+         && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "aside_found_synced: not set aside");
+   retro_atomic_store_release_int(&recovery_syncs, 0);
+   open_hooked = true;
+   rename_vfs();
+   CHECK(     save_files() && recovered() == 1 && notice_num == 1
+         && holding("cfg/recovery", image(), 12) == 1,
+         "aside_found_synced: set aside again");
+   CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+         "aside_found_synced: the recovery file not synced");
+   event_save_items_deinit();
 }
 
 /* srm_path's writes in place cut while @on */
@@ -16665,6 +16701,7 @@ int main(void)
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
+   test_aside_found_synced();
    test_suspend_aside();
    test_save_no_image();
    test_close_unfilled();
