@@ -9328,6 +9328,46 @@ static void test_items_held_one_notice(void)
          "items_held_one_notice: written without its copy");
 }
 
+/* The same at the close's final write */
+static void test_items_held_final_one_notice(void)
+{
+   unsigned char file[12], other[16], cfile[6], cother[8];
+   struct retro_save_item items[2];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(blk_srm, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   items[0]       = buffer_item("srm", blk_srm);
+   items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   items[1]       = card_item("card", blk_flash);
+   items[1].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 2);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   fill_bytes(cother, sizeof(cother), 0x70);
+   put(blk_srm, other, sizeof(other));
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   event_save_items_unloading(true, false);
+   wram[0] = 1;
+   card[0] = 1;
+   event_save_items_final(true, false, false);
+   CHECK(     recovered() == 2
+         && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && holds(blk_srm, other, sizeof(other))
+         && holds(blk_flash, cother, sizeof(cother)),
+         "items_held_final_one_notice: not held");
+   CHECK(     notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "items_held_final_one_notice: not one notice");
+   event_save_items_deinit();
+}
+
 /* A held file that cannot take a newer image: that image is only in
  * memory, so its notice shows, though another item's held file was
  * named in that save. */
@@ -9491,6 +9531,28 @@ static void test_ram_item_held_one_notice(void)
          "ram_item_held_one_notice: its image's notice not shown, or named again");
    filestream_delete(inner);
    path_rmdir(held);
+
+   /* The same in a flush */
+   start();
+   path_mkdir(BLK);
+   put(BLK_RAM, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   path_init_savefile_rtc(BLK_RAM);
+   register_items(items, 1);
+   event_load_save_files(false);
+   put(BLK_RAM, other, sizeof(other));
+   put(blk_flash, cother, sizeof(cother));
+   block_copies(true);
+   legacy_ram[0] = 3;
+   card[0]       = 3;
+   event_flush_save_files(true, false, 0);
+   CHECK(     recovered() == 2
+         && holding("cfg/recovery", legacy_ram, 16) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED)
+         && !notices(MSG_SAVE_BACKUP_FAILED),
+         "ram_item_held_one_notice: a flush's not held, or not one notice");
 }
 
 /* An item whose copy fails at an explicit save tells its caller the
@@ -17572,6 +17634,7 @@ int main(void)
    test_item_held_unsynced();
    test_item_held_close();
    test_items_held_one_notice();
+   test_items_held_final_one_notice();
    test_item_held_unwritable();
    test_held_named_flush();
    test_ram_item_held_one_notice();
