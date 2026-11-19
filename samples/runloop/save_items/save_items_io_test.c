@@ -5177,6 +5177,32 @@ static void test_suspend_aside(void)
    CHECK(save_files() && recovered() == 1 && notice_num == 1,
          "suspend_aside: set aside twice");
    event_save_items_deinit();
+
+#ifdef HAVE_THREADS
+   /* A settled copy its live worker still waits to write: the synced
+    * save writes it, and sets the image now aside. */
+   {
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      capture(h);
+      wram[0] = 2;
+      capture(h);
+      memcpy(settled, image(), sizeof(settled));
+      snapshot_ready = false;
+      wram[0]        = 3;
+      CHECK(     save_files() && holds(srm_path, settled, 12)
+            && holding("cfg/recovery", image(), 12) == 1,
+            "suspend_aside: the worker's settled copy not written");
+      autosave_deinit();
+      event_save_items_deinit();
+   }
+#endif
 }
 
 /* The core gives no image to write: logged at each save of the files,
@@ -16241,6 +16267,77 @@ static void test_snapshot_close(void)
    event_save_items_deinit();
 }
 
+/* While the game runs, a save on false keeps the file only when the
+ * newest image its live worker was handed, copied or written beside it
+ * was settled: not after a state load's flush on false, handed to the
+ * worker (pass 0) or written beside it (pass 2); after a settled write
+ * beside a copy taken at the cap (pass 1). */
+static void test_snapshot_close_newest(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char done[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      use_can_snapshot = true;
+      snapshot_ready   = pass != 1;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      if (pass != 1)
+      {
+         capture(h);
+         snapshot_ready = false;
+         wram[0]        = 2;
+         event_flush_save_files(true, false,
+               pass ? 0 : 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         wait_flushed(h);
+         wram[0] = 4;
+         log_num = 0;
+         CHECK(     save_files() && !logged('I', KEPT)
+               && holds(srm_path, image(), 12),
+               "snapshot_close_newest: kept after a flush on false");
+         /* A settled copy after it: kept again */
+         snapshot_ready = true;
+         wram[0]        = 5;
+         capture(h);
+         snapshot_ready = false;
+         wram[0]        = 6;
+         event_flush_kept_save_files(true, false);
+         wait_flushed(h);
+         CHECK(!holds(srm_path, image(), 12),
+               "snapshot_close_newest: written over a settled copy");
+      }
+      else
+      {
+         autosave_check();
+         core_frames(600, 60.0);
+         capture(h);
+         snapshot_ready = true;
+         wram[0]        = 2;
+         memcpy(done, image(), sizeof(done));
+         CHECK(     event_save_files(true, false, false, true, NULL)
+               && holds(srm_path, done, 12),
+               "snapshot_close_newest: the settled write");
+         snapshot_ready = false;
+         wram[0]        = 3;
+         event_flush_kept_save_files(true, false);
+         wait_flushed(h);
+         capture(h);
+         CHECK(holds(srm_path, done, 12),
+               "snapshot_close_newest: written over a settled write");
+      }
+      autosave_deinit();
+      event_save_items_deinit();
+   }
+}
+
 /* A copy still settling, zeroed by a later check whose blob_save()
  * fails, is not the close's to write: the image now is, as no finished
  * copy is left. Pass 1: blob_save() wrote part of it first. */
@@ -16368,12 +16465,12 @@ static void test_snapshot_close_superseded(void)
    wram[0] = 2;
    /* Taken; the worker gets it after the save below. */
    CHECK(autosave_fill_item(h), "close_superseded: no snapshot");
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
    snapshot_ready = false;
    wram[0]        = 3;
    memcpy(mid, image(), sizeof(mid));
    CHECK(save_files() && holds(srm_path, mid, 12),
          "close_superseded: the image now not written");
-   retro_atomic_store_release_int(&h->snapshot_requested, 0);
    retro_eventcount_notify(&h->ec);
    wait_requested(h);
    CHECK(holds(srm_path, mid, 12), "close_superseded: the older one landed");
@@ -17173,6 +17270,7 @@ int main(void)
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
    test_snapshot_close_copy_failed();
+   test_snapshot_close_newest();
    test_snapshot_close_owed();
    test_snapshot_close_superseded();
    test_snapshot_close_main_settled();

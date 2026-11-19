@@ -1131,6 +1131,9 @@ struct autosave
    bool flush_settled[2];
    /* Main thread, items: no flush handed since the snapshot */
    bool snapshot_last;
+   /* Main thread, items: the newest image it was handed, copied or
+    * written beside it was taken while can_snapshot() said true */
+   bool newest_settled;
    /* Main thread, items: its last write of the file was taken while
     * can_snapshot() said true, and was handed back to the worker to
     * write again after an older image */
@@ -1837,6 +1840,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_settled[0]      = false;
    handle->flush_settled[1]      = false;
    handle->snapshot_last         = false;
+   handle->newest_settled        = false;
    handle->wrote_settled         = false;
    handle->reissued              = false;
    handle->snapshot_put          = true;
@@ -2360,7 +2364,8 @@ static void autosave_flush(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled)
 {
    unsigned fill = handle->flush_fill;
-   handle->snapshot_last = false;
+   handle->snapshot_last  = false;
+   handle->newest_settled = settled;
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -4476,7 +4481,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
 #ifdef HAVE_THREADS
    if (r->autosave)
    {
-      r->autosave->wrote_settled = settled && ok;
+      r->autosave->wrote_settled  = settled && ok;
+      r->autosave->newest_settled = settled && ok;
       r->autosave->reissued      = live && ok;
    }
 #endif
@@ -4497,7 +4503,7 @@ static bool save_item_file_settled(const struct save_item_file *r)
 {
 #ifdef HAVE_THREADS
    if (r->autosave)
-      return    r->autosave->settled
+      return    r->autosave->newest_settled
              && !retro_atomic_load_acquire_int(&r->autosave->failed);
 #endif
    return    r->settled
@@ -4608,6 +4614,27 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
    free(data);
 }
 
+#ifdef HAVE_THREADS
+/* A settled copy @h's live worker has not written yet moves to @r for
+ * the save to write, as at autosave_item_stop(): only while the worker
+ * waits for its next copy, when the snapshot is the main thread's. */
+static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
+{
+   if (     retro_atomic_load_acquire_int(&h->snapshot_requested)
+         && h->settled && !h->snapshot_put && h->snapshot_last
+         &&    h->snapshot_gen
+            == retro_atomic_load_acquire_int(&h->main_gen))
+   {
+      free(r->stopped);
+      r->stopped      = h->snapshot;
+      r->stopped_size = h->snapshot_size;
+      h->snapshot     = NULL;
+      h->snapshot_cap = 0;
+      h->snapshot_put = true;
+   }
+}
+#endif
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
@@ -4616,6 +4643,11 @@ static bool content_save_item_file(const save_items_set_t *set,
    void *data;
    struct save_item_file *r = &save_item_files.files[i];
    bool ready               = save_items_can_snapshot(set, i);
+#ifdef HAVE_THREADS
+   /* A close's or a suspend's save: nothing else syncs that copy */
+   if (sync && !kept && !ready && !flush && r->autosave)
+      autosave_item_lend(r->autosave, r);
+#endif
    /* A state load replaces the image next: written as it is. */
    if (save_item_keeps(set, i, ready || flush, &data, &len))
    {
@@ -5005,6 +5037,7 @@ static bool autosave_fill_item(autosave_t *h)
                        && !r->generation_stuck;
    h->refusing       = false;
    h->settled        = settled;
+   h->newest_settled = settled;
    h->snapshot_put   = false;
    h->snapshot_last  = true;
    h->checked        = false;
