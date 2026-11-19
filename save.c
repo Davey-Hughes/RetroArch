@@ -2355,12 +2355,12 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
 /* Hands @data, less its last @drop bytes once copied for the cut, to
  * the worker of @handle to write after any flush out and before any
  * later image, then @owed. A @kept image is of memory that stays as it
- * is; a @settled one was taken while can_snapshot() said true. Either
+ * is; a @settled one was taken while can_snapshot() said true. It
  * replaces a kept or backed up image the worker has not taken from the
- * slot filled last. With both slots out otherwise, only @owed is added,
- * to the one filled last; a kept image is left out, as the worker asks
- * for a copy once they are written. Copies; never waits. False when
- * the image was not taken. */
+ * slot filled last. With both slots full otherwise, a kept image is
+ * left out, as the worker asks for a copy once they are written; any
+ * other adds only @owed to the slot filled last, taken if that slot
+ * holds it. Copies; never waits. False when not taken. */
 static bool autosave_flush(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled)
 {
