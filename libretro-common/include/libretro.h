@@ -3890,9 +3890,10 @@ struct retro_hw_shared_context_interface
  *   before the first write that drops bytes past an item, replaces a file
  *   the core refused to read, or replaces a file another program changed
  *   since the frontend last read or wrote it. It may keep these copies, and
- *   records of its own, in the \c backups and \c records folders of the save
- *   directory: a core puts no item there, and a frontend leaves out one that
- *   does. It writes a file raw and whole unless the item carries
+ *   records of its own, in folders of the save directory that it keeps for
+ *   its own files, such as \c backups and \c records: a core puts no item
+ *   there, and a frontend leaves out one that does; \c get_issues names the
+ *   folder. It writes a file raw and whole unless the item carries
  *   \c RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM, and only when the bytes differ
  *   from the file, or, with no file, from the image it filled the item with,
  *   so no file appears for an untouched buffer and an in-game erase still
