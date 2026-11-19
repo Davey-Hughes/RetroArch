@@ -3772,17 +3772,20 @@ struct retro_hw_shared_context_interface
  *   except the snapshot it takes during the core's own \c SET_SAVE_INTERFACE
  *   call; so a core may mutate a buffer in place during \c retro_serialize.
  *   A frontend's worker threads see copies only.
- * - Copies. A frontend copies an item only while \c can_snapshot returns
- *   true or is \c NULL, and asks again on a later frame when it returns
- *   false. After a while it saves a frontend-owned item anyway; it never
- *   keeps a backup taken while the answer was false. When the answer is
- *   false for the image it writes at unload, it keeps the last image it
- *   took while the answer was true if that is its latest copy of the item,
- *   and otherwise writes the current image. It writes the current
- *   image anyway when it must, such as while a backup of the file is still
- *   owed or an image it took has not reached the file. When it keeps the
- *   last image at unload, or at a save made before the platform may end
- *   the process, it also copies the current image, whatever the answer,
+ * - Copies. A frontend takes an item's image only while \c can_snapshot
+ *   returns true or is \c NULL, except as below. At a save while it returns
+ *   false, the one at unload included, it saves instead the last image it
+ *   took while the answer was true, if that image is newer than any it
+ *   saved while the answer was false, and asks again at the next save;
+ *   otherwise it takes the current image. It takes the current image
+ *   whatever the answer during a \c SET_SAVE_INTERFACE call that closes the
+ *   item, unless the call comes from inside \c retro_unload_game, and
+ *   before a state load. It may also take it while a backup of the file is
+ *   still owed or after a write of the file failed, and, if it saves on a
+ *   timer, once the answer has stayed false for a while. A backup of the
+ *   file may then hold a save the game had not finished. When it saves the
+ *   last image instead at unload, or at a save made before the platform may
+ *   end the process, it also copies the current image, whatever the answer,
  *   into a recovery file. A copy of a core-written item counts only if
  *   \c can_snapshot returned true before and after it and
  *   \c get_generation did not change in between.
