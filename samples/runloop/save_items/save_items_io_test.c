@@ -4741,6 +4741,60 @@ static void test_final_write_saves_off(void)
    event_save_items_deinit();
 }
 
+/* Saves off: the final write also recovers each departed item's last
+ * image, one that left inside retro_unload_game() too (its image from
+ * before the unload); not one that left before the first frame. */
+static void test_final_write_saves_off_departed(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char want[12];
+      struct retro_save_item items[1];
+
+      start();
+      items[0] = pass == 1 ? buffer_item("srm", srm_path)
+                           : card_item("card", card_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass < 2)
+         event_seed_recovered_save_files();
+      wram[0] = 4;
+      card[0] = 5;
+      if (pass == 1)
+         memcpy(want, image(), sizeof(want));
+      else
+         memcpy(want, card, sizeof(card));
+      if (pass != 1)
+         register_items(NULL, 0);
+      event_save_items_unloading(false, true);
+      if (pass == 1)
+      {
+         wram[0] = 6;
+         register_items(NULL, 0);
+      }
+      event_save_items_final(false, false, true);
+      if (pass == 2)
+         CHECK(!recovered(),
+               "final_write_saves_off_departed: left before the first "
+               "frame, recovered");
+      else
+         CHECK(     recovered() == 1
+               && save_item_files.num_orphans == 1
+               && !(save_item_files.orphans[0].file->rec_flags
+                  & SAVE_FILE_REC_UNSYNCED)
+               && holding("cfg/recovery", want,
+                  pass ? sizeof(want) : sizeof(card)) == 1,
+               pass ? "final_write_saves_off_departed: left inside the "
+                      "unload, not recovered"
+                    : "final_write_saves_off_departed: the last image not "
+                      "recovered");
+      CHECK(!exists(srm_path) && !exists(card_path),
+            "final_write_saves_off_departed: written with saves off");
+      event_save_items_deinit();
+   }
+}
+
 /* A SET from inside retro_unload_game() reads nothing of an item not
  * flagged UNLOAD_WRITES, as the core may have freed it: the item
  * leaves with its image from before the unload, or its file keeps its
@@ -16917,6 +16971,7 @@ int main(void)
    test_final_write_synced();
    test_close_while_held_writes_nothing();
    test_final_write_saves_off();
+   test_final_write_saves_off_departed();
    test_set_in_unload();
    test_snapshot_close_unthreaded();
    test_close_aside();

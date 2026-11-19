@@ -6033,13 +6033,11 @@ static void save_item_orphan_give_back(struct save_item_orphan *o)
       o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
 }
 
-void event_recover_save_files(bool sync)
+/* Saves off: each departed item's last image, once, in a recovery
+ * file */
+static void save_item_orphans_recover(bool sync)
 {
    unsigned i;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
-      return;
-   /* First: the newest recovery file of a path is its live image */
    for (i = 0; i < save_item_files.num_orphans; i++)
    {
       uint32_t crc;
@@ -6075,6 +6073,16 @@ void event_recover_save_files(bool sync)
       o->rec_kept   = (o->file->rec_flags & SAVE_FILE_REC_KEPT) != 0;
       o->rec_synced = o->rec_kept && sync;
    }
+}
+
+void event_recover_save_files(bool sync)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
+      return;
+   /* First: the newest recovery file of a path is its live image */
+   save_item_orphans_recover(sync);
    for (i = 0; i < task_save_files->size; i++)
    {
       struct ram_type ram;
@@ -6153,6 +6161,8 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
       save_files_unsynced = false;
       content_save_orphans(true, rewrite, true, false, false);
    }
+   else
+      save_item_orphans_recover(true);
    for (i = 0; set && i < save_item_files.num; i++)
    {
       struct save_item_file *r = &save_item_files.files[i];
