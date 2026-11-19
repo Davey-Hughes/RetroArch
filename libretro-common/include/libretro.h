@@ -3794,12 +3794,14 @@ struct retro_hw_shared_context_interface
  *   \c loaded again after every reload or restore.
  *   An item that a later registration adds, or moves to another file, is
  *   filled and told the same way after that call returns, before the next
- *   \c retro_run, and so is one that grows over bytes the frontend kept past
- *   its end; for a call made from inside \c loaded or \c legacy_load, after
- *   that callback returns, never from inside it. A file read from
- *   \c legacy_paths goes whole to \c legacy_load when the core set it and
- *   negotiated \c RETRO_SAVE_FEATURE_LEGACY_LOAD; otherwise it is loaded as
- *   the item's own file would be. A \c false from \c legacy_load or
+ *   frame, and so is one that grows over bytes the frontend kept past its
+ *   end; for a call made from inside \c loaded or \c legacy_load, after
+ *   that callback returns, never from inside it. Hidden \c retro_run calls
+ *   of run-ahead, preemptive frames or netplay rollback may come before
+ *   that fill. A file read from \c legacy_paths goes whole to
+ *   \c legacy_load when the core set it and negotiated
+ *   \c RETRO_SAVE_FEATURE_LEGACY_LOAD; otherwise it is loaded as the item's
+ *   own file would be. A \c false from \c legacy_load or
  *   \c blob_load for a legacy name moves the frontend to the next one; for
  *   the item's own file it leaves the item as it was. \c loaded is called
  *   whether or not a file was read. A core may register again from inside
