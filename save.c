@@ -4279,9 +4279,6 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    }
    if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
       drop = it->tail_size;
-   if (owed)
-      RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
-            it->path);
 #ifdef HAVE_THREADS
    /* Its file's retired writer writes it after what it holds. A state
     * load's image it cannot take yet goes to a recovery file. */
@@ -4290,6 +4287,9 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       int handed = autosave_hand(writer, data, len, drop, owed);
       if (handed < 0 && flush)
          save_file_recover(r->file, it->path, data, len, false);
+      else if (owed)
+         RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
+               it->path);
       if (handed)
       {
          r->settled = handed > 0 && settled;
@@ -4305,6 +4305,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          return true;
       }
    }
+   else
+#endif
+   if (owed)
+      RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
+            it->path);
+#ifdef HAVE_THREADS
    /* Memory that stays as it is, a state load's image, or a file
     * written in place (no rename): its worker writes it. */
    if (     r->autosave && !autosave_quitting(r->autosave)

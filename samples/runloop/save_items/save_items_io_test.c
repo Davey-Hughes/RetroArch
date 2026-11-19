@@ -7991,6 +7991,8 @@ static void test_state_load_backs_up_item(void)
    memcpy(pre, image(), sizeof(pre));
    event_flush_save_files(true, false, bsl);
    CHECK(holds(srm_path, pre, 12), "state_load_item: the flush did not write");
+   CHECK(logged('I', "is backed up before its next write") == 1,
+         "state_load_item: the copy owed not logged");
    CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
          "state_load_item: a copy before the load");
    wram[0] = 2;
@@ -14529,6 +14531,8 @@ static void test_state_load_backs_up_item_retired(void)
    wram[0] = 3;
    memcpy(pre, image(), sizeof(pre));
    event_flush_save_files(true, false, bsl);
+   CHECK(logged('I', "is backed up before its next write") == 1,
+         "state_load_retired: the copy owed not logged");
    CHECK(!exists(srm_path), "state_load_retired: written beside its writer");
    retired_release();
    CHECK(holds(srm_path, pre, 12) && !saved(srm_path),
@@ -14547,6 +14551,8 @@ static void test_state_load_backs_up_item_retired(void)
    wram[0] = 2;
    memcpy(pre, image(), sizeof(pre));
    event_flush_save_files(true, false, bsl);
+   CHECK(!logged('I', "is backed up before its next write"),
+         "state_load_retired: a recovered image logged as owing a copy");
    CHECK(!exists(srm_path),
          "state_load_retired: written while its writer writes");
    retired_release();
