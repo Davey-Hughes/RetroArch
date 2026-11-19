@@ -4526,12 +4526,19 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
    int64_t saved            = 0;
    int64_t made             = 0;
    int64_t newest           = 0;
-   const char *path         = set->items[i].path;
+   const save_item_t *it    = &set->items[i];
+   const char *path         = it->path;
    struct save_item_file *r = &save_item_files.files[i];
+   /* What a write drops once the file is copied for the cut */
+   size_t tail              =
+         it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
+      && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+      ? it->tail_size : 0;
    if (     !data
          || save_item_untouched(r->initial, r->initial_crc,
                r->initial_size, path, data, len)
          || save_file_matches(path, data, len)
+         || (tail && tail <= len && save_file_matches(path, data, len - tail))
          || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
    {
       free(data);

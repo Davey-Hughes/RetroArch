@@ -16571,6 +16571,37 @@ static void test_close_aside_untouched(void)
          "close_aside_untouched: an untouched image set aside");
    event_save_items_deinit();
 }
+
+/* An EXACT_SIZE item its worker alone wrote, cut to the item: the
+ * close sets nothing aside for the bytes the file gave up. */
+static void test_close_aside_exact_tail(void)
+{
+   unsigned char file[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   fill_bytes(file, sizeof(file), 0x20);
+   put(srm_path, file, sizeof(file));
+   items[0]       = buffer_item("srm", srm_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   CHECK(     path_get_size(srm_path) == 12 && holds(srm_path, image(), 12),
+         "close_aside_exact_tail: the worker's cut write");
+   snapshot_ready = false;
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, image(), 12) && !recovered()
+         && !notices(MSG_SAVE_RECOVERY_NEWER),
+         "close_aside_exact_tail: the file's image set aside");
+   event_save_items_deinit();
+}
 #endif
 
 int main(void)
@@ -16905,6 +16936,7 @@ int main(void)
    test_snapshot_close_refused_retired();
    test_close_aside_stopped();
    test_close_aside_untouched();
+   test_close_aside_exact_tail();
 #endif
    test_item_in_place_failed_then();
    test_item_no_room();
