@@ -5191,6 +5191,81 @@ static void test_unload_adds_flag(void)
    event_save_items_deinit();
 }
 
+/* The real close, no writer: the close's save while can_snapshot()
+ * says false, true at the unload start (that write done), then in
+ * retro_unload_game() the ops (a: a SET adds UNLOAD_WRITES, d: drops
+ * it, w: a write, f: false) and the power-off write, false after it.
+ * The file gets the image taken while true, the later one goes aside.
+ * Pass 1 is flagged at the start. Pass 3: false at the unload start
+ * too, as flagged throughout. Pass 4: saves off, the power-off write
+ * recovered alone. */
+static void test_unload_adds_flag_settled(void)
+{
+   static const char *const ops[] = { "a", "da", "awfd", "a", "a" };
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char took[12];
+      unsigned char late[12];
+      struct retro_save_item items[1];
+      const char *p;
+      bool sram = pass != 4;
+
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass == 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      snapshot_ready = false;
+      wram[0]        = 5;
+      if (sram)
+         save_files();
+      snapshot_ready = pass != 3;
+      wram[0]        = 8;
+      memcpy(took, image(), sizeof(took));
+      event_save_items_unloading(sram, !sram);
+      for (p = ops[pass]; *p; p++)
+      {
+         if (*p == 'a' || *p == 'd')
+         {
+            items[0].flags = *p == 'a' ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
+            register_items(items, 1);
+         }
+         else if (*p == 'w')
+            wram[0] = 7;
+         else
+            snapshot_ready = false;
+      }
+      /* Pass 2: read at the drop, not after it */
+      memcpy(late, image(), sizeof(late));
+      snapshot_ready = false;
+      wram[0]        = 6;
+      if (pass != 2)
+         memcpy(late, image(), sizeof(late));
+      event_save_items_final(sram, false, !sram);
+      if (!sram)
+         CHECK(     recovered() == 1
+               && holding("cfg/recovery", late, 12) == 1
+               && !exists(srm_path),
+               "unload_adds_flag_settled: saves off, the power-off "
+               "write not recovered alone");
+      else if (pass == 3)
+         CHECK(holds(srm_path, late, 12) && !recovered(),
+               "unload_adds_flag_settled: not as flagged throughout");
+      else
+      {
+         CHECK(holds(srm_path, took, 12) && image_files(took, 12) == 1,
+               "unload_adds_flag_settled: not the image taken while "
+               "can_snapshot said true");
+         CHECK(holding("cfg/recovery", late, 12) == 1 && recovered() == 1,
+               "unload_adds_flag_settled: the later image not set aside");
+      }
+      event_save_items_deinit();
+   }
+}
+
 #define KEPT "Kept the last finished save"
 
 /* No worker: the close's save writes the image while can_snapshot()
@@ -17948,6 +18023,7 @@ int main(void)
    test_cut_in_unload();
    test_unload_drops_flag();
    test_unload_adds_flag();
+   test_unload_adds_flag_settled();
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();

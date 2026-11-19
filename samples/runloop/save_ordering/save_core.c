@@ -8,7 +8,8 @@
  * flagged UNLOAD_WRITES, except in mode "free", where retro_unload_game()
  * frees its buffer. Mode "unflag" drops the flag in a SET inside
  * retro_unload_game(), after the power-off write, then frees the buffer;
- * "flagin" adds it there, before that write. */
+ * "flagin" adds it there, before that write; "snapflag" too, with a
+ * can_snapshot() for srm. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,8 @@ static int again;
  * calls for item 0. */
 static int busy;
 static unsigned asks;
+/* snapflag: can_snapshot() says false for srm at the next call. */
+static int snap_armed;
 /* snapshot: can_snapshot() said true for item 1 since the load. */
 static unsigned eep_ready;
 static double fps = 60.0;
@@ -84,6 +87,7 @@ void save_core_register_again(void) { again = 1; }
 void save_core_set_busy(int on) { busy = on; }
 unsigned save_core_asks(void) { return asks; }
 unsigned save_core_eep_ready(void) { return eep_ready; }
+void save_core_snap_arm(void) { snap_armed = 1; }
 /* The rate the next load reports. */
 void save_core_set_fps(double rate) { fps = rate; }
 
@@ -180,6 +184,15 @@ static bool RETRO_CALLCONV item_legacy_load(unsigned item, unsigned index,
 
 static bool RETRO_CALLCONV item_can_snapshot(unsigned item)
 {
+   /* snapflag: a write on the core's thread, done by the call after;
+    * after the unload, the power-off write still running on it */
+   if (!strcmp(mode, "snapflag") && !item)
+   {
+      bool ready = !unloading && !snap_armed;
+      snap_armed = 0;
+      log_line(ready ? "snap 1" : "snap 0");
+      return ready;
+   }
    if (!item)
       asks++;
    else if (item == 1 && !busy)
@@ -209,7 +222,7 @@ static void register_items(unsigned n)
    items[0].flags         = freed ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
    if (!strcmp(mode, "unflag"))
       items[0].flags       = unloading ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   if (!strcmp(mode, "flagin"))
+   if (!strcmp(mode, "flagin") || !strcmp(mode, "snapflag"))
       items[0].flags       = unloading ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    items[1]               = items[0];
    items[1].id            = "eep";
@@ -272,7 +285,7 @@ static void register_items(unsigned n)
    iface.items             = items;
    iface.loaded            = item_loaded;
    iface.can_snapshot      = strcmp(mode, "snapshot") && strcmp(mode, "cap")
-      ? NULL : item_can_snapshot;
+      && strcmp(mode, "snapflag") ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
@@ -552,7 +565,7 @@ bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t
 void retro_unload_game(void)
 {
    unloading = 1;
-   if (!strcmp(mode, "flagin"))
+   if (!strcmp(mode, "flagin") || !strcmp(mode, "snapflag"))
       register_items(2);
    wram[0] = 0x5a;
    if (!strcmp(mode, "unflag"))

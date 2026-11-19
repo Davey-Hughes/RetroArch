@@ -3210,8 +3210,8 @@ struct save_item_file
    void *aside;
    size_t aside_size;
    bool unloading;
-   /* unload is its stopped image, lent */
-   bool unload_stopped;
+   /* unload was taken while can_snapshot() said true, save RAM in use */
+   bool unload_settled;
    /* Since the last frame, its file holds an image taken while
     * can_snapshot() said true; kept since then, and said so */
    bool settled;
@@ -5767,18 +5767,23 @@ static void save_item_file_reshape(const save_items_set_t *old,
  * as the core may free its buffers next */
 static void save_item_take_unload(const save_items_set_t *set, unsigned i)
 {
+   bool ready;
    struct save_item_file *r = &save_item_files.files[i];
    /* Taken or not, a SET inside the unload reads none of it */
    r->unloading      = true;
-   r->unload_stopped = false;
+   r->unload_settled = false;
    if (!save_item_files.unload_take)
       return;
-   if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
-            &r->unload, &r->unload_size))
+   ready = save_items_can_snapshot(set, i);
+   if (!save_item_keeps(set, i, ready, &r->unload, &r->unload_size))
+   {
       save_item_take(set, i, &r->unload, &r->unload_size, false);
+      r->unload_settled =    ready && r->unload
+                          && save_item_files.unload_aside;
+   }
    else
    {
-      r->unload_stopped = r->unload != NULL;
+      r->unload_settled = r->unload != NULL;
       /* Not again when the close's save set it aside unchanged */
       if (     save_item_files.unload_aside
             && !(   r->aside_taken
@@ -5899,7 +5904,7 @@ void event_save_items_registered(void)
             save_item_seed_unload(f, r->unload ? &crc : NULL);
          }
          /* The final write lends it again, unless a newer one came */
-         if (r->unload_stopped && !r->stopped)
+         if (r->unload_settled && !r->stopped)
          {
             r->stopped      = r->unload;
             r->stopped_size = r->unload_size;
