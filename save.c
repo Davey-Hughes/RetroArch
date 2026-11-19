@@ -5634,6 +5634,9 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
+   /* Inside the unload the cut bytes come from its image before it */
+   if (r->unloading && had > own && r->unload)
+      save_items_keep_tail(i, r->unload, r->unload_size);
    lost = had > own && it->tail_size < had - own;
    /* The tail before this cut put its bytes in front */
    tail = it->tail_size;
@@ -6202,6 +6205,7 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    bool take                   =    task_save_files
                                  && (is_sram_used || saves_off)
                                  && !runloop_state_get_ptr()->save_load_hold;
+   save_items_unloading();
    for (i = 0; set && i < save_item_files.num; i++)
    {
       struct save_item_file *r = &save_item_files.files[i];

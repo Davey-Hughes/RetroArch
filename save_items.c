@@ -2208,7 +2208,8 @@ static size_t save_items_head_size(const struct retro_save_item *item)
 
 /* A re-registration that cuts a buffer keeps the cut bytes in front of
  * its tail. @old's segments stand only during this SET call. False
- * when there is no memory for them. */
+ * when there is no memory for them, or inside the unload, where the
+ * core may have freed them. */
 static bool save_items_keep_cut(save_item_t *it, const save_item_t *old)
 {
    unsigned k;
@@ -2221,6 +2222,9 @@ static bool save_items_keep_cut(save_item_t *it, const save_item_t *old)
          || old->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
          || had <= own)
       return true;
+   if (     save_items_st.unloading
+         && !(old->item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+      return false;
    if (!(tail = (unsigned char*)malloc(had - own + it->tail_size)))
    {
       RARCH_ERR("[SRAM] No memory to keep what \"%s\" was cut by.\n",
@@ -2538,8 +2542,8 @@ bool save_items_register(const struct retro_save_interface *iface,
                   set->items[i].tail_size = cur->items[j].tail_size;
                   cur->items[j].tail      = NULL;
                   cur->items[j].tail_size = 0;
-                  /* Without memory for the cut bytes the end stays
-                   * with the replaced item: its last image is whole. */
+                  /* Without the cut bytes the end stays with the
+                   * replaced item: its last image is whole. */
                   if (!save_items_keep_cut(&set->items[i],
                            &cur->items[j]))
                   {
@@ -2798,6 +2802,11 @@ bool save_items_can_register(void)
    return false;
 }
 
+void save_items_unloading(void)
+{
+   save_items_st.unloading = true;
+}
+
 void save_items_clear(void)
 {
    free(save_items_st.save_dir);
@@ -2823,6 +2832,7 @@ void save_items_clear(void)
    save_items_st.asked         = false;
    save_items_st.unasked_told  = false;
    save_items_st.thread_told   = false;
+   save_items_st.unloading     = false;
    free(save_items_st.core);
    save_items_st.core          = NULL;
    save_items_issues_free();

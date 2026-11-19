@@ -4906,6 +4906,88 @@ static void test_set_in_unload(void)
    }
 }
 
+/* A SET inside retro_unload_game() that cuts an item not flagged
+ * UNLOAD_WRITES takes the cut bytes from its image before the unload,
+ * never from the buffer the core freed. Pass 1: a flagged item's are
+ * read at the SET; 2: no image was taken; 3: never filled. */
+static void test_cut_in_unload(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char before[12], want[12];
+      struct retro_save_item items[1];
+      struct retro_save_segment seg;
+      const save_item_t *it;
+      unsigned char *heap = (unsigned char*)malloc(12);
+      unsigned char *head = (unsigned char*)malloc(8);
+      bool sram           = pass != 2;
+
+      start();
+      memset(heap, 0x11, 12);
+      memset(head, 0x55, 8);
+      seg.data              = heap;
+      seg.size              = 12;
+      items[0]              = buffer_item("srm", srm_path);
+      items[0].segments     = &seg;
+      items[0].num_segments = 1;
+      if (pass == 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      if (pass != 3)
+         event_load_save_files(false);
+      memset(heap, 0x22, 12);
+      memcpy(before, heap, sizeof(before));
+      event_save_items_unloading(sram, false);
+      /* retro_unload_game(): a power-off write; the buffer is freed,
+       * unless flagged, and a shorter one registers */
+      memset(heap + 8, 0x33, 4);
+      memcpy(want, head, 8);
+      memcpy(want + 8, heap + 8, 4);
+      if (pass != 1)
+      {
+         free(heap);
+         heap = NULL;
+      }
+      seg.data = head;
+      seg.size = 8;
+      register_items(items, 1);
+      it = &save_items_state_get_ptr()->current->items[0];
+      switch (pass)
+      {
+         case 0:
+            CHECK(     it->tail_size == 4
+                  && !memcmp(it->tail, before + 8, 4),
+                  "cut_in_unload: the cut bytes not the image's before "
+                  "the unload");
+            break;
+         case 1:
+            CHECK(     it->tail_size == 4
+                  && !memcmp(it->tail, want + 8, 4),
+                  "cut_in_unload: a flagged item's cut bytes not read at "
+                  "the SET");
+            break;
+         default:
+            CHECK(!it->tail_size,
+                  "cut_in_unload: bytes kept from a freed buffer");
+            break;
+      }
+      event_save_items_final(sram, false, false);
+      if (pass == 0)
+         CHECK(holds(srm_path, before, 12),
+               "cut_in_unload: not the image before the unload");
+      else if (pass == 1)
+         CHECK(holds(srm_path, want, 12),
+               "cut_in_unload: a flagged item's image after the unload "
+               "not written");
+      else
+         CHECK(!exists(srm_path), "cut_in_unload: written");
+      event_save_items_deinit();
+      free(heap);
+      free(head);
+   }
+}
+
 #define KEPT "Kept the last finished save"
 
 /* No worker: the close's save writes the image while can_snapshot()
@@ -17287,6 +17369,7 @@ int main(void)
    test_final_write_saves_off();
    test_final_write_saves_off_departed();
    test_set_in_unload();
+   test_cut_in_unload();
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
