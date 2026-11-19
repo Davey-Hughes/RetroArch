@@ -4520,6 +4520,7 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
    char *rec;
    int64_t saved            = 0;
    int64_t made             = 0;
+   int64_t newest           = 0;
    const char *path         = set->items[i].path;
    struct save_item_file *r = &save_item_files.files[i];
    if (     !data
@@ -4536,15 +4537,19 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
          || !filestream_matches_buf(rec, data, len)
          || (r->file && !save_file_found_safe(r->file, rec)))
    {
+      if (*rec)
+         path_get_mtime(rec, &newest);
       if (     save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path,
                   data, len, true, true)
             || save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path,
                   data, len, true, false))
       {
-         /* Newer than the save, or the next load misses it (FAT: 2 s) */
-         if (     path_get_mtime(path, &saved)
-               && path_get_mtime(rec, &made)
-               && made <= saved)
+         /* Newer than the save, or the next load misses it (FAT: 2 s),
+          * and than the newest recovery file */
+         path_get_mtime(path, &saved);
+         if (newest > saved)
+            saved = newest;
+         if (saved && path_get_mtime(rec, &made) && made <= saved)
             path_set_mtime(rec, saved + 2);
          if (!r->aside_told)
             save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
