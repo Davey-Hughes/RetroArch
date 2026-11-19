@@ -3177,6 +3177,8 @@ struct save_item_orphan
    /* Saves off: a recovery file holds it, synced */
    bool rec_kept;
    bool rec_synced;
+   /* Its write failed and the user was told */
+   bool failed;
    /* Copied, never written: an item of another type took it, or a
     * newer image took its file after a fill refused it */
    bool copy_only;
@@ -4612,8 +4614,33 @@ static bool save_item_orphan_kept(const struct save_item_orphan *o,
    return kept;
 }
 
+/* One image waits at a path: while an older one of the first @num
+ * orphans has neither landed nor been recovered, newer @o goes to a
+ * recovery file, or the user is told it is lost. */
+static bool save_item_orphan_behind(struct save_item_orphan *o,
+      unsigned num, bool sync)
+{
+   unsigned i;
+   for (i = 0; i < num; i++)
+   {
+      const struct save_item_orphan *a = &save_item_files.orphans[i];
+      if (a->copy_only || !SAVE_PATH_EQUAL(a->path, o->path))
+         continue;
+      if (save_item_untouched(o->initial, o->initial_crc, o->initial_size,
+               o->path, o->data, o->len))
+         return false;
+      if (o->len)
+         save_file_recover(o->file, o->path, o->data, o->len, sync);
+      /* The older image keeps that memory retired */
+      if (a->memory == o->memory)
+         o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      return true;
+   }
+   return false;
+}
+
 static bool content_save_orphans(bool sync, bool rewrite, bool copy,
-      bool flush)
+      bool flush, bool kept)
 {
    unsigned i, k;
    unsigned gone  = 0;
@@ -4648,16 +4675,20 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          RARCH_WARN("[SRAM] \"%s\" is a core-owned item's file now: the "
                "last image of the item that left it is not written.\n",
                o->path);
+      else if (save_item_orphan_behind(o, k, sync))
+         ret = false;
       else if (!save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
       {
+         /* Already told: a menu or pause retry is quiet */
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy, flush, false,
-               NULL, NULL, NULL);
+               &o->drop, o->encoded, sync, rewrite, copy, flush,
+               kept && o->failed, NULL, NULL, NULL);
          save_item_told_type(o->file, o->path);
          if (!ok)
          {
-            ret = false;
+            ret       = false;
+            o->failed = true;
             /* It waits for the next save, as save RAM's memory does */
             if (!sync && !flush)
             {
@@ -4668,11 +4699,14 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             if (!flush && o->file)
                retro_atomic_cas_int(&o->file->held, SAVE_FILE_HELD_MADE,
                      SAVE_FILE_HELD_NONE);
+            /* In no file: it waits, its memory still retired */
             if (!save_item_orphan_kept(o, sync))
             {
-               save_file_owe_bits(o->file, o->owe_after);
-               free(o->path);
-               free(o->data);
+               if (o->file)
+                  retro_atomic_fetch_or_int(&o->file->flags,
+                        SAVE_FILE_WRITE_NOTICED | SAVE_FILE_BACKUP_NOTICED);
+               save_files_in_memory = true;
+               save_item_files.orphans[k++] = *o;
                continue;
             }
          }
@@ -4703,7 +4737,7 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
 
    save_files_rec_begin();
    ret                         = content_save_orphans(sync, rewrite,
-         copy, flush);
+         copy, flush, kept);
    for (i = 0; set && i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
@@ -5126,6 +5160,7 @@ static void save_item_orphan_add(const save_item_t *it,
    o->owe_after    = 0;
    o->rec_kept     = false;
    o->rec_synced   = false;
+   o->failed       = false;
    o->initial      = r->initial;
    o->initial_crc  = r->initial_crc;
    o->initial_size = r->initial_size;
@@ -5960,7 +5995,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
    if (is_sram_used)
    {
       save_files_unsynced = false;
-      content_save_orphans(true, rewrite, true, false);
+      content_save_orphans(true, rewrite, true, false, false);
    }
    for (i = 0; set && i < save_item_files.num; i++)
    {

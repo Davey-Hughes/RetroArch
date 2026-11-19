@@ -3948,6 +3948,335 @@ static void test_orphan_failed_gives_back(void)
          "failed_gives_back: given back with its image in no file");
 }
 
+static void block_write(const char *path, bool on);
+
+/* The files a departed item's image can be in */
+static unsigned image_files(const void *data, size_t len)
+{
+   return   holding(DIR_S, data, len) + holding(BLK, data, len)
+          + holding(BLK "/backups", data, len) + holding(BACKUPS, data, len)
+          + holding("cfg/recovery", data, len) + holding("cfg", data, len);
+}
+
+/* The save's folder, its copies and every recovery location fail
+ * together. @style 2: the write itself fails, no copy being owed. */
+static void no_file_takes(unsigned style, bool on)
+{
+   block_copies(on);
+   if (style == 2)
+      block_write(blk_srm, on);
+   path_mkdir("cfg");
+   if (on)
+   {
+      path_rmdir("cfg/recovery");
+      put("cfg/recovery", "x", 1);
+   }
+   else
+      filestream_delete("cfg/recovery");
+}
+
+/* An item left with @want while no file takes it. @style 0: the core
+ * registers without it. 1: left out, its memory retired. 2: as 0, the
+ * file unchanged since the load. */
+static void item_left_no_file(unsigned style, unsigned char *want)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   if (style == 1)
+      path_init_savefile_rtc(blk_srm);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   if (style == 1)
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (style != 2)
+   {
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+   }
+   memset(wram, 0x71, sizeof(wram));
+   memset(iram, 0x72, sizeof(iram));
+   memcpy(want, image(), 12);
+   if (style == 1)
+   {
+      items[0].path = NULL;
+      register_items(items, 1);
+   }
+   else
+      register_items(NULL, 0);
+   no_file_takes(style, true);
+}
+
+/* 0: unsynced save. 1: synced save. 2: kept flush (menu, pause).
+ * 3: the flush before a state load. */
+static void save_by(unsigned how)
+{
+   switch (how)
+   {
+      case 0:
+         event_save_files(true, false, false, true, NULL);
+         break;
+      case 1:
+         save_files();
+         break;
+      case 2:
+         event_flush_kept_save_files(true, false);
+         break;
+      default:
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         break;
+   }
+}
+
+static void no_file_check(bool ok, unsigned style, unsigned how,
+      const char *what)
+{
+   char msg[96];
+   snprintf(msg, sizeof(msg), "no_file style %u how %u: %s", style, how,
+         what);
+   CHECK(ok, msg);
+}
+
+/* No file can take a departed item's image: it waits, its memory stays
+ * retired, and it lands at the next save that can write. */
+static void test_orphan_no_file_waits(void)
+{
+   unsigned char want[12];
+   unsigned style, how;
+
+   for (style = 0; style < 3; style++)
+      for (how = 0; how < 4; how++)
+      {
+         item_left_no_file(style, want);
+         save_by(how);
+         no_file_check(save_item_files.num_orphans == 1, style, how,
+               "the image dropped");
+         no_file_check(!image_files(want, sizeof(want)), style, how,
+               "the image in a file");
+         if (how == 1)
+            no_file_check(event_save_files_in_memory(), style, how,
+                  "the reply does not say memory");
+         if (style == 1)
+            no_file_check(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+                  style, how, "given back with its image in no file");
+         no_file_takes(style, false);
+         memset(legacy_ram, 0x7a, sizeof(legacy_ram));
+         save_files();
+         save_files();
+         no_file_check(!save_item_files.num_orphans, style, how,
+               "still waiting");
+         no_file_check(image_files(want, sizeof(want)) >= 1, style, how,
+               "the image lost");
+         if (style == 1)
+            no_file_check(
+                     !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+                  && holds(blk_srm, legacy_ram, sizeof(legacy_ram)),
+                  style, how, "save RAM not given back");
+         if (style == 1)
+            no_file_check(holding(BLK "/backups", want, sizeof(want)) == 1,
+                  style, how, "the .srm not copied before save RAM's write");
+         if (style != 1)
+            no_file_check(holds(blk_srm, want, sizeof(want)), style, how,
+                  "not landed");
+      }
+}
+
+/* The close is the last chance: told when nothing takes the image,
+ * written when the disk is back. */
+static void test_orphan_no_file_close(void)
+{
+   unsigned char want[12];
+   unsigned style, how;
+
+   for (style = 0; style < 3; style++)
+      for (how = 0; how < 4; how++)
+      {
+         unsigned before;
+         item_left_no_file(style, want);
+         save_by(how);
+         before = notices(MSG_SAVE_WRITE_FAILED);
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         no_file_check(notices(MSG_SAVE_WRITE_FAILED) > before, style, how,
+               "lost at the close, not told");
+         no_file_takes(style, false);
+
+         item_left_no_file(style, want);
+         save_by(how);
+         no_file_takes(style, false);
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         no_file_check(holds(blk_srm, want, sizeof(want)), style, how,
+               "not written at the close");
+      }
+}
+
+/* Each menu or pause retries the write and says nothing new; a save
+ * asked for still answers. */
+static void test_orphan_no_file_told(void)
+{
+   unsigned char want[12];
+   unsigned style;
+
+   for (style = 0; style < 3; style += 2)
+   {
+      unsigned i;
+      item_left_no_file(style, want);
+      for (i = 0; i < 5; i++)
+         event_flush_kept_save_files(true, false);
+      CHECK(     notices(MSG_SAVE_WRITE_FAILED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "no_file_told: told at each retry");
+      CHECK(save_item_files.num_orphans == 1, "no_file_told: dropped");
+      save_files();
+      CHECK(notices(MSG_SAVE_WRITE_FAILED) == 2,
+            "no_file_told: a failed save not told");
+      no_file_takes(style, false);
+      event_flush_kept_save_files(true, false);
+      CHECK(     !save_item_files.num_orphans
+            && holds(blk_srm, want, sizeof(want)),
+            "no_file_told: a kept flush did not land it");
+   }
+}
+
+/* One image waits at a path: a newer one takes over only once the
+ * older has landed or is in a recovery file. */
+static void test_orphan_no_file_one_image(void)
+{
+   unsigned char file[12], first[12], newest[12];
+   struct retro_save_item items[1];
+   unsigned pass;
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned before;
+      start();
+      path_mkdir(BLK);
+      put(blk_srm, "abcd", 4);
+      items[0] = blob_item("b", blk_srm);
+      register_items(items, 1);
+      event_load_save_files(false);
+      memcpy(blob_state, "old!", 4);
+      blob_len = 4;
+      register_items(NULL, 0);
+      no_file_takes(2, true);
+      save_files();
+      CHECK(save_item_files.num_orphans == 1, "one_image: older dropped");
+      /* A core refusing the waiting image plays on from its own */
+      register_items(items, 1);
+      memcpy(blob_state, "new!", 4);
+      blob_len    = 4;
+      blob_refuse = true;
+      event_save_items_fill(false);
+      blob_refuse = false;
+      register_items(NULL, 0);
+      CHECK(save_item_files.num_orphans == 2, "one_image: no second image");
+      before = notices(MSG_SAVE_WRITE_FAILED);
+      if (pass == 0)
+      {
+         save_files();
+         CHECK(save_item_files.num_orphans == 1,
+               "one_image: two images held");
+         CHECK(notices(MSG_SAVE_WRITE_FAILED) == before + 2,
+               "one_image: the newer dropped, not told");
+         no_file_takes(2, false);
+         save_files();
+         CHECK(     !save_item_files.num_orphans
+               && holds(blk_srm, "old!", 4),
+               "one_image: the older not landed");
+      }
+      else if (pass == 1)
+      {
+         block_copies(false);
+         filestream_delete("cfg/recovery");
+         save_files();
+         block_write(blk_srm, false);
+         CHECK(     !save_item_files.num_orphans
+               && image_files("old!", 4) == 1
+               && image_files("new!", 4) == 1,
+               "one_image: not both recovered");
+      }
+      else
+      {
+         no_file_takes(2, false);
+         save_files();
+         CHECK(     !save_item_files.num_orphans
+               && holds(blk_srm, "new!", 4),
+               "one_image: the newer did not land last");
+      }
+   }
+
+   /* Both retired save RAM: the older still does */
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   put(blk_srm, "abcd", 4);
+   items[0]               = blob_item("b", blk_srm);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memcpy(blob_state, "old!", 4);
+   blob_len      = 4;
+   items[0].path = NULL;
+   register_items(items, 1);
+   no_file_takes(2, true);
+   save_files();
+   items[0].path = blk_srm;
+   register_items(items, 1);
+   memcpy(blob_state, "new!", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse   = false;
+   items[0].path = NULL;
+   register_items(items, 1);
+   CHECK(save_item_files.num_orphans == 2, "one_image: no second retired");
+   save_files();
+   CHECK(     save_item_files.num_orphans == 1
+         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "one_image: given back while the older waits");
+   no_file_takes(2, false);
+   save_files();
+   CHECK(     !save_item_files.num_orphans
+         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "one_image: not given back once the older landed");
+
+   /* An older type's image, only to be copied, keeps no place */
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[1] = 0x44;
+   memcpy(first, image(), sizeof(first));
+   no_file_takes(0, true);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 0x55;
+   memcpy(newest, image(), sizeof(newest));
+   register_items(NULL, 0);
+   save_files();
+   CHECK(save_item_files.num_orphans == 2,
+         "one_image: a copy-only image cost the newer its place");
+   no_file_takes(0, false);
+   save_files();
+   CHECK(     !save_item_files.num_orphans
+         && holds(blk_srm, newest, sizeof(newest))
+         && holding(BLK "/backups", first, sizeof(first)) == 1,
+         "one_image: the newer or the older type's copy lost");
+}
+
 /* An item filled from the image waiting at its file gives that image's
  * memory back, unless a core-owned item holds the memory's file now. */
 static void test_waiting_taken_core_owned(void)
@@ -15871,6 +16200,10 @@ int main(void)
    test_orphan_lands_after_given_back();
    test_orphan_held_file_kept();
    test_orphan_failed_gives_back();
+   test_orphan_no_file_waits();
+   test_orphan_no_file_close();
+   test_orphan_no_file_one_image();
+   test_orphan_no_file_told();
    test_waiting_taken_core_owned();
    test_orphan_recovered_unwritten();
    test_final_write();
