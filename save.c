@@ -5920,7 +5920,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          || runloop_state_get_ptr()->save_load_hold)
       return;
    save_files_rec_begin();
-   /* A departed item's last image first, never over a newer write */
+   /* Every item, departed ones first: never over a newer write */
    content_save_items(compress_files, kept, false, true, !kept, kept, owed);
    for (i = 0; i < task_save_files->size; i++)
    {
