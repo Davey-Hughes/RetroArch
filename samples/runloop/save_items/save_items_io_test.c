@@ -4950,6 +4950,35 @@ static void test_close_aside_one_take(void)
    }
 }
 
+/* blob_save refusing the image the close sets aside: logged as that,
+ * not as a failed save, as the finished save was kept. */
+static void test_close_aside_refused(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   use_can_snapshot = true;
+   put(flash_path, "abcd", 4);
+   items[0] = blob_item("flash", flash_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   blob_state[0] = 'b';
+   CHECK(save_files() && holds(flash_path, "bbcd", 4),
+         "close_aside_refused: the settled save");
+   snapshot_ready = false;
+   blob_state[1]  = 'c';
+   blob_fail_save = true;
+   save_files();
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   blob_fail_save = false;
+   CHECK(     holds(flash_path, "bbcd", 4) && !recovered() && !errors()
+         && !logged('W', "is not saved")
+         && logged('W', "the image now is not set aside"),
+         "close_aside_refused: not logged as the aside's refusal");
+   event_save_items_deinit();
+}
+
 /* A synced save of the files (a suspend's) sets aside the image it
  * keeps from the file; an explicit save and a kept flush do not. */
 static void test_suspend_aside(void)
@@ -16732,6 +16761,7 @@ int main(void)
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
+   test_close_aside_refused();
    test_aside_found_synced();
    test_suspend_aside();
    test_save_no_image();

@@ -4334,11 +4334,13 @@ static void save_item_check_generation(const save_items_set_t *set,
 }
 #endif
 
-/* Item @i's image for its next write: false when it cannot be taken,
- * true with *data NULL when it has none. */
+/* Item @i's image for its next write, or with @aside to set aside:
+ * false when it cannot be taken, true with *data NULL when it has
+ * none. */
 static bool save_item_take(const save_items_set_t *set, unsigned i,
-      void **data, size_t *len)
+      void **data, size_t *len, bool aside)
 {
+   bool over;
    const save_item_t *it    = &set->items[i];
    struct save_item_file *r = &save_item_files.files[i];
    bool blob                =
@@ -4350,23 +4352,39 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
       r->file = save_file_at(it->path);
    *len  = blob ? save_items_blob_size(set, i) : save_items_size(set, i);
    /* A blob over its max_size is never written. */
-   *data = *len && !(blob && it->item.max_size && *len > it->item.max_size)
-      ? malloc(*len) : NULL;
+   over  = blob && it->item.max_size && *len > it->item.max_size;
+   *data = *len && !over ? malloc(*len) : NULL;
    if (!*data)
    {
       if (!*len)
          return true;
       save_item_blob_unsaved(set, i, *len, true);
-      RARCH_ERR("[SRAM] %s \"%s\".\n",
-            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      if (!aside)
+         RARCH_ERR("[SRAM] %s \"%s\".\n",
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      else if (!over)
+         RARCH_WARN("[SRAM] No memory to set aside the image now of "
+               "\"%s\".\n", it->path);
       return false;
    }
    memset(*data, 0, *len);
    if (!save_items_copy_out(set, i, *data, *len))
    {
-      save_item_blob_unsaved(set, i, *len, false);
-      RARCH_ERR("[SRAM] %s \"%s\".\n",
-            msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      if (aside && blob)
+      {
+         char who[256];
+         save_items_who(who, sizeof(who), set, i);
+         RARCH_WARN("[SRAM] %s: blob_save = false for %lu bytes. See "
+               "libretro.h, retro_save_blob_save_t. \"%s\" keeps its last "
+               "finished save; the image now is not set aside.\n", who,
+               (unsigned long)*len, it->path);
+      }
+      else
+      {
+         save_item_blob_unsaved(set, i, *len, false);
+         RARCH_ERR("[SRAM] %s \"%s\".\n",
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM), it->path);
+      }
       free(*data);
       *data = NULL;
       return false;
@@ -4605,7 +4623,7 @@ static bool content_save_item_file(const save_items_set_t *set,
       if (sync && !kept)
       {
          uint64_t gen = save_items_generation(set, i);
-         if (save_item_take(set, i, &data, &len))
+         if (save_item_take(set, i, &data, &len, true))
          {
             r->aside_generation = gen;
             r->aside_taken      =    set->iface.get_generation
@@ -4615,7 +4633,7 @@ static bool content_save_item_file(const save_items_set_t *set,
       }
       return ok;
    }
-   if (!save_item_take(set, i, &data, &len))
+   if (!save_item_take(set, i, &data, &len, false))
       return false;
    return !data || save_item_put(set, i, data, len, compress, sync,
          rewrite, copy, flush, kept, owed, ready);
@@ -6081,12 +6099,12 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
       r->unloading = true;
       if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
                &r->unload, &r->unload_size))
-         save_item_take(set, i, &r->unload, &r->unload_size);
+         save_item_take(set, i, &r->unload, &r->unload_size, false);
       /* Not again when the close's save set it aside unchanged */
       else if (     is_sram_used
                && !(   r->aside_taken
                     && save_items_generation(set, i) == r->aside_generation))
-         save_item_take(set, i, &r->aside, &r->aside_size);
+         save_item_take(set, i, &r->aside, &r->aside_size, true);
    }
 }
 
@@ -6131,9 +6149,9 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
                   &data, &len))
          {
             if (is_sram_used)
-               save_item_take(set, i, &aside, &aside_size);
+               save_item_take(set, i, &aside, &aside_size, true);
          }
-         else if (!save_item_take(set, i, &data, &len))
+         else if (!save_item_take(set, i, &data, &len, false))
             continue;
       }
       r->unloading = false;

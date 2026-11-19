@@ -3780,9 +3780,12 @@ struct retro_hw_shared_context_interface
  *   took while the answer was true if that is its latest copy of the item,
  *   and otherwise writes the current image. It writes the current
  *   image anyway when it must, such as while a backup of the file is still
- *   owed or an image it took has not reached the file. A copy of a
- *   core-written item counts only if \c can_snapshot returned true before
- *   and after it and \c get_generation did not change in between.
+ *   owed or an image it took has not reached the file. When it keeps the
+ *   last image at unload, or at a save made before the platform may end
+ *   the process, it also copies the current image, whatever the answer,
+ *   into a recovery file. A copy of a core-written item counts only if
+ *   \c can_snapshot returned true before and after it and
+ *   \c get_generation did not change in between.
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
