@@ -27,6 +27,8 @@
 #include <TargetConditionals.h>
 #endif
 
+#include <encodings/crc32.h>
+
 #include "file_path_special.h"
 #include "save_backups.h"
 #include "save_items.h"
@@ -2932,6 +2934,21 @@ bool save_items_copy_out(const save_items_set_t *set, unsigned i,
       memcpy((unsigned char*)buf + len - it->tail_size, it->tail,
             it->tail_size);
    return true;
+}
+
+uint32_t save_items_crc(const save_items_set_t *set, unsigned i)
+{
+   unsigned k;
+   uint32_t crc                       = 0;
+   const save_item_t *it              = &set->items[i];
+   const struct retro_save_item *item = &it->item;
+   for (k = 0; k < item->num_segments; k++)
+      if (item->segments[k].size)
+         crc = encoding_crc32(crc, (const uint8_t*)item->segments[k].data,
+               item->segments[k].size);
+   if (it->tail_size)
+      crc = encoding_crc32(crc, (const uint8_t*)it->tail, it->tail_size);
+   return crc;
 }
 
 bool save_items_copy_in(const save_items_set_t *set, unsigned i,

@@ -8959,6 +8959,31 @@ static void test_saves_off_core_owned_leaves(void)
    }
 }
 
+/* Saves off: a live item's unsynced recovery file is synced by the next
+ * synced recovery, its image unchanged. */
+static void test_saves_off_live_synced(void)
+{
+   struct save_file *f;
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = card_item("card", card_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   card[0] = 5;
+   event_recover_save_files(false);
+   f = save_item_files.files[0].file;
+   CHECK(f && (f->rec_flags & SAVE_FILE_REC_UNSYNCED),
+         "saves_off_live_synced: no unsynced recovery file");
+   event_recover_save_files(true);
+   CHECK(f && !(f->rec_flags & SAVE_FILE_REC_UNSYNCED),
+         "saves_off_live_synced: the recovery file not synced");
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "saves_off_live_synced: the image not recovered once");
+}
+
 /* Saves off: a departed item's last image, once each, older than the
  * live image at its path. */
 static void test_saves_off_departed(void)
@@ -17988,6 +18013,7 @@ int main(void)
    test_saves_off_left_out_kept();
    test_saves_off_core_owned_leaves();
    test_saves_off_departed();
+   test_saves_off_live_synced();
    test_saves_off_item_recovered_once();
    test_item_recovery_announced();
    test_item_empty_at_load();

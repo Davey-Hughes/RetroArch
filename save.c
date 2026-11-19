@@ -3405,17 +3405,33 @@ static void *save_item_image(const save_items_set_t *set, unsigned i,
    return image;
 }
 
+/* Item @i's checksum and size now; false, *@crc 0, when it has no
+ * image. A buffer is read in place, a blob copied out once. */
+static bool save_item_crc(const save_items_set_t *set, unsigned i,
+      size_t *len, uint32_t *crc)
+{
+   void *image;
+   *crc = 0;
+   if (set->items[i].item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+   {
+      *len = save_items_size(set, i);
+      *crc = save_items_crc(set, i);
+      return true;
+   }
+   if (!(image = save_item_image(set, i, len)))
+      return false;
+   *crc = encoding_crc32(0, (const uint8_t*)image, *len);
+   free(image);
+   return true;
+}
+
 /* No file to read: what the item holds now is kept to compare with. */
 static void save_item_take_up(const save_items_set_t *set, unsigned i,
       struct save_item_file *r)
 {
    size_t len;
-   void *image     = save_item_image(set, i, &len);
-   r->initial      = image != NULL;
-   r->initial_crc  = image ? encoding_crc32(0, (const uint8_t*)image, len)
-                           : 0;
+   r->initial      = save_item_crc(set, i, &len, &r->initial_crc);
    r->initial_size = len;
-   free(image);
 }
 
 /* @path's retired item writer not yet freed, or NULL: it alone writes
@@ -4378,7 +4394,8 @@ static bool save_item_write(struct save_file *f, const char *path,
 
 #ifdef HAVE_THREADS
 /* A generation that stood still while the bytes changed is not
- * trusted again: autosave copies the item every interval. */
+ * trusted again: autosave copies the item every interval. @data NULL:
+ * the buffer is read in place. */
 static void save_item_check_generation(const save_items_set_t *set,
       unsigned i, const void *data, size_t len)
 {
@@ -4388,7 +4405,8 @@ static void save_item_check_generation(const save_items_set_t *set,
    if (     !h || !h->has_generation || r->generation_stuck
          || save_items_generation(set, i) != h->generation
          || (   len == r->copy_crc_size
-             && encoding_crc32(0, (const uint8_t*)data, len) == r->copy_crc))
+             && (data ? encoding_crc32(0, (const uint8_t*)data, len)
+                      : save_items_crc(set, i)) == r->copy_crc))
       return;
    r->generation_stuck = true;
    h->has_generation   = false;
@@ -4707,6 +4725,29 @@ static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
 }
 #endif
 
+/* save_item_untouched() for buffer item @i as save_item_take() would
+ * take it now, read in place: nothing to write, no image made */
+static bool save_item_untouched_now(const save_items_set_t *set,
+      unsigned i)
+{
+   size_t len;
+   const save_item_t *it    = &set->items[i];
+   struct save_item_file *r = &save_item_files.files[i];
+   if (     !r->initial || r->grow_from
+         || it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB
+         || (len = save_items_size(set, i)) != r->initial_size
+         || path_is_valid(it->path)
+         || save_items_crc(set, i) != r->initial_crc)
+      return false;
+   if (!r->file)
+      r->file = save_file_at(it->path);
+#ifdef HAVE_THREADS
+   if (len)
+      save_item_check_generation(set, i, NULL, len);
+#endif
+   return true;
+}
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
@@ -4729,16 +4770,20 @@ static bool content_save_item_file(const save_items_set_t *set,
       if (sync && !kept)
       {
          uint64_t gen = save_items_generation(set, i);
-         if (save_item_take(set, i, &data, &len, true))
+         bool none    = save_item_untouched_now(set, i);
+         if (none || save_item_take(set, i, &data, &len, true))
          {
             r->aside_generation = gen;
             r->aside_taken      =    set->iface.get_generation
                                   && !r->generation_stuck;
-            save_item_aside(set, i, data, len);
+            if (!none)
+               save_item_aside(set, i, data, len);
          }
       }
       return ok;
    }
+   if (save_item_untouched_now(set, i))
+      return true;
    if (!save_item_take(set, i, &data, &len, false))
       return false;
    return !data || save_item_put(set, i, data, len, compress, sync,
@@ -5772,8 +5817,8 @@ static void save_item_owe_given_back(unsigned type)
 
 static struct save_file *save_item_rec_file(const save_items_set_t *set,
       unsigned i);
-static void save_item_seed_unload(struct save_file *f, const void *data,
-      size_t len);
+static void save_item_seed_unload(struct save_file *f,
+      const uint32_t *crc);
 
 void event_save_items_registered(void)
 {
@@ -5848,7 +5893,11 @@ void event_save_items_registered(void)
          if (     save_item_files.unload_take
                && !save_item_files.unload_aside
                && f && !(f->rec_flags & SAVE_FILE_REC_RAN))
-            save_item_seed_unload(f, r->unload, r->unload_size);
+         {
+            uint32_t crc = r->unload ? encoding_crc32(0,
+                  (const uint8_t*)r->unload, r->unload_size) : 0;
+            save_item_seed_unload(f, r->unload ? &crc : NULL);
+         }
          /* The final write lends it again, unless a newer one came */
          if (r->unload_stopped && !r->stopped)
          {
@@ -6054,16 +6103,16 @@ void event_flush_kept_save_files(bool is_sram_used, bool compress_files)
    save_files_flush(is_sram_used, compress_files, 0, true);
 }
 
-/* Saves off: what ran first, NULL for a core that reports its memory
- * later, which has nothing to compare with: any it reports is kept. */
-static void save_file_seed_rec(struct save_file *f, const void *data,
-      size_t len)
+/* Saves off: the checksum of what ran first, NULL for a core that
+ * reports its memory later, which has nothing to compare with: any it
+ * reports is kept. */
+static void save_file_seed_rec(struct save_file *f, const uint32_t *crc)
 {
    f->rec_flags = SAVE_FILE_REC_RAN | (f->rec_flags
          & (SAVE_FILE_REC_SLOT | SAVE_FILE_REC_SLOT_UNSYNCED));
-   if (data)
+   if (crc)
    {
-      f->rec_crc    = encoding_crc32(0, (const uint8_t*)data, len);
+      f->rec_crc    = *crc;
       f->rec_flags |= SAVE_FILE_REC_CRC;
    }
 }
@@ -6071,7 +6120,8 @@ static void save_file_seed_rec(struct save_file *f, const void *data,
 static void save_file_seed_slot(struct save_file *f, const void *data,
       size_t len)
 {
-   save_file_seed_rec(f, data, len);
+   uint32_t crc = data ? encoding_crc32(0, (const uint8_t*)data, len) : 0;
+   save_file_seed_rec(f, data ? &crc : NULL);
    f->rec_flags &= ~(SAVE_FILE_REC_SLOT | SAVE_FILE_REC_SLOT_UNSYNCED);
    if (data)
    {
@@ -6161,13 +6211,11 @@ static void save_items_seed_late(void)
    for (i = 0; set && i < save_item_files.num; i++)
    {
       size_t len;
-      void *image;
+      uint32_t crc;
       struct save_file *f = save_item_rec_file(set, i);
       if (!f || (f->rec_flags & SAVE_FILE_REC_RAN))
          continue;
-      image = save_item_image(set, i, &len);
-      save_file_seed_rec(f, image, len);
-      free(image);
+      save_file_seed_rec(f, save_item_crc(set, i, &len, &crc) ? &crc : NULL);
    }
 }
 
@@ -6193,13 +6241,11 @@ void event_seed_recovered_save_files(void)
    for (i = 0; set && i < save_item_files.num; i++)
    {
       size_t len;
-      void *image;
+      uint32_t crc;
       struct save_file *f = save_item_rec_file(set, i);
       if (!f)
          continue;
-      image = save_item_image(set, i, &len);
-      save_file_seed_rec(f, image, len);
-      free(image);
+      save_file_seed_rec(f, save_item_crc(set, i, &len, &crc) ? &crc : NULL);
    }
 }
 
@@ -6253,6 +6299,17 @@ static void save_item_orphans_recover(bool sync)
    }
 }
 
+/* @f's newest recovery image is buffer item @i's now, read in place:
+ * nothing to recover, no image made */
+static bool save_item_rec_unchanged(const save_items_set_t *set,
+      unsigned i, const struct save_file *f, bool sync)
+{
+   return   set->items[i].item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
+         && (f->rec_flags & SAVE_FILE_REC_CRC)
+         && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED))
+         && save_items_crc(set, i) == f->rec_crc;
+}
+
 void event_recover_save_files(bool sync)
 {
    unsigned i;
@@ -6279,6 +6336,7 @@ void event_recover_save_files(bool sync)
       void *image;
       struct save_file *f = save_item_rec_file(set, i);
       if (     !f || !(f->rec_flags & SAVE_FILE_REC_RAN)
+            || save_item_rec_unchanged(set, i, f, sync)
             || !(image = save_item_image(set, i, &len)))
          continue;
       save_file_recover_away(f, set->items[i].path, image, len, sync);
@@ -6286,11 +6344,11 @@ void event_recover_save_files(bool sync)
    }
 }
 
-/* Saves off, no frame run: @data is @f's image before the unload, and
- * what left @f did so before the first frame: nothing of it to
- * recover */
-static void save_item_seed_unload(struct save_file *f, const void *data,
-      size_t len)
+/* Saves off, no frame run: @crc is that of @f's image before the
+ * unload, and what left @f did so before the first frame: nothing of
+ * it to recover */
+static void save_item_seed_unload(struct save_file *f,
+      const uint32_t *crc)
 {
    unsigned k;
    for (k = 0; k < save_item_files.num_orphans; k++)
@@ -6299,7 +6357,7 @@ static void save_item_seed_unload(struct save_file *f, const void *data,
       if ((o->file ? o->file : save_file_at(o->path)) == f)
          o->rec_synced = true;
    }
-   save_file_seed_rec(f, data, len);
+   save_file_seed_rec(f, crc);
 }
 
 /* Just before retro_unload_game(): each frontend-owned item's image
@@ -6325,14 +6383,13 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    for (i = 0; take && !is_sram_used && set && i < save_item_files.num; i++)
    {
       size_t len;
-      void *image;
+      uint32_t crc;
       struct save_file *f = save_item_rec_file(set, i);
       if (     !f || (f->rec_flags & SAVE_FILE_REC_RAN)
             || !(set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
-      image = save_item_image(set, i, &len);
-      save_item_seed_unload(f, image, len);
-      free(image);
+      save_item_seed_unload(f,
+            save_item_crc(set, i, &len, &crc) ? &crc : NULL);
    }
 }
 
