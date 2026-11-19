@@ -4841,6 +4841,14 @@ static void test_close_aside(void)
          CHECK(     path_get_mtime(srm_path, &mtime)
                && path_set_mtime(srm_path, mtime + 10),
                "close_aside: mtime");
+      /* The close's synced save first. The save's mtime moves its aside
+       * past the save and not the final write's, as when a clock second
+       * passes between them. */
+      if (pass == 1 || pass == 2)
+         CHECK(     path_get_mtime(path, &mtime)
+               && path_set_mtime(path, mtime + 5) && save_files()
+               && path_set_mtime(path, mtime - 5),
+               "close_aside: the close's save");
       event_save_items_unloading(true, false);
       if (pass == 1)
          wram[2] = 4;
@@ -4852,6 +4860,18 @@ static void test_close_aside(void)
          case 0:
             CHECK(!recovered() && !notice_num,
                   "close_aside: the file's image set aside");
+            break;
+         case 1:
+            CHECK(     recovered() == 2
+                  && holding("cfg/recovery", image(), 12) == 1
+                  && save_backups_find_recovery(held, sizeof(held),
+                     srm_path, INT64_MIN)
+                  && holds(held, image(), 12),
+                  "close_aside: the image after the unload not the newest");
+            CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == 1
+                  && notice_num == 1
+                  && logged('W', "Unsaved progress") == 2,
+                  "close_aside: not told once at the close");
             break;
          case 2:
             CHECK(     !recovered() && notice_num == 1
