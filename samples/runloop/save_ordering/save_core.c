@@ -9,7 +9,9 @@
  * frees its buffer. Mode "unflag" drops the flag in a SET inside
  * retro_unload_game(), after the power-off write, then frees the buffer;
  * "flagin" adds it there, before that write; "snapflag" too, with a
- * can_snapshot() for srm. */
+ * can_snapshot() for srm. "snapleave" drops srm from the set there,
+ * after that write, with that can_snapshot(); "snapaddleave" adds the
+ * flag first. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +31,7 @@ static uint8_t eep[EEP_SIZE];
 static uint8_t card[CARD_SIZE];
 static uint8_t state[16];
 static uint32_t frame[16 * 16];
-static char log_buf[4096];
+static char log_buf[8192];
 static char card_path[512];
 /* initname: the file retro_init() names, from SAVE_CORE_INIT_ITEM. */
 static char init_path[512];
@@ -68,8 +70,10 @@ static int again;
  * calls for item 0. */
 static int busy;
 static unsigned asks;
-/* snapflag: can_snapshot() says false for srm at the next call. */
+/* snap_mode(): can_snapshot() says false for srm at the next call. */
 static int snap_armed;
+/* snapleave, snapaddleave: the next SET leaves srm out. */
+static int srm_left;
 /* snapshot: can_snapshot() said true for item 1 since the load. */
 static unsigned eep_ready;
 static double fps = 60.0;
@@ -157,6 +161,12 @@ static int wants_legacy(void)
       || !strcmp(mode, "fork");
 }
 
+static int snap_mode(void)
+{
+   return !strcmp(mode, "snapflag") || !strcmp(mode, "snapleave")
+      || !strcmp(mode, "snapaddleave");
+}
+
 /* Converts by filling wram with 0x33; "refuse" refuses the first
  * name, "refuseall" every one. */
 static bool RETRO_CALLCONV item_legacy_load(unsigned item, unsigned index,
@@ -184,9 +194,9 @@ static bool RETRO_CALLCONV item_legacy_load(unsigned item, unsigned index,
 
 static bool RETRO_CALLCONV item_can_snapshot(unsigned item)
 {
-   /* snapflag: a write on the core's thread, done by the call after;
+   /* snap_mode(): a write on the core's thread, done by the call after;
     * after the unload, the power-off write still running on it */
-   if (!strcmp(mode, "snapflag") && !item)
+   if (snap_mode() && !item)
    {
       bool ready = !unloading && !snap_armed;
       snap_armed = 0;
@@ -222,7 +232,8 @@ static void register_items(unsigned n)
    items[0].flags         = freed ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
    if (!strcmp(mode, "unflag"))
       items[0].flags       = unloading ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   if (!strcmp(mode, "flagin") || !strcmp(mode, "snapflag"))
+   if (     !strcmp(mode, "flagin") || !strcmp(mode, "snapflag")
+         || !strcmp(mode, "snapaddleave"))
       items[0].flags       = unloading ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    items[1]               = items[0];
    items[1].id            = "eep";
@@ -280,12 +291,12 @@ static void register_items(unsigned n)
    items[2].segments      = &card_seg;
    memset(&iface, 0, sizeof(iface));
    iface.interface_version = no_version ? 0 : 1;
-   iface.num_items         = n;
+   iface.num_items         = srm_left ? n - 1 : n;
    iface.item_size         = sizeof(items[0]);
-   iface.items             = items;
+   iface.items             = srm_left ? items + 1 : items;
    iface.loaded            = item_loaded;
    iface.can_snapshot      = strcmp(mode, "snapshot") && strcmp(mode, "cap")
-      && strcmp(mode, "snapflag") ? NULL : item_can_snapshot;
+      && !snap_mode() ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
@@ -565,9 +576,16 @@ bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t
 void retro_unload_game(void)
 {
    unloading = 1;
-   if (!strcmp(mode, "flagin") || !strcmp(mode, "snapflag"))
+   if (     !strcmp(mode, "flagin") || !strcmp(mode, "snapflag")
+         || !strcmp(mode, "snapaddleave"))
       register_items(2);
    wram[0] = 0x5a;
+   if (!strcmp(mode, "snapleave") || !strcmp(mode, "snapaddleave"))
+   {
+      srm_left = 1;
+      register_items(2);
+      srm_left = 0;
+   }
    if (!strcmp(mode, "unflag"))
    {
       freed[0] = 0x5a;

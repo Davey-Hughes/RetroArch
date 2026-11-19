@@ -30,6 +30,10 @@
  *  snapflag  that SET, can_snapshot() false at the close's save, true at
  *          the unload start and false after it: the file gets the image
  *          taken while true, the power-off write a recovery file.
+ *  snapleave  a SET there that drops the flagged item after the
+ *          power-off write, can_snapshot() false then: the same, for an
+ *          image taken while true at the close's save, or at the unload
+ *          start before a SET there flagged the item.
  *  layout  the item lanes, each named as it runs: legacy names
  *          (convert, refuse, reregister, fork), a file's tail (tail,
  *          exact, oldcore), items left out (conflict, issues, noget,
@@ -1117,6 +1121,52 @@ static void lane_snapflag(void)
    printf("[%s] snapflag\n", failures == before ? "ok" : "FAIL");
 }
 
+/* srm leaves the set in a SET inside retro_unload_game(), after the
+ * power-off write, can_snapshot() false then: flagged throughout and
+ * true at the close's save, or flagged by an earlier SET there and true
+ * at the unload start. The file gets the image taken while true, the
+ * power-off write is recovered. */
+static void lane_snapleave(void)
+{
+   static const char *const modes[] = { "snapleave", "snapaddleave" };
+   static const char *const asks[]  = { "snap 1\nsnap 0\nunload\n",
+      "snap 0\nsnap 1\nsnap 0\nunload\n" };
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   unsigned char took[SRM_SIZE];
+   unsigned char off[SRM_SIZE];
+   unsigned before = failures;
+   unsigned k;
+   size_t at;
+
+   memset(took, 0, sizeof(took));
+   took[2] = 0x77;
+   memcpy(off, took, sizeof(off));
+   off[0]  = 0x5a;
+   for (k = 0; k < 2; k++)
+   {
+      lane_file(srm, modes[k], "srm");
+      mode_start(modes[k], bin);
+      at             = ra_log_mark;
+      core_wram()[2] = 0x77;
+      if (k)
+         core_snap_arm();
+      switch_to(idle_bin);
+      CHECK(strstr(core_log() + log_mark, asks[k]) != NULL,
+            "%s: can_snapshot() not asked as planned:\n%s", modes[k],
+            core_log() + log_mark);
+      CHECK(file_holds(srm, took, sizeof(took)),
+            "%s: not the image taken while can_snapshot said true",
+            modes[k]);
+      CHECK(     log_count("Unsaved progress: \"") == 1
+            && recovered(&at, off, sizeof(off)),
+            "%s: the power-off write not recovered alone", modes[k]);
+      filestream_delete(bin);
+      filestream_delete(srm);
+   }
+   printf("[%s] snapleave\n", failures == before ? "ok" : "FAIL");
+}
+
 /* typewait whose copy can never be made: the file is never written
  * over, the failed copy sends the taken image to a recovery file of
  * its own, and each later write of the item's image goes to another;
@@ -1745,6 +1795,7 @@ int main(int argc, char *argv[])
    lane_unload_set();
    lane_flagin_off();
    lane_snapflag();
+   lane_snapleave();
    lane_layout();
    lane_quiet();
    lane_layout2();

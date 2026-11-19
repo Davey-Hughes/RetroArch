@@ -5588,6 +5588,19 @@ static void save_item_file_close(const save_items_set_t *old,
          }
       }
    }
+   /* A flagged item leaving inside retro_unload_game() while the game
+    * still saves it: as at the final write */
+   if (     keep && !r->unloading && save_item_files.unload_take
+         && save_items_state_get_ptr()->unloading
+         && save_item_keeps(old, i, save_items_can_snapshot(old, i),
+               &r->unload, &r->unload_size))
+   {
+      if (     save_item_files.unload_aside && !r->aside
+            && !(   r->aside_taken
+                 && save_items_generation(old, i) == r->aside_generation))
+         save_item_take(old, i, &r->aside, &r->aside_size, true);
+      r->unloading = true;
+   }
    /* Inside retro_unload_game() its buffers may be gone: its image
     * from before the unload, if any, is written. */
    if (keep && r->unloading)

@@ -5266,6 +5266,68 @@ static void test_unload_adds_flag_settled(void)
    }
 }
 
+/* The real close, no writer: an item flagged UNLOAD_WRITES leaves in a
+ * SET inside retro_unload_game(), after a write, while can_snapshot()
+ * says false. The file gets the image taken while true, the one at the
+ * SET goes aside. Pass 0: the close's save took it. Pass 1: unflagged
+ * until a SET in the unload, the unload start took it. Pass 2: true at
+ * the SET, the image is read there. */
+static void test_unload_leaves_settled(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char took[12];
+      unsigned char late[12];
+      struct retro_save_item items[1];
+
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass != 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      snapshot_ready = pass != 1;
+      wram[0]        = 5;
+      memcpy(took, image(), sizeof(took));
+      save_files();
+      snapshot_ready = true;
+      wram[0]        = 8;
+      if (pass == 1)
+         memcpy(took, image(), sizeof(took));
+      event_save_items_unloading(true, false);
+      if (pass == 1)
+      {
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+         register_items(items, 1);
+      }
+      if (pass != 2)
+      {
+         wram[0]        = 7;
+         snapshot_ready = false;
+      }
+      memcpy(late, image(), sizeof(late));
+      register_items(NULL, 0);
+      snapshot_ready = false;
+      wram[0]        = 6;
+      event_save_items_final(true, false, false);
+      if (pass == 2)
+         CHECK(holds(srm_path, late, 12) && !recovered(),
+               "unload_leaves_settled: not read at the SET while "
+               "can_snapshot said true");
+      else
+      {
+         CHECK(holds(srm_path, took, 12) && image_files(took, 12) == 1,
+               "unload_leaves_settled: not the image taken while "
+               "can_snapshot said true");
+         CHECK(holding("cfg/recovery", late, 12) == 1 && recovered() == 1,
+               "unload_leaves_settled: the image at the SET not set aside");
+      }
+      event_save_items_deinit();
+   }
+}
+
 #define KEPT "Kept the last finished save"
 
 /* No worker: the close's save writes the image while can_snapshot()
@@ -18024,6 +18086,7 @@ int main(void)
    test_unload_drops_flag();
    test_unload_adds_flag();
    test_unload_adds_flag_settled();
+   test_unload_leaves_settled();
    test_snapshot_close_unthreaded();
    test_close_aside();
    test_close_aside_one_take();
