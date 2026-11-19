@@ -3949,6 +3949,7 @@ static void test_orphan_failed_gives_back(void)
 }
 
 static void block_write(const char *path, bool on);
+static void fail_writes_of(const char *bytes);
 
 /* The files a departed item's image can be in */
 static unsigned image_files(const void *data, size_t len)
@@ -4181,15 +4182,16 @@ static void test_orphan_no_file_one_image(void)
       if (pass == 0)
       {
          save_files();
-         CHECK(save_item_files.num_orphans == 1,
-               "one_image: two images held");
+         CHECK(save_item_files.num_orphans == 2,
+               "one_image: the newer dropped for the refused image");
          CHECK(notices(MSG_SAVE_WRITE_FAILED) == before + 2,
-               "one_image: the newer dropped, not told");
+               "one_image: not told");
          no_file_takes(2, false);
          save_files();
          CHECK(     !save_item_files.num_orphans
-               && holds(blk_srm, "old!", 4),
-               "one_image: the older not landed");
+               && holds(blk_srm, "new!", 4)
+               && image_files("old!", 4) == 1,
+               "one_image: the newer not landed last");
       }
       else if (pass == 1)
       {
@@ -4238,14 +4240,95 @@ static void test_orphan_no_file_one_image(void)
    register_items(items, 1);
    CHECK(save_item_files.num_orphans == 2, "one_image: no second retired");
    save_files();
-   CHECK(     save_item_files.num_orphans == 1
+   CHECK(     save_item_files.num_orphans == 2
          && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
-         "one_image: given back while the older waits");
+         "one_image: given back while the images wait");
    no_file_takes(2, false);
    save_files();
    CHECK(     !save_item_files.num_orphans
+         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+         && image_files("new!", 4) == 1,
+         "one_image: not given back once both landed");
+
+   /* The older's write fails where the newer's would not: the newer
+    * waits, so the refused image never lands over it */
+   start();
+   path_mkdir(BLK);
+   put(blk_srm, "abcd", 4);
+   items[0] = blob_item("b", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   memcpy(blob_state, "old!", 4);
+   blob_len = 4;
+   register_items(NULL, 0);
+   no_file_takes(0, true);
+   fail_writes_of("old!");
+   save_files();
+   register_items(items, 1);
+   memcpy(blob_state, "new!", 4);
+   blob_len    = 4;
+   blob_refuse = true;
+   event_save_items_fill(false);
+   blob_refuse = false;
+   register_items(NULL, 0);
+   save_files();
+   CHECK(     save_item_files.num_orphans == 2
+         && holds(blk_srm, "abcd", 4),
+         "one_image: the newer landed before the older");
+   fail_writes_of(NULL);
+   no_file_takes(0, false);
+   save_files();
+   CHECK(     !save_item_files.num_orphans
+         && holds(blk_srm, "new!", 4),
+         "one_image: the refused image landed over the newer");
+
+   /* Refused again and again: past the bound the oldest goes, told,
+    * and the newest images wait, their memory retired */
+   start();
+   path_mkdir(BLK);
+   path_init_savefile_rtc(blk_srm);
+   put(blk_srm, "abcd", 4);
+   items[0]               = blob_item("b", blk_srm);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   no_file_takes(2, true);
+   for (pass = 0; pass <= SAVE_ITEM_WAITING_MAX; pass++)
+   {
+      unsigned before;
+      if (pass)
+      {
+         items[0].path = blk_srm;
+         register_items(items, 1);
+         blob_refuse = true;
+         event_save_items_fill(false);
+         blob_refuse = false;
+      }
+      memcpy(blob_state, "img0", 4);
+      blob_state[3] = (char)('0' + pass);
+      blob_len      = 4;
+      items[0].path = NULL;
+      register_items(items, 1);
+      before        = notices(MSG_SAVE_WRITE_FAILED);
+      save_files();
+      if (pass == SAVE_ITEM_WAITING_MAX)
+         CHECK(notices(MSG_SAVE_WRITE_FAILED)
+               == before + SAVE_ITEM_WAITING_MAX + 2,
+               "one_image: the oldest let go untold");
+   }
+   CHECK(     save_item_files.num_orphans == SAVE_ITEM_WAITING_MAX
+         && !memcmp(save_item_files.orphans[0].data, "img1", 4)
+         && !memcmp(save_item_files.orphans[SAVE_ITEM_WAITING_MAX - 1].data,
+            "img4", 4),
+         "one_image: not the newest images kept");
+   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "one_image: given back while newer images wait");
+   no_file_takes(2, false);
+   save_files();
+   CHECK(     !save_item_files.num_orphans
+         && image_files("img4", 4) == 1
          && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
-         "one_image: not given back once the older landed");
+         "one_image: the newest lost");
 
    /* An older type's image, only to be copied, keeps no place */
    start();
@@ -7187,6 +7270,8 @@ static retro_atomic_int_t copy_rename_held =
 /* Writes to srm_path itself (in place) cut at half and failed while
  * set */
 static bool write_hooked;
+/* Writes of data that begins with these bytes fail while set */
+static const char *failing_bytes;
 static retro_atomic_int_t short_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* An open of srm_path itself for writing (in place) held while set */
 static bool open_hooked;
@@ -7248,6 +7333,9 @@ static int RETRO_CALLCONV holding_stat_64(const char *path, int64_t *size)
 static int64_t RETRO_CALLCONV cutting_write(
       struct retro_vfs_file_handle *h, const void *s, uint64_t len)
 {
+   if (     failing_bytes && len >= strlen(failing_bytes)
+         && !memcmp(s, failing_bytes, strlen(failing_bytes)))
+      return -1;
    if (     retro_atomic_load_acquire_int(&short_writes)
          && string_is_equal(retro_vfs_file_get_path_impl(h), srm_path))
    {
@@ -7326,7 +7414,7 @@ static void rename_vfs(void)
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
-      || write_hooked || stat_hooked ? &rename_iface : NULL;
+      || write_hooked || stat_hooked || failing_bytes ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
 }
@@ -7338,10 +7426,17 @@ static void unhook_vfs(void)
    open_hooked     = false;
    write_hooked    = false;
    stat_hooked     = false;
+   failing_bytes   = NULL;
    refused_temp[0] = '\0';
    if (!retro_atomic_load_acquire_int(&worker_rename_mode))
       worker_temp[0] = '\0';
    retro_atomic_store_release_int(&worker_puts, 0);
+   rename_vfs();
+}
+
+static void fail_writes_of(const char *bytes)
+{
+   failing_bytes = bytes;
    rename_vfs();
 }
 

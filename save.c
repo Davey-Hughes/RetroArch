@@ -4625,35 +4625,81 @@ static bool save_item_orphan_kept(const struct save_item_orphan *o,
    return kept;
 }
 
-/* One image waits at a path: while an older one of the first @num
- * orphans has neither landed nor been recovered, newer @o goes to a
- * recovery file, or the user is told it is lost. */
-static bool save_item_orphan_behind(struct save_item_orphan *o,
-      unsigned num, bool sync)
+/* Images waiting at one path, with the newest: one more lets the
+ * oldest go to a recovery file, or the user is told it is lost. */
+#define SAVE_ITEM_WAITING_MAX 4
+
+/* The older images among the first @num orphans still waiting at @o's
+ * path, *@first the oldest: @o never lands before them. */
+static unsigned save_item_orphans_ahead(const struct save_item_orphan *o,
+      unsigned num, unsigned *first)
 {
    unsigned i;
+   unsigned n = 0;
    for (i = 0; i < num; i++)
    {
       const struct save_item_orphan *a = &save_item_files.orphans[i];
       if (a->copy_only || !SAVE_PATH_EQUAL(a->path, o->path))
          continue;
-      if (save_item_untouched(o->initial, o->initial_crc, o->initial_size,
-               o->path, o->data, o->len))
-         return false;
-      if (o->len)
-         save_file_recover(o->file, o->path, o->data, o->len, sync);
-      /* The older image keeps that memory retired */
-      if (a->memory == o->memory)
-         o->memory = RETRO_SAVE_NO_LEGACY_MEMORY;
-      return true;
+      if (!n++)
+         *first = i;
    }
-   return false;
+   return n;
+}
+
+/* Orphan @first of the @num kept leaves the list for a recovery file,
+ * or the user is told it is lost; its memory goes to @back. */
+static void save_item_orphan_let_go(unsigned first, unsigned num,
+      bool sync, unsigned *back, unsigned *gone)
+{
+   struct save_item_orphan *a = &save_item_files.orphans[first];
+   if (a->len)
+      save_file_recover(a->file, a->path, a->data, a->len, sync);
+   save_file_owe_bits(a->file, a->owe_after);
+   if (back)
+      back[(*gone)++] = a->memory;
+   free(a->path);
+   free(a->data);
+   memmove(a, a + 1, (num - first - 1) * sizeof(*a));
+}
+
+/* Newer @o waits behind an older image: where a failed write would, it
+ * tries a recovery file meanwhile. */
+static void save_item_orphan_wait(struct save_item_orphan *o, bool sync,
+      bool flush, bool kept)
+{
+   if ((sync || flush) && o->len)
+   {
+      if (kept)
+         save_item_orphan_kept(o, sync);
+      else
+         save_file_recover(o->file, o->path, o->data, o->len, sync);
+   }
+   o->failed = true;
+}
+
+/* @back less the memories an orphan still waiting retires */
+static unsigned save_item_orphans_retiring(unsigned *back, unsigned num)
+{
+   unsigned i, j;
+   unsigned n = 0;
+   for (i = 0; back && i < num; i++)
+   {
+      for (j = 0; j < save_item_files.num_orphans; j++)
+         if (     !save_item_files.orphans[j].copy_only
+               && save_item_files.orphans[j].memory == back[i])
+            break;
+      if (j == save_item_files.num_orphans)
+         back[n++] = back[i];
+   }
+   return n;
 }
 
 static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       bool flush, bool kept)
 {
-   unsigned i, k;
+   unsigned i, k, ahead;
+   unsigned first = 0;
    unsigned gone  = 0;
    unsigned *back = (unsigned*)malloc(
          (save_item_files.num_orphans + 1) * sizeof(*back));
@@ -4686,8 +4732,17 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          RARCH_WARN("[SRAM] \"%s\" is a core-owned item's file now: the "
                "last image of the item that left it is not written.\n",
                o->path);
-      else if (save_item_orphan_behind(o, k, sync))
+      else if (     (ahead = save_item_orphans_ahead(o, k, &first))
+               && !save_item_untouched(o->initial, o->initial_crc,
+                  o->initial_size, o->path, o->data, o->len))
+      {
          ret = false;
+         if (ahead >= SAVE_ITEM_WAITING_MAX)
+            save_item_orphan_let_go(first, k--, sync, back, &gone);
+         save_item_orphan_wait(o, sync, flush, kept);
+         save_item_files.orphans[k++] = *o;
+         continue;
+      }
       else if (!save_item_untouched(o->initial, o->initial_crc,
                o->initial_size, o->path, o->data, o->len))
       {
@@ -4733,6 +4788,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       free(o->data);
    }
    save_item_files.num_orphans = k;
+   gone = save_item_orphans_retiring(back, gone);
    if (!k)
       save_item_orphans_free();
    save_item_orphans_give_back(back, gone);
