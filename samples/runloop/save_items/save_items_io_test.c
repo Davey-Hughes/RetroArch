@@ -17722,6 +17722,7 @@ static void test_unload_adds_flag_stopped(void)
       memcpy(off, image(), sizeof(off));
       retired_release();
       event_save_items_final(true, false, false);
+      autosave_deinit();
       CHECK(holds(srm_path, refused, 12) && image_files(refused, 12) == 1,
             "unload_adds_flag_stopped: not the last finished save");
       CHECK(     holding("cfg/recovery", mid, 12) == 1
