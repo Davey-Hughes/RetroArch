@@ -16362,7 +16362,8 @@ static void test_flush_both_slots_out(void)
       }
       else
          worker_rename(NULL, 0);
-      CHECK(wait_holds(srm_path, second, 12),
+      CHECK(     in_place_srm ? wait_holds(srm_path, second, 12)
+               : wait_puts(2) && holds(srm_path, second, 12),
             "both_slots_out: the second load's image not written");
       autosave_deinit();
    }
@@ -16399,7 +16400,7 @@ static void test_flush_both_out_same(void)
    CHECK(!recovered() && !notice_num,
          "both_out_same: the image the slot holds recovered");
    worker_rename(NULL, 0);
-   CHECK(wait_holds(srm_path, second, 12),
+   CHECK(wait_puts(2) && holds(srm_path, second, 12),
          "both_out_same: the second load's image not written");
    autosave_deinit();
 }
