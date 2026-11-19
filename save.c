@@ -175,6 +175,9 @@ struct save_file
    /* An item gave this file's memory back and may have written it:
     * autosave's first copy is written, changed or not */
    bool given_back;
+   /* An item that left gave up the bytes past given_up_from; its format */
+   char *given_up_tag;
+   size_t given_up_from;
 };
 
 typedef struct autosave autosave_t;
@@ -247,6 +250,8 @@ static struct save_file *save_file_at(const char *path)
    f->type_owed   = false;
    f->type_newest_other = false;
    f->given_back  = false;
+   f->given_up_tag  = NULL;
+   f->given_up_from = 0;
    f->next        = save_file_list;
    save_file_list = f;
    return f;
@@ -3914,6 +3919,26 @@ static bool content_load_item_file(const save_items_set_t *set,
    return ok;
 }
 
+/* Takes what an item that left gave up of @f: the offset it begins at,
+ * 0 when none. *@appends: @it's format adds a memory to that item's. */
+static size_t save_file_take_given_up(struct save_file *f,
+      const save_item_t *it, bool *appends)
+{
+   size_t tag;
+   size_t from = 0;
+   *appends    = false;
+   if (!f || !f->given_up_tag)
+      return 0;
+   tag         = strlen(f->given_up_tag);
+   from        = f->given_up_from;
+   *appends    = it->item.format
+      && !strncmp(it->item.format, f->given_up_tag, tag)
+      && it->item.format[tag] == '+';
+   free(f->given_up_tag);
+   f->given_up_tag = NULL;
+   return from;
+}
+
 /* Fills the bytes a re-registration added to item @i from its tail's
  * front. Between core calls. */
 static void save_item_fill_grow(unsigned i)
@@ -4024,7 +4049,11 @@ static bool content_fill_items(bool is_sram_load_disabled)
    {
       struct save_item_file *r = &save_item_files.files[i];
       const save_item_t *it    = &set->items[i];
+      unsigned regs            = save_item_files.registrations;
+      size_t own               = save_items_size(set, i) - it->tail_size;
       size_t kept;
+      size_t given_up;
+      bool appends;
       if (r->grow_from)
       {
          save_item_fill_grow(i);
@@ -4039,6 +4068,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       save_file_keep_stat(r->file, it->path);
       kept = r->file ? save_items_held_kept(&r->file->type_held, it) : 0;
       save_file_claim(r->file, it);
+      given_up = save_file_take_given_up(r->file, it, &appends);
       save_file_check_recovery_at(r->file, it->path);
       save_item_check_memory_size(set, i);
       if (is_sram_load_disabled)
@@ -4051,11 +4081,26 @@ static bool content_fill_items(bool is_sram_load_disabled)
       {
          if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
             save_item_files.filling = r;
+         if (appends && own > given_up)
+         {
+            if (!kept || given_up < kept)
+               kept = given_up;
+            if (     !r->file->type_owed
+                  && save_file_longer_than(it->path, given_up))
+               save_file_owe(r->file, SAVE_BACKUP_CUT);
+            given_up = 0;
+         }
          save_item_files.fill_kept = kept;
          if (content_load_item_file(set, i, r))
             ret = true;
          save_item_files.fill_kept = 0;
          save_item_files.filling = NULL;
+         if (given_up && regs == save_item_files.registrations)
+         {
+            size_t in_tail = given_up > own ? given_up - own : 0;
+            if (it->tail_size > in_tail)
+               r->tail_given_up = it->tail_size - in_tail;
+         }
       }
    }
    /* Each is told, filled or not, before the core runs again; a
@@ -5072,6 +5117,31 @@ static void save_files_given_back(unsigned type)
 }
 #endif
 
+/* Item @i of @old leaves: the file remembers what it gave up */
+static void save_item_file_give_up(const save_items_set_t *old,
+      unsigned i, const struct save_item_file *r)
+{
+   size_t own, whole, from;
+   struct save_file *f;
+   const save_item_t *it = &old->items[i];
+   if (     !r->taken_up || !it->item.format
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      return;
+   own   = save_items_size(old, i) - it->tail_size;
+   whole = (r->grow_from && r->grow_from < own ? r->grow_from : own)
+      + it->tail_size;
+   if (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+      from = own;
+   else
+      from = whole - (r->tail_given_up < it->tail_size
+            ? r->tail_given_up : it->tail_size);
+   if (from >= whole || !(f = save_file_at(it->path)))
+      return;
+   free(f->given_up_tag);
+   f->given_up_tag  = strdup(it->item.format);
+   f->given_up_from = from;
+}
+
 /* Item @i of @old left the set or its file changed: its last image is
  * written at the next save of the files, even when a new item names
  * that file. Nothing is kept for an item not filled yet, a blob whose
@@ -5109,6 +5179,7 @@ static void save_item_file_close(const save_items_set_t *old,
    }
 #endif
 
+   save_item_file_give_up(old, i, r);
    if (r == save_item_files.filling)
    {
       keep                    = false;
@@ -6049,6 +6120,7 @@ void path_deinit_savefile(void)
       struct save_file *next = save_file_list->next;
       save_items_held_free(&save_file_list->type_held);
       save_items_held_free(&save_file_list->type_claim);
+      free(save_file_list->given_up_tag);
       free(save_file_list->held_path);
       free(save_file_list->path);
       free(save_file_list);
