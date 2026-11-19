@@ -3479,8 +3479,8 @@ static void lane_in_place_save_files(void)
 
 /* A save written in place whose worker is still writing an image of
  * the old size when the core's memory changes size: a SAVE_FILES then
- * writes nothing itself; the worker that replaces the old one writes
- * the new memory at once. */
+ * writes nothing itself and says it is only in memory; the worker that
+ * replaces the old one writes the new memory at once. */
 static void lane_in_place_resized(void)
 {
    static unsigned char disk[BIG], ram[BIG], s1[BIG], m2[BIG];
@@ -3502,7 +3502,9 @@ static void lane_in_place_resized(void)
    CHECK(wait_stalled(), "in place resized: the worker did not stop");
    memcpy(ram, m2, BIG);
    core_size = BIG / 2;
-   event_save_files(true, false, true, true, NULL);
+   CHECK(   !event_save_files(true, false, true, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "in place resized: said saved, or not in memory");
    stall(0);
    wait_requested();
    autosave_check();

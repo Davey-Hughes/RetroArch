@@ -3094,7 +3094,9 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          if (flush)
             save_file_recover(f, ram.path, mem_info.data, mem_info.size,
                   sync);
-         return !flush;
+         else
+            save_files_in_memory = true;
+         return false;
       }
    }
    else if ((handle = autosave_main_write(slot)) && copy)
@@ -4441,16 +4443,18 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       if (handed)
       {
          r->settled = handed > 0 && settled;
+         if (handed < 0 && !flush)
+            save_files_in_memory = true;
          /* Refused: the next save writes it if the game still saves */
          if (handed < 0 && settled && !flush)
          {
             free(r->stopped);
             r->stopped      = data;
             r->stopped_size = len;
-            return true;
+            return false;
          }
          free(data);
-         return true;
+         return handed > 0 || flush;
       }
    }
    else

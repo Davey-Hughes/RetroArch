@@ -11419,7 +11419,7 @@ static void test_retired_then_new_item(void)
 /* SAVE_FILES at a file whose retired writer has not taken its last
  * image hands the newer one over in its place (pass 0); while that
  * image is being written, the newer one waits for the next save of the
- * files (pass 1). */
+ * files, which says it is only in memory (pass 1). */
 static void test_save_files_hands_to_retired(void)
 {
    unsigned char last[12];
@@ -11454,14 +11454,40 @@ static void test_save_files_hands_to_retired(void)
    if (!retire_held(items, last))
       return;
    wram[0] = 2;
-   CHECK(save_files() && !exists(srm_path),
-         "hands_to_retired: written while its writer writes");
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && !event_save_files_held() && !exists(srm_path),
+         "hands_to_retired: written while its writer writes, or said saved");
    retired_release();
    CHECK(holds(srm_path, last, 12) && !saved(srm_path),
          "hands_to_retired: the last image not written");
    CHECK(save_files() && holds(srm_path, image(), 12)
          && saved(srm_path) == 1,
          "hands_to_retired: the newer image not written after");
+   autosave_deinit();
+}
+
+/* An unsynced SAVE_FILES while the retired writer writes its last
+ * image: not saved, only in memory; the next save writes it. */
+static void test_explicit_save_refused_retired(void)
+{
+   unsigned char last[12];
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+
+   if (!retire_held(items, last))
+      return;
+   wram[0] = 2;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held()
+         && !exists(srm_path),
+         "explicit_refused_retired: said saved, or not in memory");
+   retired_release();
+   CHECK(holds(srm_path, last, 12),
+         "explicit_refused_retired: the last image not written");
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && holds(srm_path, newer, 12),
+         "explicit_refused_retired: the newer image not written after");
    autosave_deinit();
 }
 
@@ -17190,6 +17216,7 @@ int main(void)
    test_retire_no_memory();
    test_retired_then_new_item();
    test_save_files_hands_to_retired();
+   test_explicit_save_refused_retired();
    test_left_out_back_retired();
    test_retired_other_spelling();
    test_waiting_image();
