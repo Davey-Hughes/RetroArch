@@ -5459,6 +5459,199 @@ static void test_exact_gives_up_kept_cut(void)
    }
 }
 
+/* @lng grown back over new bytes and written, then cut to @shrt and
+ * made EXACT_SIZE: with @h its worker writes, else a save of the files.
+ * The file's end is in a copy before it goes, and only once. */
+static void exact_drop_round(const char *name, const char *lng,
+      const char *shrt, unsigned round, autosave_t *h)
+{
+   char msg[96];
+   unsigned char before[24];
+   struct retro_save_item items[1];
+   size_t n   = 0;
+   FILE *in;
+   unsigned had;
+   items[0] = trec_long_item(lng, 6, true);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   memset(trec_rtc, 0xb1 + round, sizeof(trec_rtc));
+   card[0]  = (unsigned char)(0xc2 + round);
+   wram[1]  = (unsigned char)(2 + round);
+   save_files();
+   if ((in = fopen(sav_path, "rb")))
+   {
+      n = fread(before, 1, sizeof(before), in);
+      fclose(in);
+   }
+   snprintf(msg, sizeof(msg), "exact_drop: %s: not grown", name);
+   CHECK(n == sizeof(before), msg);
+   had      = copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0);
+   items[0] = trec_long_item(shrt, 6, false);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   items[0] = trec_long_item(shrt, 6, false);
+   items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1]  = (unsigned char)(0x40 + round);
+#ifdef HAVE_THREADS
+   if (h)
+   {
+      capture(h);
+      autosave_check();
+   }
+   else
+#endif
+      save_files();
+   snprintf(msg, sizeof(msg), "exact_drop: %s: the end not dropped", name);
+   CHECK(path_get_size(sav_path) == 18, msg);
+   snprintf(msg, sizeof(msg), "exact_drop: %s: the end in no copy", name);
+   CHECK(holding(BACKUPS, before, sizeof(before)) == 1, msg);
+   snprintf(msg, sizeof(msg), "exact_drop: %s: %u cut copies", name,
+         copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) - had);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == had + 1, msg);
+   wram[1]  = (unsigned char)(0x60 + round);
+#ifdef HAVE_THREADS
+   if (h)
+      capture(h);
+   else
+#endif
+      save_files();
+   snprintf(msg, sizeof(msg), "exact_drop: %s: a cut file copied again", name);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == had + 1, msg);
+   if (h)
+   {
+      wram[1] = (unsigned char)(0x70 + round);
+      save_files();
+      snprintf(msg, sizeof(msg), "exact_drop: %s: copied again by a save",
+            name);
+      CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == had + 1, msg);
+   }
+}
+
+/* An EXACT_SIZE item's write that drops the file's end copies the file
+ * first, whatever the session did to it before. */
+static void test_exact_drop_copied(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *lng;
+      const char *shrt;
+      unsigned rounds;
+   } cuts[] = {
+      { "an earlier cut", "core:a+card+rtc", "core:a+card", 1 },
+      { "three earlier cuts", "core:a+card+rtc", "core:a+card", 3 },
+      { "an earlier cut, untagged", NULL, NULL, 1 }
+   };
+   static const char *const lng  = "core:a+card+rtc";
+   static const char *const shrt = "core:a+card";
+   unsigned char file[24];
+   struct retro_save_item items[1];
+   unsigned c, round;
+#ifdef HAVE_THREADS
+   autosave_t *h;
+#endif
+
+   memset(file, 0x21, 12);
+   memset(file + 12, 0x5a, 6);
+   memset(file + 18, 0x77, 6);
+   for (c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++)
+   {
+      start();
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      memset(card, 0, sizeof(card));
+      put(sav_path, file, sizeof(file));
+      items[0] = trec_long_item(cuts[c].lng, 6, true);
+      register_items(items, 1);
+      event_load_save_files(false);
+      items[0] = trec_long_item(cuts[c].shrt, 6, false);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      items[0] = trec_long_item(cuts[c].shrt, 6, false);
+      items[0].flags |= RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 1;
+      save_files();
+      for (round = 0; round < cuts[c].rounds; round++)
+         exact_drop_round(cuts[c].name, cuts[c].lng, cuts[c].shrt, round,
+               NULL);
+   }
+   /* No earlier cut: grown past its size at load, or new this session */
+   for (c = 0; c < 2; c++)
+   {
+      start();
+      memset(trec_rtc, 0, sizeof(trec_rtc));
+      memset(card, 0, sizeof(card));
+      if (!c)
+         put(sav_path, file, 18);
+      items[0] = trec_long_item(shrt, 6, false);
+      register_items(items, 1);
+      event_load_save_files(false);
+      exact_drop_round(c ? "new this session" : "grown since the load",
+            lng, shrt, 0, NULL);
+   }
+#ifdef HAVE_THREADS
+   start();
+   memset(trec_rtc, 0, sizeof(trec_rtc));
+   memset(card, 0, sizeof(card));
+   put(sav_path, file, 18);
+   items[0] = trec_long_item(shrt, 6, false);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   exact_drop_round("its worker", lng, shrt, 0, h);
+   autosave_deinit();
+#endif
+}
+
+/* The same for a compressed file, shorter on disk than what stays */
+static void test_exact_drop_copied_compressed(void)
+{
+   static unsigned char big[65536];
+   static struct retro_save_segment seg[2];
+   struct retro_save_item items[1];
+   const int may = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   start();
+   memset(big, 0x33, sizeof(big));
+   seg[0].data = big;
+   seg[0].size = sizeof(big) / 2;
+   seg[1].data = big;
+   seg[1].size = sizeof(big);
+   items[0]              = buffer_item("a", sav_path);
+   items[0].format       = "core:z";
+   items[0].flags        = may;
+   items[0].segments     = seg;
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0].format   = "core:z+end";
+   items[0].segments = seg + 1;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   big[sizeof(big) - 1] = 1;
+   event_save_files(true, true, true, true, NULL);
+   CHECK(path_get_size(sav_path) < (int64_t)(sizeof(big) / 2),
+         "exact_drop_rzip: the file not compressed");
+   items[0].format   = "core:z";
+   items[0].segments = seg;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   items[0].flags    = may | RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   big[0] = 1;
+   event_save_files(true, true, true, true, NULL);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1,
+         "exact_drop_rzip: the end in no copy");
+   big[0] = 2;
+   event_save_files(true, true, true, true, NULL);
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1,
+         "exact_drop_rzip: a cut file copied again");
+}
+
 /* What an EXACT_SIZE item gave up stays given up through the plain
  * registrations after it; a later cut's own bytes still load. */
 static void test_exact_tail_stays_given_up(void)
@@ -15206,6 +15399,8 @@ int main(void)
    test_type_record_exact_cut_record();
    test_type_record_exact_at_cut_other_id();
    test_exact_gives_up_kept_cut();
+   test_exact_drop_copied();
+   test_exact_drop_copied_compressed();
    test_exact_tail_stays_given_up();
    test_type_record_exact_cut();
    test_type_record_image_back();

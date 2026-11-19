@@ -567,6 +567,23 @@ static bool save_file_held_told(struct save_file *f, const char *rec)
             == (int)save_backups_place_of(rec) + 1;
 }
 
+/* @path holds more than @len bytes of save, compressed or not */
+static bool save_file_longer_than(const char *path, size_t len)
+{
+#if defined(HAVE_COMPRESSION)
+   int64_t size     = -1;
+   rzipstream_t *in = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   if (in)
+   {
+      size = rzipstream_get_size(in);
+      rzipstream_close(in);
+   }
+   if (size >= 0)
+      return size > (int64_t)len;
+#endif
+   return path_get_size(path) > (int64_t)len;
+}
+
 /* Makes the copies @f owes before @path is written over with @data.
  * False when one is owed and not made: the file must stay as it is,
  * and with @hold @data, taken at @era, goes to save_file_hold() and the
@@ -1313,6 +1330,8 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
    }
    if (changed)
       save_file_owe(save->file, SAVE_BACKUP_CHANGED_ELSEWHERE);
+   if (drop && save_file_longer_than(save->path, len - drop))
+      save_file_owe(save->file, SAVE_BACKUP_CUT);
    if (!drop)
       paid = save_file_pay(save->file, save->path, image, len,
             true, true, !flush, era,
@@ -4118,6 +4137,8 @@ static bool save_item_write(struct save_file *f, const char *path,
    bool changed = false;
    if (*drop)
    {
+      if (f && save_file_longer_than(path, len - *drop))
+         save_file_owe(f, SAVE_BACKUP_CUT);
       if (save_file_pay(f, path, data, len - *drop, copy, sync, false,
             save_file_era(f), &changed, &unpaid, 0))
          len -= *drop;
