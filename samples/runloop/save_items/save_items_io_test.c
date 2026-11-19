@@ -11638,11 +11638,13 @@ static void test_retired_other_spelling(void)
    wait_rename_held();
    event_save_items_fill(false);
    wram[0] = 2;
-   CHECK(save_files(), "other_spelling: save failed");
 #if defined(_WIN32) || defined(__APPLE__)
-   CHECK(!saved(srm_path),
-         "other_spelling: written beside the other spelling's writer");
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && !saved(srm_path),
+         "other_spelling: written beside the other spelling's writer, or "
+         "said saved");
 #else
+   CHECK(save_files(), "other_spelling: save failed");
    CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
          "other_spelling: another file not written at once");
 #endif
