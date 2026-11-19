@@ -10688,6 +10688,29 @@ static void test_settle_burst(void)
    }
 }
 
+/* A change between a quiet check and the copy it asked for: no write
+ * until the next quiet check. */
+static void test_settle_changed_asked(void)
+{
+   autosave_t *h;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN, 1)))
+      return;
+   w = writes();
+   settle_change(1);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   settle_change(2);
+   capture(h);
+   CHECK(writes() == w, "settle_changed_asked: copied after the change");
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+         "settle_changed_asked: not written at the next quiet check");
+   settle_end();
+}
+
 /* Not quiet while can_snapshot() says the game is saving, up to 10 s
  * of its frames */
 static void test_settle_mid_save(void)
@@ -17706,6 +17729,7 @@ int main(void)
    test_snapshot_wait();
    test_snapshot_cap();
    test_settle_burst();
+   test_settle_changed_asked();
    test_settle_mid_save();
    test_settle_frames();
    test_settle_busy();
