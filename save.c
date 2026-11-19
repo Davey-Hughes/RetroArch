@@ -5340,7 +5340,8 @@ static void autosave_items_start(bool fresh)
    }
 }
 
-/* Joined at the close: W13 for a copy made since its last check */
+/* Joined at the close: the type-change notice for a copy made since
+ * its last check */
 static void autosave_item_free(autosave_t *h)
 {
    struct save_file *f = h->file;
