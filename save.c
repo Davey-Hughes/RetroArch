@@ -154,6 +154,9 @@ struct save_file
    retro_atomic_int_t held_name;
    /* 1 + the place the held notice last named */
    retro_atomic_int_t held_told;
+   /* save_file_held_name() of the file the last aside made: no hold
+    * replaces it */
+   retro_atomic_int_t aside_name;
    char *held_path;
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
@@ -234,6 +237,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held_place, 0);
    retro_atomic_int_init(&f->held_name, 0);
    retro_atomic_int_init(&f->held_told, 0);
+   retro_atomic_int_init(&f->aside_name, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -406,16 +410,6 @@ static int save_file_held_name(const char *path)
    return (int)(hash & 0x7fffffff);
 }
 
-/* No hold may replace recovery file @rec */
-static bool save_file_not_held(struct save_file *f, const char *rec)
-{
-   int held = retro_atomic_load_acquire_int(&f->held);
-   return   held == SAVE_FILE_HELD_NONE
-         || (   held == SAVE_FILE_HELD_MADE
-             &&    retro_atomic_load_acquire_int(&f->held_name)
-                != save_file_held_name(rec));
-}
-
 /* @data in a recovery file no hold replaces, the held one being another
  * era's */
 static bool save_file_hold_aside(struct save_file *f, const char *path,
@@ -428,11 +422,14 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
          && save_backups_recover_found(rec, PATH_MAX_LENGTH, path, data, len,
             sync, &existing)
          && (  !existing
-            || save_file_not_held(f, rec)
+            ||    retro_atomic_load_acquire_int(&f->aside_name)
+               == save_file_held_name(rec)
             || save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data,
                len, sync)))
    {
       ok = true;
+      retro_atomic_store_release_int(&f->aside_name,
+            save_file_held_name(rec));
       retro_atomic_store_release_int(&f->rec_place,
             (int)save_backups_place_of(rec));
       retro_atomic_fetch_or_int(&f->flags,

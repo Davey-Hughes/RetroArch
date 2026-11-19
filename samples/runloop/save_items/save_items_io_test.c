@@ -12158,7 +12158,6 @@ static void test_found_notice_held_elsewhere(void)
 static void test_aside_same_bytes_one_file(void)
 {
    static const char *const ids[2] = { "flash", "next" };
-   static char rec[PATH_MAX_LENGTH];
    char msg[64];
    unsigned char v1[16];
    unsigned char other[20];
@@ -12208,11 +12207,70 @@ static void test_aside_same_bytes_one_file(void)
    CHECK(save_file_hold(f, blk_srm, v1, sizeof(v1), false, true,
             save_file_era(f)), "aside_same: not held");
    path_set_mtime(f->held_path, 1000);
-   CHECK(save_backups_recover_new(rec, sizeof(rec), blk_srm, other,
-            sizeof(other), false) != 0, "aside_same: no earlier file");
+   CHECK(save_file_hold(f, blk_srm, other, sizeof(other), false, true,
+            old_era), "aside_same: no earlier aside");
    CHECK(save_file_hold(f, blk_srm, other, sizeof(other), false, true,
             old_era), "aside_same: not held aside");
    CHECK(recovered() == 2, "aside_same: another file for the same bytes");
+}
+
+/* An aside reuses only a file an aside of this save made: another
+ * same-named save's held file goes with that save's next image, and an
+ * older file is not announced at the next load. */
+static void test_aside_keeps_to_its_own(void)
+{
+   static char one[PATH_MAX_LENGTH];
+   static char two[PATH_MAX_LENGTH];
+   static char rec[PATH_MAX_LENGTH];
+   static char found[PATH_MAX_LENGTH];
+   unsigned char x[16];
+   unsigned char y[16];
+   unsigned char cur[16];
+   struct save_file *f;
+   struct save_file *g;
+   int old_era;
+   int64_t saved = 0;
+
+   fill_bytes(x, sizeof(x), 0x10);
+   fill_bytes(y, sizeof(y), 0x90);
+   fill_bytes(cur, sizeof(cur), 0x50);
+
+   start();
+   path_mkdir(BLK);
+   path_mkdir(BLK "/one");
+   path_mkdir(BLK "/two");
+   fill_pathname_join(one, dir_s, "blk/one/card.sav", sizeof(one));
+   fill_pathname_join(two, dir_s, "blk/two/card.sav", sizeof(two));
+   g = save_file_at(two);
+   CHECK(save_file_hold(g, two, x, sizeof(x), false, true, save_file_era(g)),
+         "aside_own: the other save's image not held");
+   f       = save_file_at(one);
+   old_era = save_file_era(f);
+   save_file_keep_held(f);
+   CHECK(save_file_hold(f, one, x, sizeof(x), false, true, old_era),
+         "aside_own: not held aside");
+   CHECK(save_file_hold(g, two, y, sizeof(y), false, true, save_file_era(g)),
+         "aside_own: the other save's next image not held");
+   CHECK(recovered() == 2 && holding("cfg/recovery", x, sizeof(x)) == 1
+         && holding("cfg/recovery", y, sizeof(y)) == 1,
+         "aside_own: the aside lost with the other save's file");
+
+   start();
+   path_mkdir(BLK);
+   put(blk_srm, cur, sizeof(cur));
+   path_set_mtime(blk_srm, (int64_t)time(NULL) - 100);
+   CHECK(save_backups_recover_new(rec, sizeof(rec), blk_srm, x, sizeof(x),
+            false) != 0, "aside_own: no earlier file");
+   path_set_mtime(rec, (int64_t)time(NULL) - 1000);
+   f       = save_file_at(blk_srm);
+   old_era = save_file_era(f);
+   save_file_keep_held(f);
+   CHECK(save_file_hold(f, blk_srm, x, sizeof(x), false, true, old_era),
+         "aside_own: not held aside beside the older file");
+   CHECK(recovered() == 2, "aside_own: the older file reused");
+   path_get_mtime(blk_srm, &saved);
+   CHECK(save_backups_find_recovery(found, sizeof(found), blk_srm, saved) != 0,
+         "aside_own: the aside not announced at the next load");
 }
 
 /* The worker names its held file while the main thread names a
@@ -15525,6 +15583,7 @@ int main(void)
    test_hold_makes_own_file();
    test_found_notice_held_elsewhere();
    test_aside_same_bytes_one_file();
+   test_aside_keeps_to_its_own();
    test_two_writers_one_name();
    test_held_file_read_outside_hold();
    test_slot_writer_files_bounded();
