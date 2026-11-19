@@ -4696,9 +4696,11 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
                continue;
             }
             /* The held file may be all that has this image now */
-            if (!flush && o->file)
-               retro_atomic_cas_int(&o->file->held, SAVE_FILE_HELD_MADE,
-                     SAVE_FILE_HELD_NONE);
+            if (     !flush && o->file
+                  && retro_atomic_cas_int(&o->file->held,
+                     SAVE_FILE_HELD_MADE, SAVE_FILE_HELD_NONE))
+               retro_atomic_fetch_or_int(&o->file->flags,
+                     SAVE_FILE_RECOVERY_MADE);
             /* In no file: it waits, its memory still retired */
             if (!save_item_orphan_kept(o, sync))
             {

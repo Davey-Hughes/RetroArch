@@ -4277,6 +4277,74 @@ static void test_orphan_no_file_one_image(void)
          "one_image: the newer or the older type's copy lost");
 }
 
+/* Files in @dir holding @data are dated @when */
+static void date_files(const char *dir, const void *data, size_t len,
+      int64_t when)
+{
+   size_t i;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (holds(list->elems[i].data, data, len))
+         path_set_mtime(list->elems[i].data, when);
+   if (list)
+      string_list_free(list);
+}
+
+/* An image that left for a recovery file is announced at the next
+ * load, though save RAM, given back, wrote the .srm after it. Routes:
+ * held then a synced save (0) or kept flush (2); recovered at a synced
+ * save (1) or the flush before a state load (3). */
+static void test_orphan_left_told_next_load(void)
+{
+   unsigned char file[12], other[16], want[12];
+   struct retro_save_item items[1];
+   int64_t now = (int64_t)time(NULL);
+   unsigned route;
+
+   for (route = 0; route < 4; route++)
+   {
+      char msg[64];
+      start();
+      path_mkdir(BLK);
+      path_init_savefile_rtc(blk_srm);
+      fill_bytes(file, sizeof(file), 0xb0);
+      put(blk_srm, file, sizeof(file));
+      items[0]               = buffer_item("srm", blk_srm);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      register_items(items, 1);
+      event_load_save_files(false);
+      fill_bytes(other, sizeof(other), 0xd0);
+      put(blk_srm, other, sizeof(other));
+      path_set_mtime(blk_srm, now - 200);
+      memset(wram, 0x21, sizeof(wram));
+      memset(iram, 0x22, sizeof(iram));
+      memcpy(want, image(), sizeof(want));
+      block_copies(true);
+      items[0].path = NULL;
+      register_items(items, 1);
+      if (route == 0 || route == 2)
+         save_by(0);
+      save_by(route < 2 ? 1 : route);
+      block_copies(false);
+      date_files("cfg/recovery", want, sizeof(want), now - 100);
+      date_files(BLK "/backups", want, sizeof(want), now - 100);
+      memset(legacy_ram, 0x2a, sizeof(legacy_ram));
+      save_files();
+      save_files();
+      snprintf(msg, sizeof(msg), "left_told route %u: image lost", route);
+      CHECK(image_files(want, sizeof(want)) >= 1, msg);
+
+      relaunch();
+      path_init_savefile_rtc(blk_srm);
+      items[0].path = blk_srm;
+      register_items(items, 1);
+      event_load_save_files(false);
+      snprintf(msg, sizeof(msg), "left_told route %u: not announced", route);
+      CHECK(logged('W', "Unsaved progress:") == 1, msg);
+   }
+}
+
 /* An item filled from the image waiting at its file gives that image's
  * memory back, unless a core-owned item holds the memory's file now. */
 static void test_waiting_taken_core_owned(void)
@@ -16204,6 +16272,7 @@ int main(void)
    test_orphan_no_file_close();
    test_orphan_no_file_one_image();
    test_orphan_no_file_told();
+   test_orphan_left_told_next_load();
    test_waiting_taken_core_owned();
    test_orphan_recovered_unwritten();
    test_final_write();
