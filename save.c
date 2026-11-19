@@ -3156,6 +3156,9 @@ struct save_item_file
     * can_snapshot() said true; kept since then, and said so */
    bool settled;
    bool kept_told;
+   /* Since the last frame, an aside was told, and a lost one logged */
+   bool aside_told;
+   bool lost_told;
    /* A settled image not written, its stopped worker's or one its
     * retired writer refused: the next save writes it while the game
     * still saves */
@@ -4243,8 +4246,10 @@ void event_save_items_ran(void)
    /* The game has moved on from what each file keeps. */
    for (i = 0; i < save_item_files.num; i++)
    {
-      save_item_files.files[i].settled   = false;
-      save_item_files.files[i].kept_told = false;
+      save_item_files.files[i].settled    = false;
+      save_item_files.files[i].kept_told  = false;
+      save_item_files.files[i].aside_told = false;
+      save_item_files.files[i].lost_told  = false;
       free(save_item_files.files[i].stopped);
       save_item_files.files[i].stopped   = NULL;
    }
@@ -4541,15 +4546,21 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
                && path_get_mtime(rec, &made)
                && made <= saved)
             path_set_mtime(rec, saved + 2);
-         save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
-               save_backups_place_of(rec), false, true);
+         if (!r->aside_told)
+            save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
+                  save_backups_place_of(rec), false, true);
+         r->aside_told = true;
          RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       }
       else
       {
-         save_file_notice(MSG_SAVE_WRITE_FAILED, path, false);
-         RARCH_WARN("[SRAM] The newest image of \"%s\" is lost: no "
-               "recovery folder took it.\n", path);
+         if (!r->aside_told)
+            save_file_notice(MSG_SAVE_WRITE_FAILED, path, false);
+         if (!r->lost_told)
+            RARCH_WARN("[SRAM] The newest image of \"%s\" is lost: no "
+                  "recovery folder took it.\n", path);
+         r->aside_told = true;
+         r->lost_told  = true;
       }
    }
    free(rec);
