@@ -4845,6 +4845,46 @@ static void test_final_write_saves_off_no_frame(void)
    }
 }
 
+/* As final_write_saves_off_no_frame, a SET having put the flagged item,
+ * of another type, at a filled item's file: what that item left before
+ * the first frame is not recovered. Pass 1: the power-off write is. */
+static void test_final_write_saves_off_type_no_frame(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[1];
+
+      start();
+      memset(card, 0, sizeof(card));
+      put(card_path, "abcdef", 6);
+      items[0]        = card_item("a", card_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      card[1]         = 0x44;
+      items[0]        = buffer_item("b", card_path);
+      items[0].format = "core:b";
+      items[0].flags  = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      event_save_items_unloading(false, true);
+      if (pass)
+         wram[0] = 0x5a;
+      event_save_items_final(false, false, true);
+      CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+                 == pass
+            && (!pass || holding("cfg/recovery", image(), 12) == 1),
+            pass ? "final_write_saves_off_type_no_frame: the power-off "
+                   "write not recovered alone"
+                 : "final_write_saves_off_type_no_frame: recovered with "
+                   "nothing run");
+      CHECK(holds(card_path, "abcdef", 6),
+            "final_write_saves_off_type_no_frame: written with saves off");
+      event_save_items_deinit();
+   }
+}
+
 /* A SET from inside retro_unload_game() reads nothing of an item not
  * flagged UNLOAD_WRITES, as the core may have freed it: the item
  * leaves with its image from before the unload, or its file keeps its
@@ -17718,6 +17758,7 @@ int main(void)
    test_final_write_saves_off();
    test_final_write_saves_off_departed();
    test_final_write_saves_off_no_frame();
+   test_final_write_saves_off_type_no_frame();
    test_set_in_unload();
    test_cut_in_unload();
    test_unload_drops_flag();

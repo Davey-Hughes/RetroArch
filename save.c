@@ -6279,11 +6279,20 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    for (i = 0; take && !is_sram_used && set && i < save_item_files.num; i++)
    {
       size_t len;
+      unsigned k;
       void *image;
       struct save_file *f = save_item_rec_file(set, i);
       if (     !f || (f->rec_flags & SAVE_FILE_REC_RAN)
             || !(set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
+      /* What left its file did so before the first frame: nothing of
+       * it to recover */
+      for (k = 0; k < save_item_files.num_orphans; k++)
+      {
+         struct save_item_orphan *o = &save_item_files.orphans[k];
+         if ((o->file ? o->file : save_file_at(o->path)) == f)
+            o->rec_synced = true;
+      }
       image = save_item_image(set, i, &len);
       save_file_seed_rec(f, image, len);
       free(image);
