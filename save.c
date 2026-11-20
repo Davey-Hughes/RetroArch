@@ -3210,8 +3210,6 @@ struct save_item_file
    void *aside;
    size_t aside_size;
    bool unloading;
-   /* unload was taken while can_snapshot() said true, save RAM in use */
-   bool unload_settled;
    /* Its file holds an image taken while can_snapshot() said true;
     * since the last frame, kept and said so */
    bool settled;
@@ -3280,10 +3278,6 @@ static struct save_item_files
    bool fill_pending;
    /* Saves off: the first frame's seed ran */
    bool rec_seeded;
-   /* Inside the unload: images are taken for the final write, and set
-    * aside with save RAM in use */
-   bool unload_take;
-   bool unload_aside;
 } save_item_files;
 
 static bool save_item_stored_encoded(const save_item_t *it, bool compress)
@@ -5587,31 +5581,9 @@ static void save_item_file_close(const save_items_set_t *old,
          }
       }
    }
-   /* A flagged item leaving inside retro_unload_game() while the game
-    * still saves it: as at the final write */
-   if (     keep && !r->unloading && save_item_files.unload_take
-         && save_items_state_get_ptr()->unloading
-         && save_item_keeps(old, i, save_items_can_snapshot(old, i),
-               &r->unload, &r->unload_size))
-   {
-      if (     save_item_files.unload_aside && !r->aside
-            && !(   r->aside_taken
-                 && save_items_generation(old, i) == r->aside_generation))
-         save_item_take(old, i, &r->aside, &r->aside_size, true);
-      r->unloading = true;
-   }
-   /* Inside retro_unload_game() its buffers may be gone: its image
-    * from before the unload, if any, is written. */
-   if (keep && r->unloading)
-   {
-      image     = r->unload;
-      len       = r->unload_size;
-      r->unload = NULL;
-      keep      = image != NULL;
-   }
    /* Its segments are readable, and a blob is saved, only during this
     * SET_SAVE_INTERFACE. */
-   if (     keep && !r->unloading
+   if (     keep
          && (len = save_items_size(old, i) + took)
          && (image = len <= room_cap ? room : malloc(len)))
    {
@@ -5654,13 +5626,6 @@ static void save_item_file_close(const save_items_set_t *old,
       }
       return;
    }
-   if (r->unloading)
-   {
-      if (     (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
-            && took + it->tail_size <= len)
-         drop = took + it->tail_size;
-   }
-   else
    {
       size_t own = len - took - it->tail_size;
       if (took)
@@ -5719,9 +5684,6 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
-   /* Inside the unload the cut bytes come from its image before it */
-   if (r->unloading && had > own && r->unload)
-      save_items_keep_tail(i, r->unload, r->unload_size);
    lost = had > own && it->tail_size < had - own;
    /* The tail before this cut put its bytes in front */
    tail = it->tail_size;
@@ -5775,35 +5737,6 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
 }
 
-/* Inside the unload: item @i's image for the final write, taken now,
- * as the core may free its buffers next */
-static void save_item_take_unload(const save_items_set_t *set, unsigned i)
-{
-   bool ready;
-   struct save_item_file *r = &save_item_files.files[i];
-   /* Taken or not, a SET inside the unload reads none of it */
-   r->unloading      = true;
-   r->unload_settled = false;
-   if (!save_item_files.unload_take)
-      return;
-   ready = save_items_can_snapshot(set, i);
-   if (!save_item_keeps(set, i, ready, &r->unload, &r->unload_size))
-   {
-      save_item_take(set, i, &r->unload, &r->unload_size, false);
-      r->unload_settled =    ready && r->unload
-                          && save_item_files.unload_aside;
-   }
-   else
-   {
-      r->unload_settled = r->unload != NULL;
-      /* Not again when the close's save set it aside unchanged */
-      if (     save_item_files.unload_aside
-            && !(   r->aside_taken
-                 && save_items_generation(set, i) == r->aside_generation))
-         save_item_take(set, i, &r->aside, &r->aside_size, true);
-   }
-}
-
 /* Memory @type, given back after the load passed over its files: each
  * is copied before the memory's first write, a last image on its way
  * there landing first. */
@@ -5831,11 +5764,6 @@ static void save_item_owe_given_back(unsigned type)
          save_file_owe(save_file_get(k), SAVE_BACKUP_NOT_LOADED);
    }
 }
-
-static struct save_file *save_item_rec_file(const save_items_set_t *set,
-      unsigned i);
-static void save_item_seed_unload(struct save_file *f,
-      const uint32_t *crc);
 
 void event_save_items_registered(void)
 {
@@ -5880,8 +5808,7 @@ void event_save_items_registered(void)
       {
          save_item_file_close(old, i, set);
          free(save_item_files.files[i].unload);
-         save_item_aside(old, i, save_item_files.files[i].aside,
-               save_item_files.files[i].aside_size);
+         free(save_item_files.files[i].aside);
          free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
@@ -5891,44 +5818,6 @@ void event_save_items_registered(void)
    free(save_item_files.files);
    save_item_files.files = files;
    save_item_files.num   = files ? set->num_items : 0;
-   /* Inside the unload, an item this SET unflagged UNLOAD_WRITES is
-    * taken now, while its buffers stand; one it flagged, after it. */
-   for (i = 0; st->unloading && i < save_item_files.num; i++)
-   {
-      struct save_item_file *r = &save_item_files.files[i];
-      bool flagged             = (set->items[i].item.flags
-            & RETRO_SAVE_FLAG_UNLOAD_WRITES) != 0;
-      if (     !r->taken_up
-            || !save_items_frontend_owned(&set->items[i])
-            || r->unloading != flagged)
-         continue;
-      if (!flagged)
-         save_item_take_unload(set, i);
-      else
-      {
-         struct save_file *f = save_item_rec_file(set, i);
-         if (     save_item_files.unload_take
-               && !save_item_files.unload_aside
-               && f && !(f->rec_flags & SAVE_FILE_REC_RAN))
-         {
-            uint32_t crc = r->unload ? encoding_crc32(0,
-                  (const uint8_t*)r->unload, r->unload_size) : 0;
-            save_item_seed_unload(f, r->unload ? &crc : NULL);
-         }
-         /* The final write lends it again, unless a newer one came */
-         if (r->unload_settled && !r->stopped)
-         {
-            r->stopped      = r->unload;
-            r->stopped_size = r->unload_size;
-            r->unload       = NULL;
-         }
-         free(r->unload);
-         free(r->aside);
-         r->unload    = NULL;
-         r->aside     = NULL;
-         r->unloading = false;
-      }
-   }
    for (i = 0; old && save_item_files.loaded && i < old->num_items; i++)
       save_item_owe_given_back(old->items[i].item.legacy_memory);
    /* Opening the content freed the types the replaced set named */
@@ -6384,20 +6273,30 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
-   bool take                   =    task_save_files
-                                 && (is_sram_used || saves_off)
-                                 && !runloop_state_get_ptr()->save_load_hold;
-   save_item_files.unload_take  = take;
-   save_item_files.unload_aside = is_sram_used;
    save_items_unloading();
+   if (     !task_save_files || !(is_sram_used || saves_off)
+         || runloop_state_get_ptr()->save_load_hold)
+      return;
    for (i = 0; set && i < save_item_files.num; i++)
-      if (     save_item_files.files[i].taken_up
-            && save_items_frontend_owned(&set->items[i])
-            && !(set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
-         save_item_take_unload(set, i);
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      if (     !r->taken_up
+            || !save_items_frontend_owned(&set->items[i])
+            || (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+         continue;
+      r->unloading = true;
+      if (!save_item_keeps(set, i, save_items_can_snapshot(set, i),
+               &r->unload, &r->unload_size))
+         save_item_take(set, i, &r->unload, &r->unload_size, false);
+      /* Not again when the close's save set it aside unchanged */
+      else if (     is_sram_used
+               && !(   r->aside_taken
+                    && save_items_generation(set, i) == r->aside_generation))
+         save_item_take(set, i, &r->aside, &r->aside_size, true);
+   }
    /* Saves off, no frame run: what the unload changes in a flagged
     * item is recovered at the final write. */
-   for (i = 0; take && !is_sram_used && set && i < save_item_files.num; i++)
+   for (i = 0; !is_sram_used && set && i < save_item_files.num; i++)
    {
       size_t len;
       uint32_t crc;

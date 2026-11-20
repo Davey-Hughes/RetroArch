@@ -137,8 +137,7 @@ typedef struct save_items_state
    /* A SET without that GET, or off the core's thread, was logged. */
    bool unasked_told;
    bool thread_told;
-   /* retro_unload_game() began: an item not flagged UNLOAD_WRITES may
-    * be freed. */
+   /* retro_unload_game() began: a SET changes nothing. */
    bool unloading;
    /* The core's name, for the lines save.c logs. */
    char *core;
@@ -262,8 +261,8 @@ const char *save_items_take_left_out(void);
  * they read. */
 bool save_items_can_register(void);
 
-/* retro_unload_game() begins: no SET reads an item not flagged
- * UNLOAD_WRITES until save_items_clear(). */
+/* retro_unload_game() begins: no SET changes anything until
+ * save_items_clear(). */
 void save_items_unloading(void);
 
 void save_items_clear(void);
