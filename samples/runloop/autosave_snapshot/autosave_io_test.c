@@ -1662,7 +1662,6 @@ static void lane_save_file_case(void)
 {
    static unsigned char disk[BIG], other[BIG], ram[BIG];
    union string_list_elem_attr attr;
-   char newest[PATH_MAX_LENGTH];
 
    clean();
    fill(disk, BIG, 42);
@@ -1688,21 +1687,24 @@ static void lane_save_file_case(void)
          "by_case: one recovery file, two names");
 #endif
 #else
-   put(SAVE, disk, BIG);
-   put("GAME.SRM", other, BIG);
-   CHECK(save_file_get(0) && save_file_get(2)
-         && save_file_get(0) != save_file_get(2),
-         "by_case: two files, one state");
-   save_file_owe(save_file_get(2), SAVE_BACKUP_NOT_LOADED);
-   CHECK(content_save_ram_file(0, false, true, false, true, false, false),
-         "by_case: game.srm not written");
-   CHECK(content_save_ram_file(2, false, true, false, true, false, false),
-         "by_case: GAME.SRM not written");
-   CHECK(copies("backups", SAVE_BACKUP_NOT_LOADED, newest,
-            sizeof(newest)) == 1 && holds(newest, other, BIG),
-         "by_case: GAME.SRM written over without its copy");
-   CHECK(holds("GAME.SRM", ram, BIG), "by_case: GAME.SRM not the memory");
-   filestream_delete("GAME.SRM");
+   {
+      char newest[PATH_MAX_LENGTH];
+      put(SAVE, disk, BIG);
+      put("GAME.SRM", other, BIG);
+      CHECK(save_file_get(0) && save_file_get(2)
+            && save_file_get(0) != save_file_get(2),
+            "by_case: two files, one state");
+      save_file_owe(save_file_get(2), SAVE_BACKUP_NOT_LOADED);
+      CHECK(content_save_ram_file(0, false, true, false, true, false, false),
+            "by_case: game.srm not written");
+      CHECK(content_save_ram_file(2, false, true, false, true, false, false),
+            "by_case: GAME.SRM not written");
+      CHECK(copies("backups", SAVE_BACKUP_NOT_LOADED, newest,
+               sizeof(newest)) == 1 && holds(newest, other, BIG),
+            "by_case: GAME.SRM written over without its copy");
+      CHECK(holds("GAME.SRM", ram, BIG), "by_case: GAME.SRM not the memory");
+      filestream_delete("GAME.SRM");
+   }
 #endif
    path_deinit_savefile();
    clean();
