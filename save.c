@@ -1140,7 +1140,7 @@ struct autosave
    /* Main thread, items: the newest image it was handed, copied or
     * written beside it was taken while can_snapshot() said true */
    bool newest_settled;
-   /* Main thread, items: the newest image is a cap's, taken while
+   /* Main thread, items: the newest image was taken while
     * can_snapshot() said false */
    bool newest_torn;
    /* Main thread, items: its last write of the file was taken while
@@ -2392,7 +2392,7 @@ static bool autosave_flush(autosave_t *handle, const void *data,
    unsigned fill = handle->flush_fill;
    handle->snapshot_last  = false;
    handle->newest_settled = settled;
-   handle->newest_torn    = false;
+   handle->newest_torn    = !settled;
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -3235,7 +3235,7 @@ struct save_item_file
     * the one the item was filled with; since the last frame, kept and
     * said so */
    bool settled;
-   /* Its stopped worker's newest image was a cap's */
+   /* Its newest image was taken while can_snapshot() said false */
    bool torn;
    bool kept_told;
    /* Since the last frame, an aside was told, and a lost one logged */
@@ -4622,12 +4622,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    {
       r->autosave->wrote_settled  = settled && ok;
       r->autosave->newest_settled = settled && ok;
-      r->autosave->newest_torn    = false;
+      r->autosave->newest_torn    = !settled && ok;
       r->autosave->reissued      = live && ok;
    }
 #endif
    r->settled = settled && ok;
-   r->torn    = false;
+   r->torn    = !settled && ok;
    save_file_owe_bits(r->file, owed);
    save_item_told_type(r->file, it->path);
    if (drop)
@@ -5292,7 +5292,7 @@ static bool autosave_fill_item(autosave_t *h)
           ? it->tail_size : 0;
    /* The cap's first copy in a wait: the last finished image, a
     * settled copy not written yet or the file, is backed up first;
-    * none when the newest is a cap's */
+    * none when the newest was taken while false */
    if (!settled && !h->cap_owed)
    {
       bool finished = r->stopped || !h->newest_torn;

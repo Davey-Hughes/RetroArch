@@ -11581,6 +11581,55 @@ static void test_settle_cap_saved_in_wait(void)
    }
 }
 
+/* A save while the game still saves, after its wait's cap (pass 0 a
+ * kept flush, pass 1 SAVE_FILES, pass 2 SAVE_FILES with autosave off),
+ * then a restart in that wait (a disk append's): the image it wrote is
+ * torn, and the wait backs up only F0. */
+static void test_settle_cap_torn_save_restart(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char f0[12], t1b[12];
+      autosave_t *h;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      memcpy(f0, image(), sizeof(f0));
+      snapshot_ready = false;
+      settle_change(0x61);
+      settle_cap_rounds(h, 6);
+      settle_change(0x64);
+      memcpy(t1b, image(), sizeof(t1b));
+      if (pass == 2)
+         autosave_deinit();
+      if (pass)
+         save_files();
+      else
+         event_flush_kept_save_files(true, false);
+      if (pass < 2)
+      {
+         wait_worker_done(h);
+         autosave_deinit();
+      }
+      CHECK(holds(srm_path, t1b, 12), "settle_cap_torn_save_restart: saved");
+      CHECK(autosave_init(false, 1), "settle_cap_torn_save_restart: restart");
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      settle_change(0x65);
+      settle_cap_rounds(h, 6);
+      CHECK(     holds(srm_path, image(), 12)
+            && holding(BACKUPS, f0, 12) == 1
+            && !holding(BACKUPS, t1b, 12)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+            "settle_cap_torn_save_restart: a torn image backed up");
+      settle_end();
+   }
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -19916,6 +19965,7 @@ int main(void)
    test_settle_cap_quiet_end_failed();
    test_settle_cap_backup_next_wait();
    test_settle_cap_saved_in_wait();
+   test_settle_cap_torn_save_restart();
    test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();
