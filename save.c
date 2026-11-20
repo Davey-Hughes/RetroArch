@@ -6528,10 +6528,15 @@ void event_save_items_back_take(void)
    }
 }
 
-void event_save_items_back_put(void)
+void event_save_items_back_put(bool loaded)
 {
    unsigned i;
    const save_items_set_t *set;
+   if (!loaded)
+   {
+      save_item_backs_free();
+      return;
+   }
    for (i = 0; i < save_item_backs.num; i++)
    {
       struct save_item_back *b = &save_item_backs.items[i];
@@ -6544,6 +6549,8 @@ void event_save_items_back_put(void)
    }
    for (i = 0; i < save_item_backs.num; i++)
       if (     save_item_backs.items[i].data
+            && save_item_backs.registrations
+               == save_item_files.registrations
             && (set = save_items_state_get_ptr()->current)
             && i < set->num_items && set->iface.loaded)
          set->iface.loaded(i);

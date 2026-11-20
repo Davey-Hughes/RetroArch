@@ -3843,11 +3843,15 @@ struct retro_hw_shared_context_interface
  * - Save states. These rules apply to state loads the user asks for, never
  *   to run-ahead, rewind or netplay rollback loads. A frontend restores every
  *   frontend-owned buffer whose scope is \c RETRO_SAVE_SCOPE_SHARED,
- *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after
- *   \c retro_unserialize and calls \c loaded, because a state belongs to one
- *   game and a shared container to many. Per-game and unstated buffers
- *   follow the frontend's own setting. It restores the image it took
- *   before the load, as Copies allows. Before the load it saves each
+ *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after a
+ *   \c retro_unserialize that returns true and calls \c loaded, because a
+ *   state belongs to one game and a shared container to many. Per-game and
+ *   unstated buffers follow the frontend's own setting. It restores the
+ *   image it took before the load, as Copies allows. A
+ *   \c SET_SAVE_INTERFACE call made during the load (from
+ *   \c retro_unserialize, \c blob_load or \c loaded) gives up the rest of
+ *   that restore, \c loaded included; the copy of each file kept before
+ *   the load still holds its image. Before the load it saves each
  *   frontend-owned item as Copies says and keeps a copy of its file,
  *   whatever its own setting. With \c RETRO_SAVE_FEATURE_REQUESTS
  *   negotiated, it also copies every core-written item marked

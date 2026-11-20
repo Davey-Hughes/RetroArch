@@ -376,7 +376,7 @@ void event_save_items_back_begin(bool game)
    backs_game = game;
 }
 void event_save_items_back_take(void) { }
-void event_save_items_back_put(void) { backs_put++; }
+void event_save_items_back_put(bool loaded) { (void)loaded; backs_put++; }
 /* Save writes that have landed, for cloud sync's copies */
 static unsigned save_writes;
 void content_save_written(void) { save_writes++; }

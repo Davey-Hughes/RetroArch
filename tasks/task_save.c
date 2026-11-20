@@ -452,7 +452,7 @@ bool content_undo_load_state(void)
    captured               = content_save_state("RAM", false);
 
    ret = content_deserialize_state(restore_data, restore_size);
-   event_save_items_back_put();
+   event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
 
@@ -1938,7 +1938,7 @@ static void content_load_state_apply(retro_task_t *task,
          undo_load_auto = content_is_auto_state(load_data->path);
 
       ret = content_deserialize_state(buf, _len);
-      event_save_items_back_put();
+      event_save_items_back_put(ret);
 
       audio_driver_jump_fade_end(ramped);
    }
@@ -3472,7 +3472,7 @@ bool content_load_state_from_ram(void)
    content_save_state("RAM", false);
 
    ret = content_deserialize_state(ram_buf.state_buf.data, ram_buf.state_buf.size);
-   event_save_items_back_put();
+   event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
 

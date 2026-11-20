@@ -20043,7 +20043,7 @@ static void test_state_load_saving_puts_back(void)
       event_save_items_back_take();
       memcpy(blob_state, "Sbcdef", 6);
       loaded_calls = 0;
-      event_save_items_back_put();
+      event_save_items_back_put(true);
       CHECK(!memcmp(blob_state, x, 6) && loaded_calls == 1,
             "saving_puts_back: not the finished save put back");
 #ifdef HAVE_THREADS
@@ -20100,7 +20100,7 @@ static void test_state_load_puts_back(void)
       wram[0] = 0x51;
       card[0] = 0x52;
       memcpy(blob_state, "Sbcdef", 6);
-      event_save_items_back_put();
+      event_save_items_back_put(true);
       CHECK(card[0] == 2 && !memcmp(blob_state, "Pbcdef", 6),
             "puts_back: a shared item keeps the state's bytes");
       CHECK(wram[0] == (game ? 1 : 0x51),

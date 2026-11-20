@@ -577,11 +577,11 @@ void event_flush_save_items(bool sram_used, bool compress_files,
 /* A user's state load puts back each frontend-owned item of a shared
  * scope, and with @game per-game and unstated ones too: armed before
  * its flush, which takes their images, taken after it, put back after
- * retro_unserialize() with each item told. Never for run-ahead,
- * rewind or netplay. */
+ * retro_unserialize() with each item told, or freed when it failed
+ * (@loaded false). Never for run-ahead, rewind or netplay. */
 void event_save_items_back_begin(bool game);
 void event_save_items_back_take(void);
-void event_save_items_back_put(void);
+void event_save_items_back_put(bool loaded);
 
 /* As event_flush_save_files() with nothing owed, for memory that stays
  * as it is (the game stopped running): an image that cannot be written

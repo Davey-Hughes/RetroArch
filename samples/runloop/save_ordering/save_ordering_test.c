@@ -1677,6 +1677,152 @@ static void lane_steep_ahead(void)
    printf("[%s] steep_ahead\n", failures == before ? "ok" : "FAIL");
 }
 
+/* steepsf: a shared eep with can_snapshot. E1 is saved; the game then
+ * saves Y in two writes, and between them a user state load fails: no
+ * image is put back, the core is not told, the file holds Y and the
+ * copy before the load E1. */
+static void lane_steep_failed_at(unsigned interval)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char eepf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   char base[64];
+   unsigned char e1[EEP_SIZE], y[EEP_SIZE];
+   unsigned char after;
+   unsigned told;
+   settings_t *settings = config_get_ptr();
+   unsigned n;
+   size_t mark;
+
+   lane_file(eepf, "steepsf", "eep");
+   lane_file(srmf, "steepsf", "srm");
+   filestream_delete(eepf);
+   if (save_backups_dir(bak, sizeof(bak), eepf))
+      folder_clear(bak);
+   settings->uints.autosave_interval = interval;
+   mode_start("steepsf", bin);
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   snprintf(base, sizeof(base), "%s.state", "steepsf");
+   fill_pathname_join(st, core_dir, base, sizeof(st));
+   core_eep()[0] = 0x32;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   passes(5);
+   memcpy(e1, core_eep(), sizeof(e1));
+   CHECK(file_holds(eepf, e1, sizeof(e1)), "steep_failed: E1 not written");
+   /* Shorter than any state: retro_unserialize() refuses it */
+   filestream_write_file(st, "garbage!", 8);
+   core_busy(1);
+   core_eep()[0] = 0x40;
+   passes(2);
+   n    = core_unserializes();
+   mark = strlen(core_log());
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   steep_wait(n);
+   CHECK(core_unserializes() != n, "steep_failed: no state load");
+   passes(3);
+   after = core_eep()[0];
+   told  = eep_told(mark);
+   CHECK(after == 0x40 && !told,
+         "steep_failed iv %u: eep 0x%02x after the failed load, told %u",
+         interval, after, told);
+   core_eep()[1] = 0x41;
+   memcpy(y, core_eep(), sizeof(y));
+   y[0] = 0x40;
+   passes(2);
+   core_busy(0);
+   passes(3);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   passes(5);
+   switch_to(idle_bin);
+   CHECK(file_holds(eepf, y, sizeof(y)),
+         "steep_failed iv %u: the game's save not in its file", interval);
+   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
+            sizeof(e1)) == 1,
+         "steep_failed iv %u: no copy of the save before the load",
+         interval);
+   settings->uints.autosave_interval = 0;
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+}
+
+static void lane_steep_failed(void)
+{
+   unsigned before = failures;
+   lane_steep_failed_at(0);
+   lane_steep_failed_at(1);
+   printf("[%s] steep_failed\n", failures == before ? "ok" : "FAIL");
+}
+
+/* steepsr registers again inside retro_unserialize(): the restore of
+ * that load is given up, the core is not told, and the save before the
+ * load is copied. */
+static void lane_steep_reregister(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char eepf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   char base[64];
+   unsigned char e1[EEP_SIZE];
+   unsigned before = failures;
+   unsigned n;
+   size_t mark;
+   retro_time_t end;
+
+   lane_file(eepf, "steepsr", "eep");
+   lane_file(srmf, "steepsr", "srm");
+   filestream_delete(eepf);
+   if (save_backups_dir(bak, sizeof(bak), eepf))
+      folder_clear(bak);
+   config_get_ptr()->uints.autosave_interval = 0;
+   mode_start("steepsr", bin);
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   snprintf(base, sizeof(base), "%s.state", "steepsr");
+   fill_pathname_join(st, core_dir, base, sizeof(st));
+   filestream_delete(st);
+   core_eep()[0] = 0x31;
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!path_is_valid(st) && cpu_features_get_time_usec() < end)
+      passes(1);
+   CHECK(path_is_valid(st), "steep_reregister: no state saved");
+   passes(3);
+   core_eep()[0] = 0x32;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   passes(5);
+   memcpy(e1, core_eep(), sizeof(e1));
+   n    = core_unserializes();
+   mark = strlen(core_log());
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   steep_wait(n);
+   CHECK(core_unserializes() != n, "steep_reregister: no state load");
+   passes(3);
+   CHECK(core_eep()[0] == 0x31 && !eep_told(mark),
+         "steep_reregister: eep 0x%02x after the load, told %u",
+         core_eep()[0], eep_told(mark));
+   core_eep()[1] ^= 0xff;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   passes(5);
+   switch_to(idle_bin);
+   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
+            sizeof(e1)) == 1,
+         "steep_reregister: no copy of the save before the load");
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] steep_reregister\n", failures == before ? "ok" : "FAIL");
+}
+
 static void lane_sload(void)
 {
    unsigned before   = failures;
@@ -2027,6 +2173,8 @@ int main(int argc, char *argv[])
    lane_cap();
    lane_sload();
    lane_steep();
+   lane_steep_failed();
+   lane_steep_reregister();
    lane_steep_ahead();
    lane_roots();
 #ifndef _WIN32

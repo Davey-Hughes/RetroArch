@@ -41,6 +41,7 @@ static struct retro_save_segment card_seg;
 static struct retro_save_item items[3];
 static retro_video_refresh_t video_cb;
 static retro_environment_t   environ_cb;
+/* retro_unserialize() calls, refused ones too */
 static unsigned unserializes;
 static int late_frames = -1;
 static int late_run;
@@ -242,7 +243,8 @@ static void register_items(unsigned n)
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    items[1].flags         = !strcmp(mode, "frozen") && unloading
       ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
-   /* steep<g|s>: eep, per-game or shared, is kept in states */
+   /* steep<g|s>: eep, per-game or shared, is kept in states; steepsf
+    * has can_snapshot, steepsr registers again in retro_unserialize() */
    if (!strncmp(mode, "steep", 5))
    {
       items[1].scope          = mode[5] == 's'
@@ -303,7 +305,7 @@ static void register_items(unsigned n)
    iface.items             = srm_left ? items + 1 : items;
    iface.loaded            = item_loaded;
    iface.can_snapshot      = strcmp(mode, "snapshot") && strcmp(mode, "cap")
-      && !snap_mode() ? NULL : item_can_snapshot;
+      && strcmp(mode, "steepsf") && !snap_mode() ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
@@ -480,12 +482,14 @@ bool retro_serialize(void *data, size_t size)
 
 bool retro_unserialize(const void *data, size_t size)
 {
+   unserializes++;
    if (size < sizeof(state))
       return false;
    memcpy(state, data, sizeof(state));
    if (steep() && size >= sizeof(state) + EEP_SIZE)
       memcpy(eep, (const uint8_t*)data + sizeof(state), EEP_SIZE);
-   unserializes++;
+   if (!strcmp(mode, "steepsr"))
+      register_items(2);
    if (late_run)
       late_rolled = 1;
    return true;
