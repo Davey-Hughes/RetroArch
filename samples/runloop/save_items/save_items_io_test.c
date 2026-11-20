@@ -18992,6 +18992,58 @@ static void test_state_load_refused_retired(void)
    event_save_items_deinit();
 }
 
+/* Two state loads while the item's retired writer is held on an older
+ * write: the first hands it the image from before it (owed a copy of
+ * itself once written); the second's image is refused, as that image
+ * waits with its copy owed. The second load's copy is owed after the
+ * writer's image too, so the one copy holds it; owed at once, a copy of
+ * the file before the writer's image would be made as well. */
+static void test_state_load_refused_retired_waiting(void)
+{
+   unsigned char first[12], refused[12];
+   char copy[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(first, image(), sizeof(first));
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wram[0] = 4;
+   memcpy(refused, image(), sizeof(refused));
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(     !saved(srm_path)
+         && holding(BACKUPS, refused, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
+         "refused_waiting: the second load's image not recovered");
+   retired_release();
+   autosave_deinit();
+   wram[0] = 5;
+   close_items();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, copy,
+               sizeof(copy)) == 1
+         && holds(copy, first, 12),
+         "refused_waiting: the copy before the second load not of the "
+         "writer's image");
+   event_save_items_deinit();
+}
+
 /* A state load while the game is saving, the item's retired writer
  * holding the finished save X it was handed: the copy before the load
  * is owed once X is written, so it holds X. */
@@ -19965,6 +20017,7 @@ int main(void)
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
+   test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
    test_close_aside_stopped();
    test_unload_adds_flag_stopped();
