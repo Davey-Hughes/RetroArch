@@ -5403,9 +5403,8 @@ static void test_close_aside(void)
                "as_core");
       }
       if (pass == 4)
-         CHECK(     save_files() && recovered() == 1
-               && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
-               "close_aside: not set aside at the synced save");
+         CHECK(save_files() && recovered() == 1 && !notice_num,
+               "close_aside: not set aside at the synced save, or told");
       if (pass == 5)
          CHECK(     path_get_mtime(srm_path, &mtime)
                && path_set_mtime(srm_path, mtime + 10),
@@ -5549,7 +5548,8 @@ static void test_close_aside_refused(void)
 }
 
 /* A synced save of the files (a suspend's) sets aside the image it
- * keeps from the file; an explicit save and a kept flush do not. */
+ * keeps from the file, told at the next frame; an explicit save and a
+ * kept flush do not. */
 static void test_suspend_aside(void)
 {
    unsigned char settled[12];
@@ -5573,11 +5573,31 @@ static void test_suspend_aside(void)
    CHECK(holds(srm_path, settled, 12) && !recovered() && !notice_num,
          "suspend_aside: set aside at a kept flush");
    CHECK(     save_files() && holds(srm_path, settled, 12)
-         && holding("cfg/recovery", image(), 12) == 1
-         && notices(MSG_SAVE_RECOVERY_NEWER) == 1 && notice_num == 1,
-         "suspend_aside: not set aside at a synced save");
-   CHECK(save_files() && recovered() == 1 && notice_num == 1,
+         && holding("cfg/recovery", image(), 12) == 1 && !notice_num,
+         "suspend_aside: not set aside at a synced save, or told");
+   CHECK(save_files() && recovered() == 1 && !notice_num,
          "suspend_aside: set aside twice");
+   /* Resumed: told at its first frame */
+   ran(60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1 && notice_num == 1,
+         "suspend_aside: not told once at the next frame");
+   event_save_items_deinit();
+
+   /* Resumed, a SET leaves the item out before its first frame ends:
+    * told then */
+   start();
+   use_can_snapshot = true;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   save_files();
+   snapshot_ready = false;
+   wram[1]        = 2;
+   CHECK(save_files() && recovered() == 1 && !notice_num,
+         "suspend_aside: told at the synced save");
+   register_items(NULL, 0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "suspend_aside: not told as the item leaves");
    event_save_items_deinit();
 
 #ifdef HAVE_THREADS
@@ -8005,6 +8025,12 @@ static retro_atomic_int_t open_held =
 /* Opens of recovery files to sync them in place, while open_hooked */
 static retro_atomic_int_t recovery_syncs =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* While set, recovery files removed, and those removed before srm_path
+ * held these 12 bytes from a synced write since remove_syncs */
+static const unsigned char *remove_watch;
+static int remove_syncs;
+static unsigned removed;
+static unsigned removed_early;
 static struct retro_vfs_interface rename_iface;
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
@@ -8120,6 +8146,17 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
    return ret;
 }
 
+static int RETRO_CALLCONV watching_remove(const char *path)
+{
+   if (remove_watch && strstr(path, "recovery"))
+   {
+      removed++;
+      if (!holds(srm_path, remove_watch, 12) || syncs() <= remove_syncs)
+         removed_early++;
+   }
+   return retro_vfs_file_remove_impl(path);
+}
+
 static void rename_vfs(void)
 {
    struct retro_vfs_interface_info info;
@@ -8133,7 +8170,7 @@ static void rename_vfs(void)
    rename_iface.read         = retro_vfs_file_read_impl;
    rename_iface.write        = cutting_write;
    rename_iface.flush        = retro_vfs_file_flush_impl;
-   rename_iface.remove       = retro_vfs_file_remove_impl;
+   rename_iface.remove       = watching_remove;
    rename_iface.rename       = refusing_rename;
    rename_iface.truncate     = retro_vfs_file_truncate_impl;
    rename_iface.stat         = holding_stat;
@@ -8144,7 +8181,8 @@ static void rename_vfs(void)
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
-      || write_hooked || stat_hooked || failing_bytes ? &rename_iface : NULL;
+      || write_hooked || stat_hooked || failing_bytes || remove_watch
+      ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
 }
@@ -8157,6 +8195,9 @@ static void unhook_vfs(void)
    write_hooked    = false;
    stat_hooked     = false;
    failing_bytes   = NULL;
+   remove_watch    = NULL;
+   removed         = 0;
+   removed_early   = 0;
    refused_temp[0] = '\0';
    if (!retro_atomic_load_acquire_int(&worker_rename_mode))
       worker_temp[0] = '\0';
@@ -8185,17 +8226,19 @@ static void test_aside_found_synced(void)
    CHECK(save_files(), "aside_found_synced: the settled save");
    snapshot_ready = false;
    wram[1]        = 2;
-   CHECK(     save_files() && recovered() == 1
-         && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
-         "aside_found_synced: not set aside");
+   CHECK(save_files() && recovered() == 1 && !notice_num,
+         "aside_found_synced: not set aside, or told before a frame");
    retro_atomic_store_release_int(&recovery_syncs, 0);
    open_hooked = true;
    rename_vfs();
-   CHECK(     save_files() && recovered() == 1 && notice_num == 1
+   CHECK(     save_files() && recovered() == 1 && !notice_num
          && holding("cfg/recovery", image(), 12) == 1,
          "aside_found_synced: set aside again");
    CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
          "aside_found_synced: the recovery file not synced");
+   ran(60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1 && notice_num == 1,
+         "aside_found_synced: not told once at the next frame");
    event_save_items_deinit();
 }
 
@@ -16931,9 +16974,11 @@ static void test_snapshot_close(void)
    CHECK(save_files() && holds(srm_path, done, 12),
          "snapshot_close: written while running");
    CHECK(     holding("cfg/recovery", image(), 12) == 1
-         && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
-         "snapshot_close: not set aside while running");
+         && !notices(MSG_SAVE_RECOVERY_NEWER),
+         "snapshot_close: not set aside while running, or told");
    core_frames(1, 60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "snapshot_close: not told at the next frame");
    autosave_deinit();
    close_items();
    CHECK(     holds(srm_path, done, 12) && !saved(srm_path)
@@ -18144,6 +18189,266 @@ static void test_close_aside_exact_tail(void)
 }
 #endif
 
+/* An UNLOAD_WRITES item the close sets aside, the unload then saying
+ * true with the same image: the final write saves it, and the recovery
+ * file goes, untold, once that write is synced; nothing older goes.
+ * Pass 0: quit after the load; 1: after a save while true; 2: the
+ * newest recovery file, older, holds the image; 3: one holds another;
+ * 4: a suspend made it, told at the next frame. */
+static void test_close_aside_saved(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      char rec[PATH_MAX_LENGTH];
+      unsigned char file[12], torn[12], other[12];
+      struct retro_save_item items[1];
+      int64_t now = (int64_t)time(NULL);
+
+      start();
+      use_can_snapshot = true;
+      fill_bytes(file, sizeof(file), 0x40);
+      put(srm_path, file, sizeof(file));
+      items[0]       = buffer_item("srm", srm_path);
+      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      ran(60.0);
+      if (pass == 1)
+      {
+         wram[0] = 0x21;
+         CHECK(save_files() && holds(srm_path, image(), 12),
+               "close_aside_saved: the save while true");
+         ran(60.0);
+      }
+      wram[1] = 0x77;
+      memcpy(torn, image(), sizeof(torn));
+      memcpy(other, torn, sizeof(other));
+      other[2] = 0x99;
+      if (pass == 2 || pass == 3)
+         CHECK(     save_backups_recover_away(rec, sizeof(rec), srm_path,
+                     pass == 2 ? torn : other, 12, true)
+               && path_set_mtime(rec, now - 100),
+               "close_aside_saved: an older recovery file");
+      snapshot_ready = false;
+      notice_num     = 0;
+      if (pass == 4)
+      {
+         save_files();
+         ran(60.0);
+         CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "close_aside_saved: not told at the frame after a suspend");
+         notice_num = 0;
+      }
+      save_files();
+      CHECK(     holding("cfg/recovery", torn, 12) == 1
+            && !notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved: not set aside before the unload, or told");
+      event_save_items_unloading(true, false);
+      snapshot_ready = true;
+      remove_watch   = torn;
+      remove_syncs   = syncs();
+      rename_vfs();
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, torn, 12), "close_aside_saved: not saved");
+      if (pass == 2)
+         CHECK(     holding("cfg/recovery", torn, 12) == 1
+               && recovered() == 1 && !removed,
+               "close_aside_saved: an older recovery file removed");
+      else
+      {
+         CHECK(     removed == 1 && !removed_early
+               && !holding("cfg/recovery", torn, 12),
+               "close_aside_saved: not removed after the synced save");
+         CHECK(recovered() == (pass == 3),
+               "close_aside_saved: another recovery file removed");
+      }
+      CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved: told at the close");
+      unhook_vfs();
+      event_save_items_deinit();
+      relaunch();
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved: told at the next load");
+      event_save_items_deinit();
+   }
+}
+
+/* As above, the final write not saving the image set aside: the
+ * recovery file stays, told once, and the next load names it. Pass 0:
+ * the unload changes the image; 1: the final write fails; 2: the
+ * process ends during the unload; 3: no image to write, told as the
+ * items close. */
+static void test_close_aside_unsaved(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12], torn[12];
+      struct retro_save_item items[1];
+      int64_t mtime = 0;
+
+      start();
+      use_can_snapshot = true;
+      fill_bytes(file, sizeof(file), 0x40);
+      put(srm_path, file, sizeof(file));
+      items[0]       = buffer_item("srm", srm_path);
+      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      ran(60.0);
+      snapshot_ready = false;
+      wram[1]        = 0x77;
+      memcpy(torn, image(), sizeof(torn));
+      notice_num     = 0;
+      /* Dated past the final write, as when a clock second passes */
+      CHECK(     path_get_mtime(srm_path, &mtime)
+            && path_set_mtime(srm_path, mtime + 5) && save_files()
+            && path_set_mtime(srm_path, mtime - 5),
+            "close_aside_unsaved: the close's save");
+      CHECK(holding("cfg/recovery", torn, 12) == 1,
+            "close_aside_unsaved: not set aside before the unload");
+      if (pass < 2)
+      {
+         event_save_items_unloading(true, false);
+         snapshot_ready = true;
+         if (pass)
+            fail_writes_of("\x40\x77");
+         else
+            wram[2] = 0x78;
+         event_save_items_final(true, false, false);
+         unhook_vfs();
+         CHECK(holds(srm_path, pass ? file : image(), 12),
+               "close_aside_unsaved: not the final write's");
+         CHECK(     holding("cfg/recovery", torn, 12) == 1
+               && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "close_aside_unsaved: the image set aside lost or not told "
+               "once");
+      }
+      if (pass == 3)
+      {
+         event_save_items_unloading(true, false);
+         snapshot_ready   = true;
+         fail_malloc_size = sizeof(torn);
+         event_save_items_final(true, false, false);
+         fail_malloc_size = 0;
+         event_save_items_deinit();
+         CHECK(     holds(srm_path, file, 12)
+               && holding("cfg/recovery", torn, 12) == 1
+               && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "close_aside_unsaved: not told as the items close");
+      }
+      event_save_items_deinit();
+      relaunch();
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(     holding("cfg/recovery", torn, 12) == 1
+            && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+            "close_aside_unsaved: not told at the next load");
+      event_save_items_deinit();
+   }
+}
+
+#ifdef HAVE_THREADS
+/* test_close_aside_saved() with a worker. Pass 0: it copied while true;
+ * 1: a blob's stopped (netplay) with a settled copy not written. */
+static void test_close_aside_saved_worker(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], torn[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      use_can_snapshot = true;
+      if (pass)
+      {
+         fake_clock                  = true;
+         fake_now                    = 1000000000;
+         video_st.av_info.timing.fps = 60.0;
+         items[0] = blob_item("flash", flash_path);
+         put(flash_path, "abcdef", 6);
+      }
+      else
+      {
+         fill_bytes(file, sizeof(file), 0x40);
+         put(srm_path, file, sizeof(file));
+         items[0] = buffer_item("srm", srm_path);
+      }
+      items[0].flags |= RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass)
+      {
+         if (     !autosave_init(false, 1)
+               || !(h = save_item_files.files[0].autosave))
+         {
+            CHECK(0, "close_aside_saved_worker: no worker");
+            fake_clock = false;
+            return;
+         }
+         wait_requested(h);
+         blob_state[0] = 'X';
+         runloop_st.core_frames += 30;
+         capture(h);
+         autosave_deinit();
+         CHECK(save_item_files.files[0].stopped != NULL,
+               "close_aside_saved_worker: no stopped copy");
+         core_frames(3, 60.0);
+         snapshot_ready = false;
+         blob_state[0]  = 'Y';
+      }
+      else
+      {
+         if (!(h = start_autosave(false)))
+            return;
+         core_frames(2, 60.0);
+         snapshot_ready = false;
+         wram[1]        = 0x77;
+         memcpy(torn, image(), sizeof(torn));
+         core_frames(2, 60.0);
+         autosave_deinit();
+      }
+      notice_num = 0;
+      save_files();
+      CHECK(     (pass ? holding("cfg/recovery", "Ybcdef", 6)
+                       : holding("cfg/recovery", torn, 12)) == 1
+            && !notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved_worker: not set aside before the unload, or "
+            "told");
+      event_save_items_unloading(true, false);
+      snapshot_ready = true;
+      if (!pass)
+      {
+         remove_watch = torn;
+         remove_syncs = syncs();
+         rename_vfs();
+      }
+      event_save_items_final(true, false, false);
+      CHECK(     pass ? holds(flash_path, "Ybcdef", 6)
+                      : holds(srm_path, torn, 12),
+            "close_aside_saved_worker: not saved");
+      CHECK(pass || (removed == 1 && !removed_early),
+            "close_aside_saved_worker: removed before the synced save");
+      CHECK(!recovered() && !notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved_worker: kept aside or told at the close");
+      unhook_vfs();
+      fake_clock = false;
+      event_save_items_deinit();
+      relaunch();
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+            "close_aside_saved_worker: told at the next load");
+      event_save_items_deinit();
+   }
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -18506,6 +18811,11 @@ int main(void)
    test_unload_adds_flag_stopped();
    test_close_aside_untouched();
    test_close_aside_exact_tail();
+#endif
+   test_close_aside_saved();
+   test_close_aside_unsaved();
+#ifdef HAVE_THREADS
+   test_close_aside_saved_worker();
 #endif
    test_item_in_place_failed_then();
    test_item_no_room();

@@ -3218,6 +3218,12 @@ struct save_item_file
    /* Since the last frame, an aside was told, and a lost one logged */
    bool aside_told;
    bool lost_told;
+   /* The recovery file an aside last made (save_file_held_name(), 0:
+    * none) and, while the close's final write may still save its
+    * image, its notice */
+   int aside_made;
+   int aside_place;
+   bool aside_owed;
    /* Since the last frame, a synced save set its image aside at this
     * generation */
    uint64_t aside_generation;
@@ -3365,11 +3371,26 @@ static void save_item_orphans_free(void)
    save_item_files.num_orphans = 0;
 }
 
+/* The notice item @i's aside held */
+static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
+{
+   struct save_item_file *r = &save_item_files.files[i];
+   if (!r->aside_owed)
+      return;
+   r->aside_owed = false;
+   r->aside_told = true;
+   save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, set->items[i].path,
+         r->aside_place, false, true);
+}
+
 void event_save_items_deinit(void)
 {
    unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    for (i = 0; i < save_item_files.num; i++)
    {
+      if (set)
+         save_item_aside_tell(set, i);
 #ifdef HAVE_THREADS
       autosave_item_retire(i);
 #endif
@@ -4326,9 +4347,11 @@ bool event_save_items_fill_pending(void)
 void event_save_items_ran(void)
 {
    unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    /* Told and set aside again after a frame */
    for (i = 0; i < save_item_files.num; i++)
    {
+      save_item_aside_tell(set, i);
       save_item_files.files[i].kept_told   = false;
       save_item_files.files[i].aside_told  = false;
       save_item_files.files[i].lost_told   = false;
@@ -4629,7 +4652,8 @@ static bool save_item_keeps(const save_items_set_t *set, unsigned i,
 
 /* @data, item @i's image its file kept another over: a new recovery
  * file, synced, unless a write would skip it or the newest recovery
- * file holds it. Frees @data. */
+ * file holds it, its notice held for save_item_aside_tell(). Frees
+ * @data. */
 static void save_item_aside(const save_items_set_t *set, unsigned i,
       void *data, size_t len)
 {
@@ -4660,6 +4684,8 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
          || !filestream_matches_buf(rec, data, len)
          || (r->file && !save_file_found_safe(r->file, rec)))
    {
+      /* An earlier one it held stays */
+      save_item_aside_tell(set, i);
       if (*rec)
          path_get_mtime(rec, &newest);
       if (     save_file_recover_own(r->file, rec, PATH_MAX_LENGTH, path,
@@ -4674,10 +4700,16 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
             saved = newest;
          if (saved && path_get_mtime(rec, &made) && made <= saved)
             path_set_mtime(rec, saved + 2);
+         /* A shared name's may be an older file */
+         r->aside_made = r->file
+               && (retro_atomic_load_acquire_int(&r->file->flags)
+                  & SAVE_FILE_NAME_SHARED)
+            ? 0 : save_file_held_name(rec);
          if (!r->aside_told)
-            save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
-                  save_backups_place_of(rec), false, true);
-         r->aside_told = true;
+         {
+            r->aside_owed  = true;
+            r->aside_place = (int)save_backups_place_of(rec);
+         }
          RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
       }
       else
@@ -5824,6 +5856,7 @@ void event_save_items_registered(void)
       else
       {
          save_item_file_close(old, i, set);
+         save_item_aside_tell(old, i);
          free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
@@ -6376,9 +6409,30 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
       if (is_sram_used)
       {
          if (data)
-            save_item_put(set, i, data, len, compress_files, true,
-                  rewrite, true, false, false, 0, false);
+         {
+            char *rec = r->aside_made
+               ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+            /* The image an aside made a file for, saved: that file
+             * goes once this write is synced, untold */
+            bool same =    rec
+                        && save_backups_find_recovery(rec, PATH_MAX_LENGTH,
+                           set->items[i].path, INT64_MIN)
+                        && save_file_held_name(rec) == r->aside_made
+                        && filestream_matches_buf(rec, data, len);
+            if (     save_item_put(set, i, data, len, compress_files, true,
+                        rewrite, true, false, false, 0, false)
+                  && same
+                  && filestream_delete(rec) == 0)
+            {
+               RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
+                     rec);
+               r->aside_made = 0;
+               r->aside_owed = false;
+            }
+            free(rec);
+         }
          save_item_aside(set, i, aside, aside_size);
+         save_item_aside_tell(set, i);
       }
       else if (data)
       {
