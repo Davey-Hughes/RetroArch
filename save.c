@@ -948,12 +948,16 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
 #define AUTOSAVE_FLUSH_PAID (1 << 27)
 /* final_state: the main thread puts a newer image in its place. */
 #define AUTOSAVE_FLUSH_NEWEST (1 << 26)
+/* A state load's slot with no image: the worker writes its settled
+ * snapshot first if it has not, then owes the slot's copies. */
+#define AUTOSAVE_FLUSH_SNAPSHOT (1 << 25)
 /* final_state: the worker writes the file no more; the main thread
  * does. */
 #define AUTOSAVE_FLUSH_CLOSED (1 << 24)
 #define AUTOSAVE_FLUSH_BITS \
    (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT | AUTOSAVE_FLUSH_KEPT \
-    | AUTOSAVE_FLUSH_PAID | AUTOSAVE_FLUSH_NEWEST | AUTOSAVE_FLUSH_CLOSED)
+    | AUTOSAVE_FLUSH_PAID | AUTOSAVE_FLUSH_NEWEST | AUTOSAVE_FLUSH_SNAPSHOT \
+    | AUTOSAVE_FLUSH_CLOSED)
 
 /* A save that changes at every check is written at most this often. */
 #ifndef AUTOSAVE_BUSY_USEC
@@ -1502,8 +1506,16 @@ static bool autosave_take_flush(autosave_t *save)
          return false;
    } while (!retro_atomic_cas_int(&save->flush[slot], w,
             w | AUTOSAVE_FLUSH_OUT));
+   /* The main thread fills no snapshot while a slot is full. */
+   if (w & AUTOSAVE_FLUSH_SNAPSHOT)
+   {
+      if (!save->snapshot_put)
+         autosave_put(save, save->snapshot, save->snapshot_size,
+               save->snapshot_drop, save->snapshot_gen,
+               save->snapshot_era, true, true);
+   }
    /* Backed up already: the main thread writes the file itself. */
-   if (!(w & AUTOSAVE_FLUSH_PAID))
+   else if (!(w & AUTOSAVE_FLUSH_PAID))
       autosave_put(save, save->flush_buf[slot], save->flush_size[slot],
             save->flush_drop[slot], save->flush_gen[slot],
             save->flush_era[slot],
@@ -4752,6 +4764,39 @@ static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
       h->snapshot_put = true;
    }
 }
+
+/* A state load's @owed for live item writer @h, whose file keeps its
+ * image: owed after the newest flush waiting, else after the settled
+ * snapshot, newer than any write, that the worker has not written,
+ * else at once. Never waits. */
+static void autosave_item_owe(autosave_t *h, int owed)
+{
+   unsigned fill;
+   for (;;)
+   {
+      int w = retro_atomic_load_acquire_int(&h->flush[!h->flush_fill]);
+      /* Empty: so is the slot filled before it */
+      if (!(w & AUTOSAVE_FLUSH_FULL))
+         break;
+      if (retro_atomic_cas_int(&h->flush[!h->flush_fill], w, w | owed))
+         return;
+   }
+   if (     !h->snapshot_last || !h->settled
+         ||    h->snapshot_gen
+            != retro_atomic_load_relaxed_int(&h->main_gen))
+   {
+      save_file_owe_bits(h->file, owed);
+      return;
+   }
+   fill                 = h->flush_fill;
+   h->snapshot_last     = false;
+   h->flush_size[fill]  = 0;
+   h->flush_owed[fill]  = owed;
+   h->flush_fill        = !fill;
+   retro_atomic_store_release_int(&h->flush[fill],
+         AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_SNAPSHOT);
+   retro_eventcount_notify(&h->ec);
+}
 #endif
 
 /* save_item_untouched() for buffer item @i as save_item_take() would
@@ -4790,13 +4835,26 @@ static bool content_save_item_file(const save_items_set_t *set,
    if (sync && !kept && !ready && !flush && r->autosave)
       autosave_item_lend(r->autosave, r);
 #endif
-   /* A state load replaces the image next: written as it is. */
-   if (save_item_keeps(set, i, ready || flush, &data, &len))
+   if (save_item_keeps(set, i, ready, &data, &len))
    {
       bool ok = !data || save_item_put(set, i, data, len, compress, sync,
             rewrite, copy, flush, kept, owed, true);
-      /* A close's or a suspend's save: the image now goes aside */
-      if (sync && !kept)
+      /* A state load's copy is of the finished save the file keeps */
+      if (!data && owed)
+      {
+#ifdef HAVE_THREADS
+         autosave_t *writer = save_file_writer(set->items[i].path);
+         if (writer)
+            autosave_owe_final(writer, owed);
+         else if (r->autosave && !autosave_quitting(r->autosave))
+            autosave_item_owe(r->autosave, owed);
+         else
+#endif
+            save_file_owe_bits(r->file, owed);
+      }
+      /* A close's, a suspend's or a state load's save: the image now
+       * goes aside */
+      if ((sync && !kept) || flush)
       {
          uint64_t gen = save_items_generation(set, i);
          bool none    = save_item_untouched_now(set, i);
@@ -5289,12 +5347,13 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
          r->copy_crc      = crc;
          r->copy_crc_size = len;
       }
-      /* Written at its first check after a change its start missed */
+      /* Written at its first check after a change its start missed,
+       * or a stopped worker's image it does not hold */
       h = autosave_new_writer(it->path, image, image, len,
             autosave_state.interval,
             save_item_stored_encoded(it, autosave_state.compress),
             SAVE_ITEMS_NONE, i,
-               r->start_failed || r->took_image
+               r->start_failed || r->took_image || r->stopped
             || (r->initial
                && (len != r->initial_size || crc != r->initial_crc)),
             r->file);

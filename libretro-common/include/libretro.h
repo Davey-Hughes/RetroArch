@@ -3780,21 +3780,22 @@ struct retro_hw_shared_context_interface
  *   A frontend's worker threads see copies only.
  * - Copies. A frontend takes an item's image only while \c can_snapshot
  *   returns true or is \c NULL, except as below. At a save while it returns
- *   false, the one at unload included, it saves instead the last image it
- *   took while the answer was true, if no image it saved while the answer
- *   was false is newer, and asks again at the next save; before it has
- *   taken one, it may keep the file it filled the item from the same way.
- *   Otherwise it takes the current image. It takes the current image
- *   whatever the answer during a \c SET_SAVE_INTERFACE call that closes the
- *   item, and before a state load. It may also take it while a backup of the
+ *   false, the ones at unload and before a state load included, it saves
+ *   instead the last image it took while the answer was true, if no image
+ *   it saved while the answer was false is newer, and asks again at the
+ *   next save; before it has taken one, it may keep the file it filled the
+ *   item from the same way. Otherwise it takes the current image. It takes
+ *   the current image whatever the answer during a \c SET_SAVE_INTERFACE
+ *   call that closes the item. It may also take it while a backup of the
  *   file is still owed or after a write of the file failed, and, if it saves
  *   on a timer, once the answer has stayed false for a while. A backup of
  *   the file may then hold a save the game had not finished. When it saves
- *   the last image or keeps the file instead at unload, or at a save made
- *   before the platform may end the process, it also copies the current
- *   image, whatever the answer, into a recovery file. A copy of a
- *   core-written item counts only if \c can_snapshot returned true before
- *   and after it and \c get_generation did not change in between.
+ *   the last image or keeps the file instead at unload or before a state
+ *   load, or at a save made before the platform may end the process, it
+ *   also copies the current image, whatever the answer, into a recovery
+ *   file. A copy of a core-written item counts only if \c can_snapshot
+ *   returned true before and after it and \c get_generation did not change
+ *   in between.
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
@@ -3837,10 +3838,11 @@ struct retro_hw_shared_context_interface
  *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after
  *   \c retro_unserialize and calls \c loaded, because a state belongs to one
  *   game and a shared container to many. Per-game and unstated buffers
- *   follow the frontend's own setting. Before the load it keeps a copy of
- *   each frontend-owned item's file, and copies every core-written item
- *   marked \c RETRO_SAVE_STATE_LOAD_OVERWRITES or
- *   \c _LOAD_WRITES_FILE, requesting \c RETRO_SAVE_OP_FLUSH first; such an
+ *   follow the frontend's own setting. Before the load it saves each
+ *   frontend-owned item as Copies says and keeps a copy of its file, and
+ *   copies every core-written item marked
+ *   \c RETRO_SAVE_STATE_LOAD_OVERWRITES or \c _LOAD_WRITES_FILE,
+ *   requesting \c RETRO_SAVE_OP_FLUSH first; such an
  *   item whose \c write_timing is not \c RETRO_SAVE_WRITE_THROUGH needs
  *   \c request. After the load, for each such item restored by the
  *   same scope rule, it writes the copy back if the load rewrote the file and

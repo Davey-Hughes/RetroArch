@@ -17187,9 +17187,10 @@ static void test_snapshot_close(void)
 
 /* While the game runs, a save on false keeps the file only when the
  * newest image its live worker was handed, copied or written beside it
- * was settled: not after a state load's flush on false, handed to the
- * worker (pass 0) or written beside it (pass 2); after a settled write
- * beside a copy taken at the cap (pass 1). */
+ * was settled: also after a state load's flush on false, which keeps
+ * the file too, owing its copy (pass 0) or none (pass 2), and sets the
+ * image aside; after a settled write beside a copy taken at the cap
+ * (pass 1). */
 static void test_snapshot_close_newest(void)
 {
    unsigned pass;
@@ -17210,17 +17211,24 @@ static void test_snapshot_close_newest(void)
       wram[0] = 1;
       if (pass != 1)
       {
+         unsigned char torn[12];
          capture(h);
+         memcpy(done, image(), sizeof(done));
          snapshot_ready = false;
          wram[0]        = 2;
+         memcpy(torn, image(), sizeof(torn));
          event_flush_save_files(true, false,
                pass ? 0 : 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          wait_flushed(h);
          wram[0] = 4;
-         log_num = 0;
-         CHECK(     save_files() && !logged('I', KEPT)
-               && holds(srm_path, image(), 12),
-               "snapshot_close_newest: kept after a flush on false");
+         CHECK(     save_files() && holds(srm_path, done, 12)
+               && holding("cfg/recovery", torn, 12) == 1,
+               "snapshot_close_newest: written after a flush on false");
+         CHECK(     pass
+               || (retro_atomic_load_acquire_int(
+                     &save_item_files.files[0].file->owed)
+                  & (1 << SAVE_BACKUP_BEFORE_STATE_LOAD)),
+               "snapshot_close_newest: the finished save's copy not owed");
          /* A settled copy after it: kept again */
          snapshot_ready = true;
          wram[0]        = 5;
@@ -17463,6 +17471,52 @@ static void test_stopped_reshaped(void)
    CHECK(holds(srm_path, a, 12) && logged('I', KEPT),
          "stopped_reshaped: the worker's write not kept");
    CHECK(recovered() == 1, "stopped_reshaped: the image now not set aside");
+   event_save_items_deinit();
+}
+
+/* A state load while the game is saving: its worker writes A, and the
+ * finished save X waits in the slot after it. The copy before the load
+ * is owed once X is written, so it holds X. */
+static void test_state_load_saving_queued(void)
+{
+   unsigned char x[12], torn[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   h->interval = 100;
+   autosave_lock();
+   autosave_unlock();
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   wait_rename_held();
+   wram[0] = 2;
+   memcpy(x, image(), sizeof(x));
+   event_flush_kept_save_files(true, false);
+   snapshot_ready = false;
+   wram[0]        = 3;
+   memcpy(torn, image(), sizeof(torn));
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   CHECK(     holds(srm_path, x, 12)
+         && holding("cfg/recovery", torn, 12) == 1,
+         "state_load_queued: the finished save not kept");
+   snapshot_ready = true;
+   wram[0]        = 4;
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, x, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
+         "state_load_queued: the copy before the load not the finished "
+         "save");
    event_save_items_deinit();
 }
 
@@ -17998,6 +18052,54 @@ static void test_state_load_refused_retired(void)
    event_save_items_deinit();
 }
 
+/* A state load while the game is saving, the item's retired writer
+ * holding the finished save X it was handed: the copy before the load
+ * is owed once X is written, so it holds X. */
+static void test_state_load_saving_retired(void)
+{
+   unsigned char x[12], torn[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(x, image(), sizeof(x));
+   CHECK(save_files(), "state_load_retired: the save not handed");
+   snapshot_ready = false;
+   wram[0]        = 4;
+   memcpy(torn, image(), sizeof(torn));
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   retired_release();
+   CHECK(     holds(srm_path, x, 12)
+         && holding("cfg/recovery", torn, 12) == 1,
+         "state_load_retired: the finished save not kept");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, x, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
+         "state_load_retired: the copy before the load not the finished "
+         "save");
+   event_save_items_deinit();
+}
+
 /* The close writes the image lent to it, then sets the image now
  * aside. Pass 0: a stopped worker's, at the final write; 1: the same
  * at the close's save of the files; 2: one its retired writer
@@ -18188,6 +18290,100 @@ static void test_close_aside_exact_tail(void)
    event_save_items_deinit();
 }
 #endif
+
+/* A state load while the game is saving (can_snapshot() false): the
+ * file keeps the last finished save X, which the copy before its next
+ * write holds; the image now goes to one recovery file. X: pass 0, held
+ * unwritten by the worker, over the loaded file; 1, written by it; 2, a
+ * disk append's restart and 3, netplay's stop left it unwritten; 4, a
+ * menu save with no worker; 5, the loaded file. */
+static void test_state_load_saving(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      const char *x = pass == 5 ? "abcdef" : "Xbcdef";
+      struct retro_save_item items[1];
+#ifdef HAVE_THREADS
+      autosave_t *h = NULL;
+#else
+      if (pass < 4)
+         continue;
+#endif
+      start();
+      use_can_snapshot = true;
+      items[0] = blob_item("flash", flash_path);
+      put(flash_path, "abcdef", 6);
+      register_items(items, 1);
+      event_load_save_files(false);
+#ifdef HAVE_THREADS
+      if (pass < 4)
+      {
+         CHECK(autosave_init(false, 1),
+               "state_load_saving: autosave_init");
+         if (!(h = save_item_files.files[0].autosave))
+            break;
+         wait_requested(h);
+         if (pass == 1)
+            h->interval = 0;
+      }
+#endif
+      memcpy(blob_state, x, 6);
+#ifdef HAVE_THREADS
+      /* It copies X and rests: the flush comes before it asks again */
+      if (pass == 0)
+         autosave_check();
+      else if (pass == 1)
+         capture(h);
+      else if (pass < 4)
+      {
+         CHECK(autosave_fill_item(h), "state_load_saving: no snapshot");
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+         autosave_deinit();
+         h = NULL;
+         if (pass == 2)
+         {
+            CHECK(autosave_init(false, 1), "state_load_saving: restart");
+            h = save_item_files.files[0].autosave;
+         }
+      }
+#endif
+      if (pass == 4)
+         CHECK(event_save_files(true, false, false, true, NULL),
+               "state_load_saving: menu save");
+      snapshot_ready = false;
+      blob_state[0]  = 'Y';
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      if (h)
+         wait_flushed(h);
+#endif
+      CHECK(     holds(flash_path, x, 6)
+            && holding("cfg/recovery", "Ybcdef", 6) == 1,
+            "state_load_saving: the finished save not kept");
+      /* The loaded state's save, finished; the close */
+      memcpy(blob_state, "Sbcdef", 6);
+      snapshot_ready = true;
+#ifdef HAVE_THREADS
+      autosave_deinit();
+#endif
+      save_files();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(     holds(flash_path, "Sbcdef", 6)
+            && holding(BACKUPS, x, 6) == 1
+            && !holding(BACKUPS, "Ybcdef", 6),
+            "state_load_saving: no copy of the finished save");
+      CHECK(     holding("cfg/recovery", "Ybcdef", 6) == 1
+            && recovered() == 1
+            && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+            "state_load_saving: the image now not set aside once");
+      event_save_items_deinit();
+   }
+}
 
 /* An UNLOAD_WRITES item the close sets aside, the unload then saying
  * true with the same image: the final write saves it, and the recovery
@@ -18799,6 +18995,7 @@ int main(void)
    test_autosave_stopped_kept();
    test_stopped_kept_frames();
    test_stopped_reshaped();
+   test_state_load_saving_queued();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
@@ -18809,6 +19006,7 @@ int main(void)
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
+   test_state_load_saving_retired();
    test_close_aside_stopped();
    test_unload_adds_flag_stopped();
    test_close_aside_untouched();
@@ -18816,6 +19014,7 @@ int main(void)
 #endif
    test_close_aside_saved();
    test_close_aside_unsaved();
+   test_state_load_saving();
 #ifdef HAVE_THREADS
    test_close_aside_saved_worker();
 #endif

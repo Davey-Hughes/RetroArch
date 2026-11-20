@@ -1451,6 +1451,101 @@ static void lane_cap(void)
    printf("[%s] cap\n", failures == before ? "ok" : "FAIL");
 }
 
+/* sload at @interval: a state load the user asks for while
+ * can_snapshot() says the game is still saving srm. The file keeps the
+ * last finished save X, which the copy before the load holds; the image
+ * then goes to one recovery file. X is written by the menu's save (0)
+ * or autosave's worker (1). The state is saved and loaded by tasks:
+ * waited for by the clock. */
+static void lane_sload_at(unsigned interval)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char xb[SRM_SIZE];
+   unsigned char y[SRM_SIZE];
+   settings_t *settings = config_get_ptr();
+   void *x              = NULL;
+   int64_t x_len        = 0;
+   unsigned n, i, unsaved;
+   retro_time_t end;
+
+   lane_file(snapshot_srm, "snapshot", "srm");
+   if (save_backups_dir(bak, sizeof(bak), snapshot_srm))
+      folder_clear(bak);
+   settings->uints.autosave_interval = interval;
+   core_busy(0);
+   mode_start("snapshot", bin);
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "snapshot.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!path_is_valid(st) && cpu_features_get_time_usec() < end)
+      passes(1);
+   CHECK(path_is_valid(st), "sload %u: no state saved", interval);
+   core_wram()[2] = 0x77;
+   if (!interval)
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+   end = cpu_features_get_time_usec() + 30000000;
+   while (!snapshot_written() && cpu_features_get_time_usec() < end)
+      run_until(snapshot_written);
+   memset(xb, 0, sizeof(xb));
+   if (     filestream_read_file(snapshot_srm, &x, &x_len)
+         && x_len == (int64_t)sizeof(xb))
+      memcpy(xb, x, sizeof(xb));
+   free(x);
+   CHECK(xb[2] == 0x77, "sload %u: X not written", interval);
+   /* The game starts its next save */
+   core_busy(1);
+   core_wram()[2] = 0x99;
+   core_wram()[3] = (unsigned char)(0x9a + interval);
+   memcpy(y, xb, sizeof(y));
+   y[2] = 0x99;
+   y[3] = (unsigned char)(0x9a + interval);
+   unsaved = unsaved_holding(snapshot_srm, y, sizeof(y));
+   passes(5);
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (core_unserializes() == n && cpu_features_get_time_usec() < end)
+      passes(1);
+   CHECK(core_unserializes() != n, "sload %u: no state load", interval);
+   passes(3);
+   CHECK(file_holds(snapshot_srm, xb, sizeof(xb)),
+         "sload %u: the finished save not kept through the load", interval);
+   /* The loaded state's save, finished; the close */
+   core_wram()[2] = 0x11;
+   core_wram()[3] = 0x00;
+   core_busy(0);
+   passes(3);
+   switch_to(idle_bin);
+   CHECK(     copies_holding(bak, snapshot_srm,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, xb, sizeof(xb)) == 1
+         && !copies_holding(bak, snapshot_srm,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, y, sizeof(y)),
+         "sload %u: the copy before the load is not the finished save",
+         interval);
+   CHECK(unsaved_holding(snapshot_srm, y, sizeof(y)) == unsaved + 1,
+         "sload %u: the image then not set aside once", interval);
+   settings->uints.autosave_interval = 0;
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(snapshot_srm);
+   lane_file(snapshot_srm, "snapshot", "eep");
+   filestream_delete(snapshot_srm);
+}
+
+static void lane_sload(void)
+{
+   unsigned before   = failures;
+   unsigned interval = config_get_ptr()->uints.autosave_interval;
+   lane_sload_at(0);
+   lane_sload_at(1);
+   config_get_ptr()->uints.autosave_interval = interval;
+   printf("[%s] sload\n", failures == before ? "ok" : "FAIL");
+}
+
 /* A type change inside retro_load_game(), before this content's copy
  * folders are set: the copy is made at the item's first write, in this
  * content's folder, not in the last content's. */
@@ -1788,6 +1883,7 @@ int main(int argc, char *argv[])
    lane_typeretire();
    lane_snapshot();
    lane_cap();
+   lane_sload();
    lane_roots();
 #ifndef _WIN32
    lane_initname();
