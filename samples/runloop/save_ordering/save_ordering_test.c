@@ -548,8 +548,8 @@ static void lane_free(void)
 }
 
 /* SETs inside retro_unload_game() drop srm's UNLOAD_WRITES and flag
- * eep, then drop srm: srm is written after the unload, eep from its
- * image before it, unchanged, so no file. */
+ * eep, then drop srm before a last write to it: srm is written after
+ * the unload, eep from its image before it, unchanged, so no file. */
 static void lane_frozen(void)
 {
    static char bin[PATH_MAX_LENGTH];
@@ -564,6 +564,7 @@ static void lane_frozen(void)
    core_wram()[2] = 0x77;
    memset(want, 0, sizeof(want));
    want[0] = 0x5a;
+   want[1] = 0x6b;
    want[2] = 0x77;
    switch_to(idle_bin);
    CHECK(file_holds(srm, want, sizeof(want)),
@@ -1077,6 +1078,7 @@ static void lane_frozen_off(void)
          core_log() + log_mark);
    memset(want, 0, sizeof(want));
    want[0] = 0x5a;
+   want[1] = 0x6b;
    CHECK(     log_count("Unsaved progress") == 1
          && recovered(&at, want, sizeof(want)),
          "frozen_off: the power-off write not recovered alone");
