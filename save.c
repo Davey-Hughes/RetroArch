@@ -1140,6 +1140,9 @@ struct autosave
    /* Main thread, items: the newest image it was handed, copied or
     * written beside it was taken while can_snapshot() said true */
    bool newest_settled;
+   /* Main thread, items: the newest image is a cap's, taken while
+    * can_snapshot() said false */
+   bool newest_torn;
    /* Main thread, items: its last write of the file was taken while
     * can_snapshot() said true, and was handed back to the worker to
     * write again after an older image */
@@ -1858,6 +1861,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_settled[1]      = false;
    handle->snapshot_last         = false;
    handle->newest_settled        = false;
+   handle->newest_torn           = false;
    handle->wrote_settled         = false;
    handle->reissued              = false;
    handle->snapshot_put          = true;
@@ -2388,6 +2392,7 @@ static bool autosave_flush(autosave_t *handle, const void *data,
    unsigned fill = handle->flush_fill;
    handle->snapshot_last  = false;
    handle->newest_settled = settled;
+   handle->newest_torn    = false;
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -3230,6 +3235,8 @@ struct save_item_file
     * the one the item was filled with; since the last frame, kept and
     * said so */
    bool settled;
+   /* Its stopped worker's newest image was a cap's */
+   bool torn;
    bool kept_told;
    /* Since the last frame, an aside was told, and a lost one logged */
    bool aside_told;
@@ -4615,10 +4622,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    {
       r->autosave->wrote_settled  = settled && ok;
       r->autosave->newest_settled = settled && ok;
+      r->autosave->newest_torn    = false;
       r->autosave->reissued      = live && ok;
    }
 #endif
    r->settled = settled && ok;
+   r->torn    = false;
    save_file_owe_bits(r->file, owed);
    save_item_told_type(r->file, it->path);
    if (drop)
@@ -5212,6 +5221,7 @@ static bool autosave_fill_item(autosave_t *h)
             h->refusing       = false;
             h->cap_owed       = false;
             h->newest_settled = true;
+            h->newest_torn    = false;
          }
          return false;
       }
@@ -5276,10 +5286,10 @@ static bool autosave_fill_item(autosave_t *h)
           ? it->tail_size : 0;
    /* The cap's first copy in a wait: the last finished image, a
     * settled copy not written yet or the file, is backed up first;
-    * none when the newest was taken mid-save */
+    * none when the newest is a cap's */
    if (!settled && !h->cap_owed)
    {
-      bool finished = r->stopped || h->newest_settled;
+      bool finished = r->stopped || !h->newest_torn;
       h->cap_owed   = true;
       if (r->stopped)
          autosave_item_take_stopped(h, r, drop);
@@ -5333,6 +5343,7 @@ static bool autosave_fill_item(autosave_t *h)
    h->refusing       = false;
    h->settled        = settled;
    h->newest_settled = settled;
+   h->newest_torn    = !settled;
    /* Newer than a stopped worker's image */
    free(r->stopped);
    r->stopped        = NULL;
@@ -5454,6 +5465,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
    {
       /* What its file holds until its first write */
       h->newest_settled   = r->settled;
+      h->newest_torn      = r->torn;
       h->wrote_settled    = r->settled;
       h->put_settled      = r->settled;
       r->took_image       = false;
@@ -5558,6 +5570,7 @@ static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
       r->stopped_old  = false;
       h->snapshot     = NULL;
    }
+   r->torn = h->newest_torn;
    if (!h->unwritten && h->put_gen == gen)
       r->settled = h->put_settled;
    else

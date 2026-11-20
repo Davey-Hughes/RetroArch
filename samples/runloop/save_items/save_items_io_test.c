@@ -11390,6 +11390,69 @@ static void test_settle_cap_quiet_end_failed(void)
    settle_end();
 }
 
+/* What the next wait backs up after a capped wait that backed up F0
+ * and wrote the mid-save T1. Pass 0: that wait ended with no change,
+ * so T1 is finished, then a restart (a disk append's); pass 1: a
+ * restart inside it, so nothing new; pass 2: autosave off, a save
+ * while true F1, autosave on; pass 3: that save before the restart;
+ * pass 4: a kept flush of F1 before it. */
+static void test_settle_cap_backup_next_wait(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char f0[12], f1[12];
+      autosave_t *h;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      memcpy(f0, image(), sizeof(f0));
+      snapshot_ready = false;
+      settle_change(0x61);
+      settle_cap_rounds(h, 6);
+      memcpy(f1, image(), sizeof(f1));
+      if (!pass)
+      {
+         snapshot_ready = true;
+         settle_cap_rounds(h, 3);
+      }
+      if (pass < 3)
+         autosave_deinit();
+      if (pass >= 2)
+      {
+         snapshot_ready = true;
+         settle_change(0x63);
+         memcpy(f1, image(), sizeof(f1));
+         if (pass == 4)
+         {
+            event_flush_kept_save_files(true, false);
+            wait_worker_done(h);
+         }
+         else
+            CHECK(save_files(), "settle_cap_backup_next_wait: the save");
+      }
+      if (pass >= 3)
+         autosave_deinit();
+      snapshot_ready = false;
+      CHECK(autosave_init(false, 1), "settle_cap_backup_next_wait: restart");
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      settle_change(0x62);
+      settle_cap_rounds(h, 6);
+      CHECK(     holds(srm_path, image(), 12)
+            && holding(BACKUPS, f0, 12) == 1
+            && holding(BACKUPS, f1, 12) == (pass == 1 ? 0u : 1u),
+            pass == 1
+            ? "settle_cap_backup_next_wait: a cap's image backed up"
+            : "settle_cap_backup_next_wait: the finished image not backed "
+              "up");
+      settle_end();
+   }
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -11869,6 +11932,53 @@ static void retired_release(void)
    retro_atomic_store_release_int(&worker_rename_mode, 0);
    retired_gone();
    worker_rename(NULL, 0);
+}
+
+/* An item filled from its file's retired writer's last image: the
+ * first cap of its next worker backs that image up. */
+static void test_settle_cap_backup_took_image(void)
+{
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_generation   = true;
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   memcpy(last, image(), 12);
+   register_items(NULL, 0);
+   wait_rename_held();
+   register_items(items, 1);
+   event_save_items_fill(false);
+   retired_release();
+   CHECK(holds(srm_path, last, 12),
+         "settle_cap_backup_took_image: the last image not written");
+   autosave_deinit();
+   fake_clock     = true;
+   fake_now       = 1000000000;
+   snapshot_ready = false;
+   video_st.av_info.timing.fps = 60.0;
+   worker_rename(srm_path, 0);
+   retro_atomic_store_release_int(&renames_counted, 1);
+   CHECK(autosave_init(false, 1), "settle_cap_backup_took_image: restart");
+   if (!(h = save_item_files.files[0].autosave))
+   {
+      settle_end();
+      return;
+   }
+   wait_requested(h);
+   settle_change(0xa1);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, last, 12) == 1,
+         "settle_cap_backup_took_image: the file's image not backed up");
+   settle_end();
 }
 
 /* The checks while a kept flush is written: a generation item's fill
@@ -19608,6 +19718,8 @@ int main(void)
    test_settle_cap_backup_torn();
    test_settle_cap_backup_quiet_end();
    test_settle_cap_quiet_end_failed();
+   test_settle_cap_backup_next_wait();
+   test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();
    test_settle_cap();
