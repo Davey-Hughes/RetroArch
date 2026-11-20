@@ -3210,8 +3210,9 @@ struct save_item_file
    void *aside;
    size_t aside_size;
    bool unloading;
-   /* Its file holds an image taken while can_snapshot() said true;
-    * since the last frame, kept and said so */
+   /* Its file holds an image taken while can_snapshot() said true, or
+    * the one the item was filled with; since the last frame, kept and
+    * said so */
    bool settled;
    bool kept_told;
    /* Since the last frame, an aside was told, and a lost one logged */
@@ -3989,8 +3990,8 @@ static bool content_load_item_file(const save_items_set_t *set,
    struct save_file *file  = r->file;
    const char *path        = it->path;
    struct save_item_orphan *o = save_item_waiting(path);
-#ifdef HAVE_THREADS
    unsigned regs           = save_item_files.registrations;
+#ifdef HAVE_THREADS
    autosave_t *w           = save_file_writer(path);
 #endif
 
@@ -4061,11 +4062,16 @@ static bool content_load_item_file(const save_items_set_t *set,
          ok = save_item_load_buffer(set, i, path, buf, (size_t)rc);
    }
    free(buf);
+   if (regs != save_item_files.registrations)
+      return ok;
 #ifdef HAVE_THREADS
    /* Its retired writer's last image, landed: as content_load_item_final() */
-   if (w && regs == save_item_files.registrations)
+   if (w)
       save_item_files.files[i].took_image = true;
+   else
 #endif
+   /* The file holds what the item was filled with */
+   save_item_files.files[i].settled = ok;
    return ok;
 }
 
@@ -4578,7 +4584,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
 }
 
 /* @r's file, or its live worker's next write, holds an image taken
- * while can_snapshot() said true, and owes no copy first. */
+ * while can_snapshot() said true or filled from the file, and owes no
+ * copy first. */
 static bool save_item_file_settled(const struct save_item_file *r)
 {
 #ifdef HAVE_THREADS

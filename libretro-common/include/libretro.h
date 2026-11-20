@@ -3778,8 +3778,9 @@ struct retro_hw_shared_context_interface
  * - Copies. A frontend takes an item's image only while \c can_snapshot
  *   returns true or is \c NULL, except as below. At a save while it returns
  *   false, the one at unload included, it saves instead the last image it
- *   took while the answer was true, if that image is newer than any it
- *   saved while the answer was false, and asks again at the next save;
+ *   took while the answer was true or, before it has taken one, the image
+ *   it filled the item with from its file, if that image is newer than any
+ *   it saved while the answer was false, and asks again at the next save;
  *   otherwise it takes the current image. It takes the current image
  *   whatever the answer during a \c SET_SAVE_INTERFACE call that closes the
  *   item, and before a state load. It may also take it while a backup of the

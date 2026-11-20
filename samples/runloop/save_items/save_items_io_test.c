@@ -5294,6 +5294,57 @@ static void test_unthreaded_kept_across_frames(void)
    }
 }
 
+/* A file loaded, frames with nothing taken while the game said true,
+ * then it starts a write: the loaded save is the last finished one.
+ * Pass 0: the close keeps it and sets the image now aside; 1: a menu
+ * save keeps it, then a close while true writes the image then. */
+static void test_loaded_kept(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char loaded[12], torn[12];
+      struct retro_save_item items[1];
+      start();
+      use_can_snapshot = true;
+      fill_bytes(loaded, sizeof(loaded), 0x40);
+      put(srm_path, loaded, sizeof(loaded));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      ran(60.0);
+      ran(60.0);
+      snapshot_ready = false;
+      wram[1]        = 2;
+      memcpy(torn, image(), sizeof(torn));
+      if (pass)
+      {
+         CHECK(     event_save_files(true, false, false, true, NULL)
+               && holds(srm_path, loaded, 12) && logged('I', KEPT) == 1,
+               "loaded_kept: a save while saving wrote the image");
+         ran(60.0);
+         snapshot_ready = true;
+         wram[1]        = 3;
+      }
+      save_files();
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      if (pass)
+         CHECK(holds(srm_path, image(), 12) && !recovered(),
+               "loaded_kept: the image on true not written");
+      else
+      {
+         CHECK(holds(srm_path, loaded, 12) && logged('I', KEPT),
+               "loaded_kept: the loaded save lost");
+         CHECK(     holding("cfg/recovery", torn, 12) == 1
+               && recovered() == 1
+               && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+               "loaded_kept: the image now not set aside once");
+      }
+      event_save_items_deinit();
+   }
+}
+
 /* The image the close keeps from the file goes to a new recovery
  * file, unless the file or the newest recovery file holds it. Pass 0:
  * it is the file's; 1: an UNLOAD_WRITES item's, after the unload; 2:
@@ -17161,8 +17212,9 @@ static void test_snapshot_close_newest(void)
 }
 
 /* A copy still settling, zeroed by a later check whose blob_save()
- * fails, is not the close's to write: the image now is, as no finished
- * copy is left. Pass 1: blob_save() wrote part of it first. */
+ * fails, is not the close's to write: the loaded file is kept and the
+ * image now goes to a recovery file. Pass 1: blob_save() wrote part of
+ * it first. */
 static void test_snapshot_close_copy_failed(void)
 {
    unsigned pass;
@@ -17196,10 +17248,13 @@ static void test_snapshot_close_copy_failed(void)
       blob_state[0]  = 'Y';
       autosave_deinit();
       close_items();
-      CHECK(     holds(flash_path, "Ybcdef", 6)
+      CHECK(     holds(flash_path, "abcdef", 6)
             && !copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0),
             pass ? "snapshot_close_copy_failed: a half-written copy written"
                  : "snapshot_close_copy_failed: a zeroed copy written");
+      CHECK(     holding("cfg/recovery", "Ybcdef", 6) == 1
+            && recovered() == 1,
+            "snapshot_close_copy_failed: the image now not set aside");
       event_save_items_deinit();
    }
    fake_clock   = false;
@@ -17364,6 +17419,49 @@ static void test_stopped_reshaped(void)
          "stopped_reshaped: the worker's write not kept");
    CHECK(recovered() == 1, "stopped_reshaped: the image now not set aside");
    event_save_items_deinit();
+}
+
+/* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
+ * get_generation, unchanged while the game said true, so the worker
+ * only checked. */
+static void test_loaded_kept_worker(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char loaded[12], torn[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      use_generation   = pass == 1;
+      fill_bytes(loaded, sizeof(loaded), 0x40);
+      put(srm_path, loaded, sizeof(loaded));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass)
+      {
+         core_frames(2, 60.0);
+         capture(h);
+         core_frames(2, 60.0);
+      }
+      generation++;
+      snapshot_ready = false;
+      wram[1]        = 2;
+      memcpy(torn, image(), sizeof(torn));
+      core_frames(2, 60.0);
+      autosave_deinit();
+      close_items();
+      CHECK(holds(srm_path, loaded, 12) && logged('I', KEPT),
+            "loaded_kept_worker: the loaded save lost");
+      CHECK(     holding("cfg/recovery", torn, 12) == 1
+            && recovered() == 1,
+            "loaded_kept_worker: the image now not set aside once");
+      event_save_items_deinit();
+   }
 }
 
 /* The close writes the image now because the file owes its copy: the
@@ -18180,6 +18278,7 @@ int main(void)
    test_unload_set_keeps_buffer();
    test_snapshot_close_unthreaded();
    test_unthreaded_kept_across_frames();
+   test_loaded_kept();
    test_close_aside();
    test_close_aside_one_take();
    test_close_aside_refused();
@@ -18393,6 +18492,7 @@ int main(void)
    test_autosave_stopped_kept();
    test_stopped_kept_frames();
    test_stopped_reshaped();
+   test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
    test_snapshot_close_superseded();
