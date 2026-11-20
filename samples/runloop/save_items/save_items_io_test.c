@@ -15449,14 +15449,14 @@ static void test_item_write_hands_to_worker_changed(void)
 
 /* As the two lanes above, the worker's slots filled by two saves handed
  * to it: a third goes to a recovery file and says it is only in memory.
- * Pass 0 drops an end (save_item_write()), pass 1 none
- * (content_save_image()). */
+ * Pass 0 drops an end (save_item_write()), its file's end in that
+ * recovery file; pass 1 none (content_save_image()). */
 static void test_hand_off_both_slots_out(void)
 {
    unsigned pass;
    for (pass = 0; pass < 2; pass++)
    {
-      unsigned char file[16], other[16], third[12];
+      unsigned char file[16], other[16], third[16];
       struct retro_save_item items[1];
       autosave_t *h;
       unsigned k;
@@ -15491,13 +15491,14 @@ static void test_hand_off_both_slots_out(void)
                "hand_off_both_out: not handed to the worker");
       }
       wram[1] = 9;
-      memcpy(third, image(), sizeof(third));
+      memcpy(third, image(), 12);
+      memcpy(third + 12, file + 12, 4);
       CHECK(     !event_save_files(true, false, false, true, NULL)
             && event_save_files_in_memory() && !event_save_files_held(),
             "hand_off_both_out: said saved, or not in memory");
       CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
                == 1
-            && (!pass || image_files(third, sizeof(third)) == 1),
+            && image_files(third, pass ? 12 : sizeof(third)) == 1,
             "hand_off_both_out: the third image not in a recovery file");
       copy_rename(false);
       wait_worker_done(h);
