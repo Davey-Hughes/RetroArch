@@ -17058,6 +17058,7 @@ static void test_snapshot_close(void)
       return;
    wram[0] = 1;
    CHECK(autosave_fill_item(h), "snapshot_close: no snapshot");
+   memcpy(done, image(), sizeof(done));
    retro_atomic_store_release_int(&h->quit, 1);
    retro_atomic_store_release_int(&h->snapshot_requested, 0);
    retro_eventcount_notify(&h->ec);
@@ -17066,8 +17067,12 @@ static void test_snapshot_close(void)
    snapshot_ready = false;
    wram[0]        = 2;
    close_items();
-   CHECK(holds(srm_path, image(), 12) && saved(srm_path) == 1,
-         "snapshot_close: a stopped worker's snapshot kept across a frame");
+   CHECK(holds(srm_path, done, 12) && saved(srm_path) == 1,
+         "snapshot_close: a stopped worker's snapshot lost across a frame");
+   CHECK(     holding("cfg/recovery", image(), 12) == 1
+         && recovered() == 1,
+         "snapshot_close: the image now not set aside after a stopped "
+         "worker");
    event_save_items_deinit();
 
    /* Autosave off: the image now. */
@@ -17199,6 +17204,166 @@ static void test_snapshot_close_copy_failed(void)
    }
    fake_clock   = false;
    blob_partial = false;
+}
+
+/* Autosave stops mid-game: netplay (passes 0, 2) or a disk append,
+ * which restarts it (1). Its worker had written its copy X (0, 1), or
+ * held it while it settled, over a loaded file (2). The game starts a
+ * write, a frame runs, the content closes: X is kept, the image now
+ * goes to one recovery file. */
+static void test_autosave_stopped_kept(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      fake_clock                  = true;
+      fake_now                    = 1000000000;
+      use_can_snapshot            = true;
+      video_st.av_info.timing.fps = 60.0;
+      items[0] = blob_item("flash", flash_path);
+      if (pass == 2)
+         put(flash_path, "abcdef", 6);
+      else
+      {
+         blob_len = 6;
+         memcpy(blob_state, "Abcdef", 6);
+      }
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass != 2)
+      {
+         memcpy(blob_state, "Bbcdef", 6);
+         event_save_files(true, false, false, true, NULL);
+      }
+      CHECK(autosave_init(false, 1), "autosave_stopped: autosave_init");
+      if (!(h = save_item_files.files[0].autosave))
+         break;
+      wait_requested(h);
+      blob_state[0] = 'X';
+      runloop_st.core_frames += 30;
+      capture(h);
+      CHECK(holds(flash_path, pass == 2 ? "abcdef" : "Xbcdef", 6),
+            "autosave_stopped: the worker's write");
+      autosave_deinit();
+      if (pass == 1)
+         CHECK(autosave_init(false, 1), "autosave_stopped: restart");
+      snapshot_ready = false;
+      blob_state[0]  = 'Y';
+      core_frames(1, 60.0);
+      autosave_deinit();
+      close_items();
+      CHECK(holds(flash_path, "Xbcdef", 6) && logged('I', KEPT),
+            "autosave_stopped: the worker's copy lost");
+      CHECK(     holding("cfg/recovery", "Ybcdef", 6) == 1
+            && recovered() == 1
+            && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+            "autosave_stopped: the image now not set aside once");
+      event_save_items_deinit();
+   }
+   fake_clock = false;
+}
+
+/* The worker wrote A, then took B and had not written it when autosave
+ * stopped mid-game (none taken in pass 3). The game starts a write (C).
+ * Pass 0: netplay's stop, a frame, the close; 1: a menu save before the
+ * close; 2: a disk append's restart; 3: the same, nothing unwritten;
+ * 4: the restarted worker writes D while the game says true. The newest
+ * finished save is kept, C goes to one recovery file. */
+static void test_stopped_kept_frames(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char a[12], b[12], c[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      capture(h);
+      memcpy(a, image(), sizeof(a));
+      wram[0] = 3;
+      memcpy(b, image(), sizeof(b));
+      if (pass != 3)
+      {
+         CHECK(autosave_fill_item(h), "stopped_frames: no snapshot");
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+      }
+      autosave_deinit();
+      if (pass == 2 || pass == 3)
+         CHECK(autosave_init(false, 1), "stopped_frames: restart");
+      if (pass == 4)
+      {
+         if (!(h = start_autosave(false)))
+            return;
+         wram[0] = 4;
+         capture(h);
+         memcpy(b, image(), sizeof(b));
+      }
+      snapshot_ready = false;
+      wram[1]        = 2;
+      memcpy(c, image(), sizeof(c));
+      if (pass != 3)
+         core_frames(1, 60.0);
+      if (pass == 1)
+         CHECK(     event_save_files(true, false, false, true, NULL)
+               && holds(srm_path, b, 12),
+               "stopped_frames: a save while saving wrote the image");
+      autosave_deinit();
+      close_items();
+      CHECK(holds(srm_path, pass == 3 ? a : b, 12) && logged('I', KEPT),
+            "stopped_frames: the finished save lost");
+      CHECK(     holding("cfg/recovery", c, 12) == 1
+            && recovered() == 1,
+            "stopped_frames: the image now not set aside once");
+      event_save_items_deinit();
+   }
+}
+
+/* A stopped worker's settled copy, then a re-registration that cuts the
+ * item: that copy is of the old layout, never written. A frame, the
+ * game starts a write: the close keeps the worker's write. */
+static void test_stopped_reshaped(void)
+{
+   unsigned char a[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   memcpy(a, image(), sizeof(a));
+   wram[0] = 3;
+   CHECK(autosave_fill_item(h), "stopped_reshaped: no snapshot");
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   autosave_deinit();
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   core_frames(1, 60.0);
+   snapshot_ready = false;
+   wram[1]        = 2;
+   close_items();
+   CHECK(holds(srm_path, a, 12) && logged('I', KEPT),
+         "stopped_reshaped: the worker's write not kept");
+   CHECK(recovered() == 1, "stopped_reshaped: the image now not set aside");
+   event_save_items_deinit();
 }
 
 /* The close writes the image now because the file owes its copy: the
@@ -18225,6 +18390,9 @@ int main(void)
    test_state_load_backs_up_item_retired();
    test_snapshot_close();
    test_snapshot_close_copy_failed();
+   test_autosave_stopped_kept();
+   test_stopped_kept_frames();
+   test_stopped_reshaped();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
    test_snapshot_close_superseded();

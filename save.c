@@ -1142,8 +1142,8 @@ struct autosave
    /* Cleared by the main thread's fill, set once the worker puts the
     * snapshot; read as unwritten is */
    bool snapshot_put;
-   /* Worker only until joined: the last image written was taken while
-    * can_snapshot() said true */
+   /* Set before its first copy, then the worker's until joined: the
+    * last image written was taken while can_snapshot() said true */
    bool put_settled;
    /* The worker's last write: 1 failed, 0 written */
    retro_atomic_int_t failed;
@@ -4320,15 +4320,13 @@ bool event_save_items_fill_pending(void)
 void event_save_items_ran(void)
 {
    unsigned i;
-   /* The game has moved on from what each file keeps. */
+   /* Told and set aside again after a frame */
    for (i = 0; i < save_item_files.num; i++)
    {
       save_item_files.files[i].kept_told   = false;
       save_item_files.files[i].aside_told  = false;
       save_item_files.files[i].lost_told   = false;
       save_item_files.files[i].aside_taken = false;
-      free(save_item_files.files[i].stopped);
-      save_item_files.files[i].stopped     = NULL;
    }
 }
 
@@ -5148,6 +5146,9 @@ static bool autosave_fill_item(autosave_t *h)
    h->refusing       = false;
    h->settled        = settled;
    h->newest_settled = settled;
+   /* Newer than a stopped worker's image */
+   free(r->stopped);
+   r->stopped        = NULL;
    h->snapshot_put   = false;
    h->snapshot_last  = true;
    h->checked        = false;
@@ -5263,6 +5264,10 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
       free(image);
    if (h)
    {
+      /* What its file holds until its first write */
+      h->newest_settled   = r->settled;
+      h->wrote_settled    = r->settled;
+      h->put_settled      = r->settled;
       r->took_image       = false;
       h->generation       = generation;
       h->check_generation = generation;
@@ -5363,9 +5368,8 @@ static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
       r->stopped      = h->snapshot;
       r->stopped_size = h->snapshot_size;
       h->snapshot     = NULL;
-      r->settled      = false;
    }
-   else if (!h->unwritten && h->put_gen == gen)
+   if (!h->unwritten && h->put_gen == gen)
       r->settled = h->put_settled;
    else
       r->settled = h->wrote_settled && !h->reissued;
@@ -5684,6 +5688,12 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
+   /* A stopped worker's image of the old size is not written */
+   if (had != own)
+   {
+      free(r->stopped);
+      r->stopped = NULL;
+   }
    lost = had > own && it->tail_size < had - own;
    /* The tail before this cut put its bytes in front */
    tail = it->tail_size;
