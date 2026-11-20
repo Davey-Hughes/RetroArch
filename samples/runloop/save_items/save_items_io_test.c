@@ -17961,6 +17961,47 @@ static void test_state_load_saving_queued(void)
    event_save_items_deinit();
 }
 
+/* As test_state_load_saving_queued, then a save while true before the
+ * worker takes X: the copy before the load still holds X. */
+static void test_state_load_queued_main_write(void)
+{
+   unsigned char x[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   h->interval = 100;
+   autosave_lock();
+   autosave_unlock();
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   event_flush_kept_save_files(true, false);
+   wait_rename_held();
+   wram[0] = 2;
+   memcpy(x, image(), sizeof(x));
+   event_flush_kept_save_files(true, false);
+   snapshot_ready = false;
+   wram[0]        = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   snapshot_ready = true;
+   wram[0]        = 4;
+   save_files();
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, x, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
+         "state_load_main_write: the copy before the load lost X");
+   event_save_items_deinit();
+}
+
 /* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
  * get_generation, unchanged while the game said true, so the worker
  * only checked. */
@@ -19451,6 +19492,7 @@ int main(void)
    test_leave_saving_backed_up();
    test_stopped_leave_saving();
    test_state_load_saving_queued();
+   test_state_load_queued_main_write();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();

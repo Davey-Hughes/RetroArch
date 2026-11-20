@@ -4821,7 +4821,9 @@ static void autosave_item_owe(autosave_t *h, int owed)
       /* Empty: so is the slot filled before it */
       if (!(w & AUTOSAVE_FLUSH_FULL))
          break;
-      if (retro_atomic_cas_int(&h->flush[!h->flush_fill], w, w | owed))
+      /* Never dropped now, as a state load's image */
+      if (retro_atomic_cas_int(&h->flush[!h->flush_fill], w,
+               (w & ~AUTOSAVE_FLUSH_KEPT) | owed))
          return;
    }
    if (     !h->snapshot_last || !h->settled
