@@ -11135,6 +11135,7 @@ static void test_settle_asked_rest(void)
       capture(h);
       runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
       capture(h);
+      retro_atomic_store_release_int(&fake_rest, 0);
       capture(h);
       CHECK(writes() == w + 1 && settle_holds(big),
             "settle_asked_rest: not written");
