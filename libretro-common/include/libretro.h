@@ -3800,10 +3800,10 @@ struct retro_hw_shared_context_interface
  *   of the file may then hold a save the game had not finished. When it saves
  *   the last image or keeps the file instead at unload or before a state
  *   load, or at a save made before the platform may end the process, it
- *   also copies the current image, whatever the answer, into a recovery
- *   file. A copy of a core-written item counts only if \c can_snapshot
- *   returned true before and after it and \c get_generation did not change
- *   in between.
+ *   also copies the current image of a frontend-owned item, whatever the
+ *   answer, into a recovery file unless a file already holds it. A copy of
+ *   a core-written item counts only if \c can_snapshot returned true before
+ *   and after it and \c get_generation did not change in between.
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while

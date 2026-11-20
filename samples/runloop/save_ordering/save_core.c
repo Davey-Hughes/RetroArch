@@ -8,9 +8,10 @@
  * flagged UNLOAD_WRITES, except in mode "free", where retro_unload_game()
  * frees its buffer. In mode "frozen", a SET inside retro_unload_game()
  * drops that flag and flags eep, before the power-off write, and one
- * after it drops srm from the set, before a last write to srm. "snapflag" flags srm there, unflagged
- * before, with a can_snapshot() for srm; "snapleave" drops srm from the
- * set there, after that write, with that can_snapshot(). */
+ * after it drops srm from the set, before a last write to srm.
+ * "snapflag" flags srm there, unflagged before, with a can_snapshot()
+ * for srm; "snapleave" drops srm from the set there, after that write,
+ * with that can_snapshot(). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -4960,8 +4960,6 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
    return true;
 }
 
-/* The last images of items that left, before anything else writes
- * their files. Without @copy, one to copy for a type change waits. */
 /* @o's image, its write failed, is in a recovery file */
 static bool save_item_orphan_kept(const struct save_item_orphan *o,
       bool sync)
@@ -5045,6 +5043,8 @@ static unsigned save_item_orphans_retiring(unsigned *back, unsigned num)
    return n;
 }
 
+/* The last images of items that left, before anything else writes
+ * their files. Without @copy, one to copy for a type change waits. */
 static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       bool flush, bool kept)
 {

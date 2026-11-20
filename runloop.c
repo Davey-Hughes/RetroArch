@@ -3964,9 +3964,6 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          const char *left_out;
          if (!save_items_can_register())
             return false;
-         /* Inside retro_unload_game(): changes nothing (libretro.h) */
-         if (save_items_state_get_ptr()->unloading)
-            return true;
 #ifdef HAVE_THREADS
          save_items_check_caller(runloop_st->system.info.library_name,
                runloop_msg_queue_off_main(runloop_st));
@@ -3974,6 +3971,9 @@ bool runloop_environment_cb(unsigned cmd, void *data)
          save_items_check_caller(runloop_st->system.info.library_name,
                false);
 #endif
+         /* Inside retro_unload_game(): changes nothing (libretro.h) */
+         if (save_items_state_get_ptr()->unloading)
+            return true;
          runloop_save_items_paths(runloop_st, &paths);
          if (!save_items_register(
                   (const struct retro_save_interface*)data, &paths))
