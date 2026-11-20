@@ -4319,6 +4319,9 @@ static bool content_fill_items(bool is_sram_load_disabled)
       r->taken_up = true;
       if (!r->file)
          r->file = save_file_at(it->path);
+      /* Another program's save there is finished */
+      if (save_file_differs(r->file, it->path))
+         save_file_set_torn(r->file, false);
       save_file_keep_stat(r->file, it->path);
       kept = r->file ? save_items_held_kept(&r->file->type_held, it) : 0;
       save_file_claim(r->file, it);

@@ -11910,6 +11910,70 @@ static void test_settle_restart_on_missed(void)
    }
 }
 
+/* A capped wait, then a SET that drops the item while the game still
+ * saves, so its file holds a torn image; another program (a cloud
+ * sync) replaces the file, and the item comes back. While the game
+ * says false (from the fill, pass 0; from its first check, pass 1),
+ * the next cap backs up that program's save. Not replaced (pass 2),
+ * the torn image is not backed up. */
+static void test_settle_cap_replaced_outside(void)
+{
+   static const unsigned char x[12] = { 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
+      0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a };
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char t2[12];
+      struct retro_save_item items[1];
+      int64_t mtime = 0;
+      autosave_t *h;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      snapshot_ready = false;
+      settle_change(0x61);
+      settle_cap_rounds(h, 6);
+      settle_change(0x62);
+      memcpy(t2, image(), sizeof(t2));
+      register_items(NULL, 0);
+      retired_gone();
+      CHECK(!content_savefile_is_live(srm_path),
+            "settle_cap_replaced_outside: the file still live");
+      if (pass < 2)
+      {
+         put(srm_path, x, sizeof(x));
+         CHECK(     path_get_mtime(srm_path, &mtime)
+               && path_set_mtime(srm_path, mtime + 60),
+               "settle_cap_replaced_outside: cannot date the file");
+      }
+      snapshot_ready = pass == 1;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      autosave_check();
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         CHECK(0, "settle_cap_replaced_outside: no writer");
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      snapshot_ready = false;
+      settle_cap_rounds(h, 3);
+      CHECK(     !memcmp(image(), pass < 2 ? x : t2, 12)
+            && holds(srm_path, image(), 12),
+            "settle_cap_replaced_outside: not filled from the file");
+      settle_change(0x65);
+      settle_cap_rounds(h, 6);
+      if (pass < 2)
+         CHECK(holds(srm_path, image(), 12) && holding(BACKUPS, x, 12) == 1,
+               "settle_cap_replaced_outside: the other save not backed up");
+      else
+         CHECK(holds(srm_path, image(), 12) && !holding(BACKUPS, t2, 12),
+               "settle_cap_replaced_outside: the torn image backed up");
+      settle_end();
+   }
+}
+
 /* A finished save whose write fails after the cap: the file still
  * holds the cap's image, so the next wait backs nothing up. */
 static void test_settle_cap_failed_save(void)
@@ -20570,6 +20634,7 @@ int main(void)
    test_settle_cap_saved_unchanged();
    test_settle_restart_torn_file();
    test_settle_restart_on_missed();
+   test_settle_cap_replaced_outside();
    test_settle_cap_failed_save();
    test_settle_cap_save_in_commit();
    test_settle_cap_backup_took_image();
