@@ -5884,8 +5884,9 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
-   /* A stopped worker's image of the old size is never written; a save
-    * while the game says false puts it in a recovery file. */
+   /* A stopped worker's image of the old size is written only by the
+    * autosave cap, whose mid-save copy keeps it; a save while the game
+    * says false puts it in a recovery file. */
    if (had != own && r->stopped)
       r->stopped_old = true;
    lost = had > own && it->tail_size < had - own;
