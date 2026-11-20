@@ -1186,7 +1186,7 @@ static struct autosave_st autosave_state;
 
 static void autosave_items_check(void);
 static void autosave_items_start(bool fresh);
-static void autosave_items_free(void);
+static void autosave_items_free(bool carry);
 static void autosave_item_retire(unsigned i);
 static bool save_item_slot_held(unsigned i);
 
@@ -2275,7 +2275,7 @@ static void autosave_deinit_slots(bool *carry)
    autosave_state.waits    = NULL;
    autosave_state.num      = 0;
    autosave_state.interval = 0;
-   autosave_items_free();
+   autosave_items_free(carry != NULL);
 }
 
 void autosave_deinit(void)
@@ -3268,6 +3268,12 @@ struct save_item_file
    /* Filled from an image not on disk yet: its worker starts with it
     * unwritten. */
    bool took_image;
+   /* Its writer stopped at a restart with autosave on, its file then
+    * holding carry_size bytes of carry_crc (0 bytes: not known). The
+    * next writer writes a first image that differs. */
+   bool carried;
+   uint32_t carry_crc;
+   size_t carry_size;
    /* Its image just before retro_unload_game(), for the final write,
     * and whether that was taken while can_snapshot() said false */
    void *unload;
@@ -5642,6 +5648,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
             SAVE_ITEMS_NONE, i,
                r->start_failed || r->took_image || r->stopped
             || autosave_state.every || save_file_holds_torn(r->file)
+            || (r->carried && (len != r->carry_size || crc != r->carry_crc))
             || (r->initial
                && (len != r->initial_size || crc != r->initial_crc)),
             r->file);
@@ -5655,6 +5662,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
       h->wrote_settled    = r->settled;
       h->put_settled      = r->settled;
       r->took_image       = false;
+      r->carried          = false;
       h->generation       = generation;
       h->check_generation = generation;
       h->has_generation   =    set->iface.get_generation != NULL
@@ -5762,16 +5770,28 @@ static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
       r->settled = h->wrote_settled && !h->reissued;
 }
 
-/* At autosave_deinit(): every item writer, joined. */
-static void autosave_items_free(void)
+/* At autosave_deinit(): every item writer, joined. With @carry, what
+ * each file held is kept, as autosave_free() keeps a slot's. */
+static void autosave_items_free(bool carry)
 {
    unsigned i;
    for (i = 0; i < save_item_files.num; i++)
    {
-      autosave_t *h = save_item_files.files[i].autosave;
+      struct save_item_file *r = &save_item_files.files[i];
+      autosave_t *h            = r->autosave;
       if (h)
       {
-         autosave_item_stop(h, &save_item_files.files[i]);
+         autosave_item_stop(h, r);
+         if (carry)
+         {
+            r->carried    = true;
+            r->carry_size =    !h->unwritten && !h->pending
+                            &&    h->put_gen
+                               == retro_atomic_load_acquire_int(&h->main_gen)
+                          ? h->bufsize : 0;
+            r->carry_crc  = r->carry_size ? encoding_crc32(0,
+                  (const uint8_t*)h->buffer, r->carry_size) : 0;
+         }
          autosave_item_free(h);
       }
       save_item_files.files[i].autosave = NULL;
@@ -6842,7 +6862,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
    bool rewrite                = save_files_unsynced;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 #ifdef HAVE_THREADS
-   autosave_items_free();
+   autosave_items_free(false);
 #endif
    if (     !task_save_files || !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)

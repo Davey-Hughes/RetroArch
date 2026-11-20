@@ -11841,6 +11841,75 @@ static void test_settle_restart_torn_file(void)
    settle_end();
 }
 
+/* A finished change no check saw, then a restart with autosave on (a
+ * settings change): straight (passes 0-3), after the menu's flush and
+ * a change while it is open (pass 4), or after a restart from off
+ * whose writer wrote nothing yet (pass 6). Quiet checks write it; with
+ * no change (pass 5) they write nothing. */
+static void test_settle_restart_on_missed(void)
+{
+   static const unsigned flags[7] = { SETTLE_GEN | SETTLE_CAN,
+      SETTLE_CAN, SETTLE_GEN, 0, SETTLE_GEN | SETTLE_CAN,
+      SETTLE_GEN | SETTLE_CAN, SETTLE_GEN | SETTLE_CAN };
+   unsigned pass;
+   for (pass = 0; pass < 7; pass++)
+   {
+      unsigned char f1[12];
+      autosave_t *h;
+      int w;
+      if (!(h = settle_start(flags[pass], 1)))
+         return;
+      if (pass == 6)
+      {
+         autosave_deinit_carry();
+         CHECK(autosave_init(false, 1), "settle_restart_on_missed: load");
+         if (!(h = save_item_files.files[0].autosave))
+         {
+            settle_end();
+            return;
+         }
+         wait_requested(h);
+      }
+      if (pass != 5)
+         settle_change(0x63);
+      if (pass == 4)
+      {
+         event_flush_kept_save_files(true, false);
+         wait_worker_done(h);
+         settle_change(0x64);
+      }
+      if (pass == 6)
+      {
+         autosave_deinit();
+         autosave_deinit_carry();
+         CHECK(autosave_init(false, 1),
+               "settle_restart_on_missed: start from off");
+         if (!(h = save_item_files.files[0].autosave))
+         {
+            settle_end();
+            return;
+         }
+         wait_requested(h);
+      }
+      memcpy(f1, image(), sizeof(f1));
+      w = writes();
+      autosave_deinit_carry();
+      CHECK(autosave_init(false, 1), "settle_restart_on_missed: restart");
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      settle_cap_rounds(h, 6);
+      CHECK(holds(srm_path, f1, 12),
+            "settle_restart_on_missed: the change not written");
+      if (pass == 5)
+         CHECK(writes() == w, "settle_restart_on_missed: written unchanged");
+      settle_end();
+   }
+}
+
 /* A finished save whose write fails after the cap: the file still
  * holds the cap's image, so the next wait backs nothing up. */
 static void test_settle_cap_failed_save(void)
@@ -20500,6 +20569,7 @@ int main(void)
    test_settle_handed_finished();
    test_settle_cap_saved_unchanged();
    test_settle_restart_torn_file();
+   test_settle_restart_on_missed();
    test_settle_cap_failed_save();
    test_settle_cap_save_in_commit();
    test_settle_cap_backup_took_image();
