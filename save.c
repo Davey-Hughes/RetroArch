@@ -2537,7 +2537,8 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
       int w         = retro_atomic_load_acquire_int(&handle->flush[slot]);
       int owed      = handle->flush_owed[slot] | (w & ~AUTOSAVE_FLUSH_BITS);
       if ((w & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_KEPT
-            | AUTOSAVE_FLUSH_PAID)) != AUTOSAVE_FLUSH_FULL)
+            | AUTOSAVE_FLUSH_PAID | AUTOSAVE_FLUSH_SNAPSHOT))
+            != AUTOSAVE_FLUSH_FULL)
          continue;
       for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)
       {

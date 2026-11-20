@@ -18143,6 +18143,62 @@ static void test_state_load_queued_main_write(void)
    event_save_items_deinit();
 }
 
+/* A state load while the game saves marks the settled copy X its
+ * worker has not written, then a save while true comes before the
+ * worker is done with the mark: pass 0 it was writing X, pass 1 it
+ * rested on X. The mark holds no image to back up; the copy before
+ * the load holds X. */
+static void test_state_load_snapshot_main_write(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char x[12], torn[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      h->interval = pass ? 1 : 0;
+      wram[0]     = 1;
+      memcpy(x, image(), sizeof(x));
+      worker_rename(srm_path, 2);
+      autosave_lock();
+      autosave_unlock();
+      if (!pass)
+         wait_rename_held();
+      snapshot_ready = false;
+      wram[0]        = 3;
+      memcpy(torn, image(), sizeof(torn));
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      if (pass)
+         wait_rename_held();
+      CHECK(     (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+               & AUTOSAVE_FLUSH_SNAPSHOT)
+            && autosave_main_pay(h, true),
+            "state_load_snapshot: no mark, or not left to the worker");
+      snapshot_ready = true;
+      wram[0]        = 4;
+      save_files();
+      worker_rename(NULL, 0);
+      wait_flushed(h);
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(srm_path, image(), 12)
+            && holding(BACKUPS, x, 12) == 1
+            && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
+            "state_load_snapshot: the copy before the load lost X");
+      CHECK(holding("cfg/recovery", torn, 12) == 1,
+            "state_load_snapshot: the image then not set aside");
+      event_save_items_deinit();
+   }
+}
+
 /* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
  * get_generation, unchanged while the game said true, so the worker
  * only checked. */
@@ -19637,6 +19693,7 @@ int main(void)
    test_stopped_leave_saving();
    test_state_load_saving_queued();
    test_state_load_queued_main_write();
+   test_state_load_snapshot_main_write();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
