@@ -18447,6 +18447,7 @@ static void test_state_load_refused_retired(void)
    unsigned char newer[12];
    unsigned char refused[12];
    unsigned char loaded[12];
+   char copy[PATH_MAX_LENGTH];
    struct retro_save_item items[1];
    autosave_t *h;
 
@@ -18475,7 +18476,8 @@ static void test_state_load_refused_retired(void)
    memcpy(refused, image(), sizeof(refused));
    event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
    CHECK(     !holds(srm_path, newer, 12) && !saved(srm_path)
-         && holding(BACKUPS, refused, 12) == 1,
+         && holding(BACKUPS, refused, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
          "state_load_refused: the flush written beside its writer, or not "
          "recovered");
    snapshot_ready = false;
@@ -18490,6 +18492,10 @@ static void test_state_load_refused_retired(void)
    CHECK(     holds(srm_path, loaded, 12)
          && !holds(srm_path, refused, 12),
          "state_load_refused: the replaced image over the loaded memory");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, copy,
+               sizeof(copy)) == 1
+         && holds(copy, newer, 12),
+         "state_load_refused: no copy of the file before the load");
    event_save_items_deinit();
 }
 
