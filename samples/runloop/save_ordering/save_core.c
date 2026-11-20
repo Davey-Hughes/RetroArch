@@ -6,12 +6,11 @@
  * the first byte of <path>. save_core_late_register() makes a later
  * retro_run() register a third item, "card", mid-game. The srm item is
  * flagged UNLOAD_WRITES, except in mode "free", where retro_unload_game()
- * frees its buffer. Mode "unflag" drops the flag in a SET inside
- * retro_unload_game(), after the power-off write, then frees the buffer;
- * "flagin" adds it there, before that write; "snapflag" too, with a
- * can_snapshot() for srm. "snapleave" drops srm from the set there,
- * after that write, with that can_snapshot(); "snapaddleave" adds the
- * flag first. */
+ * frees its buffer. In mode "frozen", a SET inside retro_unload_game()
+ * drops that flag and flags eep, before the power-off write, and one
+ * after it drops srm from the set. "snapflag" flags srm there, unflagged
+ * before, with a can_snapshot() for srm; "snapleave" drops srm from the
+ * set there, after that write, with that can_snapshot(). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,7 +71,7 @@ static int busy;
 static unsigned asks;
 /* snap_mode(): can_snapshot() says false for srm at the next call. */
 static int snap_armed;
-/* snapleave, snapaddleave: the next SET leaves srm out. */
+/* frozen, snapleave: the next SET leaves srm out. */
 static int srm_left;
 /* snapshot: can_snapshot() said true for item 1 since the load. */
 static unsigned eep_ready;
@@ -163,8 +162,7 @@ static int wants_legacy(void)
 
 static int snap_mode(void)
 {
-   return !strcmp(mode, "snapflag") || !strcmp(mode, "snapleave")
-      || !strcmp(mode, "snapaddleave");
+   return !strcmp(mode, "snapflag") || !strcmp(mode, "snapleave");
 }
 
 /* Converts by filling wram with 0x33; "refuse" refuses the first
@@ -230,10 +228,9 @@ static void register_items(unsigned n)
    items[0].num_segments  = 2;
    items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
    items[0].flags         = freed ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   if (!strcmp(mode, "unflag"))
+   if (!strcmp(mode, "frozen"))
       items[0].flags       = unloading ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   if (     !strcmp(mode, "flagin") || !strcmp(mode, "snapflag")
-         || !strcmp(mode, "snapaddleave"))
+   if (!strcmp(mode, "snapflag"))
       items[0].flags       = unloading ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    items[1]               = items[0];
    items[1].id            = "eep";
@@ -241,7 +238,8 @@ static void register_items(unsigned n)
    items[1].segments      = &eep_seg;
    items[1].num_segments  = 1;
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
-   items[1].flags         = 0;
+   items[1].flags         = !strcmp(mode, "frozen") && unloading
+      ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    if (wants_legacy())
       items[0].legacy_paths = legacy_names;
    if (!strcmp(mode, "exact"))
@@ -531,7 +529,7 @@ bool retro_load_game(const struct retro_game_info *game)
    log_line(line);
    if (game && game->path)
       check_file(game->path);
-   if (     (!strcmp(mode, "free") || !strcmp(mode, "unflag"))
+   if (     !strcmp(mode, "free")
          && !(freed = (uint8_t*)calloc(1, WRAM_SIZE)))
       return false;
 
@@ -576,20 +574,14 @@ bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t
 void retro_unload_game(void)
 {
    unloading = 1;
-   if (     !strcmp(mode, "flagin") || !strcmp(mode, "snapflag")
-         || !strcmp(mode, "snapaddleave"))
+   if (!strcmp(mode, "snapflag") || !strcmp(mode, "frozen"))
       register_items(2);
    wram[0] = 0x5a;
-   if (!strcmp(mode, "snapleave") || !strcmp(mode, "snapaddleave"))
+   if (!strcmp(mode, "snapleave") || !strcmp(mode, "frozen"))
    {
       srm_left = 1;
       register_items(2);
       srm_left = 0;
-   }
-   if (!strcmp(mode, "unflag"))
-   {
-      freed[0] = 0x5a;
-      register_items(2);
    }
    eep[0]  = 0xa5;
    if (freed)

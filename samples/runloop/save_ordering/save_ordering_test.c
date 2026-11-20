@@ -22,18 +22,18 @@
  *          retro_deinit().
  *  free    a core that frees an item's buffer in retro_unload_game():
  *          the close writes the image taken just before it.
- *  unload_set  a SET inside retro_unload_game() that drops UNLOAD_WRITES
- *          after the power-off write, or adds it before: the close
- *          writes that write.
- *  flagin_off  that SET with saves off, closed before the first frame:
- *          the power-off write goes to a recovery file.
- *  snapflag  that SET, can_snapshot() false at the close's save, true at
- *          the unload start and false after it: the file gets the image
- *          taken while true, the power-off write a recovery file.
+ *  frozen  SETs inside retro_unload_game() that change flags and drop
+ *          an item change nothing: each item is written as registered
+ *          when the unload began.
+ *  frozen_off  the same with saves off, closed before the first frame:
+ *          the flagged item's power-off write goes to a recovery file.
+ *  snapflag  a SET there that flags an item, can_snapshot() false at
+ *          the close's save, true at the unload start: the file gets the
+ *          image taken then, and nothing goes aside.
  *  snapleave  a SET there that drops the flagged item after the
- *          power-off write, can_snapshot() false then: the same, for an
- *          image taken while true at the close's save, or at the unload
- *          start before a SET there flagged the item.
+ *          power-off write, can_snapshot() false then: the final write
+ *          asks, the file keeps the image taken while true at the close's
+ *          save, the power-off write goes to a recovery file.
  *  layout  the item lanes, each named as it runs: legacy names
  *          (convert, refuse, reregister, fork), a file's tail (tail,
  *          exact, oldcore), items left out (conflict, issues, noget,
@@ -547,33 +547,32 @@ static void lane_free(void)
    printf("[%s] free\n", failures == before ? "ok" : "FAIL");
 }
 
-/* A SET inside retro_unload_game() that drops UNLOAD_WRITES after the
- * power-off write, the buffer then freed, or adds it before: the close
- * writes that write. */
-static void lane_unload_set(void)
+/* SETs inside retro_unload_game() drop srm's UNLOAD_WRITES and flag
+ * eep, then drop srm: srm is written after the unload, eep from its
+ * image before it, unchanged, so no file. */
+static void lane_frozen(void)
 {
    static char bin[PATH_MAX_LENGTH];
-   static const char *const modes[] = { "unflag", "flagin" };
    char srm[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
    unsigned char want[SRM_SIZE];
    unsigned before = failures;
-   unsigned i;
 
+   lane_file(srm, "frozen", "srm");
+   lane_file(eep, "frozen", "eep");
+   mode_start("frozen", bin);
+   core_wram()[2] = 0x77;
    memset(want, 0, sizeof(want));
    want[0] = 0x5a;
    want[2] = 0x77;
-   for (i = 0; i < 2; i++)
-   {
-      lane_file(srm, modes[i], "srm");
-      mode_start(modes[i], bin);
-      core_wram()[2] = 0x77;
-      switch_to(idle_bin);
-      CHECK(file_holds(srm, want, sizeof(want)),
-            "%s: the power-off write lost", modes[i]);
-      filestream_delete(bin);
-      filestream_delete(srm);
-   }
-   printf("[%s] unload_set\n", failures == before ? "ok" : "FAIL");
+   switch_to(idle_bin);
+   CHECK(file_holds(srm, want, sizeof(want)),
+         "frozen: srm not taken after the unload");
+   CHECK(!path_is_valid(eep), "frozen: eep's unload change written");
+   CHECK(!log_count("Unsaved progress"), "frozen: a recovery file");
+   filestream_delete(bin);
+   filestream_delete(srm);
+   printf("[%s] frozen\n", failures == before ? "ok" : "FAIL");
 }
 
 /* The close's image: @from, with idle's unload 0x5a and the game's
@@ -1033,16 +1032,16 @@ static void backups_block(bool on)
       filestream_delete(p);
 }
 
-static bool flagin_loaded(void)
+static bool frozen_loaded(void)
 {
    return !runloop_state_get_ptr()->content_switching
       && content_running()
-      && strstr(core_log() + log_mark, "load flagin_off.bin");
+      && strstr(core_log() + log_mark, "load frozen_off.bin");
 }
 
-/* flagin with no usable save folder, closed before its first frame:
- * the power-off write goes to a recovery file. */
-static void lane_flagin_off(void)
+/* frozen with no usable save folder, closed before its first frame:
+ * srm's power-off write goes to a recovery file, nothing of eep. */
+static void lane_frozen_off(void)
 {
    content_ctx_info_t info;
    char bin[PATH_MAX_LENGTH];
@@ -1053,10 +1052,10 @@ static void lane_flagin_off(void)
    char *dir_conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
    size_t at;
 
-   lane_file(bin, "flagin_off", "bin");
+   lane_file(bin, "frozen_off", "bin");
    /* A file: no folder can be made under it. */
-   lane_file(off, "flagin_off", "dir");
-   filestream_write_file(bin, "mode:flagin", 11);
+   lane_file(off, "frozen_off", "dir");
+   filestream_write_file(bin, "mode:frozen", 11);
    filestream_write_file(off, "x", 1);
    strlcpy(conf, dir_conf, sizeof(conf));
    fill_pathname_join(dir_conf, off, "saves", DIR_MAX_LENGTH);
@@ -1066,104 +1065,88 @@ static void lane_flagin_off(void)
    log_mark = strlen(core_log());
    path_set(RARCH_PATH_CORE, core_path);
    CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
-            NULL, NULL), "flagin_off: did not start");
-   run_until(flagin_loaded);
-   CHECK(flagin_loaded(), "flagin_off: did not load");
+            NULL, NULL), "frozen_off: did not start");
+   run_until(frozen_loaded);
+   CHECK(frozen_loaded(), "frozen_off: did not load");
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
    strlcpy(dir_conf, conf, DIR_MAX_LENGTH);
    CHECK(     strstr(core_log() + log_mark, "unload\ndeinit\n")
          && !strstr(core_log() + log_mark, "run\n"),
-         "flagin_off: not closed before its first frame:\n%s",
+         "frozen_off: not closed before its first frame:\n%s",
          core_log() + log_mark);
    memset(want, 0, sizeof(want));
    want[0] = 0x5a;
    CHECK(     log_count("Unsaved progress") == 1
          && recovered(&at, want, sizeof(want)),
-         "flagin_off: the power-off write not recovered alone");
+         "frozen_off: the power-off write not recovered alone");
    filestream_delete(bin);
    filestream_delete(off);
-   printf("[%s] flagin_off\n", failures == before ? "ok" : "FAIL");
+   printf("[%s] frozen_off\n", failures == before ? "ok" : "FAIL");
 }
 
-/* flagin with a can_snapshot() saying false at the close's save, true
- * at the unload start and false after retro_unload_game(): the file
- * gets the image taken while true, the power-off write is recovered. */
+/* srm unflagged at the unload start, can_snapshot() false at the
+ * close's save and true at the unload start; a SET in
+ * retro_unload_game() flags it: the file gets the image taken at the
+ * unload start, nothing is asked after it, nothing goes aside. */
 static void lane_snapflag(void)
 {
    static char bin[PATH_MAX_LENGTH];
    char srm[PATH_MAX_LENGTH];
    unsigned char took[SRM_SIZE];
-   unsigned char off[SRM_SIZE];
    unsigned before = failures;
-   size_t at;
 
    lane_file(srm, "snapflag", "srm");
    mode_start("snapflag", bin);
-   at             = ra_log_mark;
    core_wram()[2] = 0x77;
    core_snap_arm();
    switch_to(idle_bin);
-   CHECK(strstr(core_log() + log_mark, "snap 0\nsnap 1\nunload\nsnap 0\n")
+   CHECK(strstr(core_log() + log_mark, "snap 0\nsnap 1\nunload\ndeinit\n")
          != NULL, "snapflag: can_snapshot() not asked as planned:\n%s",
          core_log() + log_mark);
    memset(took, 0, sizeof(took));
    took[2] = 0x77;
-   memcpy(off, took, sizeof(off));
-   off[0]  = 0x5a;
    CHECK(file_holds(srm, took, sizeof(took)),
-         "snapflag: not the image taken while can_snapshot said true");
-   CHECK(     log_count("Unsaved progress: \"") == 1
-         && recovered(&at, off, sizeof(off)),
-         "snapflag: the power-off write not recovered alone");
+         "snapflag: not the image taken at the unload start");
+   CHECK(!log_count("Unsaved progress"), "snapflag: a recovery file");
    filestream_delete(bin);
    filestream_delete(srm);
    printf("[%s] snapflag\n", failures == before ? "ok" : "FAIL");
 }
 
-/* srm leaves the set in a SET inside retro_unload_game(), after the
- * power-off write, can_snapshot() false then: flagged throughout and
- * true at the close's save, or flagged by an earlier SET there and true
- * at the unload start. The file gets the image taken while true, the
- * power-off write is recovered. */
+/* srm, flagged throughout, leaves the set in a SET inside
+ * retro_unload_game(), after the power-off write; can_snapshot() true
+ * at the close's save, false after the unload. The final write asks:
+ * the file keeps the image taken while true, the power-off write goes
+ * to a recovery file. */
 static void lane_snapleave(void)
 {
-   static const char *const modes[] = { "snapleave", "snapaddleave" };
-   static const char *const asks[]  = { "snap 1\nsnap 0\nunload\n",
-      "snap 0\nsnap 1\nsnap 0\nunload\n" };
    static char bin[PATH_MAX_LENGTH];
    char srm[PATH_MAX_LENGTH];
    unsigned char took[SRM_SIZE];
    unsigned char off[SRM_SIZE];
    unsigned before = failures;
-   unsigned k;
    size_t at;
 
    memset(took, 0, sizeof(took));
    took[2] = 0x77;
    memcpy(off, took, sizeof(off));
    off[0]  = 0x5a;
-   for (k = 0; k < 2; k++)
-   {
-      lane_file(srm, modes[k], "srm");
-      mode_start(modes[k], bin);
-      at             = ra_log_mark;
-      core_wram()[2] = 0x77;
-      if (k)
-         core_snap_arm();
-      switch_to(idle_bin);
-      CHECK(strstr(core_log() + log_mark, asks[k]) != NULL,
-            "%s: can_snapshot() not asked as planned:\n%s", modes[k],
-            core_log() + log_mark);
-      CHECK(file_holds(srm, took, sizeof(took)),
-            "%s: not the image taken while can_snapshot said true",
-            modes[k]);
-      CHECK(     log_count("Unsaved progress: \"") == 1
-            && recovered(&at, off, sizeof(off)),
-            "%s: the power-off write not recovered alone", modes[k]);
-      filestream_delete(bin);
-      filestream_delete(srm);
-   }
+   lane_file(srm, "snapleave", "srm");
+   mode_start("snapleave", bin);
+   at             = ra_log_mark;
+   core_wram()[2] = 0x77;
+   switch_to(idle_bin);
+   CHECK(strstr(core_log() + log_mark, "snap 1\nunload\nsnap 0\ndeinit\n")
+         != NULL, "snapleave: can_snapshot() not asked as planned:\n%s",
+         core_log() + log_mark);
+   CHECK(file_holds(srm, took, sizeof(took)),
+         "snapleave: not the image taken while can_snapshot said true");
+   CHECK(     log_count("Unsaved progress: \"") == 1
+         && recovered(&at, off, sizeof(off)),
+         "snapleave: the power-off write not recovered alone");
+   filestream_delete(bin);
+   filestream_delete(srm);
    printf("[%s] snapleave\n", failures == before ? "ok" : "FAIL");
 }
 
@@ -1792,8 +1775,8 @@ int main(int argc, char *argv[])
    lane_late();
    lane_close();
    lane_free();
-   lane_unload_set();
-   lane_flagin_off();
+   lane_frozen();
+   lane_frozen_off();
    lane_snapflag();
    lane_snapleave();
    lane_layout();

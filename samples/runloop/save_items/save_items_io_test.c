@@ -608,6 +608,9 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    struct save_items_paths paths;
    if (!save_items_can_register())
       return false;
+   /* Inside retro_unload_game(): changes nothing (libretro.h) */
+   if (save_items_state_get_ptr()->unloading)
+      return true;
    memset(&iface, 0, sizeof(iface));
    memset(&paths, 0, sizeof(paths));
    paths.savefile          = set_savefile;
@@ -4630,8 +4633,8 @@ static void test_final_write(void)
          "final_write: a departed item's image dropped");
    event_save_items_deinit();
 
-   /* A SET from inside retro_unload_game(): the item leaves as an
-    * orphan with its image from before the unload. */
+   /* A SET from inside retro_unload_game() changes nothing: the image
+    * from before the unload is written. */
    start();
    items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
@@ -4747,8 +4750,9 @@ static void test_final_write_saves_off(void)
 }
 
 /* Saves off: the final write also recovers each departed item's last
- * image, one that left inside retro_unload_game() too (its image from
- * before the unload); not one that left before the first frame. */
+ * image; not one that left before the first frame. A SET inside
+ * retro_unload_game() changes nothing: the item's image from before the
+ * unload is recovered. */
 static void test_final_write_saves_off_departed(void)
 {
    unsigned pass;
@@ -4783,17 +4787,21 @@ static void test_final_write_saves_off_departed(void)
          CHECK(!recovered(),
                "final_write_saves_off_departed: left before the first "
                "frame, recovered");
+      else if (pass == 1)
+         CHECK(     recovered() == 1 && !save_item_files.num_orphans
+               && !(save_item_files.files[0].file->rec_flags
+                  & SAVE_FILE_REC_UNSYNCED)
+               && holding("cfg/recovery", want, sizeof(want)) == 1,
+               "final_write_saves_off_departed: a SET inside the unload "
+               "changed what was recovered");
       else
          CHECK(     recovered() == 1
                && save_item_files.num_orphans == 1
                && !(save_item_files.orphans[0].file->rec_flags
                   & SAVE_FILE_REC_UNSYNCED)
-               && holding("cfg/recovery", want,
-                  pass ? sizeof(want) : sizeof(card)) == 1,
-               pass ? "final_write_saves_off_departed: left inside the "
-                      "unload, not recovered"
-                    : "final_write_saves_off_departed: the last image not "
-                      "recovered");
+               && holding("cfg/recovery", want, sizeof(card)) == 1,
+               "final_write_saves_off_departed: the last image not "
+               "recovered");
       CHECK(!exists(srm_path) && !exists(card_path),
             "final_write_saves_off_departed: written with saves off");
       event_save_items_deinit();
@@ -4885,72 +4893,11 @@ static void test_final_write_saves_off_type_no_frame(void)
    }
 }
 
-/* As final_write_saves_off_no_frame, a SET inside the unload adding
- * UNLOAD_WRITES before the power-off write. Passes 2 and 3: at a
- * filled item's file, as final_write_saves_off_type_no_frame. Odd
- * passes write nothing. */
-static void test_final_write_saves_off_flag_in_unload(void)
-{
-   unsigned pass;
-   for (pass = 0; pass < 4; pass++)
-   {
-      unsigned char want[sizeof(card)];
-      struct retro_save_item items[1];
-      bool other = pass > 1;
-      bool wrote = !(pass & 1);
-
-      start();
-      if (other)
-      {
-         memset(card, 0, sizeof(card));
-         put(card_path, "abcdef", 6);
-         items[0]        = card_item("a", card_path);
-         items[0].format = "core:a";
-         register_items(items, 1);
-         event_load_save_files(false);
-         card[1]         = 0x44;
-         items[0]        = buffer_item("b", card_path);
-         items[0].format = "core:b";
-         register_items(items, 1);
-         event_save_items_fill(false);
-      }
-      else
-      {
-         items[0] = card_item("card", card_path);
-         register_items(items, 1);
-         event_load_save_files(false);
-      }
-      event_save_items_unloading(false, true);
-      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-      register_items(items, 1);
-      if (wrote && other)
-         wram[0] = 0x5a;
-      else if (wrote)
-         card[0] = 7;
-      memcpy(want, card, sizeof(want));
-      event_save_items_final(false, false, true);
-      CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
-                 == (unsigned)wrote
-            && (!wrote || (other
-                  ? holding("cfg/recovery", image(), 12)
-                  : holding("cfg/recovery", want, sizeof(want))) == 1)
-            && (!wrote || !(save_item_files.files[0].file->rec_flags
-                  & SAVE_FILE_REC_UNSYNCED)),
-            wrote ? "final_write_saves_off_flag_in_unload: the power-off "
-                    "write not recovered alone"
-                  : "final_write_saves_off_flag_in_unload: recovered with "
-                    "nothing written");
-      CHECK(other ? holds(card_path, "abcdef", 6) : !exists(card_path),
-            "final_write_saves_off_flag_in_unload: written with saves off");
-      event_save_items_deinit();
-   }
-}
-
-/* A SET from inside retro_unload_game() reads nothing of an item not
- * flagged UNLOAD_WRITES, as the core may have freed it: the item
- * leaves with its image from before the unload, or its file keeps its
- * last finished save and the image then goes aside. A flagged item is
- * read at the SET. */
+/* A SET from inside retro_unload_game() changes nothing, and reads no
+ * item not flagged UNLOAD_WRITES, as the core may have freed it: the
+ * item is written from its image before the unload, or its file keeps
+ * its last finished save and the image then goes aside. A flagged item
+ * is read after the unload. */
 static void test_set_in_unload(void)
 {
    unsigned pass;
@@ -5041,7 +4988,7 @@ static void test_set_in_unload(void)
             break;
          case 5:
             CHECK(holds(srm_path, image(), 12),
-                  "set_in_unload: a flagged item not read at the SET");
+                  "set_in_unload: a flagged item not read after the unload");
             break;
          default:
             CHECK(holds(srm_path, before, 12),
@@ -5052,10 +4999,11 @@ static void test_set_in_unload(void)
    }
 }
 
-/* A SET inside retro_unload_game() that cuts an item not flagged
- * UNLOAD_WRITES takes the cut bytes from its image before the unload,
- * never from the buffer the core freed. Pass 1: a flagged item's are
- * read at the SET; 2: no image was taken; 3: never filled. */
+/* A SET inside retro_unload_game() that cuts an item changes nothing:
+ * no cut bytes are kept; an item not flagged UNLOAD_WRITES is written
+ * from its image before the unload, never from the buffer the core
+ * freed. Pass 1: flagged, written from the buffer it registered, after
+ * the unload; 2: no image was taken; 3: never filled. */
 static void test_cut_in_unload(void)
 {
    unsigned pass;
@@ -5088,8 +5036,7 @@ static void test_cut_in_unload(void)
       /* retro_unload_game(): a power-off write; the buffer is freed,
        * unless flagged, and a shorter one registers */
       memset(heap + 8, 0x33, 4);
-      memcpy(want, head, 8);
-      memcpy(want + 8, heap + 8, 4);
+      memcpy(want, heap, sizeof(want));
       if (pass != 1)
       {
          free(heap);
@@ -5099,33 +5046,16 @@ static void test_cut_in_unload(void)
       seg.size = 8;
       register_items(items, 1);
       it = &save_items_state_get_ptr()->current->items[0];
-      switch (pass)
-      {
-         case 0:
-            CHECK(     it->tail_size == 4
-                  && !memcmp(it->tail, before + 8, 4),
-                  "cut_in_unload: the cut bytes not the image's before "
-                  "the unload");
-            break;
-         case 1:
-            CHECK(     it->tail_size == 4
-                  && !memcmp(it->tail, want + 8, 4),
-                  "cut_in_unload: a flagged item's cut bytes not read at "
-                  "the SET");
-            break;
-         default:
-            CHECK(!it->tail_size,
-                  "cut_in_unload: bytes kept from a freed buffer");
-            break;
-      }
+      CHECK(!it->tail_size && it->item.segments[0].size == 12,
+            "cut_in_unload: the SET changed the item");
       event_save_items_final(sram, false, false);
       if (pass == 0)
          CHECK(holds(srm_path, before, 12),
                "cut_in_unload: not the image before the unload");
       else if (pass == 1)
          CHECK(holds(srm_path, want, 12),
-               "cut_in_unload: a flagged item's image after the unload "
-               "not written");
+               "cut_in_unload: a flagged item's registered buffer not "
+               "written after the unload");
       else
          CHECK(!exists(srm_path), "cut_in_unload: written");
       event_save_items_deinit();
@@ -5134,196 +5064,102 @@ static void test_cut_in_unload(void)
    }
 }
 
-/* A SET inside retro_unload_game() that drops UNLOAD_WRITES after the
- * power-off write: the item is read at the SET, never after it, as
- * the core may then free it. */
-static void test_unload_drops_flag(void)
-{
-   unsigned char want[12];
-   struct retro_save_item items[1];
-   struct retro_save_segment seg;
-   unsigned char *heap = (unsigned char*)malloc(12);
-
-   if (!heap)
-      return;
-   start();
-   memset(heap, 0x11, 12);
-   seg.data              = heap;
-   seg.size              = 12;
-   items[0]              = buffer_item("srm", srm_path);
-   items[0].segments     = &seg;
-   items[0].num_segments = 1;
-   items[0].flags        = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   register_items(items, 1);
-   event_load_save_files(false);
-   heap[2] = 0x77;
-   event_save_items_unloading(true, false);
-   /* retro_unload_game(): the power-off write, the SET, the free */
-   heap[0] = 0x5a;
-   memcpy(want, heap, sizeof(want));
-   items[0].flags = 0;
-   register_items(items, 1);
-   free(heap);
-   event_save_items_final(true, false, false);
-   CHECK(holds(srm_path, want, sizeof(want)),
-         "unload_drops_flag: the power-off write lost");
-   event_save_items_deinit();
-}
-
-/* A SET inside retro_unload_game() that adds UNLOAD_WRITES before the
- * power-off write: the image after the unload is written. */
-static void test_unload_adds_flag(void)
-{
-   struct retro_save_item items[1];
-
-   start();
-   items[0] = buffer_item("srm", srm_path);
-   register_items(items, 1);
-   event_load_save_files(false);
-   wram[2] = 0x77;
-   event_save_items_unloading(true, false);
-   items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   register_items(items, 1);
-   wram[0] = 0x5a;
-   event_save_items_final(true, false, false);
-   CHECK(holds(srm_path, image(), 12),
-         "unload_adds_flag: the power-off write lost");
-   event_save_items_deinit();
-}
-
-/* The real close, no writer: the close's save while can_snapshot()
- * says false, true at the unload start (that write done), then in
- * retro_unload_game() the ops (a: a SET adds UNLOAD_WRITES, d: drops
- * it, w: a write, f: false) and the power-off write, false after it.
- * The file gets the image taken while true, the later one goes aside.
- * Pass 1 is flagged at the start. Pass 3: false at the unload start
- * too, as flagged throughout. Pass 4: saves off, the power-off write
- * recovered alone. */
-static void test_unload_adds_flag_settled(void)
-{
-   static const char *const ops[] = { "a", "da", "awfd", "a", "a" };
-   unsigned pass;
-   for (pass = 0; pass < 5; pass++)
-   {
-      unsigned char took[12];
-      unsigned char late[12];
-      struct retro_save_item items[1];
-      const char *p;
-      bool sram = pass != 4;
-
-      start();
-      use_can_snapshot = true;
-      items[0] = buffer_item("srm", srm_path);
-      if (pass == 1)
-         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-      register_items(items, 1);
-      event_load_save_files(false);
-      snapshot_ready = false;
-      wram[0]        = 5;
-      if (sram)
-         save_files();
-      snapshot_ready = pass != 3;
-      wram[0]        = 8;
-      memcpy(took, image(), sizeof(took));
-      event_save_items_unloading(sram, !sram);
-      for (p = ops[pass]; *p; p++)
-      {
-         if (*p == 'a' || *p == 'd')
-         {
-            items[0].flags = *p == 'a' ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
-            register_items(items, 1);
-         }
-         else if (*p == 'w')
-            wram[0] = 7;
-         else
-            snapshot_ready = false;
-      }
-      /* Pass 2: read at the drop, not after it */
-      memcpy(late, image(), sizeof(late));
-      snapshot_ready = false;
-      wram[0]        = 6;
-      if (pass != 2)
-         memcpy(late, image(), sizeof(late));
-      event_save_items_final(sram, false, !sram);
-      if (!sram)
-         CHECK(     recovered() == 1
-               && holding("cfg/recovery", late, 12) == 1
-               && !exists(srm_path),
-               "unload_adds_flag_settled: saves off, the power-off "
-               "write not recovered alone");
-      else if (pass == 3)
-         CHECK(holds(srm_path, late, 12) && !recovered(),
-               "unload_adds_flag_settled: not as flagged throughout");
-      else
-      {
-         CHECK(holds(srm_path, took, 12) && image_files(took, 12) == 1,
-               "unload_adds_flag_settled: not the image taken while "
-               "can_snapshot said true");
-         CHECK(holding("cfg/recovery", late, 12) == 1 && recovered() == 1,
-               "unload_adds_flag_settled: the later image not set aside");
-      }
-      event_save_items_deinit();
-   }
-}
-
-/* The real close, no writer: an item flagged UNLOAD_WRITES leaves in a
- * SET inside retro_unload_game(), after a write, while can_snapshot()
- * says false. The file gets the image taken while true, the one at the
- * SET goes aside. Pass 0: the close's save took it. Pass 1: unflagged
- * until a SET in the unload, the unload start took it. Pass 2: true at
- * the SET, the image is read there. */
-static void test_unload_leaves_settled(void)
+/* SETs inside retro_unload_game() change nothing: they drop srm's
+ * UNLOAD_WRITES, then srm; add card's; remove heap, which the core
+ * freed; and add an item. Each is written as registered when the
+ * unload began: srm after it, card and heap from their images before
+ * it. Pass 1: saves off, each recovered. Pass 2: can_snapshot() false
+ * from the unload start: the files keep the last save, those images go
+ * aside. */
+static void test_unload_set_frozen(void)
 {
    unsigned pass;
    for (pass = 0; pass < 3; pass++)
    {
-      unsigned char took[12];
-      unsigned char late[12];
-      struct retro_save_item items[1];
+      unsigned char srm_old[12], card_old[sizeof(card)], heap_old[4];
+      unsigned char card_was[sizeof(card)], heap_was[4], added[4];
+      struct retro_save_item items[3];
+      struct retro_save_segment heap_seg, added_seg;
+      unsigned char *heap = (unsigned char*)malloc(4);
+      bool sram           = pass != 1;
 
+      if (!heap)
+         return;
       start();
-      use_can_snapshot = true;
-      items[0] = buffer_item("srm", srm_path);
-      if (pass != 1)
-         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-      register_items(items, 1);
+      memset(heap, 0x11, 4);
+      memset(added, 0x66, sizeof(added));
+      heap_seg.data         = heap;
+      heap_seg.size         = 4;
+      added_seg.data        = added;
+      added_seg.size        = sizeof(added);
+      items[0]              = buffer_item("srm", srm_path);
+      items[0].flags        = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      items[1]              = card_item("card", card_path);
+      items[2]              = buffer_item("heap", eep_path);
+      items[2].segments     = &heap_seg;
+      items[2].num_segments = 1;
+      use_can_snapshot      = pass == 2;
+      register_items(items, 3);
       event_load_save_files(false);
-      snapshot_ready = pass != 1;
-      wram[0]        = 5;
-      memcpy(took, image(), sizeof(took));
-      save_files();
-      snapshot_ready = true;
-      wram[0]        = 8;
       if (pass == 1)
-         memcpy(took, image(), sizeof(took));
-      event_save_items_unloading(true, false);
-      if (pass == 1)
-      {
-         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-         register_items(items, 1);
-      }
-      if (pass != 2)
-      {
-         wram[0]        = 7;
-         snapshot_ready = false;
-      }
-      memcpy(late, image(), sizeof(late));
-      register_items(NULL, 0);
-      snapshot_ready = false;
-      wram[0]        = 6;
-      event_save_items_final(true, false, false);
+         event_seed_recovered_save_files();
+      wram[0] = 1;
+      card[0] = 2;
+      heap[0] = 3;
       if (pass == 2)
-         CHECK(holds(srm_path, late, 12) && !recovered(),
-               "unload_leaves_settled: not read at the SET while "
-               "can_snapshot said true");
+         save_files();
+      memcpy(srm_old, image(), sizeof(srm_old));
+      memcpy(card_old, card, sizeof(card_old));
+      memcpy(heap_old, heap, sizeof(heap_old));
+      snapshot_ready = pass != 2;
+      wram[1]        = 4;
+      card[1]        = 5;
+      heap[1]        = 6;
+      memcpy(card_was, card, sizeof(card_was));
+      memcpy(heap_was, heap, sizeof(heap_was));
+      event_save_items_unloading(sram, !sram);
+      /* retro_unload_game(): heap freed, the SETs, power-off writes */
+      memset(heap, 0xdd, 4);
+      free(heap);
+      items[0].flags        = 0;
+      items[1].flags        = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      items[2]              = buffer_item("added", sav_path);
+      items[2].segments     = &added_seg;
+      items[2].num_segments = 1;
+      register_items(items, 3);
+      wram[2]  = 0x5a;
+      card[2]  = 0x5b;
+      added[0] = 0x5c;
+      register_items(items + 1, 2);
+      event_save_items_final(sram, false, !sram);
+      if (pass == 1)
+         CHECK(     recovered() == 3
+               && holding("cfg/recovery", image(), 12) == 1
+               && holding("cfg/recovery", card_was, sizeof(card_was)) == 1
+               && holding("cfg/recovery", heap_was, sizeof(heap_was)) == 1
+               && !exists(srm_path) && !exists(card_path)
+               && !exists(eep_path),
+               "unload_set_frozen: saves off, not each image as "
+               "registered at the unload start recovered");
       else
       {
-         CHECK(holds(srm_path, took, 12) && image_files(took, 12) == 1,
-               "unload_leaves_settled: not the image taken while "
-               "can_snapshot said true");
-         CHECK(holding("cfg/recovery", late, 12) == 1 && recovered() == 1,
-               "unload_leaves_settled: the image at the SET not set aside");
+         CHECK(holds(srm_path, pass ? srm_old : image(), 12),
+               "unload_set_frozen: srm not taken after the unload");
+         CHECK(     holds(card_path, pass ? card_old : card_was,
+                     sizeof(card))
+               && holds(eep_path, pass ? heap_old : heap_was, 4),
+               "unload_set_frozen: card or heap not taken before the "
+               "unload");
+         CHECK(     recovered() == (pass ? 3u : 0u)
+               && (!pass
+                  || (   holding("cfg/recovery", image(), 12) == 1
+                      && holding("cfg/recovery", card_was,
+                         sizeof(card_was)) == 1
+                      && holding("cfg/recovery", heap_was,
+                         sizeof(heap_was)) == 1)),
+               "unload_set_frozen: not each later image set aside");
       }
+      CHECK(!exists(sav_path), "unload_set_frozen: the added item written");
       event_save_items_deinit();
    }
 }
@@ -17875,9 +17711,10 @@ static void test_close_aside_stopped(void)
 }
 
 /* A SET inside the unload adding UNLOAD_WRITES while the image its
- * retired writer refused waits, the game still saving: as for an item
- * flagged throughout (pass 1), the file gets that image and the later
- * ones go aside. */
+ * retired writer refused waits, the game still saving, changes nothing:
+ * the file gets that image, the one at the unload start goes aside and
+ * the power-off write is in no file. Pass 1: flagged throughout, the
+ * power-off write goes aside too. */
 static void test_unload_adds_flag_stopped(void)
 {
    unsigned pass;
@@ -17933,8 +17770,8 @@ static void test_unload_adds_flag_stopped(void)
       CHECK(holds(srm_path, refused, 12) && image_files(refused, 12) == 1,
             "unload_adds_flag_stopped: not the last finished save");
       CHECK(     holding("cfg/recovery", mid, 12) == 1
-            && holding("cfg/recovery", off, 12) == 1,
-            "unload_adds_flag_stopped: an image not set aside");
+            && holding("cfg/recovery", off, 12) == pass,
+            "unload_adds_flag_stopped: not each image set aside once");
       event_save_items_deinit();
    }
 }
@@ -18125,13 +17962,9 @@ int main(void)
    test_final_write_saves_off_departed();
    test_final_write_saves_off_no_frame();
    test_final_write_saves_off_type_no_frame();
-   test_final_write_saves_off_flag_in_unload();
    test_set_in_unload();
    test_cut_in_unload();
-   test_unload_drops_flag();
-   test_unload_adds_flag();
-   test_unload_adds_flag_settled();
-   test_unload_leaves_settled();
+   test_unload_set_frozen();
    test_snapshot_close_unthreaded();
    test_unthreaded_kept_across_frames();
    test_close_aside();
