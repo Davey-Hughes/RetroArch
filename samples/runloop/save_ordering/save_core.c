@@ -114,6 +114,7 @@ static void log_line(const char *line)
    if (len + strlen(line) + 2 > sizeof(log_buf))
    {
       fprintf(stderr, "FAIL save_core.c: the log is full at \"%s\"\n", line);
+      fflush(NULL);
       abort();
    }
    strcpy(log_buf + len, line);
