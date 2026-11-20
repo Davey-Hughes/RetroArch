@@ -5268,9 +5268,7 @@ static bool autosave_fill_item(autosave_t *h)
    if (!settled && !h->cap_owed)
    {
       h->cap_owed = true;
-      if (r->stopped && r->stopped_old)
-         save_item_stopped_recover(r, it->path);
-      else if (r->stopped)
+      if (r->stopped)
          autosave_item_take_stopped(h, r, drop);
       if (h->snapshot_put)
          save_file_owe(h->file, SAVE_BACKUP_MID_SAVE);
