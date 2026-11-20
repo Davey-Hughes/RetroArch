@@ -11395,11 +11395,12 @@ static void test_settle_cap_quiet_end_failed(void)
  * so T1 is finished, then a restart (a disk append's); pass 1: a
  * restart inside it, so nothing new; pass 2: autosave off, a save
  * while true F1, autosave on; pass 3: that save before the restart;
- * pass 4: a kept flush of F1 before it. */
+ * pass 4: a kept flush of F1 before it; passes 5 and 6: as 3 and 4,
+ * with no restart. */
 static void test_settle_cap_backup_next_wait(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 5; pass++)
+   for (pass = 0; pass < 7; pass++)
    {
       unsigned char f0[12], f1[12];
       autosave_t *h;
@@ -11422,7 +11423,7 @@ static void test_settle_cap_backup_next_wait(void)
          snapshot_ready = true;
          settle_change(0x63);
          memcpy(f1, image(), sizeof(f1));
-         if (pass == 4)
+         if (pass == 4 || pass == 6)
          {
             event_flush_kept_save_files(true, false);
             wait_worker_done(h);
@@ -11430,16 +11431,20 @@ static void test_settle_cap_backup_next_wait(void)
          else
             CHECK(save_files(), "settle_cap_backup_next_wait: the save");
       }
-      if (pass >= 3)
+      if (pass == 3 || pass == 4)
          autosave_deinit();
       snapshot_ready = false;
-      CHECK(autosave_init(false, 1), "settle_cap_backup_next_wait: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (pass < 5)
       {
-         settle_end();
-         return;
+         CHECK(autosave_init(false, 1),
+               "settle_cap_backup_next_wait: restart");
+         if (!(h = save_item_files.files[0].autosave))
+         {
+            settle_end();
+            return;
+         }
+         wait_requested(h);
       }
-      wait_requested(h);
       settle_change(0x62);
       settle_cap_rounds(h, 6);
       CHECK(     holds(srm_path, image(), 12)
@@ -11449,6 +11454,48 @@ static void test_settle_cap_backup_next_wait(void)
             ? "settle_cap_backup_next_wait: a cap's image backed up"
             : "settle_cap_backup_next_wait: the finished image not backed "
               "up");
+      settle_end();
+   }
+}
+
+/* A save while true inside a wait, before its cap, ends that wait:
+ * the next wait waits its own cap. Pass 0 SAVE_FILES, pass 1 a kept
+ * flush. */
+static void test_settle_cap_saved_in_wait(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      autosave_t *h;
+      unsigned i;
+      int w;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      snapshot_ready = false;
+      settle_change(0x71);
+      capture(h);
+      runloop_st.core_frames += 3 * AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      snapshot_ready = true;
+      settle_change(0x72);
+      if (pass)
+         event_flush_kept_save_files(true, false);
+      else
+         CHECK(save_files(), "settle_cap_saved_in_wait: the save");
+      wait_worker_done(h);
+      CHECK(holds(srm_path, image(), 12),
+            "settle_cap_saved_in_wait: not saved");
+      w              = writes();
+      snapshot_ready = false;
+      settle_change(0x73);
+      for (i = 0; i < 4; i++)
+      {
+         runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+         capture(h);
+         wait_worker_done(h);
+      }
+      CHECK(writes() == w && !h->cap_owed,
+            "settle_cap_saved_in_wait: copied before the cap");
       settle_end();
    }
 }
@@ -19719,6 +19766,7 @@ int main(void)
    test_settle_cap_backup_quiet_end();
    test_settle_cap_quiet_end_failed();
    test_settle_cap_backup_next_wait();
+   test_settle_cap_saved_in_wait();
    test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();

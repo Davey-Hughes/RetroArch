@@ -2393,6 +2393,12 @@ static bool autosave_flush(autosave_t *handle, const void *data,
    handle->snapshot_last  = false;
    handle->newest_settled = settled;
    handle->newest_torn    = false;
+   /* A finished image ends any wait: the next cap backs it up */
+   if (settled)
+   {
+      handle->refusing = false;
+      handle->cap_owed = false;
+   }
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -4624,6 +4630,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       r->autosave->newest_settled = settled && ok;
       r->autosave->newest_torn    = false;
       r->autosave->reissued      = live && ok;
+      /* As autosave_flush() */
+      if (settled)
+      {
+         r->autosave->refusing = false;
+         r->autosave->cap_owed = false;
+      }
    }
 #endif
    r->settled = settled && ok;
