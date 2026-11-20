@@ -5264,15 +5264,17 @@ static bool autosave_fill_item(autosave_t *h)
           && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
           ? it->tail_size : 0;
    /* The cap's first copy in a wait: the last finished image, a
-    * settled copy not written yet or the file, is backed up first */
+    * settled copy not written yet or the file, is backed up first;
+    * none when the newest was taken mid-save */
    if (!settled && !h->cap_owed)
    {
-      h->cap_owed = true;
+      bool finished = r->stopped || h->newest_settled;
+      h->cap_owed   = true;
       if (r->stopped)
          autosave_item_take_stopped(h, r, drop);
-      if (h->snapshot_put)
+      if (finished && h->snapshot_put)
          save_file_owe(h->file, SAVE_BACKUP_MID_SAVE);
-      else
+      else if (finished)
       {
          autosave_item_owe(h, 1 << SAVE_BACKUP_MID_SAVE);
          if (autosave_flush_waiting(h))

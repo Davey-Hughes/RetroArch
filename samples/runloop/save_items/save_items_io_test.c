@@ -11241,6 +11241,81 @@ static void test_settle_cap_backup_once(void)
    settle_end();
 }
 
+/* A wait whose end a check saw with a change, no copy taken: the next
+ * wait's cap backs up nothing, as the file holds an image taken while
+ * the game was saving */
+static void test_settle_cap_backup_torn(void)
+{
+   unsigned char done[12];
+   unsigned char torn[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   memcpy(done, image(), sizeof(done));
+   snapshot_ready = false;
+   settle_change(0x41);
+   settle_cap_rounds(h, 6);
+   memcpy(torn, image(), sizeof(torn));
+   snapshot_ready = true;
+   settle_change(0x42);
+   w = writes();
+   runloop_st.core_frames += 10;
+   capture(h);
+   wait_worker_done(h);
+   CHECK(     writes() == w && holds(srm_path, torn, 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+         "settle_cap_backup_torn: the first wait not as expected");
+   snapshot_ready = false;
+   settle_change(0x43);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+         && holding(BACKUPS, done, 12) == 1
+         && !holding(BACKUPS, torn, 12),
+         "settle_cap_backup_torn: an image taken mid-save backed up");
+   settle_end();
+
+   /* A stopped worker's finished image, over a file that holds one
+    * taken mid-save: written and backed up first */
+   start();
+   use_can_snapshot = true;
+   items[0]         = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   snapshot_ready = false;
+   wram[0]        = 0x44;
+   settle_cap_rounds(h, 6);
+   snapshot_ready = true;
+   wram[0]        = 0x45;
+   memcpy(done, image(), sizeof(done));
+   CHECK(autosave_fill_item(h), "settle_cap_backup_torn: no snapshot");
+   retro_atomic_store_release_int(&h->quit, 1);
+   retro_atomic_store_release_int(&h->snapshot_requested, 0);
+   retro_eventcount_notify(&h->ec);
+   autosave_deinit();
+   if (     !save_item_files.files[0].stopped
+         || save_item_files.files[0].settled
+         || !(h = start_autosave(false)))
+   {
+      CHECK(0, "settle_cap_backup_torn: no stopped image over a torn "
+            "file, or no restart");
+      autosave_deinit();
+      return;
+   }
+   snapshot_ready = false;
+   wram[0]        = 0x46;
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, done, sizeof(done)) == 1,
+         "settle_cap_backup_torn: a stopped worker's finished image not "
+         "backed up");
+   autosave_deinit();
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -19400,6 +19475,7 @@ int main(void)
    test_settle_mid_save();
    test_settle_cap_backup();
    test_settle_cap_backup_once();
+   test_settle_cap_backup_torn();
    test_settle_frames();
    test_settle_busy();
    test_settle_cap();
