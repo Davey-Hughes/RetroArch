@@ -11316,6 +11316,43 @@ static void test_settle_cap_backup_torn(void)
    autosave_deinit();
 }
 
+/* A wait that ends with no change since the cap's copy: that copy is
+ * finished, and the next wait waits its own cap and backs it up */
+static void test_settle_cap_backup_quiet_end(void)
+{
+   unsigned char done[12];
+   autosave_t *h;
+   unsigned i;
+   int w;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   snapshot_ready = false;
+   settle_change(0x51);
+   settle_cap_rounds(h, 6);
+   memcpy(done, image(), sizeof(done));
+   snapshot_ready = true;
+   settle_cap_rounds(h, 3);
+   CHECK(     holds(srm_path, done, 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+         "settle_cap_backup_quiet_end: the first wait not as expected");
+   snapshot_ready = false;
+   settle_change(0x52);
+   w = writes();
+   for (i = 0; i < 4; i++)
+   {
+      runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      wait_worker_done(h);
+   }
+   CHECK(writes() == w, "settle_cap_backup_quiet_end: copied before the cap");
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 2
+         && holding(BACKUPS, done, 12) == 1,
+         "settle_cap_backup_quiet_end: the next wait not backed up");
+   settle_end();
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -19476,6 +19513,7 @@ int main(void)
    test_settle_cap_backup();
    test_settle_cap_backup_once();
    test_settle_cap_backup_torn();
+   test_settle_cap_backup_quiet_end();
    test_settle_frames();
    test_settle_busy();
    test_settle_cap();

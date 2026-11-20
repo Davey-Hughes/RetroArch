@@ -5203,7 +5203,16 @@ static bool autosave_fill_item(autosave_t *h)
       generation = save_items_generation(set, h->item);
       if (     h->has_generation && generation == h->generation
             && !h->unwritten && !h->pending)
+      {
+         /* A wait that ends with no change: the newest image is
+          * finished */
+         if (h->cap_owed && save_items_can_snapshot(set, h->item))
+         {
+            h->cap_owed       = false;
+            h->newest_settled = true;
+         }
          return false;
+      }
    }
    /* A grow waits for its fill from the tail at the frame start. */
    if (r->grow_from)
