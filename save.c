@@ -5824,8 +5824,6 @@ void event_save_items_registered(void)
       else
       {
          save_item_file_close(old, i, set);
-         free(save_item_files.files[i].unload);
-         free(save_item_files.files[i].aside);
          free(save_item_files.files[i].stopped);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);

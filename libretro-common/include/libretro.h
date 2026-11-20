@@ -3727,6 +3727,8 @@ struct retro_hw_shared_context_interface
  * frontend without this interface. A frontend may leave out an item it
  * cannot keep; get_path then returns 0 for it, and the core saves it as it
  * would without this interface. \c get_issues says why an item was left out.
+ * A call from inside \c retro_unload_game changes nothing (see Ordering at
+ * unload).
  *
  * Rules every core and frontend must follow:
  *
@@ -3909,8 +3911,10 @@ struct retro_hw_shared_context_interface
  *
  * @param[in] data <tt>const struct retro_save_interface *</tt>.
  * Behavior is undefined if \c NULL.
- * @return \c true if the set was registered. \c false if it was refused:
- * no set is registered, and the previous one is closed as described above.
+ * @return \c true if the set was registered, or the call came from inside
+ * \c retro_unload_game (see Ordering at unload). \c false if it was
+ * refused: no set is registered, and the previous one is closed as
+ * described above.
  * @see RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
  * @see retro_save_interface
  */
@@ -7992,7 +7996,8 @@ enum retro_save_instance
 
 /**
  * Writes the resolved path of an item into \c buf.
- * @param item Index into the most recently registered item array.
+ * @param item Index into the most recently registered item array; inside
+ * \c retro_unload_game, the one registered when it was called.
  * @return The length the full path needs, excluding the terminator; 0 if
  * the item has no path. The result is truncated when it does not fit.
  */
@@ -8097,7 +8102,8 @@ struct retro_save_issue
  * until the content unloads, and returns how many. A finding of the
  * check at the first fill (see \c SET_SAVE_INTERFACE, Ownership) follows
  * them while the pointer stays valid: only the count grows. A frontend
- * may return 0.
+ * may return 0. A call from inside \c retro_unload_game that returns
+ * \c true leaves the findings as they were.
  */
 typedef unsigned (RETRO_CALLCONV *retro_save_get_issues_t)(
       const struct retro_save_issue **issues);
