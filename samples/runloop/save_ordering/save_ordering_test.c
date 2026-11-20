@@ -1537,9 +1537,31 @@ static void lane_sload_at(unsigned interval)
    filestream_delete(snapshot_srm);
 }
 
+/* Times the core was told eep was filled since the core log's @mark */
+static unsigned eep_told(size_t mark)
+{
+   unsigned n     = 0;
+   const char *at = core_log() + mark;
+   while ((at = strstr(at, "loaded 1 ")))
+   {
+      n++;
+      at++;
+   }
+   return n;
+}
+
+static void steep_wait(unsigned n)
+{
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   while (core_unserializes() == n && cpu_features_get_time_usec() < end)
+      passes(1);
+}
+
 /* A user's state load with eep in the state (steepg: per-game, steeps:
- * shared) and block_sram_overwrite @block: the save before the load is
- * copied before the next write over it, whatever the setting. */
+ * shared) and block_sram_overwrite @block: a shared eep, and with the
+ * setting a per-game one, is put back after the load and after Undo
+ * Load, the core told; the save before the load is copied before the
+ * next write over it, whatever the setting. */
 static void lane_steep_at(const char *name, bool block)
 {
    static char bin[PATH_MAX_LENGTH];
@@ -1552,7 +1574,9 @@ static void lane_steep_at(const char *name, bool block)
    unsigned char e1[EEP_SIZE];
    settings_t *settings = config_get_ptr();
    bool was             = settings->bools.block_sram_overwrite;
+   bool back            = block || name[5] == 's';
    unsigned n;
+   size_t mark;
    retro_time_t end;
 
    lane_file(eepf, name, "eep");
@@ -1578,13 +1602,23 @@ static void lane_steep_at(const char *name, bool block)
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(e1, core_eep(), sizeof(e1));
    CHECK(file_holds(eepf, e1, sizeof(e1)), "steep %s: E1 not written", name);
-   n = core_unserializes();
+   n    = core_unserializes();
+   mark = strlen(core_log());
    command_event(CMD_EVENT_LOAD_STATE, NULL);
-   end = cpu_features_get_time_usec() + 10000000;
-   while (core_unserializes() == n && cpu_features_get_time_usec() < end)
-      passes(1);
+   steep_wait(n);
    CHECK(core_unserializes() != n, "steep %s: no state load", name);
    passes(3);
+   CHECK(core_eep()[0] == (back ? 0x32 : 0x31) && eep_told(mark) == back,
+         "steep %s block %d: eep 0x%02x after the load, told %u", name,
+         block, core_eep()[0], eep_told(mark));
+   core_eep()[0] = 0x33;
+   n    = core_unserializes();
+   mark = strlen(core_log());
+   command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL);
+   steep_wait(n);
+   CHECK(core_eep()[0] == (back ? 0x33 : 0x32) && eep_told(mark) == back,
+         "steep %s block %d: eep 0x%02x after Undo Load, told %u", name,
+         block, core_eep()[0], eep_told(mark));
    core_eep()[1] ^= 0xff;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    switch_to(idle_bin);
@@ -1608,6 +1642,39 @@ static void lane_steep(void)
    lane_steep_at("steeps", false);
    lane_steep_at("steeps", true);
    printf("[%s] steep\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Run-ahead's loads put nothing back: a shared eep keeps what the game
+ * wrote, and the core is not told. */
+static void lane_steep_ahead(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char p[PATH_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   unsigned before      = failures;
+   unsigned n;
+   size_t mark;
+
+   mode_start("steeps", bin);
+   settings->bools.run_ahead_enabled            = true;
+   settings->uints.run_ahead_frames             = 1;
+   settings->bools.run_ahead_secondary_instance = false;
+   passes(3);
+   core_eep()[0] = 0x44;
+   n    = core_unserializes();
+   mark = strlen(core_log());
+   passes(5);
+   settings->bools.run_ahead_enabled = false;
+   CHECK(core_unserializes() > n, "steep_ahead: run-ahead did not run");
+   CHECK(core_eep()[0] == 0x44 && !eep_told(mark),
+         "steep_ahead: eep 0x%02x, told %u", core_eep()[0], eep_told(mark));
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   lane_file(p, "steeps", "eep");
+   filestream_delete(p);
+   lane_file(p, "steeps", "srm");
+   filestream_delete(p);
+   printf("[%s] steep_ahead\n", failures == before ? "ok" : "FAIL");
 }
 
 static void lane_sload(void)
@@ -1960,6 +2027,7 @@ int main(int argc, char *argv[])
    lane_cap();
    lane_sload();
    lane_steep();
+   lane_steep_ahead();
    lane_roots();
 #ifndef _WIN32
    lane_initname();

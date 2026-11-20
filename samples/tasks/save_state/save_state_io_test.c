@@ -366,6 +366,17 @@ void event_flush_save_items(bool sram_used, bool compress_files, int owed)
    item_flushes++;
    item_flushes_owed |= owed;
 }
+/* The item put-backs armed before state loads, and those run after */
+static unsigned backs_armed;
+static unsigned backs_put;
+static bool backs_game;
+void event_save_items_back_begin(bool game)
+{
+   backs_armed++;
+   backs_game = game;
+}
+void event_save_items_back_take(void) { }
+void event_save_items_back_put(void) { backs_put++; }
 /* Save writes that have landed, for cloud sync's copies */
 static unsigned save_writes;
 void content_save_written(void) { save_writes++; }
@@ -2033,9 +2044,9 @@ static void test_undo_save_restores_file(void)
 /* -----------------------------------------------------------------
  * The user's state loads (a file: hotkey, menu, entry slot, auto-load,
  * the network command; Undo Load; a load from RAM) ask for a flush
- * that owes a before-state-load copy. The backup load of a slot about
- * to be saved over, a failed read, and the direct unserialize run-ahead,
- * rewind, netplay and replays use do not.
+ * that owes a before-state-load copy, and put the save items back. The
+ * backup load of a slot about to be saved over, a failed read, and the
+ * direct unserialize run-ahead, rewind, netplay and replays use do not.
  * ----------------------------------------------------------------- */
 static void test_state_load_kinds(void)
 {
@@ -2052,6 +2063,8 @@ static void test_state_load_kinds(void)
    pump(1000);
    flushes      = 0;
    flushes_owed = 0;
+   backs_armed  = 0;
+   backs_put    = 0;
 
    content_load_state(path, false, false);
    pump(1000);
@@ -2063,6 +2076,8 @@ static void test_state_load_kinds(void)
    okf(content_undo_load_state() && flushes == 3, "kinds: Undo Load flushes");
    okf(content_save_state_to_ram() && content_load_state_from_ram()
          && flushes == 4, "kinds: a load from RAM flushes");
+   okf(backs_armed == 4 && backs_put == 4 && !backs_game,
+         "kinds: the user's loads do not put the items back once each");
 
    content_save_state(path, true);
    pump(1000);
@@ -2073,6 +2088,8 @@ static void test_state_load_kinds(void)
    okf(filestream_read_file(path, &buf, &len)
          && content_deserialize_state(buf, (size_t)len) && flushes == 4,
          "kinds: a direct unserialize flushed");
+   okf(backs_armed == 4 && backs_put == 4,
+         "kinds: other loads put the items back");
    free(buf);
    filestream_delete(path);
 }
@@ -2108,6 +2125,7 @@ static void test_state_load_guards(void)
    okf(flushes == 0, "guards: a blocked load from a file flushed");
    okf(item_flushes == 1 && item_flushes_owed == bsl,
          "guards: a blocked load from a file owes the items no copy");
+   okf(backs_game, "guards: a blocked load puts no per-game item back");
    okf(content_undo_load_state() && flushes == 0,
          "guards: a blocked Undo Load flushed");
    okf(item_flushes == 2, "guards: a blocked Undo Load owes the items no copy");

@@ -305,23 +305,27 @@ typedef struct rastate_size_info
 /* A user's state load is about to change save RAM: the save files are
  * written as they are now, and the next write over each save RAM file
  * backs it up first. A load that puts save RAM back (@srm false) leaves
- * it alone and does this for the save items only. Run-ahead, rewind,
- * netplay and replays skip this. */
+ * it alone and does this for the save items only. The images of the
+ * items event_save_items_back_put() puts back are taken here.
+ * Run-ahead, rewind, netplay and replays skip this. */
 static void content_flush_saves_before_load(bool srm)
 {
+   settings_t *settings = config_get_ptr();
 #if defined(HAVE_COMPRESSION)
-   bool compress = config_get_ptr()->bools.save_file_compression;
+   bool compress        = settings->bools.save_file_compression;
 #else
-   bool compress = false;
+   bool compress        = false;
 #endif
-   bool used     =
+   bool used            =
       (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
+   event_save_items_back_begin(settings->bools.block_sram_overwrite);
    if (srm)
       event_flush_save_files(used, compress,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
    else
       event_flush_save_items(used, compress,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   event_save_items_back_take();
 }
 
 static bool content_is_auto_state(const char *path)
@@ -448,6 +452,7 @@ bool content_undo_load_state(void)
    captured               = content_save_state("RAM", false);
 
    ret = content_deserialize_state(restore_data, restore_size);
+   event_save_items_back_put();
 
    audio_driver_jump_fade_end(ramped);
 
@@ -1933,6 +1938,7 @@ static void content_load_state_apply(retro_task_t *task,
          undo_load_auto = content_is_auto_state(load_data->path);
 
       ret = content_deserialize_state(buf, _len);
+      event_save_items_back_put();
 
       audio_driver_jump_fade_end(ramped);
    }
@@ -3466,6 +3472,7 @@ bool content_load_state_from_ram(void)
    content_save_state("RAM", false);
 
    ret = content_deserialize_state(ram_buf.state_buf.data, ram_buf.state_buf.size);
+   event_save_items_back_put();
 
    audio_driver_jump_fade_end(ramped);
 

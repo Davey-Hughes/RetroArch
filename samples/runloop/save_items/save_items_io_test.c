@@ -19796,6 +19796,153 @@ static void test_state_load_saving(void)
    }
 }
 
+/* As test_state_load_saving(), the item shared: the image put back after
+ * the load is the finished save X the file keeps, wherever X waits, not
+ * the image then. Pass 6: pass 3 with saves off. */
+static void test_state_load_saving_puts_back(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 7; pass++)
+   {
+      const char *x = pass == 5 ? "abcdef" : "Xbcdef";
+      unsigned kind  = pass == 6 ? 3 : pass;
+      struct retro_save_item items[1];
+#ifdef HAVE_THREADS
+      autosave_t *h = NULL;
+#else
+      if (kind < 4)
+         continue;
+#endif
+      start();
+      use_can_snapshot = true;
+      items[0] = blob_item("flash", flash_path);
+      items[0].scope = RETRO_SAVE_SCOPE_SHARED;
+      put(flash_path, "abcdef", 6);
+      register_items(items, 1);
+      event_load_save_files(false);
+#ifdef HAVE_THREADS
+      if (kind < 4)
+      {
+         CHECK(autosave_init(false, 1),
+               "saving_puts_back: autosave_init");
+         if (!(h = save_item_files.files[0].autosave))
+            break;
+         wait_requested(h);
+         if (kind == 1)
+            h->interval = 0;
+      }
+#endif
+      memcpy(blob_state, x, 6);
+#ifdef HAVE_THREADS
+      /* It copies X and rests: the flush comes before it asks again */
+      if (kind == 0)
+         autosave_check();
+      else if (kind == 1)
+         capture(h);
+      else if (kind < 4)
+      {
+         CHECK(autosave_fill_item(h), "saving_puts_back: no snapshot");
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+         autosave_deinit();
+         h = NULL;
+         if (kind == 2)
+         {
+            CHECK(autosave_init(false, 1), "saving_puts_back: restart");
+            h = save_item_files.files[0].autosave;
+         }
+      }
+#endif
+      if (kind == 4)
+         CHECK(event_save_files(true, false, false, true, NULL),
+               "saving_puts_back: menu save");
+      snapshot_ready = false;
+      blob_state[0]  = 'Y';
+      event_save_items_back_begin(false);
+      event_flush_save_files(pass != 6, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      event_save_items_back_take();
+      memcpy(blob_state, "Sbcdef", 6);
+      loaded_calls = 0;
+      event_save_items_back_put();
+      CHECK(!memcmp(blob_state, x, 6) && loaded_calls == 1,
+            "saving_puts_back: not the finished save put back");
+#ifdef HAVE_THREADS
+      if (h)
+         wait_flushed(h);
+#endif
+      CHECK(pass == 6 || holds(flash_path, x, 6),
+            "saving_puts_back: the finished save not kept");
+      snapshot_ready = true;
+#ifdef HAVE_THREADS
+      autosave_deinit();
+#endif
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+   }
+}
+
+/* A user's state load puts back each frontend-owned item of a shared
+ * scope after retro_unserialize(), and per-game and unstated ones too
+ * with the user's setting (pass 1), telling each; the copy before the
+ * load is owed in every case. Pass 2: saves off. */
+static void test_state_load_puts_back(void)
+{
+   unsigned pass;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char pre[12], pre_card[6];
+      struct retro_save_item items[3];
+      bool game = pass == 1;
+      start();
+      items[0]       = buffer_item("srm", srm_path);
+      items[0].scope = RETRO_SAVE_SCOPE_GAME;
+      items[1]       = card_item("card", card2_path);
+      items[1].scope = RETRO_SAVE_SCOPE_SHARED;
+      items[2]       = blob_item("flash", flash_path);
+      items[2].scope = RETRO_SAVE_SCOPE_ACCESSORY;
+      register_items(items, 3);
+      event_load_save_files(false);
+      wram[0]  = 1;
+      card[0]  = 2;
+      memcpy(blob_state, "Pbcdef", 6);
+      blob_len = 6;
+      memcpy(pre, image(), sizeof(pre));
+      memcpy(pre_card, card, sizeof(pre_card));
+      loaded_calls = 0;
+      event_save_items_back_begin(game);
+      if (game)
+         event_flush_save_items(true, false, bsl);
+      else
+         event_flush_save_files(pass == 0, false, bsl);
+      event_save_items_back_take();
+      /* retro_unserialize() */
+      wram[0] = 0x51;
+      card[0] = 0x52;
+      memcpy(blob_state, "Sbcdef", 6);
+      event_save_items_back_put();
+      CHECK(card[0] == 2 && !memcmp(blob_state, "Pbcdef", 6),
+            "puts_back: a shared item keeps the state's bytes");
+      CHECK(wram[0] == (game ? 1 : 0x51),
+            "puts_back: a per-game item against the setting");
+      CHECK(loaded_calls == (game ? 3u : 2u),
+            "puts_back: an item put back not told");
+      if (pass == 2)
+         continue;
+      wram[1]       = 9;
+      card[1]       = 9;
+      blob_state[1] = '9';
+      CHECK(     save_files()
+            && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 3
+            && holding(BACKUPS, pre, 12) == 1
+            && holding(BACKUPS, pre_card, 6) == 1
+            && holding(BACKUPS, "Pbcdef", 6) == 1,
+            "puts_back: a save before the load not copied");
+   }
+}
+
 /* An UNLOAD_WRITES item the close sets aside, the unload then saying
  * true with the same image: the final write saves it, and the recovery
  * file goes, untold, once that write is synced; nothing older goes.
@@ -20453,6 +20600,8 @@ int main(void)
    test_close_aside_saved();
    test_close_aside_unsaved();
    test_state_load_saving();
+   test_state_load_saving_puts_back();
+   test_state_load_puts_back();
    test_leave_saving_backed_up();
    test_unload_saving_backed_up();
 #ifdef HAVE_THREADS

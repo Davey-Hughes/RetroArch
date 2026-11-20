@@ -4573,12 +4573,12 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
    return true;
 }
 
-/* Writes item @i's image @data and frees it. @flush: a state load
- * replaces the image next. @owed is owed once it is written. @settled:
- * taken while can_snapshot() said true. */
+/* Writes item @i's image @data and frees it unless @lend. @flush: a
+ * state load replaces the image next. @owed is owed once it is written.
+ * @settled: taken while can_snapshot() said true. */
 static bool save_item_put(const save_items_set_t *set, unsigned i,
       void *data, size_t len, bool compress, bool sync, bool rewrite,
-      bool copy, bool flush, bool kept, int owed, bool settled)
+      bool copy, bool flush, bool kept, int owed, bool settled, bool lend)
 {
    bool ok;
    autosave_t *live         = NULL;
@@ -4595,7 +4595,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    if (save_item_untouched(r->initial, r->initial_crc, r->initial_size,
             it->path, data, len))
    {
-      free(data);
+      if (!lend)
+         free(data);
       return true;
    }
    if (!blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))
@@ -4621,7 +4622,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          if (handed < 0 && !flush)
             save_files_in_memory = true;
          /* Refused: the next save writes it if the game still saves */
-         if (handed < 0 && settled && !flush)
+         if (handed < 0 && settled && !flush && !lend)
          {
             free(r->stopped);
             r->stopped      = data;
@@ -4629,7 +4630,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             r->stopped_old  = false;
             return false;
          }
-         free(data);
+         if (!lend)
+            free(data);
          return handed > 0 || flush;
       }
    }
@@ -4651,7 +4653,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          content_save_written();
       else
          autosave_flush_refused(r->file, it->path, data, len, sync);
-      free(data);
+      if (!lend)
+         free(data);
       return took;
    }
    live = autosave_main_write_handle(r->autosave);
@@ -4678,7 +4681,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       save_items_drop_tail(i);
    if (ok && sync)
       save_file_keep_recovery_at(r->file, it->path);
-   free(data);
+   if (!lend)
+      free(data);
    return ok;
 }
 
@@ -4896,6 +4900,33 @@ static void autosave_item_owe(autosave_t *h, int owed)
          AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_SNAPSHOT);
    retro_eventcount_notify(&h->ec);
 }
+
+/* The newest image live item writer @h holds, as autosave_item_owe()
+ * finds it, lent until the main thread's next copy for @h; NULL when
+ * its file holds the newest. */
+static const void *autosave_item_newest(autosave_t *h, size_t *len)
+{
+   unsigned slot = !h->flush_fill;
+   int w         = retro_atomic_load_acquire_int(&h->flush[slot]);
+   if (w & AUTOSAVE_FLUSH_FULL)
+   {
+      if (w & AUTOSAVE_FLUSH_SNAPSHOT)
+      {
+         *len = h->snapshot_size;
+         return h->snapshot;
+      }
+      if (w & AUTOSAVE_FLUSH_PAID)
+         return NULL;
+      *len = h->flush_size[slot];
+      return h->flush_buf[slot];
+   }
+   if (     !h->snapshot_last || !h->settled
+         ||    h->snapshot_gen
+            != retro_atomic_load_relaxed_int(&h->main_gen))
+      return NULL;
+   *len = h->snapshot_size;
+   return h->snapshot;
+}
 #endif
 
 /* save_item_untouched() for buffer item @i as save_item_take() would
@@ -4937,13 +4968,122 @@ static void save_item_owe_finished(struct save_item_file *r,
       save_file_owe_bits(r->file, owed);
 }
 
+/* Item @i's last finished save, which its file keeps while the game is
+ * saving: lent by what still waits to be written there, else read from
+ * the file into *@owned; NULL when there is none. */
+static const void *save_item_kept_image(const save_items_set_t *set,
+      unsigned i, size_t *len, void **owned)
+{
+   int64_t rc                 = 0;
+   const char *path           = set->items[i].path;
+   struct save_item_file *r   = &save_item_files.files[i];
+   struct save_item_orphan *o = save_item_waiting(path);
+#ifdef HAVE_THREADS
+   const void *newest;
+   autosave_t *w              = save_file_writer(path);
+#endif
+   *owned = NULL;
+   if (r->stopped)
+   {
+      *len = r->stopped_size;
+      return r->stopped;
+   }
+   if (o)
+   {
+      *len = o->len;
+      return o->data;
+   }
+#ifdef HAVE_THREADS
+   if (     w
+         && (retro_atomic_load_acquire_int(&w->final_state)
+            & AUTOSAVE_FLUSH_FULL))
+   {
+      *len = w->final_size;
+      return w->final;
+   }
+   if (     !w && r->autosave
+         && (newest = autosave_item_newest(r->autosave, len)))
+      return newest;
+#endif
+#if defined(HAVE_COMPRESSION)
+   if (!rzipstream_read_file(path, owned, &rc) || rc < 0)
+#else
+   if (!filestream_read_file(path, owned, &rc) || rc < 0)
+#endif
+   {
+      free(*owned);
+      *owned = NULL;
+      return NULL;
+   }
+   *len = (size_t)rc;
+   return *owned;
+}
+
+/* An item a user's state load puts back after retro_unserialize(): its
+ * image, lent or owned, taken before the load */
+struct save_item_back
+{
+   const void *data;
+   void *owned;
+   size_t len;
+   bool want;
+};
+
+static struct save_item_backs
+{
+   struct save_item_back *items;
+   unsigned num;
+   unsigned registrations;
+   /* The flush takes the images */
+   bool armed;
+} save_item_backs;
+
+/* A state belongs to one game, a shared container to many; @game: the
+ * user's setting puts per-game and unstated ones back too */
+static bool save_item_puts_back(const save_item_t *it, bool game)
+{
+   switch (it->item.scope)
+   {
+      case RETRO_SAVE_SCOPE_SHARED:
+      case RETRO_SAVE_SCOPE_ACCESSORY:
+      case RETRO_SAVE_SCOPE_CONSOLE:
+      case RETRO_SAVE_SCOPE_OTHER_CONTENT:
+         return true;
+      default:
+         break;
+   }
+   return game;
+}
+
+/* Item @i's entry while the flush takes the image it puts back */
+static struct save_item_back *save_item_back_of(unsigned i)
+{
+   struct save_item_back *b;
+   if (!save_item_backs.armed || i >= save_item_backs.num)
+      return NULL;
+   b = &save_item_backs.items[i];
+   return b->want && !b->data ? b : NULL;
+}
+
+static void save_item_back_own(struct save_item_back *b, void *data,
+      size_t len)
+{
+   if (!b || !data)
+      return;
+   b->data  = data;
+   b->owned = data;
+   b->len   = len;
+}
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
 {
    size_t len;
    void *data;
+   bool ok;
    struct save_item_file *r = &save_item_files.files[i];
+   struct save_item_back *b = flush ? save_item_back_of(i) : NULL;
    bool ready               = save_items_can_snapshot(set, i);
 #ifdef HAVE_THREADS
    /* A true answer ends the wait, as at a check */
@@ -4955,8 +5095,12 @@ static bool content_save_item_file(const save_items_set_t *set,
 #endif
    if (save_item_keeps(set, i, ready, &data, &len))
    {
-      bool ok = !data || save_item_put(set, i, data, len, compress, sync,
-            rewrite, copy, flush, kept, owed, true);
+      ok = !data || save_item_put(set, i, data, len, compress, sync,
+            rewrite, copy, flush, kept, owed, true, b != NULL);
+      save_item_back_own(b, data, len);
+      /* Found before the copy is owed after it */
+      if (b && !data)
+         b->data = save_item_kept_image(set, i, &b->len, &b->owned);
       /* A state load's copy is of the finished save the file keeps */
       if (!data && owed)
          save_item_owe_finished(r, set->items[i].path, owed);
@@ -4981,8 +5125,10 @@ static bool content_save_item_file(const save_items_set_t *set,
       return true;
    if (!save_item_take(set, i, &data, &len, false))
       return false;
-   return !data || save_item_put(set, i, data, len, compress, sync,
-         rewrite, copy, flush, kept, owed, ready);
+   ok = !data || save_item_put(set, i, data, len, compress, sync,
+         rewrite, copy, flush, kept, owed, ready, b != NULL);
+   save_item_back_own(b, data, len);
+   return ok;
 }
 
 /* @o's image, taken by an item that changed its file's type, is
@@ -6304,6 +6450,82 @@ void event_flush_save_items(bool is_sram_used, bool compress_files,
             owed);
 }
 
+static void save_item_backs_free(void)
+{
+   unsigned i;
+   for (i = 0; i < save_item_backs.num; i++)
+      free(save_item_backs.items[i].owned);
+   free(save_item_backs.items);
+   memset(&save_item_backs, 0, sizeof(save_item_backs));
+}
+
+void event_save_items_back_begin(bool game)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   save_item_backs_free();
+   if (     !set || !save_item_files.num
+         || !(save_item_backs.items = (struct save_item_back*)calloc(
+               save_item_files.num, sizeof(*save_item_backs.items))))
+      return;
+   save_item_backs.num           = save_item_files.num;
+   save_item_backs.registrations = save_item_files.registrations;
+   save_item_backs.armed         = true;
+   for (i = 0; i < save_item_files.num; i++)
+      save_item_backs.items[i].want =
+            save_item_files.files[i].taken_up
+         && !save_item_files.files[i].grow_from
+         && save_items_frontend_owned(&set->items[i])
+         && save_item_puts_back(&set->items[i], game);
+}
+
+void event_save_items_back_take(void)
+{
+   unsigned i;
+   const save_items_set_t *set;
+   save_item_backs.armed = false;
+   for (i = 0; i < save_item_backs.num; i++)
+   {
+      struct save_item_back *b = &save_item_backs.items[i];
+      if (     !(set = save_items_state_get_ptr()->current)
+            || save_item_backs.registrations
+               != save_item_files.registrations)
+      {
+         save_item_backs_free();
+         return;
+      }
+      if (!b->want || b->data)
+         continue;
+      /* The image the flush would have saved */
+      if (save_items_can_snapshot(set, i))
+         b->data = b->owned = save_item_image(set, i, &b->len);
+      else
+         b->data = save_item_kept_image(set, i, &b->len, &b->owned);
+   }
+}
+
+void event_save_items_back_put(void)
+{
+   unsigned i;
+   const save_items_set_t *set;
+   for (i = 0; i < save_item_backs.num; i++)
+   {
+      struct save_item_back *b = &save_item_backs.items[i];
+      if (     !(set = save_items_state_get_ptr()->current)
+            || save_item_backs.registrations
+               != save_item_files.registrations)
+         break;
+      if (b->data && !save_items_copy_in(set, i, b->data, b->len))
+         b->data = NULL;
+   }
+   for (i = 0; i < save_item_backs.num; i++)
+      if (     save_item_backs.items[i].data
+            && (set = save_items_state_get_ptr()->current)
+            && i < set->num_items && set->iface.loaded)
+         set->iface.loaded(i);
+   save_item_backs_free();
+}
+
 /* Saves off: the checksum of what ran first, NULL for a core that
  * reports its memory later, which has nothing to compare with: any it
  * reports is kept. */
@@ -6677,7 +6899,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
                         && save_file_held_name(rec) == r->aside_made
                         && filestream_matches_buf(rec, data, len);
             if (     save_item_put(set, i, data, len, compress_files, true,
-                        rewrite, true, false, false, 0, !torn)
+                        rewrite, true, false, false, 0, !torn, false)
                   && same
                   && filestream_delete(rec) == 0)
             {
