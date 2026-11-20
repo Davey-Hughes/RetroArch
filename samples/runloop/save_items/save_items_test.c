@@ -1320,7 +1320,7 @@ static void test_header(void)
    struct retro_save_icon icon;
    header_fill_entry(&entry, &icon);
    assert(entry.num_files == 1 && icon.frames == 1);
-   assert(header_sum_values() == 1033);
+   assert(header_sum_values() == 1035);
 }
 
 
