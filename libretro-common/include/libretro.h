@@ -3859,15 +3859,37 @@ struct retro_hw_shared_context_interface
  *   same scope rule, it writes the copy back if the load rewrote the file and
  *   requests \c RETRO_SAVE_OP_RELOAD. For an item whose core cannot reload,
  *   the frontend warns before the load that the item will be rolled back.
- * - Instances. A frontend that runs a second instance of the core (run-ahead)
- *   answers that instance's \c GET_SAVE_FRONTEND_INTERFACE with
+ *   These rules apply per instance: a state acts only on the items of the
+ *   instance it is loaded into. A secondary instance gets none of them. A
+ *   read-only one gets the restore and \c loaded only, from images the
+ *   frontend took before the load: nothing is saved or copied, and
+ *   \c request is not called.
+ * - Instances. A frontend may run more than one instance of the core in one
+ *   process. Each \c RETRO_SAVE_INSTANCE_PRIMARY instance has its own
+ *   answers from \c get_path and \c RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
+ *   and Ownership holds across instances: no path is written by or for two
+ *   of them. A frontend runs an instance whose saves it cannot keep apart
+ *   from another's (an item in the system directory, for example) as
+ *   \c RETRO_SAVE_INSTANCE_READ_ONLY.
+ *   A frontend that runs a copy of an instance for run-ahead answers the
+ *   copy's \c GET_SAVE_FRONTEND_INTERFACE with
  *   \c instance set to \c RETRO_SAVE_INSTANCE_SECONDARY and answers its
- *   registration as it would the primary's, without acting on it. A
+ *   registration as it would that instance's, without acting on it. A
  *   secondary instance persists nothing: it never writes a core-written
  *   item, never runs an unload finalisation that writes, and its buffers are
  *   never filled or written by the frontend.
  *   Its \c legacy_load is never called; its state arrives through
  *   \c retro_unserialize.
+ *   A read-only instance loads its saves and keeps none. The frontend acts
+ *   on its registration and fills its items as a primary's, calling
+ *   \c legacy_load, \c blob_load and \c loaded, and may take their images
+ *   (\c blob_save, \c can_snapshot, \c get_generation). It writes no file
+ *   for the instance, takes no image at unload, with
+ *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES or without, never calls its
+ *   \c request, \c redirect, \c import_begin or \c remove, and never
+ *   reports the instance's progress as saved. The core never writes a
+ *   core-written item or anything else it would persist, not even while
+ *   unloading or in \c retro_unserialize.
  * - Netplay. A frontend may ask the core, through \c redirect, to write a
  *   core-written item at another path for the rest of the session. The core
  *   may refuse. A redirect ends at \c retro_unload_game and nothing written
@@ -7989,6 +8011,10 @@ enum retro_save_instance
 
    /** A copy run for run-ahead. Persists nothing. */
    RETRO_SAVE_INSTANCE_SECONDARY = 1,
+
+   /** Loads its saves as a primary does and writes none: a second
+    * player's game run from the first player's saves, for example. */
+   RETRO_SAVE_INSTANCE_READ_ONLY = 2,
 
    RETRO_SAVE_INSTANCE_DUMMY     = INT_MAX
 };
