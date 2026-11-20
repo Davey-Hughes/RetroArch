@@ -588,7 +588,7 @@ def lane_explicit_save_held_and_memory(args, n):
         held[0].mkdir()
         (held[0] / 'x').write_bytes(b'x')
     reply = c.ask(b'SAVE_FILES').strip()
-    check(failures, reply == "SAVE_FILES ERROR couldn't back up save "
+    check(failures, reply == "SAVE_FILES ERROR couldn't save save "
           "files; progress kept in a recovery file and in memory",
           'second SAVE_FILES reply %r' % reply)
     check(failures, r.srm.read_bytes() == old, '.srm changed')
