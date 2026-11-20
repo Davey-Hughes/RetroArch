@@ -20061,6 +20061,46 @@ static void test_state_load_saving_puts_back(void)
    }
 }
 
+#ifdef HAVE_THREADS
+/* As pass 0 of test_state_load_saving_puts_back(), with can_snapshot()
+ * turning true between the flush and the take (the core's own thread
+ * finishing its write): the image put back is still X, the one the
+ * flush kept and owed the copy of. */
+static void test_state_load_saving_kept_flush(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = blob_item("flash", flash_path);
+   items[0].scope = RETRO_SAVE_SCOPE_SHARED;
+   put(flash_path, "abcdef", 6);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "saving_kept_flush: autosave_init");
+   if (!(h = save_item_files.files[0].autosave))
+      return;
+   wait_requested(h);
+   memcpy(blob_state, "Xbcdef", 6);
+   autosave_check();
+   snapshot_ready = false;
+   blob_state[0]  = 'Y';
+   event_save_items_back_begin(false);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   snapshot_ready = true;
+   event_save_items_back_take();
+   memcpy(blob_state, "Sbcdef", 6);
+   loaded_calls = 0;
+   event_save_items_back_put(true);
+   CHECK(!memcmp(blob_state, "Xbcdef", 6) && loaded_calls == 1,
+         "saving_kept_flush: not the image the flush kept put back");
+   wait_flushed(h);
+   autosave_deinit();
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+}
+#endif
+
 /* A user's state load puts back each frontend-owned item of a shared
  * scope after retro_unserialize(), and per-game and unstated ones too
  * with the user's setting (pass 1), telling each; the copy before the
@@ -20782,6 +20822,9 @@ int main(void)
    test_close_aside_unsaved();
    test_state_load_saving();
    test_state_load_saving_puts_back();
+#ifdef HAVE_THREADS
+   test_state_load_saving_kept_flush();
+#endif
    test_state_load_puts_back();
    test_leave_saving_backed_up();
    test_unload_saving_backed_up();
