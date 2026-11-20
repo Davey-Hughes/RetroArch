@@ -17727,6 +17727,88 @@ static void test_stopped_grown(void)
    fake_clock = false;
 }
 
+/* A stopped worker's copy X of the old size, then a segment appended.
+ * Passes 0-2: a disk append's restart while the game saves, then a
+ * close, a suspend or a state load while it still saves: X goes to one
+ * recovery file. Pass 3: netplay's stop, a quit while true. Pass 4: a
+ * restart while true, appended before its first copy, a quit while
+ * true. Neither makes a file or a notice. */
+static void test_stopped_grown_saving(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      struct retro_save_item items[1];
+      unsigned char f0[sizeof(wram)];
+      unsigned char x[sizeof(wram)];
+      unsigned n0;
+      autosave_t *h;
+      start();
+      fake_clock       = true;
+      fake_now         = 1000000000;
+      use_can_snapshot = true;
+      video_st.av_info.timing.fps = 60.0;
+      memset(f0, 1, sizeof(f0));
+      put(srm_path, f0, sizeof(f0));
+      items[0]              = buffer_item("srm", srm_path);
+      items[0].num_segments = 1;
+      items[0].format       = "sram";
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(autosave_init(false, 1), "stopped_saving: autosave_init");
+      if (!(h = save_item_files.files[0].autosave))
+         break;
+      wait_requested(h);
+      memset(wram, 2, sizeof(wram));
+      memcpy(x, wram, sizeof(x));
+      runloop_st.core_frames += 30;
+      capture(h);
+      autosave_deinit();
+      CHECK(save_item_files.files[0].stopped, "stopped_saving: no copy");
+      n0 = notice_num;
+      h  = NULL;
+      if (pass < 3)
+         snapshot_ready = false;
+      if (pass != 3)
+      {
+         CHECK(autosave_init(false, 1), "stopped_saving: restart");
+         if ((h = save_item_files.files[0].autosave))
+            wait_requested(h);
+      }
+      else
+         core_frames(1, 60.0);
+      items[0].num_segments = 2;
+      items[0].format       = "sram+rtc";
+      register_items(items, 1);
+      core_frames(1, 60.0);
+      if (h)
+         wait_requested(h);
+      core_frames(1, 60.0);
+      if (h)
+         wait_requested(h);
+      memset(wram, 3, sizeof(wram));
+      if (pass == 1)
+         save_files();
+      else if (pass == 2)
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      autosave_deinit();
+      close_items();
+      if (pass < 3)
+         CHECK(     (pass == 2 ? holding(BACKUPS, f0, sizeof(f0)) == 1
+                               : holds(srm_path, f0, sizeof(f0)))
+               && holding(BACKUPS, x, sizeof(x)) == 1
+               && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
+               "stopped_saving: the stopped copy lost");
+      else
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 0
+               && recovered() == 0 && notice_num == n0,
+               "stopped_saving: a file or a notice on a quit while true");
+      event_save_items_deinit();
+   }
+   fake_clock = false;
+}
+
 /* A state load while the game is saving: its worker writes A, and the
  * finished save X waits in the slot after it. The copy before the load
  * is owed once X is written, so it holds X. */
@@ -19253,6 +19335,7 @@ int main(void)
    test_stopped_kept_frames();
    test_stopped_reshaped();
    test_stopped_grown();
+   test_stopped_grown_saving();
    test_state_load_saving_queued();
    test_loaded_kept_worker();
    test_snapshot_close_newest();

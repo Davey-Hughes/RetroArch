@@ -3248,6 +3248,8 @@ struct save_item_file
     * still saves */
    void *stopped;
    size_t stopped_size;
+   /* stopped is of a size the item no longer has */
+   bool stopped_old;
 };
 
 /* The last image of an item that left the set or its file, written at
@@ -4566,6 +4568,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             free(r->stopped);
             r->stopped      = data;
             r->stopped_size = len;
+            r->stopped_old  = false;
             return false;
          }
          free(data);
@@ -4636,6 +4639,17 @@ static bool save_item_file_settled(const struct save_item_file *r)
              & SAVE_FILE_OWED));
 }
 
+/* @r's stopped image, not to be written: a synced recovery file
+ * unless its file holds it */
+static void save_item_stopped_recover(struct save_item_file *r,
+      const char *path)
+{
+   if (!save_file_matches(path, r->stopped, r->stopped_size))
+      save_file_recover(r->file, path, r->stopped, r->stopped_size, true);
+   free(r->stopped);
+   r->stopped = NULL;
+}
+
 /* The game is still saving item @i unless @ready: its file keeps the
  * last image taken while it said true, or *@data, its stopped worker's
  * image, is lent to the caller to write. Nothing is taken from the
@@ -4645,6 +4659,8 @@ static bool save_item_keeps(const save_items_set_t *set, unsigned i,
 {
    struct save_item_file *r = &save_item_files.files[i];
    *data = NULL;
+   if (!ready && r->stopped && r->stopped_old)
+      save_item_stopped_recover(r, set->items[i].path);
    if (ready || (!r->stopped && !save_item_file_settled(r)))
    {
       free(r->stopped);
@@ -4762,6 +4778,7 @@ static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
       free(r->stopped);
       r->stopped      = h->snapshot;
       r->stopped_size = h->snapshot_size;
+      r->stopped_old  = false;
       h->snapshot     = NULL;
       h->snapshot_cap = 0;
       h->snapshot_put = true;
@@ -5239,7 +5256,9 @@ static bool autosave_fill_item(autosave_t *h)
    if (!settled && !h->cap_owed)
    {
       h->cap_owed = true;
-      if (r->stopped)
+      if (r->stopped && r->stopped_old)
+         save_item_stopped_recover(r, it->path);
+      else if (r->stopped)
          autosave_item_take_stopped(h, r, drop);
       if (h->snapshot_put)
          save_file_owe(h->file, SAVE_BACKUP_MID_SAVE);
@@ -5513,6 +5532,7 @@ static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
       free(r->stopped);
       r->stopped      = h->snapshot;
       r->stopped_size = h->snapshot_size;
+      r->stopped_old  = false;
       h->snapshot     = NULL;
    }
    if (!h->unwritten && h->put_gen == gen)
@@ -5834,16 +5854,10 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
-   /* A stopped worker's image of the old size is not written; with no
-    * worker to take the new one, it goes to a recovery file. */
+   /* A stopped worker's image of the old size is never written; a save
+    * while the game says false puts it in a recovery file. */
    if (had != own && r->stopped)
-   {
-      if (!r->autosave)
-         save_file_recover(r->file, it->path, r->stopped, r->stopped_size,
-               false);
-      free(r->stopped);
-      r->stopped = NULL;
-   }
+      r->stopped_old = true;
    lost = had > own && it->tail_size < had - own;
    /* The tail before this cut put its bytes in front */
    tail = it->tail_size;
