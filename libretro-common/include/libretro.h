@@ -3828,12 +3828,15 @@ struct retro_hw_shared_context_interface
  *   writes it after \c retro_unload_game returns. For an item with
  *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES it takes the image after
  *   \c retro_unload_game returns instead, so writes the core makes while
- *   unloading (an emulated power-off, a final export) reach the file; the
- *   core keeps that item's buffers, blob callbacks and \c can_snapshot
- *   working until \c retro_deinit. A core may free other items' buffers in
- *   \c retro_unload_game. A \c SET_SAVE_INTERFACE call from inside
- *   \c retro_unload_game returns \c true and changes nothing: the frontend
- *   writes the items registered when \c retro_unload_game was called.
+ *   unloading (an emulated power-off, a final export) reach the file. The
+ *   core finishes those writes, its own threads' included, before
+ *   \c retro_unload_game returns, so \c can_snapshot returns true for the
+ *   item after it; it keeps that item's buffers, blob callbacks and
+ *   \c can_snapshot working until \c retro_deinit. A core may free other
+ *   items' buffers in \c retro_unload_game. A \c SET_SAVE_INTERFACE call
+ *   from inside \c retro_unload_game returns \c true and changes nothing:
+ *   the frontend writes the items registered when \c retro_unload_game was
+ *   called.
  * - Save states. These rules apply to state loads the user asks for, never
  *   to run-ahead, rewind or netplay rollback loads. A frontend restores every
  *   frontend-owned buffer whose scope is \c RETRO_SAVE_SCOPE_SHARED,
@@ -8166,8 +8169,8 @@ typedef uint64_t (RETRO_CALLCONV *retro_save_get_generation_t)(unsigned item);
  * where the game's writes end may return false until the item has not
  * changed for a short time, as standalone emulators wait before writing
  * a card; it keeps that time short. After \c retro_unload_game returns, a
- * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES unless
- * a write to it is still running on another thread.
+ * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES: it
+ * has finished its writes to that item (see Ordering at unload).
  */
 typedef bool (RETRO_CALLCONV *retro_save_can_snapshot_t)(unsigned item);
 
