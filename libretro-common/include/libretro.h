@@ -3760,12 +3760,14 @@ struct retro_hw_shared_context_interface
  *   for every legacy memory an item names in \c legacy_memory;
  *   \c retro_get_memory_data keeps working for its other users.
  * - Pointer lifetime. A segment pointer and size are valid from the call
- *   that registered them until the next \c SET_SAVE_INTERFACE call outside
- *   \c retro_unload_game, refused or not, the next \c retro_load_game, or
- *   \c retro_deinit, whichever comes first; for an item without
- *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES, until \c retro_unload_game at the
- *   latest. A core re-registers before it frees, replaces or clears a
- *   buffer, except the buffer of an item without
+ *   that registered them until the next \c SET_SAVE_INTERFACE call, refused
+ *   or not, the next \c retro_load_game, or \c retro_deinit, whichever comes
+ *   first; for an item without \c RETRO_SAVE_FLAG_UNLOAD_WRITES, until
+ *   \c retro_unload_game at the latest. A call from inside
+ *   \c retro_unload_game does not end the pointers of an item with
+ *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES registered when the unload began,
+ *   which stay valid until \c retro_deinit. A core re-registers before it
+ *   frees, replaces or clears a buffer, except the buffer of an item without
  *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES, which it may free while unloading.
  * - Threads. Every callback in both directions runs on the core's thread. The
  *   frontend calls the core's callbacks, and reads buffers, only between core
