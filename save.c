@@ -1125,6 +1125,8 @@ struct autosave
    /* Main thread, items */
    bool has_generation;
    bool refusing;
+   /* The cap's copy is owed in this wait for can_snapshot() */
+   bool cap_owed;
    /* Set with the answer: a check by generation, not a copy, and
     * whether the item was unchanged and could be copied */
    bool checked;
@@ -1848,6 +1850,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->item                  = item;
    handle->has_generation        = false;
    handle->refusing              = false;
+   handle->cap_owed              = false;
    handle->checked               = false;
    handle->check_quiet           = false;
    handle->settled               = false;
@@ -4765,6 +4768,25 @@ static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
    }
 }
 
+/* autosave_item_lend() undone: @r's stopped worker's image becomes
+ * @h's settled copy not written yet, while the worker waits for its
+ * next copy */
+static void autosave_item_take_stopped(autosave_t *h,
+      struct save_item_file *r, size_t drop)
+{
+   free(h->snapshot);
+   h->snapshot      = r->stopped;
+   h->snapshot_cap  = r->stopped_size;
+   h->snapshot_size = r->stopped_size;
+   h->snapshot_drop = drop;
+   h->snapshot_gen  = retro_atomic_load_relaxed_int(&h->main_gen);
+   h->snapshot_era  = save_file_era(h->file);
+   h->settled       = true;
+   h->snapshot_put  = false;
+   h->snapshot_last = true;
+   r->stopped       = NULL;
+}
+
 /* A state load's @owed for live item writer @h, whose file keeps its
  * image: owed after the newest flush waiting, else after the settled
  * snapshot, newer than any write, that the worker has not written,
@@ -5128,11 +5150,12 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
 
 /* Item writer @h's snapshot, at its worker's request, or the check
  * it asked for. False when neither is done at this check: unchanged by
- * its generation, a grow not filled yet, mid-save short of the cap, a
- * blob over its max_size or not saved, or no memory. */
+ * its generation, a grow not filled yet, mid-save short of the cap or
+ * at it while a settled copy is written first, a blob over its
+ * max_size or not saved, or no memory. */
 static bool autosave_fill_item(autosave_t *h)
 {
-   size_t len;
+   size_t len, drop;
    struct save_item_file *r;
    const save_item_t *it;
    uint64_t generation         = 0;
@@ -5160,7 +5183,10 @@ static bool autosave_fill_item(autosave_t *h)
    if (set->iface.can_snapshot)
    {
       if ((settled = save_items_can_snapshot(set, h->item)))
+      {
          h->refusing = false;
+         h->cap_owed = false;
+      }
       else
       {
          unsigned frames = runloop_state_get_ptr()->core_frames;
@@ -5205,6 +5231,25 @@ static bool autosave_fill_item(autosave_t *h)
       len = save_items_size(set, h->item);
    if (!len)
       return false;
+   drop =    it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
+          && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
+          ? it->tail_size : 0;
+   /* The cap's first copy in a wait: the last finished image, a
+    * settled copy not written yet or the file, is backed up first */
+   if (!settled && !h->cap_owed)
+   {
+      h->cap_owed = true;
+      if (r->stopped)
+         autosave_item_take_stopped(h, r, drop);
+      if (h->snapshot_put)
+         save_file_owe(h->file, SAVE_BACKUP_MID_SAVE);
+      else
+      {
+         autosave_item_owe(h, 1 << SAVE_BACKUP_MID_SAVE);
+         if (autosave_flush_waiting(h))
+            return false;
+      }
+   }
    if (len > h->snapshot_cap)
    {
       void *grown = realloc(h->snapshot, len);
@@ -5239,9 +5284,7 @@ static bool autosave_fill_item(autosave_t *h)
       r->copy_crc_size = len;
    }
    h->snapshot_size  = len;
-   h->snapshot_drop  =    it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
-                       && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
-                       ? it->tail_size : 0;
+   h->snapshot_drop  = drop;
    h->generation     = generation;
    h->has_generation =    set->iface.get_generation != NULL
                        && !r->generation_stuck;

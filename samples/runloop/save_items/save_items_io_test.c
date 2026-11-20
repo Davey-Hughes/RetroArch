@@ -11127,6 +11127,120 @@ static void test_settle_mid_save(void)
    settle_end();
 }
 
+/* @n checks, each one the cap's past the check before; the worker done
+ * with each */
+static void settle_cap_rounds(autosave_t *h, unsigned n)
+{
+   while (n--)
+   {
+      runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES;
+      capture(h);
+      wait_worker_done(h);
+   }
+}
+
+/* Before the cap writes an image the game had not finished over the
+ * file, the last finished image is backed up: pass 0 the file, pass 1
+ * a settled copy the worker had not written, pass 2 a stopped worker's
+ * (a disk append's restart). Either copy is written first. */
+static void test_settle_cap_backup(void)
+{
+   unsigned char done[12];
+   char copy[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      if (pass < 2)
+      {
+         if (!(h = settle_start(pass ? SETTLE_CAN : SETTLE_GEN | SETTLE_CAN,
+                     1)))
+            return;
+         /* Copied while true, changed since the check before */
+         if (pass)
+         {
+            settle_change(1);
+            capture(h);
+         }
+      }
+      else
+      {
+         start();
+         use_can_snapshot = true;
+         items[0]         = buffer_item("srm", srm_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+         if (!(h = start_autosave(false)))
+            return;
+         wram[0] = 0x31;
+         capture(h);
+         wram[0] = 0x32;
+         CHECK(autosave_fill_item(h), "settle_cap_backup: no snapshot");
+         retro_atomic_store_release_int(&h->quit, 1);
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+         autosave_deinit();
+         if (     !save_item_files.files[0].stopped
+               || !(h = start_autosave(false)))
+         {
+            CHECK(0, "settle_cap_backup: no stopped image, or no restart");
+            autosave_deinit();
+            return;
+         }
+      }
+      memcpy(done, image(), sizeof(done));
+      snapshot_ready = false;
+      settle_change(2);
+      settle_cap_rounds(h, 6);
+      CHECK(     holds(srm_path, image(), 12)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, copy, sizeof(copy))
+               == 1
+            && holds(copy, done, sizeof(done)),
+            "settle_cap_backup: the finished image not backed up first");
+      if (pass < 2)
+         settle_end();
+      else
+         autosave_deinit();
+   }
+}
+
+/* One backup a wait: the wait's second cap makes none, the next wait
+ * its own */
+static void test_settle_cap_backup_once(void)
+{
+   unsigned char done[12];
+   autosave_t *h;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   snapshot_ready = false;
+   settle_change(0x21);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+         "settle_cap_backup_once: the first cap not backed up");
+   settle_change(0x22);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "settle_cap_backup_once: backed up again in one wait");
+   snapshot_ready = true;
+   settle_change(0x23);
+   memcpy(done, image(), sizeof(done));
+   fake_now += 10000000;
+   settle_cap_rounds(h, 4);
+   CHECK(holds(srm_path, done, sizeof(done)),
+         "settle_cap_backup_once: not written once finished");
+   snapshot_ready = false;
+   settle_change(0x24);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 2
+         && holding(BACKUPS, done, sizeof(done)) == 1,
+         "settle_cap_backup_once: the next wait not backed up");
+   settle_end();
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -19020,6 +19134,8 @@ int main(void)
    test_settle_changed_asked();
    test_settle_asked_rest();
    test_settle_mid_save();
+   test_settle_cap_backup();
+   test_settle_cap_backup_once();
    test_settle_frames();
    test_settle_busy();
    test_settle_cap();
