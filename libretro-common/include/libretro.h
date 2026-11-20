@@ -7761,9 +7761,10 @@ enum retro_save_write_timing
 #define RETRO_SAVE_FLAG_EXACT_SIZE             ((uint64_t)1 << 9)
 
 /** The core writes the item while unloading (an emulated power-off, a final
- * export). A frontend writes the image it takes after \c retro_unload_game
- * returns, not the one just before, and the core keeps the item's buffers
- * and callbacks working until \c retro_deinit. */
+ * export) and finishes those writes before \c retro_unload_game returns. A
+ * frontend writes the image it takes after \c retro_unload_game returns, not
+ * the one just before, and the core keeps the item's buffers and callbacks
+ * working until \c retro_deinit. */
 #define RETRO_SAVE_FLAG_UNLOAD_WRITES          ((uint64_t)1 << 10)
 
 /** One memory block of a frontend-owned buffer. */
