@@ -2393,12 +2393,6 @@ static bool autosave_flush(autosave_t *handle, const void *data,
    handle->snapshot_last  = false;
    handle->newest_settled = settled;
    handle->newest_torn    = false;
-   /* A finished image ends any wait: the next cap backs it up */
-   if (settled)
-   {
-      handle->refusing = false;
-      handle->cap_owed = false;
-   }
    for (;;)
    {
       int w = retro_atomic_load_acquire_int(&handle->flush[!fill]);
@@ -4630,12 +4624,6 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       r->autosave->newest_settled = settled && ok;
       r->autosave->newest_torn    = false;
       r->autosave->reissued      = live && ok;
-      /* As autosave_flush() */
-      if (settled)
-      {
-         r->autosave->refusing = false;
-         r->autosave->cap_owed = false;
-      }
    }
 #endif
    r->settled = settled && ok;
@@ -4914,6 +4902,12 @@ static bool content_save_item_file(const save_items_set_t *set,
    struct save_item_file *r = &save_item_files.files[i];
    bool ready               = save_items_can_snapshot(set, i);
 #ifdef HAVE_THREADS
+   /* A true answer ends the wait, as at a check */
+   if (ready && r->autosave)
+   {
+      r->autosave->refusing = false;
+      r->autosave->cap_owed = false;
+   }
    /* A close's or a suspend's save: nothing else syncs that copy */
    if (sync && !kept && !ready && !flush && r->autosave)
       autosave_item_lend(r->autosave, r);

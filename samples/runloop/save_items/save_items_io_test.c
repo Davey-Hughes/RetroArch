@@ -11458,11 +11458,13 @@ static void test_settle_cap_quiet_end_failed(void)
  * restart inside it, so nothing new; pass 2: autosave off, a save
  * while true F1, autosave on; pass 3: that save before the restart;
  * pass 4: a kept flush of F1 before it; passes 5 and 6: as 3 and 4,
- * with no restart. */
+ * with no restart; pass 7: an unsynced SAVE_FILES, pass 8 a state
+ * load's flush, with no restart (F1 then in its copy before the
+ * load). */
 static void test_settle_cap_backup_next_wait(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 7; pass++)
+   for (pass = 0; pass < 9; pass++)
    {
       unsigned char f0[12], f1[12];
       autosave_t *h;
@@ -11490,6 +11492,15 @@ static void test_settle_cap_backup_next_wait(void)
             event_flush_kept_save_files(true, false);
             wait_worker_done(h);
          }
+         else if (pass == 7)
+            CHECK(event_save_files(true, false, false, true, NULL),
+                  "settle_cap_backup_next_wait: the save");
+         else if (pass == 8)
+         {
+            event_flush_save_files(true, false,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+            wait_worker_done(h);
+         }
          else
             CHECK(save_files(), "settle_cap_backup_next_wait: the save");
       }
@@ -11511,7 +11522,9 @@ static void test_settle_cap_backup_next_wait(void)
       settle_cap_rounds(h, 6);
       CHECK(     holds(srm_path, image(), 12)
             && holding(BACKUPS, f0, 12) == 1
-            && holding(BACKUPS, f1, 12) == (pass == 1 ? 0u : 1u),
+            && holding(BACKUPS, f1, 12) == (pass == 1 ? 0u : 1u)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0)
+               == (pass == 1 || pass == 8 ? 1u : 2u),
             pass == 1
             ? "settle_cap_backup_next_wait: a cap's image backed up"
             : "settle_cap_backup_next_wait: the finished image not backed "
@@ -11522,11 +11535,11 @@ static void test_settle_cap_backup_next_wait(void)
 
 /* A save while true inside a wait, before its cap, ends that wait:
  * the next wait waits its own cap. Pass 0 SAVE_FILES, pass 1 a kept
- * flush. */
+ * flush, pass 2 an unsynced SAVE_FILES, pass 3 a state load's flush. */
 static void test_settle_cap_saved_in_wait(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
       autosave_t *h;
       unsigned i;
@@ -11540,8 +11553,14 @@ static void test_settle_cap_saved_in_wait(void)
       capture(h);
       snapshot_ready = true;
       settle_change(0x72);
-      if (pass)
+      if (pass == 1)
          event_flush_kept_save_files(true, false);
+      else if (pass == 2)
+         CHECK(event_save_files(true, false, false, true, NULL),
+               "settle_cap_saved_in_wait: the save");
+      else if (pass == 3)
+         event_flush_save_files(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
       else
          CHECK(save_files(), "settle_cap_saved_in_wait: the save");
       wait_worker_done(h);
