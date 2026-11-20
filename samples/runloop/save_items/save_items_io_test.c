@@ -11871,6 +11871,51 @@ static void test_settle_cap_failed_save(void)
    settle_end();
 }
 
+/* A finished save while the cap's write is held after its rename: the
+ * worker writes it again after its own, and the next cap backs it up. */
+static void test_settle_cap_save_in_commit(void)
+{
+   unsigned char f2[12];
+   autosave_t *h;
+   unsigned i;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   snapshot_ready = false;
+   settle_change(0x61);
+   worker_rename(srm_path, 4);
+   for (i = 0; i < 12
+         && !retro_atomic_load_acquire_int(&worker_rename_held); i++)
+   {
+      unsigned n;
+      runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES;
+      autosave_lock();
+      autosave_unlock();
+      for (n = 0; n < 5000
+            && !retro_atomic_load_acquire_int(&worker_rename_held)
+            && !retro_atomic_load_acquire_int(&h->snapshot_requested); n++)
+         retro_sleep(1);
+   }
+   CHECK(retro_atomic_load_acquire_int(&worker_rename_held),
+         "settle_cap_save_in_commit: the cap's write not held");
+   snapshot_ready = true;
+   settle_change(0x66);
+   memcpy(f2, image(), sizeof(f2));
+   CHECK(save_files() && holds(srm_path, f2, 12),
+         "settle_cap_save_in_commit: the save not written");
+   worker_rename(NULL, 0);
+   wait_worker_done(h);
+   CHECK(holds(srm_path, f2, 12) && !save_file_holds_torn(h->file),
+         "settle_cap_save_in_commit: the save not held as finished");
+   snapshot_ready = false;
+   settle_change(0x67);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 2
+         && holding(BACKUPS, f2, 12) == 1,
+         "settle_cap_save_in_commit: the save not backed up");
+   settle_end();
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -20456,6 +20501,7 @@ int main(void)
    test_settle_cap_saved_unchanged();
    test_settle_restart_torn_file();
    test_settle_cap_failed_save();
+   test_settle_cap_save_in_commit();
    test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();

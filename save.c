@@ -1496,13 +1496,14 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       /* Before the commit ends: see autosave_file_changed() */
       if (!dropped)
          autosave_keep_stat(save, own_seq, own_gen, written);
+      if (written)
+         save_file_set_torn(save->file, torn);
       retro_atomic_store_release_int(&save->committing, 0);
       if (dropped)
          return;
       if (written)
       {
          save->put_settled = settled;
-         save_file_set_torn(save->file, torn);
          retro_atomic_store_release_int(&save->failed, 0);
          save->put_gen    = gen;
          save->last_write = cpu_features_get_time_usec();
