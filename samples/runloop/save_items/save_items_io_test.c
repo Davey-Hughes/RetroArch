@@ -11630,6 +11630,48 @@ static void test_settle_cap_torn_save_restart(void)
    }
 }
 
+/* A finished change no check saw, then a restart from off as the
+ * frontend makes it (pass 0 a disk append, others a netplay session
+ * that ran frames): quiet checks write it. */
+static void test_settle_restart_from_off(void)
+{
+   static const unsigned flags[4] = { SETTLE_GEN | SETTLE_CAN,
+      SETTLE_GEN | SETTLE_CAN, SETTLE_CAN, SETTLE_GEN };
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char f1[12];
+      autosave_t *h;
+      if (!(h = settle_start(flags[pass], 1)))
+         return;
+      autosave_deinit_carry();
+      CHECK(autosave_init(false, 1), "settle_restart_from_off: load");
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      settle_change(0x63);
+      memcpy(f1, image(), sizeof(f1));
+      autosave_deinit();
+      if (pass)
+         runloop_st.core_frames += 20 * AUTOSAVE_SETTLE_FRAMES;
+      autosave_deinit_carry();
+      CHECK(autosave_init(false, 1), "settle_restart_from_off: restart");
+      if (!(h = save_item_files.files[0].autosave))
+      {
+         settle_end();
+         return;
+      }
+      wait_requested(h);
+      settle_cap_rounds(h, 6);
+      CHECK(holds(srm_path, f1, 12),
+            "settle_restart_from_off: the change not written");
+      settle_end();
+   }
+}
+
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
  * and 100 at 50 Hz; a check with no frames run writes nothing. */
 static void test_settle_frames(void)
@@ -19966,6 +20008,7 @@ int main(void)
    test_settle_cap_backup_next_wait();
    test_settle_cap_saved_in_wait();
    test_settle_cap_torn_save_restart();
+   test_settle_restart_from_off();
    test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();

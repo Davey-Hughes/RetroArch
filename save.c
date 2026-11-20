@@ -2214,8 +2214,8 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
                || (f && f->given_back));
    }
 
-   autosave_carry_drop();
    autosave_items_start(true);
+   autosave_carry_drop();
    return true;
 }
 
@@ -5461,6 +5461,7 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
             save_item_stored_encoded(it, autosave_state.compress),
             SAVE_ITEMS_NONE, i,
                r->start_failed || r->took_image || r->stopped
+            || autosave_state.every
             || (r->initial
                && (len != r->initial_size || crc != r->initial_crc)),
             r->file);
