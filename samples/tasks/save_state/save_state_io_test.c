@@ -356,6 +356,16 @@ void event_flush_save_files(bool sram_used, bool compress_files, int owed)
    flushes++;
    flushes_owed |= owed;
 }
+/* The flushes of the save items alone, and what they owed */
+static unsigned item_flushes;
+static int item_flushes_owed;
+void event_flush_save_items(bool sram_used, bool compress_files, int owed)
+{
+   (void)sram_used;
+   (void)compress_files;
+   item_flushes++;
+   item_flushes_owed |= owed;
+}
 /* Save writes that have landed, for cloud sync's copies */
 static unsigned save_writes;
 void content_save_written(void) { save_writes++; }
@@ -2069,8 +2079,8 @@ static void test_state_load_kinds(void)
 
 /* -----------------------------------------------------------------
  * A load that puts save RAM back (block_sram_overwrite: from a file
- * and Undo Load) rolls nothing back and does not flush; a load from RAM
- * does not put it back. Undo Load with nothing to undo flushes nothing.
+ * and Undo Load) rolls it back no further and flushes the save items
+ * alone; a load from RAM does not put it back. Undo Load with nothing to undo flushes nothing.
  * ----------------------------------------------------------------- */
 static void test_state_load_guards(void)
 {
@@ -2089,13 +2099,18 @@ static void test_state_load_guards(void)
    content_save_state(path, true);
    pump(1000);
    stub_settings.bools.block_sram_overwrite = true;
-   flushes      = 0;
-   flushes_owed = 0;
+   flushes           = 0;
+   flushes_owed      = 0;
+   item_flushes      = 0;
+   item_flushes_owed = 0;
    content_load_state(path, false, false);
    pump(1000);
    okf(flushes == 0, "guards: a blocked load from a file flushed");
+   okf(item_flushes == 1 && item_flushes_owed == bsl,
+         "guards: a blocked load from a file owes the items no copy");
    okf(content_undo_load_state() && flushes == 0,
          "guards: a blocked Undo Load flushed");
+   okf(item_flushes == 2, "guards: a blocked Undo Load owes the items no copy");
    okf(content_save_state_to_ram() && content_load_state_from_ram()
          && flushes == 1 && flushes_owed == bsl,
          "guards: a load from RAM owes its copy, blocked or not");

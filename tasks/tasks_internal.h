@@ -569,6 +569,11 @@ bool event_save_files(bool sram_used, bool compress_files, bool sync,
 void event_flush_save_files(bool sram_used, bool compress_files,
       int owed);
 
+/* As event_flush_save_files() for the save items alone, before a state
+ * load that puts save RAM back */
+void event_flush_save_items(bool sram_used, bool compress_files,
+      int owed);
+
 /* As event_flush_save_files() with nothing owed, for memory that stays
  * as it is (the game stopped running): an image that cannot be written
  * is left to the next write rather than recovered, and with a worker a

@@ -242,6 +242,13 @@ static void register_items(unsigned n)
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    items[1].flags         = !strcmp(mode, "frozen") && unloading
       ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
+   /* steep<g|s>: eep, per-game or shared, is kept in states */
+   if (!strncmp(mode, "steep", 5))
+   {
+      items[1].scope          = mode[5] == 's'
+         ? RETRO_SAVE_SCOPE_SHARED : RETRO_SAVE_SCOPE_GAME;
+      items[1].state_relation = RETRO_SAVE_STATE_LOAD_OVERWRITES;
+   }
    if (wants_legacy())
       items[0].legacy_paths = legacy_names;
    if (!strcmp(mode, "exact"))
@@ -451,14 +458,23 @@ void retro_run(void)
    video_cb(frame, 16, 16, 16 * sizeof(uint32_t));
 }
 
-/* A state without the save items, for run-ahead. */
-size_t retro_serialize_size(void) { return sizeof(state); }
+static int steep(void) { return !strncmp(mode, "steep", 5); }
+
+uint8_t *save_core_eep(void) { return eep; }
+
+/* A state without the save items, for run-ahead; steep keeps eep. */
+size_t retro_serialize_size(void)
+{
+   return sizeof(state) + (steep() ? EEP_SIZE : 0);
+}
 
 bool retro_serialize(void *data, size_t size)
 {
    if (size < sizeof(state))
       return false;
    memcpy(data, state, sizeof(state));
+   if (steep() && size >= sizeof(state) + EEP_SIZE)
+      memcpy((uint8_t*)data + sizeof(state), eep, EEP_SIZE);
    return true;
 }
 
@@ -467,6 +483,8 @@ bool retro_unserialize(const void *data, size_t size)
    if (size < sizeof(state))
       return false;
    memcpy(state, data, sizeof(state));
+   if (steep() && size >= sizeof(state) + EEP_SIZE)
+      memcpy(eep, (const uint8_t*)data + sizeof(state), EEP_SIZE);
    unserializes++;
    if (late_run)
       late_rolled = 1;

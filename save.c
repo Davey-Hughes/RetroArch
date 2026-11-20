@@ -6295,6 +6295,15 @@ void event_flush_kept_save_files(bool is_sram_used, bool compress_files)
    save_files_flush(is_sram_used, compress_files, 0, true);
 }
 
+void event_flush_save_items(bool is_sram_used, bool compress_files,
+      int owed)
+{
+   if (     task_save_files && is_sram_used
+         && !runloop_state_get_ptr()->save_load_hold)
+      content_save_items(compress_files, false, false, true, true, false,
+            owed);
+}
+
 /* Saves off: the checksum of what ran first, NULL for a core that
  * reports its memory later, which has nothing to compare with: any it
  * reports is kept. */
