@@ -17438,12 +17438,13 @@ static void test_stopped_kept_frames(void)
    }
 }
 
-/* A stopped worker's settled copy, then a re-registration that cuts the
- * item: that copy is of the old layout, never written. A frame, the
- * game starts a write: the close keeps the worker's write. */
+/* A stopped worker's settled copy B, then a re-registration that cuts
+ * the item: B is of the old layout, never written, kept in a recovery
+ * file. A frame, the game starts a write: the close keeps the worker's
+ * write. */
 static void test_stopped_reshaped(void)
 {
-   unsigned char a[12];
+   unsigned char a[12], b[12];
    struct retro_save_item items[1];
    autosave_t *h;
    start();
@@ -17457,6 +17458,7 @@ static void test_stopped_reshaped(void)
    capture(h);
    memcpy(a, image(), sizeof(a));
    wram[0] = 3;
+   memcpy(b, image(), sizeof(b));
    CHECK(autosave_fill_item(h), "stopped_reshaped: no snapshot");
    retro_atomic_store_release_int(&h->quit, 1);
    retro_atomic_store_release_int(&h->snapshot_requested, 0);
@@ -17470,8 +17472,84 @@ static void test_stopped_reshaped(void)
    close_items();
    CHECK(holds(srm_path, a, 12) && logged('I', KEPT),
          "stopped_reshaped: the worker's write not kept");
-   CHECK(recovered() == 1, "stopped_reshaped: the image now not set aside");
+   CHECK(     holding(BACKUPS, b, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+         && recovered() == 1,
+         "stopped_reshaped: the stopped copy or the image now not set "
+         "aside");
    event_save_items_deinit();
+}
+
+/* As test_stopped_reshaped, with a segment appended instead ("sram" ->
+ * "sram+rtc"): the stopped copy X is of the old size. Pass 0: netplay's
+ * stop; X goes to a recovery file. Pass 1: a disk append's restart; the
+ * new worker writes the grown image. The game starts a write, then the
+ * content closes. */
+static void test_stopped_grown(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[1];
+      unsigned char f0[sizeof(wram)];
+      unsigned char x[sizeof(wram)];
+      unsigned char xg[sizeof(wram) + sizeof(iram)];
+      autosave_t *h;
+      start();
+      fake_clock       = true;
+      fake_now         = 1000000000;
+      use_can_snapshot = true;
+      video_st.av_info.timing.fps = 60.0;
+      memset(f0, 1, sizeof(f0));
+      put(srm_path, f0, sizeof(f0));
+      items[0]              = buffer_item("srm", srm_path);
+      items[0].num_segments = 1;
+      items[0].format       = "sram";
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(autosave_init(false, 1), "stopped_grown: autosave_init");
+      if (!(h = save_item_files.files[0].autosave))
+         break;
+      wait_requested(h);
+      memset(wram, 2, sizeof(wram));
+      memcpy(x, wram, sizeof(x));
+      memcpy(xg, x, sizeof(x));
+      memcpy(xg + sizeof(x), iram, sizeof(iram));
+      runloop_st.core_frames += 30;
+      capture(h);
+      autosave_deinit();
+      CHECK(     holds(srm_path, f0, sizeof(f0))
+            && save_item_files.files[0].stopped,
+            "stopped_grown: no stopped copy");
+      h = NULL;
+      if (pass)
+      {
+         CHECK(autosave_init(false, 1), "stopped_grown: restart");
+         if ((h = save_item_files.files[0].autosave))
+            wait_requested(h);
+      }
+      else
+         core_frames(1, 60.0);
+      items[0].num_segments = 2;
+      items[0].format       = "sram+rtc";
+      register_items(items, 1);
+      core_frames(1, 60.0);
+      if (h)
+         wait_requested(h);
+      snapshot_ready = false;
+      memset(wram, 3, sizeof(wram));
+      autosave_deinit();
+      close_items();
+      CHECK(holds(srm_path, pass ? xg : f0, pass ? sizeof(xg) : sizeof(f0)),
+            "stopped_grown: the file");
+      CHECK(     holding(BACKUPS, x, sizeof(x)) == !pass
+            && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == !pass
+            && recovered() == 1,
+            pass ? "stopped_grown: the old size set aside"
+                 : "stopped_grown: the stopped copy lost");
+      event_save_items_deinit();
+   }
+   fake_clock = false;
 }
 
 /* A state load while the game is saving: its worker writes A, and the
@@ -18995,6 +19073,7 @@ int main(void)
    test_autosave_stopped_kept();
    test_stopped_kept_frames();
    test_stopped_reshaped();
+   test_stopped_grown();
    test_state_load_saving_queued();
    test_loaded_kept_worker();
    test_snapshot_close_newest();

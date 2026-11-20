@@ -5786,9 +5786,13 @@ static void save_item_file_reshape(const save_items_set_t *old,
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
    own  = save_items_size(set, i) - it->tail_size;
-   /* A stopped worker's image of the old size is not written */
-   if (had != own)
+   /* A stopped worker's image of the old size is not written; with no
+    * worker to take the new one, it goes to a recovery file. */
+   if (had != own && r->stopped)
    {
+      if (!r->autosave)
+         save_file_recover(r->file, it->path, r->stopped, r->stopped_size,
+               false);
       free(r->stopped);
       r->stopped = NULL;
    }
