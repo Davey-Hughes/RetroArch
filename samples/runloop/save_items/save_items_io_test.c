@@ -1583,6 +1583,41 @@ static void test_save_files_pending_grow(void)
          "pending_grow: a copy or an error");
 }
 
+/* No file, all zeros: cut while EXACT_SIZE, cut again without it, then
+ * grown with "+" past what its tag gave up. Until the fill the image is
+ * as long as and the same as at load; the save fills the grow first and
+ * writes it. */
+static void test_untouched_pending_grow(void)
+{
+   static unsigned char mem[8];
+   static struct retro_save_segment seg;
+   struct retro_save_item items[1];
+   start();
+   memset(mem, 0, sizeof(mem));
+   seg.data              = mem;
+   seg.size              = 8;
+   items[0]              = buffer_item("srm", srm_path);
+   items[0].segments     = &seg;
+   items[0].num_segments = 1;
+   items[0].flags        = RETRO_SAVE_FLAG_EXACT_SIZE;
+   items[0].format       = "t:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   seg.size = 4;
+   register_items(items, 1);
+   seg.size       = 2;
+   items[0].flags = 0;
+   register_items(items, 1);
+   seg.size        = 6;
+   items[0].format = "t:a+b";
+   register_items(items, 1);
+   CHECK(     save_item_files.files[0].grow_from == 2
+         && save_items_size(save_items_state_get_ptr()->current, 0) == 8,
+         "untouched_grow: no grow as long as the load");
+   CHECK(save_files() && exists(srm_path), "untouched_grow: not written");
+   CHECK(!save_item_files.files[0].grow_from, "untouched_grow: not filled");
+}
+
 /* No memory to keep a file's end: the file is copied before the first
  * write cuts it, or kept with the image in a recovery file. */
 static void test_tail_no_memory(void)
@@ -10715,6 +10750,32 @@ static void test_generation_stuck(void)
    autosave_deinit();
 }
 
+/* A generation that stood still while the bytes went back to what the
+ * item held at load is caught at a save that finds it untouched. */
+static void test_generation_stuck_untouched(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_generation = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 1);
+   wram[0] = 1;
+   generation++;
+   capture(h);
+   CHECK(!exists(srm_path), "stuck_untouched: written");
+   wram[0] = 0;
+   CHECK(save_files() && !exists(srm_path), "stuck_untouched: saved");
+   worker_rename(NULL, 0);
+   CHECK(logged('W', "did not change while") == 1,
+         "stuck_untouched: not caught");
+   autosave_deinit();
+}
+
 /* A blob over its max_size, or whose blob_save() fails, is logged once
  * and not saved, with no notice; a short blob_save() leaves zeros. */
 static void test_blob_autosave_unsaved(void)
@@ -19587,6 +19648,7 @@ int main(void)
    test_exact_size_cut_after_copy();
    test_rzip_read();
    test_save_files_pending_grow();
+   test_untouched_pending_grow();
    test_tail_no_memory();
    test_close_pending_grow();
    test_reshapes_before_fill();
@@ -19753,6 +19815,7 @@ int main(void)
    test_items_held_two_checks();
    test_generation();
    test_generation_stuck();
+   test_generation_stuck_untouched();
    test_blob_autosave_unsaved();
    test_snapshot_wait();
    test_snapshot_cap();
