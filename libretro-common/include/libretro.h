@@ -3722,11 +3722,12 @@ struct retro_hw_shared_context_interface
  * for them until a later call succeeds, and the legacy memories they
  * retired go back to the frontend's own saving. A call made from inside
  * \c blob_size, \c blob_save, \c get_generation or \c can_snapshot returns
- * \c false and registers nothing; \c get_issues says why. The core makes it
- * from \c retro_run instead. A core treats a \c false return as it treats a
- * frontend without this interface. A frontend may leave out an item it
- * cannot keep; get_path then returns 0 for it, and the core saves it as it
- * would without this interface. \c get_issues says why an item was left out.
+ * \c false, registers nothing and leaves the registered set as it is;
+ * \c get_issues says why. The core makes it from \c retro_run instead. A
+ * core treats a \c false return as it treats a frontend without this
+ * interface. A frontend may leave out an item it cannot keep; get_path then
+ * returns 0 for it, and the core saves it as it would without this
+ * interface. \c get_issues says why an item was left out.
  * A call from inside \c retro_unload_game changes nothing (see Ordering at
  * unload).
  *
@@ -3780,20 +3781,20 @@ struct retro_hw_shared_context_interface
  * - Copies. A frontend takes an item's image only while \c can_snapshot
  *   returns true or is \c NULL, except as below. At a save while it returns
  *   false, the one at unload included, it saves instead the last image it
- *   took while the answer was true or, before it has taken one, the image
- *   it filled the item with from its file, if that image is newer than any
- *   it saved while the answer was false, and asks again at the next save;
- *   otherwise it takes the current image. It takes the current image
+ *   took while the answer was true, if no image it saved while the answer
+ *   was false is newer, and asks again at the next save; before it has
+ *   taken one, it may keep the file it filled the item from the same way.
+ *   Otherwise it takes the current image. It takes the current image
  *   whatever the answer during a \c SET_SAVE_INTERFACE call that closes the
  *   item, and before a state load. It may also take it while a backup of the
  *   file is still owed or after a write of the file failed, and, if it saves
  *   on a timer, once the answer has stayed false for a while. A backup of
  *   the file may then hold a save the game had not finished. When it saves
- *   the last image instead at unload, or at a save made before the platform
- *   may end the process, it also copies the current image, whatever the
- *   answer, into a recovery file. A copy of a core-written item counts only
- *   if \c can_snapshot returned true before and after it and
- *   \c get_generation did not change in between.
+ *   the last image or keeps the file instead at unload, or at a save made
+ *   before the platform may end the process, it also copies the current
+ *   image, whatever the answer, into a recovery file. A copy of a
+ *   core-written item counts only if \c can_snapshot returned true before
+ *   and after it and \c get_generation did not change in between.
  * - Ordering at load. The frontend fills frontend-owned buffers after
  *   \c retro_load_game returns and calls \c loaded for each, before the first
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
@@ -3913,8 +3914,9 @@ struct retro_hw_shared_context_interface
  * Behavior is undefined if \c NULL.
  * @return \c true if the set was registered, or the call came from inside
  * \c retro_unload_game (see Ordering at unload). \c false if it was
- * refused: no set is registered, and the previous one is closed as
- * described above.
+ * refused: it registers nothing and, unless made from inside \c blob_size,
+ * \c blob_save, \c get_generation or \c can_snapshot, closes the previous
+ * set as described above.
  * @see RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
  * @see retro_save_interface
  */
