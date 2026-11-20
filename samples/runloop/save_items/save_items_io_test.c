@@ -5164,6 +5164,53 @@ static void test_unload_set_frozen(void)
    }
 }
 
+/* A SET inside retro_unload_game() that moves a flagged item to another
+ * buffer: the core keeps the old one until retro_deinit, as libretro.h
+ * asks, and the frontend writes the item from it, as registered when the
+ * unload began. */
+static void test_unload_set_keeps_buffer(void)
+{
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   struct retro_save_segment seg;
+   unsigned char *old   = (unsigned char*)malloc(12);
+   unsigned char *moved = (unsigned char*)malloc(12);
+
+   if (!old || !moved)
+   {
+      free(old);
+      free(moved);
+      return;
+   }
+   start();
+   memset(old, 0x11, 12);
+   seg.data              = old;
+   seg.size              = 12;
+   items[0]              = buffer_item("srm", srm_path);
+   items[0].segments     = &seg;
+   items[0].num_segments = 1;
+   items[0].flags        = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(items, 1);
+   event_load_save_files(false);
+   old[0] = 0x22;
+   event_save_items_unloading(true, false);
+   /* retro_unload_game(): the power-off write, then the move */
+   old[1] = 0x5a;
+   memcpy(want, old, sizeof(want));
+   memset(moved, 0x33, 12);
+   seg.data = moved;
+   register_items(items, 1);
+   moved[0] = 0x44;
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, want, sizeof(want)),
+         "unload_set_keeps_buffer: not the buffer registered when the "
+         "unload began");
+   event_save_items_deinit();
+   /* retro_deinit() */
+   free(old);
+   free(moved);
+}
+
 #define KEPT "Kept the last finished save"
 
 /* No worker: the close's save writes the image while can_snapshot()
@@ -17965,6 +18012,7 @@ int main(void)
    test_set_in_unload();
    test_cut_in_unload();
    test_unload_set_frozen();
+   test_unload_set_keeps_buffer();
    test_snapshot_close_unthreaded();
    test_unthreaded_kept_across_frames();
    test_close_aside();
