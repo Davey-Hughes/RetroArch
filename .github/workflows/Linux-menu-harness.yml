@@ -248,7 +248,8 @@ jobs:
           # numbers, the identical-copy skip, retention and the
           # recovery-file chain, with and without HAVE_THREADS.
           make -C samples/runloop/save_backups clean check
-          make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
           make -C samples/runloop/save_backups clean
 
       - name: Build and run the autosave tests
@@ -263,7 +264,8 @@ jobs:
           # The cadence of a save that keeps changing, and config.def.h's
           # default interval with and without threads.
           make -C samples/runloop/autosave_snapshot clean check
-          make -C samples/runloop/autosave_snapshot clean check SANITIZER=address,undefined
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/autosave_snapshot clean check SANITIZER=address,undefined
           make -C samples/runloop/autosave_snapshot clean
 
       - name: Run the save end-to-end lanes
@@ -353,7 +355,8 @@ jobs:
           # and the old save folders it keeps using, and a save asked
           # for from another thread.
           make -C samples/runloop/save_paths clean check
-          make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
           make -C samples/runloop/save_paths clean
 
       - name: Build and run the save_items harness
