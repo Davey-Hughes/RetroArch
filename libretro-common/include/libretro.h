@@ -3786,9 +3786,12 @@ struct retro_hw_shared_context_interface
  *   next save; before it has taken one, it may keep the file it filled the
  *   item from the same way. Otherwise it takes the current image. It takes
  *   the current image whatever the answer during a \c SET_SAVE_INTERFACE
- *   call that closes the item. It may also take it while a backup of the
- *   file is still owed or after a write of the file failed, and, if it saves
- *   on a timer, once the answer has stayed false for a while, keeping a
+ *   call that closes the item; if the previous set's \c can_snapshot
+ *   returns false for the item's old index then, it keeps a backup of the
+ *   file before that image's first write and puts a finished image it has
+ *   not written yet in a recovery file. It may also take it while a backup of
+ *   the file is still owed or after a write of the file failed, and, if it
+ *   saves on a timer, once the answer has stayed false for a while, keeping a
  *   backup of the last image it took while the answer was true, or of the
  *   file, before the first such write in each wait. A backup of the file
  *   may then hold a save the game had not finished. When it saves

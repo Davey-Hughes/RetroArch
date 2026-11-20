@@ -4861,6 +4861,22 @@ static bool save_item_untouched_now(const save_items_set_t *set,
    return true;
 }
 
+/* @owed for item @r's file at @path, of the finished save it keeps:
+ * owed after the image its writers write next. Never waits. */
+static void save_item_owe_finished(struct save_item_file *r,
+      const char *path, int owed)
+{
+#ifdef HAVE_THREADS
+   autosave_t *writer = save_file_writer(path);
+   if (writer)
+      autosave_owe_final(writer, owed);
+   else if (r->autosave && !autosave_quitting(r->autosave))
+      autosave_item_owe(r->autosave, owed);
+   else
+#endif
+      save_file_owe_bits(r->file, owed);
+}
+
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
@@ -4880,17 +4896,7 @@ static bool content_save_item_file(const save_items_set_t *set,
             rewrite, copy, flush, kept, owed, true);
       /* A state load's copy is of the finished save the file keeps */
       if (!data && owed)
-      {
-#ifdef HAVE_THREADS
-         autosave_t *writer = save_file_writer(set->items[i].path);
-         if (writer)
-            autosave_owe_final(writer, owed);
-         else if (r->autosave && !autosave_quitting(r->autosave))
-            autosave_item_owe(r->autosave, owed);
-         else
-#endif
-            save_file_owe_bits(r->file, owed);
-      }
+         save_item_owe_finished(r, set->items[i].path, owed);
       /* A close's, a suspend's or a state load's save: the image now
        * goes aside */
       if ((sync && !kept) || flush)
@@ -5813,6 +5819,14 @@ static void save_item_file_close(const save_items_set_t *old,
    }
    if (!r->file)
       r->file = save_file_at(it->path);
+   /* Taken while the game saves: the finished save is copied before
+    * its first write, and a stopped worker's image is recovered */
+   if (!save_items_can_snapshot(old, i))
+   {
+      save_item_owe_finished(r, it->path, 1 << SAVE_BACKUP_MID_SAVE);
+      if (r->stopped)
+         save_item_stopped_recover(r, it->path);
+   }
    /* A shorter write after it, as by the legacy memory it gives back,
     * owes a copy of it ("cut"). */
    if (     r->file

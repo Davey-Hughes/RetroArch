@@ -17809,6 +17809,112 @@ static void test_stopped_grown_saving(void)
    fake_clock = false;
 }
 
+/* An item that leaves (passes 0-2, 4) or moves (3) in a mid-game SET
+ * while the game saves: the image then is written after a copy of the
+ * finished save. Pass 1 is flagged UNLOAD_WRITES; pass 2 leaves while
+ * true, with no copy. Pass 4: its worker's settled copy, not written
+ * yet, is written and copied first. */
+static void test_leave_saving_backed_up(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char done[12], torn[12];
+      struct retro_save_item items[1];
+      autosave_t *h = NULL;
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass == 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass == 4 && !(h = start_autosave(false)))
+         return;
+      wram[0] = 5;
+      memcpy(done, image(), sizeof(done));
+      if (h)
+         CHECK(autosave_fill_item(h), "leave_saving: no snapshot");
+      else
+         save_files();
+      if (pass != 2)
+         snapshot_ready = false;
+      wram[0] = 7;
+      memcpy(torn, image(), sizeof(torn));
+      if (pass == 3)
+      {
+         items[0].path = b_path;
+         register_items(items, 1);
+      }
+      else
+         register_items(NULL, 0);
+      save_files();
+      autosave_deinit();
+      CHECK(holds(srm_path, torn, 12), "leave_saving: the image not written");
+      if (pass == 2)
+         CHECK(copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 0,
+               "leave_saving: a copy of a finished image");
+      else
+         CHECK(     holding(BACKUPS, done, 12) == 1
+               && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+               "leave_saving: the finished save not backed up");
+      event_save_items_deinit();
+   }
+}
+
+/* A stopped worker's settled copy B, then the item leaves (pass 0) or
+ * moves (1) while the game saves: B goes to a recovery file, and the
+ * file is copied before the image then is written. */
+static void test_stopped_leave_saving(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char a[12], b[12], torn[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      capture(h);
+      memcpy(a, image(), sizeof(a));
+      wram[0] = 3;
+      memcpy(b, image(), sizeof(b));
+      CHECK(autosave_fill_item(h), "stopped_leave: no snapshot");
+      retro_atomic_store_release_int(&h->quit, 1);
+      retro_atomic_store_release_int(&h->snapshot_requested, 0);
+      retro_eventcount_notify(&h->ec);
+      autosave_deinit();
+      CHECK(     holds(srm_path, a, 12)
+            && save_item_files.files[0].stopped,
+            "stopped_leave: no stopped copy");
+      snapshot_ready = false;
+      wram[1]        = 2;
+      memcpy(torn, image(), sizeof(torn));
+      if (pass)
+      {
+         items[0].path = b_path;
+         register_items(items, 1);
+      }
+      else
+         register_items(NULL, 0);
+      save_files();
+      CHECK(     holds(srm_path, torn, 12)
+            && holding(BACKUPS, a, 12) == 1
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+            "stopped_leave: the finished file not backed up");
+      CHECK(     holding(BACKUPS, b, 12) == 1
+            && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
+            "stopped_leave: the stopped copy lost");
+      event_save_items_deinit();
+   }
+}
+
 /* A state load while the game is saving: its worker writes A, and the
  * finished save X waits in the slot after it. The copy before the load
  * is owed once X is written, so it holds X. */
@@ -19336,6 +19442,8 @@ int main(void)
    test_stopped_reshaped();
    test_stopped_grown();
    test_stopped_grown_saving();
+   test_leave_saving_backed_up();
+   test_stopped_leave_saving();
    test_state_load_saving_queued();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
