@@ -13325,6 +13325,35 @@ static void test_explicit_save_given_back(void)
    autosave_deinit();
 }
 
+/* An unsynced SAVE_FILES while save RAM, reported only after the fill,
+ * is at an item's file that names no memory: no file holds it, so each
+ * save says it is only in memory. */
+static void test_explicit_save_late_memory(void)
+{
+   struct retro_save_item items[1];
+   unsigned i;
+   start();
+   path_init_savefile_rtc(srm_path);
+   set_savefile = srm_path;
+   late_rtc     = true;
+   no_ram       = true;
+   items[0]     = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   no_ram       = false;
+   for (i = 0; i < 2; i++)
+   {
+      wram[0] = 0x11 + i;
+      memset(legacy_ram, 0x5a + i, sizeof(legacy_ram));
+      CHECK(     !event_save_files(true, false, false, true, NULL)
+            && event_save_files_in_memory() && !event_save_files_held()
+            && holds(srm_path, image(), 12),
+            "explicit_late_memory: said saved, or not in memory");
+   }
+   CHECK(logged('W', "reported only now") == 1,
+         "explicit_late_memory: not logged once");
+}
+
 /* A state load while save RAM, given back, waits for the departed
  * item's writer: save RAM goes to a recovery file, and the item's last
  * image is copied before the loaded state's save RAM replaces it. */
@@ -19417,6 +19446,7 @@ int main(void)
    test_ownership_retired();
    test_given_back_held();
    test_explicit_save_given_back();
+   test_explicit_save_late_memory();
    test_given_back_state_load();
    test_cut_owed_during_claim();
    test_item_write_hands_to_worker();

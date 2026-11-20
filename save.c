@@ -6074,18 +6074,21 @@ static bool save_item_slot_held(unsigned i)
    return true;
 }
 
-/* Held slot @i's memory is the game's and waits behind a departed
- * item's writer or image at its file */
+/* Held slot @i's memory is the game's, and no item writes it: it waits
+ * behind a departed item's writer or image at its file, or was
+ * reported only after the items were filled */
 static bool save_item_slot_waits(unsigned i)
 {
+   unsigned j;
    retro_ctx_memory_info_t mem;
-   const char *path = task_save_files->elems[i].data;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    mem.id   = task_save_files->elems[i].attr.i;
    mem.data = NULL;
    mem.size = 0;
-   return      !save_items_legacy_retired(mem.id)
-            && (save_file_open(path) || save_item_waiting(path))
-            && core_get_memory(&mem) && mem.data && mem.size;
+   for (j = 0; set && j < set->num_items; j++)
+      if (set->items[j].item.legacy_memory == mem.id)
+         return false;
+   return core_get_memory(&mem) && mem.data && mem.size;
 }
 
 bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
