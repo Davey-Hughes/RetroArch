@@ -5209,6 +5209,7 @@ static bool autosave_fill_item(autosave_t *h)
           * finished */
          if (h->cap_owed && save_items_can_snapshot(set, h->item))
          {
+            h->refusing       = false;
             h->cap_owed       = false;
             h->newest_settled = true;
          }
