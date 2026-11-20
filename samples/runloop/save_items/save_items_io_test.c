@@ -18353,11 +18353,12 @@ static void test_close_aside_unsaved(void)
 
 #ifdef HAVE_THREADS
 /* test_close_aside_saved() with a worker. Pass 0: it copied while true;
- * 1: a blob's stopped (netplay) with a settled copy not written. */
+ * 1: a blob's stopped (netplay) with a settled copy not written; 2: it
+ * took nothing while true. */
 static void test_close_aside_saved_worker(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       unsigned char file[12], torn[12];
       struct retro_save_item items[1];
@@ -18365,7 +18366,7 @@ static void test_close_aside_saved_worker(void)
 
       start();
       use_can_snapshot = true;
-      if (pass)
+      if (pass == 1)
       {
          fake_clock                  = true;
          fake_now                    = 1000000000;
@@ -18382,7 +18383,7 @@ static void test_close_aside_saved_worker(void)
       items[0].flags |= RETRO_SAVE_FLAG_UNLOAD_WRITES;
       register_items(items, 1);
       event_load_save_files(false);
-      if (pass)
+      if (pass == 1)
       {
          if (     !autosave_init(false, 1)
                || !(h = save_item_files.files[0].autosave))
@@ -18406,7 +18407,8 @@ static void test_close_aside_saved_worker(void)
       {
          if (!(h = start_autosave(false)))
             return;
-         core_frames(2, 60.0);
+         if (!pass)
+            core_frames(2, 60.0);
          snapshot_ready = false;
          wram[1]        = 0x77;
          memcpy(torn, image(), sizeof(torn));
@@ -18415,24 +18417,24 @@ static void test_close_aside_saved_worker(void)
       }
       notice_num = 0;
       save_files();
-      CHECK(     (pass ? holding("cfg/recovery", "Ybcdef", 6)
-                       : holding("cfg/recovery", torn, 12)) == 1
+      CHECK(     (pass == 1 ? holding("cfg/recovery", "Ybcdef", 6)
+                            : holding("cfg/recovery", torn, 12)) == 1
             && !notices(MSG_SAVE_RECOVERY_NEWER),
             "close_aside_saved_worker: not set aside before the unload, or "
             "told");
       event_save_items_unloading(true, false);
       snapshot_ready = true;
-      if (!pass)
+      if (pass != 1)
       {
          remove_watch = torn;
          remove_syncs = syncs();
          rename_vfs();
       }
       event_save_items_final(true, false, false);
-      CHECK(     pass ? holds(flash_path, "Ybcdef", 6)
-                      : holds(srm_path, torn, 12),
+      CHECK(     pass == 1 ? holds(flash_path, "Ybcdef", 6)
+                           : holds(srm_path, torn, 12),
             "close_aside_saved_worker: not saved");
-      CHECK(pass || (removed == 1 && !removed_early),
+      CHECK(pass == 1 || (removed == 1 && !removed_early),
             "close_aside_saved_worker: removed before the synced save");
       CHECK(!recovered() && !notices(MSG_SAVE_RECOVERY_NEWER),
             "close_aside_saved_worker: kept aside or told at the close");
