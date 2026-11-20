@@ -17510,6 +17510,72 @@ static void test_item_no_room(void)
    }
 }
 
+/* An item that leaves (passes 0-2, 4) or moves (3) in a mid-game SET
+ * while the game saves: the image then is written after a copy of the
+ * finished save. Pass 1 is flagged UNLOAD_WRITES; pass 2 leaves while
+ * true, with no copy. Pass 4, with threads: its worker's settled copy,
+ * not written yet, is written and copied first. */
+static void test_leave_saving_backed_up(void)
+{
+   unsigned pass;
+#ifdef HAVE_THREADS
+   const unsigned passes = 5;
+#else
+   const unsigned passes = 4;
+#endif
+   for (pass = 0; pass < passes; pass++)
+   {
+      unsigned char done[12], torn[12];
+      struct retro_save_item items[1];
+#ifdef HAVE_THREADS
+      autosave_t *h = NULL;
+#endif
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass == 1)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+#ifdef HAVE_THREADS
+      if (pass == 4 && !(h = start_autosave(false)))
+         return;
+#endif
+      wram[0] = 5;
+      memcpy(done, image(), sizeof(done));
+#ifdef HAVE_THREADS
+      if (h)
+         CHECK(autosave_fill_item(h), "leave_saving: no snapshot");
+      else
+#endif
+         save_files();
+      if (pass != 2)
+         snapshot_ready = false;
+      wram[0] = 7;
+      memcpy(torn, image(), sizeof(torn));
+      if (pass == 3)
+      {
+         items[0].path = b_path;
+         register_items(items, 1);
+      }
+      else
+         register_items(NULL, 0);
+      save_files();
+#ifdef HAVE_THREADS
+      autosave_deinit();
+#endif
+      CHECK(holds(srm_path, torn, 12), "leave_saving: the image not written");
+      if (pass == 2)
+         CHECK(copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 0,
+               "leave_saving: a copy of a finished image");
+      else
+         CHECK(     holding(BACKUPS, done, 12) == 1
+               && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+               "leave_saving: the finished save not backed up");
+      event_save_items_deinit();
+   }
+}
+
 #ifdef HAVE_THREADS
 /* The close after its workers stop: the save of the files, then the
  * final write around the unload. */
@@ -18203,59 +18269,6 @@ static void test_stopped_grown_saving(void)
       event_save_items_deinit();
    }
    fake_clock = false;
-}
-
-/* An item that leaves (passes 0-2, 4) or moves (3) in a mid-game SET
- * while the game saves: the image then is written after a copy of the
- * finished save. Pass 1 is flagged UNLOAD_WRITES; pass 2 leaves while
- * true, with no copy. Pass 4: its worker's settled copy, not written
- * yet, is written and copied first. */
-static void test_leave_saving_backed_up(void)
-{
-   unsigned pass;
-   for (pass = 0; pass < 5; pass++)
-   {
-      unsigned char done[12], torn[12];
-      struct retro_save_item items[1];
-      autosave_t *h = NULL;
-      start();
-      use_can_snapshot = true;
-      items[0] = buffer_item("srm", srm_path);
-      if (pass == 1)
-         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
-      register_items(items, 1);
-      event_load_save_files(false);
-      if (pass == 4 && !(h = start_autosave(false)))
-         return;
-      wram[0] = 5;
-      memcpy(done, image(), sizeof(done));
-      if (h)
-         CHECK(autosave_fill_item(h), "leave_saving: no snapshot");
-      else
-         save_files();
-      if (pass != 2)
-         snapshot_ready = false;
-      wram[0] = 7;
-      memcpy(torn, image(), sizeof(torn));
-      if (pass == 3)
-      {
-         items[0].path = b_path;
-         register_items(items, 1);
-      }
-      else
-         register_items(NULL, 0);
-      save_files();
-      autosave_deinit();
-      CHECK(holds(srm_path, torn, 12), "leave_saving: the image not written");
-      if (pass == 2)
-         CHECK(copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 0,
-               "leave_saving: a copy of a finished image");
-      else
-         CHECK(     holding(BACKUPS, done, 12) == 1
-               && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
-               "leave_saving: the finished save not backed up");
-      event_save_items_deinit();
-   }
 }
 
 /* A stopped worker's settled copy B, then the item leaves (pass 0) or
@@ -20002,7 +20015,6 @@ int main(void)
    test_stopped_reshaped();
    test_stopped_grown();
    test_stopped_grown_saving();
-   test_leave_saving_backed_up();
    test_stopped_leave_saving();
    test_state_load_saving_queued();
    test_state_load_queued_main_write();
@@ -20027,6 +20039,7 @@ int main(void)
    test_close_aside_saved();
    test_close_aside_unsaved();
    test_state_load_saving();
+   test_leave_saving_backed_up();
 #ifdef HAVE_THREADS
    test_close_aside_saved_worker();
 #endif
