@@ -5358,7 +5358,7 @@ static void autosave_item_free(autosave_t *h)
 
 /* Joins item @r's writer and marks what its file holds. A settled
  * snapshot newer than anything written that the worker dropped at its
- * quit moves to @r, for the close to write. */
+ * quit moves to @r, for the next save to write. */
 static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
 {
    int gen;
