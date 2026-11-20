@@ -3869,7 +3869,12 @@ struct retro_hw_shared_context_interface
  *   and Ownership holds across instances: no path is written by or for two
  *   of them. A frontend runs an instance whose saves it cannot keep apart
  *   from another's (an item in the system directory, for example) as
- *   \c RETRO_SAVE_INSTANCE_READ_ONLY.
+ *   \c RETRO_SAVE_INSTANCE_READ_ONLY. It sets \c instance before the core
+ *   registers and keeps it until \c retro_unload_game, so it decides from
+ *   what it knows then: the user's choice, the paths it answers, an
+ *   earlier registration of the core. A core persists nothing for any
+ *   value but \c RETRO_SAVE_INSTANCE_PRIMARY, one it does not know
+ *   included.
  *   A frontend that runs a copy of an instance for run-ahead answers the
  *   copy's \c GET_SAVE_FRONTEND_INTERFACE with
  *   \c instance set to \c RETRO_SAVE_INSTANCE_SECONDARY and answers its
@@ -3882,13 +3887,15 @@ struct retro_hw_shared_context_interface
  *   A read-only instance loads its saves and keeps none. The frontend acts
  *   on its registration and fills its items as a primary's, calling
  *   \c legacy_load, \c blob_load and \c loaded, and may take their images
- *   (\c blob_save, \c can_snapshot, \c get_generation). It writes no file
- *   for the instance, takes no image at unload, with
+ *   (\c blob_save, \c can_snapshot, \c get_generation). It writes none of
+ *   the instance's save files (no item file, \c .srm or \c .rtc, copy or
+ *   recovery file), takes no image at unload, with
  *   \c RETRO_SAVE_FLAG_UNLOAD_WRITES or without, never calls its
- *   \c request, \c redirect, \c import_begin or \c remove, and never
- *   reports the instance's progress as saved. The core never writes a
- *   core-written item or anything else it would persist, not even while
- *   unloading or in \c retro_unserialize.
+ *   \c request, \c redirect, \c import_begin or \c remove, and, where it
+ *   would report a save, says the instance's progress was not saved. The
+ *   core never writes a core-written item or anything else it would
+ *   persist, not even while unloading or in \c retro_unserialize,
+ *   whatever \c SET_SAVE_INTERFACE returns, an item left out included.
  * - Netplay. A frontend may ask the core, through \c redirect, to write a
  *   core-written item at another path for the rest of the session. The core
  *   may refuse. A redirect ends at \c retro_unload_game and nothing written
@@ -8003,9 +8010,10 @@ enum retro_save_event
    RETRO_SAVE_EVENT_DUMMY            = INT_MAX
 };
 
-/** Which instance of the core the frontend is talking to. */
+/** What the frontend keeps of this instance's saves. */
 enum retro_save_instance
 {
+   /** Loads and keeps its own saves. */
    RETRO_SAVE_INSTANCE_PRIMARY   = 0,
 
    /** A copy run for run-ahead. Persists nothing. */
