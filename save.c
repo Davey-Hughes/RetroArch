@@ -3368,7 +3368,7 @@ static bool save_item_give_back(unsigned type, bool owe)
 
 /* The memories of the @num orphans just gone from the list: only now
  * does a lookup there find none of them. */
-static void save_item_orphans_give_back(unsigned *types, unsigned num)
+static void save_item_memories_give_back(unsigned *types, unsigned num)
 {
    unsigned i;
    for (i = 0; i < num; i++)
@@ -3578,7 +3578,7 @@ static void save_item_take_waiting(const char *path, bool typed)
       save_item_files.orphans[k++] = *o;
    }
    save_item_files.num_orphans = k;
-   save_item_orphans_give_back(back, gone);
+   save_item_memories_give_back(back, gone);
 }
 
 /* A core-changed copy of @path made for a type change is shown with
@@ -5147,7 +5147,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
    gone = save_item_orphans_retiring(back, gone);
    if (!k)
       save_item_orphans_free();
-   save_item_orphans_give_back(back, gone);
+   save_item_memories_give_back(back, gone);
    return ret;
 }
 
