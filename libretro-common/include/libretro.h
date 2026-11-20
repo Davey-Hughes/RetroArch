@@ -3846,21 +3846,23 @@ struct retro_hw_shared_context_interface
  *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after
  *   \c retro_unserialize and calls \c loaded, because a state belongs to one
  *   game and a shared container to many. Per-game and unstated buffers
- *   follow the frontend's own setting. Before the load it saves each
- *   frontend-owned item as Copies says and keeps a copy of its file, and
- *   copies every core-written item marked
- *   \c RETRO_SAVE_STATE_LOAD_OVERWRITES or \c _LOAD_WRITES_FILE,
- *   requesting \c RETRO_SAVE_OP_FLUSH first; such an
- *   item whose \c write_timing is not \c RETRO_SAVE_WRITE_THROUGH needs
- *   \c request. After the load, for each such item restored by the
- *   same scope rule, it writes the copy back if the load rewrote the file and
- *   requests \c RETRO_SAVE_OP_RELOAD. For an item whose core cannot reload,
- *   the frontend warns before the load that the item will be rolled back.
+ *   follow the frontend's own setting. It restores the image it took
+ *   before the load, as Copies allows. Before the load it saves each
+ *   frontend-owned item as Copies says and keeps a copy of its file,
+ *   whatever its own setting. With \c RETRO_SAVE_FEATURE_REQUESTS
+ *   negotiated, it also copies every core-written item marked
+ *   \c RETRO_SAVE_STATE_LOAD_OVERWRITES or \c _LOAD_WRITES_FILE, requesting
+ *   \c RETRO_SAVE_OP_FLUSH first when its \c write_timing is not
+ *   \c RETRO_SAVE_WRITE_THROUGH; after the load, for each such item
+ *   restored by the same scope rule, it writes the copy back if the load
+ *   rewrote the file and requests \c RETRO_SAVE_OP_RELOAD; for an item
+ *   whose core cannot reload it warns before the load that the item will
+ *   be rolled back.
  *   These rules apply per instance: a state acts only on the items of the
  *   instance it is loaded into. A secondary instance gets none of them. A
  *   read-only one gets the restore and \c loaded only, from images the
- *   frontend took before the load: nothing is saved or copied, and
- *   \c request is not called.
+ *   frontend took before the load as Copies allows: nothing is saved or
+ *   copied, and \c request is not called.
  * - Instances. A frontend may run more than one instance of the core in one
  *   process. Each \c RETRO_SAVE_INSTANCE_PRIMARY instance has its own
  *   answers from \c get_path and \c RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY,
