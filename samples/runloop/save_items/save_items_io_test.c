@@ -11422,6 +11422,7 @@ static void test_settle_cap_quiet_end_failed(void)
 {
    autosave_t *h;
    unsigned i;
+   int w;
    if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
       return;
    h->interval    = 0;
@@ -11436,19 +11437,22 @@ static void test_settle_cap_quiet_end_failed(void)
    worker_rename(NULL, 0);
    event_flush_kept_save_files(true, false);
    wait_worker_done(h);
-   CHECK(     holds(srm_path, image(), 12) && h->refusing && h->cap_owed,
+   CHECK(     holds(srm_path, image(), 12) && h->refusing
+         && save_file_holds_torn(h->file),
          "settle_cap_quiet_end_failed: the first wait not as expected");
    snapshot_ready = true;
    settle_cap_rounds(h, 1);
    snapshot_ready = false;
    settle_change(0x52);
+   w = writes();
    for (i = 0; i < 4; i++)
    {
       runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
       capture(h);
       wait_worker_done(h);
    }
-   CHECK(!h->cap_owed, "settle_cap_quiet_end_failed: copied before the cap");
+   CHECK(     writes() == w && !save_file_holds_torn(h->file),
+         "settle_cap_quiet_end_failed: copied before the cap");
    settle_end();
 }
 
@@ -11575,7 +11579,7 @@ static void test_settle_cap_saved_in_wait(void)
          capture(h);
          wait_worker_done(h);
       }
-      CHECK(writes() == w && !h->cap_owed,
+      CHECK(writes() == w && !save_file_holds_torn(h->file),
             "settle_cap_saved_in_wait: copied before the cap");
       settle_end();
    }
@@ -11670,6 +11674,201 @@ static void test_settle_restart_from_off(void)
             "settle_restart_from_off: the change not written");
       settle_end();
    }
+}
+
+/* A capped wait, then a SET that moves (pass 0) or drops (pass 1) the
+ * item while the game still saves, and a save: its writer writes over
+ * the cap's image with no backup of it. */
+static void test_settle_cap_then_close(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char f0[12], t1[12], t1b[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      memcpy(f0, image(), sizeof(f0));
+      snapshot_ready = false;
+      settle_change(0x61);
+      settle_cap_rounds(h, 6);
+      memcpy(t1, image(), sizeof(t1));
+      settle_change(0x64);
+      memcpy(t1b, image(), sizeof(t1b));
+      items[0] = buffer_item("srm", b_path);
+      if (pass)
+         register_items(NULL, 0);
+      else
+         register_items(items, 1);
+      save_files();
+      autosave_deinit();
+      CHECK(     holds(srm_path, t1b, 12)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+            && holding(BACKUPS, f0, 12) == 1
+            && !holding(BACKUPS, t1, 12),
+            "settle_cap_then_close: not one backup, of the finished save");
+      settle_end();
+      event_save_items_deinit();
+   }
+}
+
+/* As test_settle_cap_then_close with autosave off, the image written
+ * as an orphan: pass 0 after a capped wait, pass 1 over the finished
+ * save, then the item back at its file and a capped wait. */
+static void test_settle_cap_orphan(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char f0[12], t1[12], t1b[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+         return;
+      memcpy(f0, image(), sizeof(f0));
+      snapshot_ready = false;
+      if (!pass)
+      {
+         settle_change(0x61);
+         settle_cap_rounds(h, 6);
+      }
+      memcpy(t1, image(), sizeof(t1));
+      autosave_deinit();
+      settle_change(0x64);
+      memcpy(t1b, image(), sizeof(t1b));
+      register_items(NULL, 0);
+      save_files();
+      CHECK(     holds(srm_path, t1b, 12)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+            && holding(BACKUPS, f0, 12) == 1
+            && (pass || !holding(BACKUPS, t1, 12)),
+            "settle_cap_orphan: not one backup, of the finished save");
+      if (pass)
+      {
+         items[0] = buffer_item("srm", srm_path);
+         register_items(items, 1);
+         event_save_items_fill(false);
+         CHECK(autosave_init(false, 1), "settle_cap_orphan: restart");
+         if ((h = save_item_files.files[0].autosave))
+         {
+            wait_requested(h);
+            settle_change(0x65);
+            settle_cap_rounds(h, 6);
+            CHECK(     holds(srm_path, image(), 12)
+                  && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1,
+                  "settle_cap_orphan: the orphan's image backed up");
+         }
+      }
+      settle_end();
+      event_save_items_deinit();
+   }
+}
+
+/* After a capped wait, the game says true with no change since the
+ * cap's image: pass 0 at SAVE_FILES (the file holds it), pass 1 at a
+ * kept flush (its worker finds it holds it), pass 2 at checks with no
+ * generation. The next wait backs that image up. */
+static void test_settle_cap_saved_unchanged(void)
+{
+   static const unsigned flags[3] = { SETTLE_GEN | SETTLE_CAN,
+      SETTLE_GEN | SETTLE_CAN, SETTLE_CAN };
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char t1[12];
+      autosave_t *h;
+      if (!(h = settle_start(flags[pass], 1)))
+         return;
+      snapshot_ready = false;
+      settle_change(0x71);
+      settle_cap_rounds(h, 6);
+      memcpy(t1, image(), sizeof(t1));
+      snapshot_ready = true;
+      if (pass == 2)
+         settle_cap_rounds(h, 3);
+      else if (pass)
+         event_flush_kept_save_files(true, false);
+      else
+         save_files();
+      wait_worker_done(h);
+      snapshot_ready = false;
+      settle_change(0x72);
+      settle_cap_rounds(h, 6);
+      CHECK(     holds(srm_path, image(), 12)
+            && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 2
+            && holding(BACKUPS, t1, 12) == 1,
+            "settle_cap_saved_unchanged: the finished image not backed up");
+      settle_end();
+   }
+}
+
+/* A capped wait, then a finished change no check saw and a restart
+ * with autosave on (a settings change): the file holds the cap's
+ * image, so the restarted writer writes the change. */
+static void test_settle_restart_torn_file(void)
+{
+   unsigned char f1[12], t1[12];
+   autosave_t *h;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   snapshot_ready = false;
+   settle_change(0x61);
+   settle_cap_rounds(h, 6);
+   memcpy(t1, image(), sizeof(t1));
+   snapshot_ready = true;
+   settle_change(0x63);
+   memcpy(f1, image(), sizeof(f1));
+   autosave_deinit_carry();
+   CHECK(autosave_init(false, 1), "settle_restart_torn_file: restart");
+   if (!(h = save_item_files.files[0].autosave))
+   {
+      settle_end();
+      return;
+   }
+   wait_requested(h);
+   settle_cap_rounds(h, 4);
+   CHECK(holds(srm_path, f1, 12),
+         "settle_restart_torn_file: the change not written");
+   snapshot_ready = false;
+   settle_change(0x62);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 2
+         && holding(BACKUPS, f1, 12) == 1
+         && !holding(BACKUPS, t1, 12),
+         "settle_restart_torn_file: not backed up as finished");
+   settle_end();
+}
+
+/* A finished save whose write fails after the cap: the file still
+ * holds the cap's image, so the next wait backs nothing up. */
+static void test_settle_cap_failed_save(void)
+{
+   unsigned char f0[12], t1[12];
+   autosave_t *h;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   memcpy(f0, image(), sizeof(f0));
+   snapshot_ready = false;
+   settle_change(0x61);
+   settle_cap_rounds(h, 6);
+   memcpy(t1, image(), sizeof(t1));
+   snapshot_ready = true;
+   settle_change(0x66);
+   block_write(srm_path, true);
+   save_files();
+   block_write(srm_path, false);
+   CHECK(holds(srm_path, t1, 12), "settle_cap_failed_save: written");
+   snapshot_ready = false;
+   settle_change(0x67);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+         && holding(BACKUPS, f0, 12) == 1
+         && !holding(BACKUPS, t1, 12),
+         "settle_cap_failed_save: the cap's image backed up");
+   settle_end();
 }
 
 /* Quiet counts the core's frames: round(2 x its rate), 120 at 60 Hz
@@ -12197,6 +12396,59 @@ static void test_settle_cap_backup_took_image(void)
    CHECK(     holds(srm_path, image(), 12)
          && holding(BACKUPS, last, 12) == 1,
          "settle_cap_backup_took_image: the file's image not backed up");
+   settle_end();
+}
+
+/* A finished image handed to its file's retired writer, over one taken
+ * while the game saved: the next cap backs it up, and only it. */
+static void test_settle_handed_finished(void)
+{
+   unsigned char f3[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   snapshot_ready = false;
+   wram[0]        = 2;
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   snapshot_ready = true;
+   wram[0]        = 3;
+   memcpy(f3, image(), sizeof(f3));
+   save_files();
+   retired_release();
+   CHECK(holds(srm_path, f3, 12), "settle_handed_finished: not handed");
+   autosave_deinit();
+   fake_clock = true;
+   fake_now   = 1000000000;
+   video_st.av_info.timing.fps = 60.0;
+   worker_rename(srm_path, 0);
+   retro_atomic_store_release_int(&renames_counted, 1);
+   CHECK(autosave_init(false, 1), "settle_handed_finished: restart");
+   if (!(h = save_item_files.files[0].autosave))
+   {
+      settle_end();
+      return;
+   }
+   wait_requested(h);
+   snapshot_ready = false;
+   settle_change(0xa2);
+   settle_cap_rounds(h, 6);
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+         && holding(BACKUPS, f3, 12) == 1,
+         "settle_handed_finished: not one backup, of the handed image");
    settle_end();
 }
 
@@ -17688,6 +17940,48 @@ static void test_leave_saving_backed_up(void)
    }
 }
 
+/* The final write over a finished save whose last write failed: taken
+ * while the game saves (pass 0, pass 2 for an UNLOAD_WRITES item), one
+ * backup of it first; taken while true (pass 1), none. */
+static void test_unload_saving_backed_up(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char done[12];
+      struct retro_save_item items[1];
+      start();
+      use_can_snapshot = true;
+      items[0] = buffer_item("srm", srm_path);
+      if (pass == 2)
+         items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 5;
+      memcpy(done, image(), sizeof(done));
+      save_files();
+      wram[0] = 6;
+      block_write(srm_path, true);
+      save_files();
+      block_write(srm_path, false);
+      if (pass != 1)
+         snapshot_ready = false;
+      wram[0] = 7;
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, image(), 12),
+            "unload_saving: the image not written");
+      if (pass == 1)
+         CHECK(copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 0,
+               "unload_saving: a finished image backed up");
+      else
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0) == 1
+               && holding(BACKUPS, done, 12) == 1,
+               "unload_saving: the finished save not backed up");
+      event_save_items_deinit();
+   }
+}
+
 #ifdef HAVE_THREADS
 /* The close after its workers stop: the save of the files, then the
  * final write around the unload. */
@@ -20009,6 +20303,12 @@ int main(void)
    test_settle_cap_saved_in_wait();
    test_settle_cap_torn_save_restart();
    test_settle_restart_from_off();
+   test_settle_cap_then_close();
+   test_settle_cap_orphan();
+   test_settle_handed_finished();
+   test_settle_cap_saved_unchanged();
+   test_settle_restart_torn_file();
+   test_settle_cap_failed_save();
    test_settle_cap_backup_took_image();
    test_settle_frames();
    test_settle_busy();
@@ -20154,6 +20454,7 @@ int main(void)
    test_close_aside_unsaved();
    test_state_load_saving();
    test_leave_saving_backed_up();
+   test_unload_saving_backed_up();
 #ifdef HAVE_THREADS
    test_close_aside_saved_worker();
 #endif
