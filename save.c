@@ -5009,6 +5009,11 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          o->file = save_file_at(o->path);
       if (save_file_open(o->path))
       {
+         if (!flush)
+         {
+            ret                  = false;
+            save_files_in_memory = true;
+         }
          save_item_files.orphans[k++] = *o;
          continue;
       }
@@ -5994,6 +5999,20 @@ static bool save_item_slot_held(unsigned i)
    return true;
 }
 
+/* Held slot @i's memory is the game's and waits behind a departed
+ * item's writer or image at its file */
+static bool save_item_slot_waits(unsigned i)
+{
+   retro_ctx_memory_info_t mem;
+   const char *path = task_save_files->elems[i].data;
+   mem.id   = task_save_files->elems[i].attr.i;
+   mem.data = NULL;
+   mem.size = 0;
+   return      !save_items_legacy_retired(mem.id)
+            && (save_file_open(path) || save_item_waiting(path))
+            && core_get_memory(&mem) && mem.data && mem.size;
+}
+
 bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
       bool copy, const char *path_cheat_database)
 {
@@ -6016,10 +6035,19 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
             false, 0))
       ret = false;
    for (i = 0; i < task_save_files->size; i++)
-      if (     !save_item_slot_held(i)
-            && !content_save_ram_file(i, compress_files, sync, rewrite,
-                  copy, false, false))
+   {
+      if (save_item_slot_held(i))
+      {
+         if (save_item_slot_waits(i))
+         {
+            ret                  = false;
+            save_files_in_memory = true;
+         }
+      }
+      else if (!content_save_ram_file(i, compress_files, sync, rewrite,
+               copy, false, false))
          ret = false;
+   }
    save_files_rec_end();
    if (sync)
       for (i = 0; i < task_save_files->size; i++)

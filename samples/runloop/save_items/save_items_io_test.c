@@ -12196,6 +12196,32 @@ static void test_explicit_save_same_retired(void)
    }
 }
 
+/* An unsynced SAVE_FILES while the item, gone again, has an image
+ * waiting behind its file's retired writer: not saved, only in memory;
+ * written once the writer has ended. */
+static void test_explicit_save_orphan_retired(void)
+{
+   unsigned char last[12];
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+
+   if (!retire_held(items, last))
+      return;
+   wram[0] = 2;
+   memcpy(newer, image(), sizeof(newer));
+   register_items(NULL, 0);
+   CHECK(save_item_files.num_orphans == 1,
+         "explicit_orphan_retired: no image waiting");
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held()
+         && !image_files(newer, sizeof(newer)),
+         "explicit_orphan_retired: said saved, or not in memory");
+   retired_release();
+   CHECK(save_files() && holds(srm_path, newer, sizeof(newer)),
+         "explicit_orphan_retired: not written after");
+   autosave_deinit();
+}
+
 /* The newest image held by a left-out item's retired writer rather
  * than an orphan: the item back at its file is filled from it, and the
  * writer writes it once. */
@@ -13148,6 +13174,40 @@ static void test_given_back_held(void)
          && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
          && holding(BACKUPS, last, 12) == 1 && !errors(),
          "given_back_held: the last image not copied once, or an error");
+   autosave_deinit();
+}
+
+/* An unsynced SAVE_FILES while save RAM, given back, waits for the
+ * departed item's writer: not saved, only in memory; the first save
+ * after the writer has ended writes it. */
+static void test_explicit_save_given_back(void)
+{
+   unsigned char older[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   /* Save RAM the item replaces is no image of the game's */
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   event_save_files(true, false, false, true, NULL);
+   CHECK(!event_save_files_in_memory() && holds(srm_path, image(), 12),
+         "explicit_given_back: replaced save RAM said in memory");
+
+   if (!given_back_held(items, older, last))
+      return;
+   CHECK(     !event_save_files(true, false, false, true, NULL)
+         && event_save_files_in_memory() && !event_save_files_held()
+         && holds(srm_path, older, 12),
+         "explicit_given_back: said saved, or not in memory");
+   retired_release();
+   save_files();
+   CHECK(holds(srm_path, legacy_ram, 12) && !event_save_files_in_memory(),
+         "explicit_given_back: save RAM not written after");
    autosave_deinit();
 }
 
@@ -15669,7 +15729,8 @@ static void test_close_pending_grow_worker(void)
        * kept at its worker's start: an orphan, written once the writer
        * has ended (D49). */
       CHECK(     save_item_files.num_orphans == 1
-            && save_files() && holds(srm_path, file, 16),
+            && !save_files() && event_save_files_in_memory()
+            && holds(srm_path, file, 16),
             "close_grow_worker: written beside its writer");
       retired_gone();
       CHECK(save_files() && !save_item_files.num_orphans,
@@ -18987,6 +19048,7 @@ int main(void)
    test_save_files_hands_to_retired();
    test_explicit_save_refused_retired();
    test_explicit_save_same_retired();
+   test_explicit_save_orphan_retired();
    test_left_out_back_retired();
    test_retired_other_spelling();
    test_waiting_image();
@@ -19003,6 +19065,7 @@ int main(void)
    test_given_back_unsized_worker();
    test_ownership_retired();
    test_given_back_held();
+   test_explicit_save_given_back();
    test_given_back_state_load();
    test_cut_owed_during_claim();
    test_item_write_hands_to_worker();

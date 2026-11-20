@@ -541,7 +541,7 @@ def lane_explicit_save_hold_fails(args, n):
     check(failures, c.ready(), 'no network commands')
     check(failures, r.wait_for(r.dir / 'touched'), 'no touch')
     reply = c.ask(b'SAVE_FILES').strip()
-    check(failures, reply == "SAVE_FILES ERROR couldn't back up a save "
+    check(failures, reply == "SAVE_FILES ERROR couldn't save a save "
           "file; progress kept in memory only",
           'SAVE_FILES reply %r' % reply)
     check(failures, r.srm.read_bytes() == old, '.srm changed')
