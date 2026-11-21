@@ -4594,6 +4594,9 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
    return true;
 }
 
+static void save_item_aside(const save_items_set_t *set, unsigned i,
+      void *data, size_t len);
+
 /* Writes item @i's image @data and frees it unless @lend. @flush: a
  * state load replaces the image next. @owed is owed once it is written.
  * @settled: taken while can_snapshot() said true. */
@@ -4611,6 +4614,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
 #ifdef HAVE_THREADS
    autosave_t *writer       = save_file_writer(it->path);
+   bool unpaid              = false;
 #endif
 
    if (save_item_untouched(r->initial, r->initial_crc, r->initial_size,
@@ -4667,7 +4671,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
     * here: its worker writes it. */
    if (     r->autosave && !autosave_quitting(r->autosave)
          && (kept || owed || filestream_atomic_in_place(it->path)
-            || (copy && !autosave_main_pay(r->autosave, sync))))
+            || (unpaid = copy && !autosave_main_pay(r->autosave, sync))))
    {
       bool took =    autosave_flush(r->autosave, data, len, drop, owed,
                         kept, settled)
@@ -4676,7 +4680,11 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          content_save_written();
       else
          autosave_flush_refused(r->file, it->path, data, len, sync);
-      if (!lend)
+      /* Synced: the platform may end the process before the worker
+       * has written it */
+      if (took && unpaid && sync && !flush && !lend)
+         save_item_aside(set, i, data, len);
+      else if (!lend)
          free(data);
       return took;
    }

@@ -19125,6 +19125,52 @@ static void test_state_load_taken_main_write(void)
    event_save_items_deinit();
 }
 
+/* The copy a state load owes waits for the worker and cannot be made.
+ * A synced save while true is then the worker's to write: when it
+ * returns, a recovery file holds its image, and is gone once the save
+ * holds it at the close. */
+static void test_state_load_unpaid_synced(void)
+{
+   unsigned char x[12], y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   path_mkdir(BLK);
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   memcpy(x, image(), sizeof(x));
+   worker_rename(blk_srm, 2);
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   snapshot_ready = false;
+   wram[0]        = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   block_copies(true);
+   snapshot_ready = true;
+   wram[0]        = 4;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "state_load_unpaid: no file holds the save on return");
+   block_copies(false);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(blk_srm, y, 12)
+         && holding(BLK "/backups", x, 12) == 1,
+         "state_load_unpaid: not saved after the copy before the load");
+   CHECK(!holding("cfg/recovery", y, 12),
+         "state_load_unpaid: the recovery file left once the save holds it");
+   event_save_items_deinit();
+}
+
 /* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
  * get_generation, unchanged while the game said true, so the worker
  * only checked. */
@@ -20876,6 +20922,7 @@ int main(void)
    test_state_load_queued_main_write();
    test_state_load_snapshot_main_write();
    test_state_load_taken_main_write();
+   test_state_load_unpaid_synced();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
