@@ -3806,7 +3806,8 @@ struct retro_hw_shared_context_interface
  *   \c retro_run. It may delay the fill, and the first \c retro_run, while
  *   it syncs saves; it replaces a core-written item's file only as Ownership
  *   allows, as the core may have read it in \c retro_load_game. It calls
- *   \c loaded again after every reload or restore.
+ *   \c loaded again after every reload or restore, except as Save states
+ *   says.
  *   An item that a later registration adds, or moves to another file, is
  *   filled and told the same way after that call returns, before the next
  *   frame, and so is one that grows over bytes the frontend kept past its
@@ -3840,18 +3841,25 @@ struct retro_hw_shared_context_interface
  *   from inside \c retro_unload_game returns \c true and changes nothing:
  *   the frontend writes the items registered when \c retro_unload_game was
  *   called.
- * - Save states. These rules apply to state loads the user asks for, never
- *   to run-ahead, rewind or netplay rollback loads. A frontend restores every
- *   frontend-owned item whose scope is \c RETRO_SAVE_SCOPE_SHARED,
- *   \c _ACCESSORY, \c _CONSOLE or \c _OTHER_CONTENT after a
- *   \c retro_unserialize that returns true and calls \c loaded, because a
- *   state belongs to one game and a shared container to many. Per-game,
+ * - Save states. These rules apply to the state loads a user asks for
+ *   (from a file or from memory, an undone load included) and to a
+ *   replay's start and each point it seeks or rewinds to. They never apply
+ *   to run-ahead, rewind or netplay rollback loads, to the checkpoints a
+ *   replay meets as it plays on, or to a checkpoint a tool rolls back to. A
+ *   replay's loads get only the saving and copying done before a load and
+ *   restore nothing, so the replay plays as recorded. After a user's load
+ *   that succeeds, a frontend restores every frontend-owned item whose
+ *   scope is \c RETRO_SAVE_SCOPE_SHARED, \c _ACCESSORY, \c _CONSOLE or
+ *   \c _OTHER_CONTENT and calls \c loaded, because a state belongs to one
+ *   game and a shared container to many; a load that fails restores
+ *   nothing, even when its \c retro_unserialize returned true. Per-game,
  *   per-content and unstated items follow the frontend's own setting. It
  *   restores the image it took before the load, as Copies allows. A
  *   \c SET_SAVE_INTERFACE call made during the load (from
- *   \c retro_unserialize, \c blob_load or \c loaded) gives up the rest of
- *   that restore, \c loaded included; the copy of each file kept before
- *   the load still holds its image. Before the load it saves each
+ *   \c retro_serialize, \c retro_unserialize, \c blob_load or \c loaded)
+ *   gives up the rest of that restore and every \c loaded call still owed
+ *   for it, items already restored included; the copy of each file kept
+ *   before the load still holds its image. Before the load it saves each
  *   frontend-owned item as Copies says and keeps a copy of its file,
  *   whatever that setting says. With \c RETRO_SAVE_FEATURE_REQUESTS
  *   negotiated, it also copies every core-written item marked
