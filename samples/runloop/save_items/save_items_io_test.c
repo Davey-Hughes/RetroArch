@@ -18998,12 +18998,13 @@ static void test_state_load_queued_main_write(void)
 /* A state load while the game saves marks the settled copy X its
  * worker has not written, then a save while true comes before the
  * worker is done with the mark: pass 0 it was writing X, pass 1 it
- * rested on X. The mark holds no image to back up; the copy before
- * the load holds X. */
+ * rested on X, pass 2 X was on disk but the worker not back from its
+ * write. The save backs X up from the mark first; the copy before the
+ * load holds X. */
 static void test_state_load_snapshot_main_write(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       unsigned char x[12], torn[12];
       struct retro_save_item items[1];
@@ -19015,25 +19016,23 @@ static void test_state_load_snapshot_main_write(void)
       event_load_save_files(false);
       if (!(h = start_autosave(false)))
          return;
-      h->interval = pass ? 1 : 0;
+      h->interval = pass == 1 ? 1 : 0;
       wram[0]     = 1;
       memcpy(x, image(), sizeof(x));
-      worker_rename(srm_path, 2);
+      worker_rename(srm_path, pass == 2 ? 4 : 2);
       autosave_lock();
       autosave_unlock();
-      if (!pass)
+      if (pass != 1)
          wait_rename_held();
       snapshot_ready = false;
       wram[0]        = 3;
       memcpy(torn, image(), sizeof(torn));
       event_flush_save_files(true, false,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
-      if (pass)
+      if (pass == 1)
          wait_rename_held();
-      CHECK(     (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
-               & AUTOSAVE_FLUSH_SNAPSHOT)
-            && autosave_main_pay(h, true),
-            "state_load_snapshot: no mark, or not left to the worker");
+      CHECK(retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+            & AUTOSAVE_FLUSH_SNAPSHOT, "state_load_snapshot: no mark");
       snapshot_ready = true;
       wram[0]        = 4;
       save_files();
