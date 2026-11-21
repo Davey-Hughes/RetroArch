@@ -3842,10 +3842,10 @@ struct retro_hw_shared_context_interface
  *   the frontend writes the items registered when \c retro_unload_game was
  *   called.
  * - Save states. These rules apply to the state loads a user asks for
- *   (from a file or from memory, an undone load included) and to a
- *   replay's start and each point it seeks or rewinds to. They never apply
- *   to run-ahead, rewind or netplay rollback loads, to the checkpoints a
- *   replay meets as it plays on, or to a checkpoint a tool rolls back to. A
+ *   (from a file or from memory, an undone load included) and to the loads
+ *   a replay makes when it starts, seeks or rewinds. They never apply to
+ *   run-ahead, rewind or netplay rollback loads, to the checkpoints a
+ *   replay loads as it plays on, or to a checkpoint a tool rolls back to. A
  *   replay's loads get only the saving and copying done before a load and
  *   restore nothing, so the replay plays as recorded. After a user's load
  *   that succeeds, a frontend restores every frontend-owned item whose
