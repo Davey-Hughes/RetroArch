@@ -2589,9 +2589,8 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
                | AUTOSAVE_FLUSH_PAID)) != AUTOSAVE_FLUSH_FULL
             || (item && !owed))
          continue;
-      /* An unfinished image's write keeps the finished file first; the
-       * worker does once it has taken it */
-      if (!snap && !(w & AUTOSAVE_FLUSH_OUT))
+      /* An unfinished image's write keeps the finished file first */
+      if (!snap)
          save_file_owe_torn(handle->file,
                item && !handle->flush_settled[slot]);
       for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)

@@ -8096,10 +8096,14 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
    return retro_vfs_file_open_impl(path, mode, hints);
 }
 
-/* A look at the copies' folder held while stat_hold_mode is 2 */
+/* A look at the copies' folder held while stat_hold_mode is 2; armed
+ * at 3, stat_hold_thread's look at srm_path held while it is 4 */
 static retro_atomic_int_t stat_hold_mode =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static bool stat_hooked;
+#ifdef HAVE_THREADS
+static sthread_t *stat_hold_thread;
+#endif
 
 static void stat_hold_here(const char *path)
 {
@@ -8107,6 +8111,14 @@ static void stat_hold_here(const char *path)
          && retro_atomic_cas_int(&stat_hold_mode, 1, 2))
       while (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
          retro_sleep(1);
+#ifdef HAVE_THREADS
+   if (     retro_atomic_load_acquire_int(&stat_hold_mode) == 3
+         && string_is_equal(path, srm_path)
+         && sthread_isself(stat_hold_thread)
+         && retro_atomic_cas_int(&stat_hold_mode, 3, 4))
+      while (retro_atomic_load_acquire_int(&stat_hold_mode) == 4)
+         retro_sleep(1);
+#endif
 }
 
 static int RETRO_CALLCONV holding_stat(const char *path, int32_t *size)
@@ -8391,16 +8403,25 @@ static void stat_hold(void)
    retro_atomic_store_release_int(&stat_hold_mode, 1);
 }
 
+/* The next look of @h's worker at srm_path held, once reached. The
+ * lane hooked the VFS before the worker began. */
+static void stat_hold_worker(autosave_t *h)
+{
+   stat_hold_thread = h->thread;
+   retro_atomic_store_release_int(&stat_hold_mode, 3);
+}
+
 static void wait_stat_held(void)
 {
    unsigned i;
    for (i = 0; i < 5000; i++)
    {
-      if (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
+      int mode = retro_atomic_load_acquire_int(&stat_hold_mode);
+      if (mode == 2 || mode == 4)
          return;
       retro_sleep(1);
    }
-   CHECK(0, "the look at the copies' folder not reached");
+   CHECK(0, "the held look not reached");
 }
 #endif
 
@@ -19050,6 +19071,60 @@ static void test_state_load_snapshot_main_write(void)
    }
 }
 
+/* The finished save E is on disk and the timer's cap holds an
+ * unfinished copy unwritten. A state load hands the worker its image;
+ * the worker takes it and is held at its look at the file, before it
+ * owes the mid-save copy. A save while true then writes Y over E: E is
+ * kept in one copy. */
+static void test_state_load_taken_main_write(void)
+{
+   unsigned char e[12], y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   stat_hooked      = true;
+   rename_vfs();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   memcpy(e, image(), sizeof(e));
+   capture(h);
+   CHECK(holds(srm_path, e, 12),
+         "state_load_taken: the finished save not written");
+   snapshot_ready = false;
+   wram[0]        = 3;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   stat_hold_worker(h);
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 4;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_stat_held();
+   CHECK(   (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+            & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT
+               | AUTOSAVE_FLUSH_SNAPSHOT))
+         == (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT),
+         "state_load_taken: the worker not held with the slot taken");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   retro_atomic_store_release_int(&stat_hold_mode, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, y, 12),
+         "state_load_taken: the save while true not kept");
+   CHECK(holding(BACKUPS, e, 12) == 1,
+         "state_load_taken: the finished save not in one copy");
+   event_save_items_deinit();
+}
+
 /* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
  * get_generation, unchanged while the game said true, so the worker
  * only checked. */
@@ -20800,6 +20875,7 @@ int main(void)
    test_state_load_saving_queued();
    test_state_load_queued_main_write();
    test_state_load_snapshot_main_write();
+   test_state_load_taken_main_write();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();
