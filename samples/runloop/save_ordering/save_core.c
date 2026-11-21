@@ -30,6 +30,11 @@ static uint8_t iram[IRAM_SIZE];
 static uint8_t eep[EEP_SIZE];
 static uint8_t card[CARD_SIZE];
 static uint8_t state[16];
+/* A replay checkpoint holds at least one 128-byte statestream block,
+ * written to a buffer 1.5 times the state's size: a replay needs a
+ * state this long. */
+#define STATE_PAD 256
+static int state_pad;
 static uint32_t frame[16 * 16];
 static char log_buf[8192];
 static char card_path[512];
@@ -95,6 +100,7 @@ unsigned save_core_eep_ready(void) { return eep_ready; }
 void save_core_snap_arm(void) { snap_armed = 1; }
 /* The rate the next load reports. */
 void save_core_set_fps(double rate) { fps = rate; }
+void save_core_set_state_pad(int on) { state_pad = on; }
 
 /* After @frames more retro_run() calls, register "card" at @path.
  * With @after_rollback (run-ahead), "run after" waits for the next
@@ -467,13 +473,14 @@ uint8_t *save_core_eep(void) { return eep; }
 /* A state without the save items, for run-ahead; steep keeps eep. */
 size_t retro_serialize_size(void)
 {
-   return sizeof(state) + (steep() ? EEP_SIZE : 0);
+   return state_pad ? STATE_PAD : sizeof(state) + (steep() ? EEP_SIZE : 0);
 }
 
 bool retro_serialize(void *data, size_t size)
 {
    if (size < sizeof(state))
       return false;
+   memset(data, 0, size);
    memcpy(data, state, sizeof(state));
    if (steep() && size >= sizeof(state) + EEP_SIZE)
       memcpy((uint8_t*)data + sizeof(state), eep, EEP_SIZE);

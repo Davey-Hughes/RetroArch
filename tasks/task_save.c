@@ -305,10 +305,10 @@ typedef struct rastate_size_info
 /* A user's state load is about to change save RAM: the save files are
  * written as they are now, and the next write over each save RAM file
  * backs it up first. A load that puts save RAM back (@srm false) leaves
- * it alone and does this for the save items only. The images of the
- * items event_save_items_back_put() puts back are taken here.
- * Run-ahead, rewind, netplay and replays skip this. */
-static void content_flush_saves_before_load(bool srm)
+ * it alone and does this for the save items only. With @back, the
+ * images of the items event_save_items_back_put() puts back are taken
+ * here. Run-ahead, rewind and netplay skip this. */
+static void content_flush_saves_before_load(bool srm, bool back)
 {
    settings_t *settings = config_get_ptr();
 #if defined(HAVE_COMPRESSION)
@@ -318,14 +318,21 @@ static void content_flush_saves_before_load(bool srm)
 #endif
    bool used            =
       (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
-   event_save_items_back_begin(settings->bools.block_sram_overwrite);
+   if (back)
+      event_save_items_back_begin(settings->bools.block_sram_overwrite);
    if (srm)
       event_flush_save_files(used, compress,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
    else
       event_flush_save_items(used, compress,
             1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
-   event_save_items_back_take();
+   if (back)
+      event_save_items_back_take();
+}
+
+void content_flush_saves_before_replay_load(void)
+{
+   content_flush_saves_before_load(true, false);
 }
 
 static bool content_is_auto_state(const char *path)
@@ -441,7 +448,7 @@ bool content_undo_load_state(void)
 
    if (restore_data)
       content_flush_saves_before_load(
-            !config_get_ptr()->bools.block_sram_overwrite);
+            !config_get_ptr()->bools.block_sram_overwrite, true);
 
    /* An undo jumps the game's state exactly as a load does. See
     * audio_driver_jump_fade_begin(). */
@@ -1876,7 +1883,7 @@ static void content_load_state_apply(retro_task_t *task,
    }
 
    content_flush_saves_before_load(
-         !config_get_ptr()->bools.block_sram_overwrite);
+         !config_get_ptr()->bools.block_sram_overwrite, true);
 
    if (     savefile_list
          && savefile_list->size
@@ -3462,7 +3469,7 @@ bool content_load_state_from_ram(void)
          msg_hash_to_str(MSG_BYTES));
 
    /* Without block_sram_overwrite's put-back here. */
-   content_flush_saves_before_load(true);
+   content_flush_saves_before_load(true, true);
 
    /* Same discontinuity as a load from disk, so the same bracket. See
     * audio_driver_jump_fade_begin(). */

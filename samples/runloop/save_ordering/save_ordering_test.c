@@ -84,6 +84,7 @@
 #include "../../../file_path_special.h"
 #include "../../../paths.h"
 #include "../../../frontend/frontend_driver.h"
+#include "../../../input/input_driver.h"
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../verbosity.h"
@@ -136,6 +137,7 @@ static core_count_t core_asks;
 static core_count_t core_eep_ready;
 static core_again_t core_snap_arm;
 static core_fps_t   core_fps;
+static core_busy_t  core_state_pad;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -1677,6 +1679,101 @@ static void lane_steep_ahead(void)
    printf("[%s] steep_ahead\n", failures == before ? "ok" : "FAIL");
 }
 
+static bool replay_on(void)
+{
+   return input_state_get_ptr()->bsv_movie_state_handle != NULL;
+}
+
+static void replay_wait(bool on)
+{
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   while (replay_on() != on && cpu_features_get_time_usec() < end)
+      passes(1);
+}
+
+/* A replay starts from its state, which rolls back a shared eep kept in
+ * states (steeps), or no save at all (oldcore's save RAM): the file
+ * written since the recording is copied before the next write over
+ * it, and nothing is put back, so the replay plays as recorded. */
+static void lane_replay_at(const char *name)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char rp[PATH_MAX_LENGTH];
+   static char eepf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char base[64];
+   unsigned char saved[SRM_SIZE];
+   bool old             = !strcmp(name, "oldcore");
+   const char *file     = old ? srmf : eepf;
+   unsigned char *mem;
+   size_t len           = old ? 32 : EEP_SIZE;
+   unsigned n;
+   size_t mark;
+
+   lane_file(eepf, name, "eep");
+   lane_file(srmf, name, "srm");
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   if (save_backups_dir(bak, sizeof(bak), file))
+      folder_clear(bak);
+   core_state_pad(1);
+   mode_start(name, bin);
+   snprintf(base, sizeof(base), "save_core/%s.replay0", name);
+   fill_pathname_join(rp, dir, base, sizeof(rp));
+   filestream_delete(rp);
+   mem    = old ? core_wram() : core_eep();
+   mem[0] = 0x31;
+   passes(3);
+   command_event(CMD_EVENT_RECORD_REPLAY, NULL);
+   replay_wait(true);
+   passes(200);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   CHECK(path_is_valid(rp), "replay %s: nothing recorded", name);
+   mem[0] = 0x32;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   memcpy(saved, mem, len);
+   CHECK(file_holds(file, saved, len), "replay %s: the save not written",
+         name);
+   n    = core_unserializes();
+   mark = strlen(core_log());
+   command_event(CMD_EVENT_PLAY_REPLAY, NULL);
+   steep_wait(n);
+   passes(3);
+   CHECK(core_unserializes() != n && replay_on(), "replay %s: no replay",
+         name);
+   CHECK(mem[0] == (old ? 0x32 : 0x31) && !eep_told(mark),
+         "replay %s: 0x%02x after its start, told %u", name, mem[0],
+         eep_told(mark));
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   mem[1] ^= 0xff;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   switch_to(idle_bin);
+   CHECK(copies_holding(bak, file, SAVE_BACKUP_BEFORE_STATE_LOAD, saved,
+            len) == 1,
+         "replay %s: no copy of the save before the replay", name);
+   core_state_pad(0);
+   filestream_delete(bin);
+   filestream_delete(rp);
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+}
+
+static void lane_replay(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned before      = failures;
+   settings->uints.autosave_interval = 0;
+   settings->ints.replay_slot        = 0;
+   settings->bools.replay_auto_index = false;
+   lane_replay_at("steeps");
+   lane_replay_at("oldcore");
+   printf("[%s] replay\n", failures == before ? "ok" : "FAIL");
+}
+
 /* steepsf: a shared eep with can_snapshot. E1 is saved; the game then
  * saves Y in two writes, and between them a user state load fails: no
  * image is put back, the core is not told, the file holds Y and the
@@ -2072,7 +2169,9 @@ int main(int argc, char *argv[])
                "save_core_eep_ready"))
          || !(core_snap_arm = (core_again_t)dylib_proc(lib,
                "save_core_snap_arm"))
-         || !(core_fps = (core_fps_t)dylib_proc(lib, "save_core_set_fps")))
+         || !(core_fps = (core_fps_t)dylib_proc(lib, "save_core_set_fps"))
+         || !(core_state_pad = (core_busy_t)dylib_proc(lib,
+               "save_core_set_state_pad")))
    {
       fprintf(stderr, "FAIL: cannot load %s\n", core_path);
       return 1;
@@ -2176,6 +2275,7 @@ int main(int argc, char *argv[])
    lane_steep_failed();
    lane_steep_reregister();
    lane_steep_ahead();
+   lane_replay();
    lane_roots();
 #ifndef _WIN32
    lane_initname();

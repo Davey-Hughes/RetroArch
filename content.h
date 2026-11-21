@@ -106,6 +106,12 @@ bool content_serialize_state_rewind(void* buffer, size_t buffer_size);
 /* Deserializes the current state. */
 bool content_deserialize_state(const void* serialized_data, size_t serialized_size);
 
+/* Before a replay jumps to a state (its start, a seek, a rewind): the
+ * save files are written and owe their state-load copies, as for a
+ * user's load, and nothing is put back after it, so the replay plays
+ * as recorded. */
+void content_flush_saves_before_replay_load(void);
+
 /* True while a save state task is in progress, i.e. while
  * content_wait_for_save_state_task() would block. */
 bool content_save_state_in_progress(void* data);
