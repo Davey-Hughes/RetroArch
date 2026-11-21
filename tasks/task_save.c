@@ -307,7 +307,9 @@ typedef struct rastate_size_info
  * backs it up first. A load that puts save RAM back (@srm false) leaves
  * it alone and does this for the save items only. With @back, the
  * images of the items event_save_items_back_put() puts back are taken
- * here. Run-ahead, rewind and netplay skip this. */
+ * here. A replay's first load does this too; run-ahead, rewind, netplay,
+ * ROLLBACK_STATE and a replay's other loads (its checkpoints, as it plays
+ * on or seeks) skip it. */
 static void content_flush_saves_before_load(bool srm, bool back)
 {
    settings_t *settings = config_get_ptr();
