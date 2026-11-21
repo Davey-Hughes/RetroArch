@@ -1985,8 +1985,12 @@ static void lane_steep_failed_at(unsigned interval)
    switch_to(idle_bin);
    CHECK(file_holds(eepf, y, sizeof(y)),
          "steep_failed iv %u: the game's save not in its file", interval);
-   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
-            sizeof(e1)) == 1,
+   /* A timer image taken while the game saved makes the load save that
+    * image, keeping E1 as its mid-save copy first. */
+   CHECK(   copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
+               sizeof(e1)) == 1
+         || (interval && copies_holding(bak, eepf, SAVE_BACKUP_MID_SAVE,
+               e1, sizeof(e1)) == 1),
          "steep_failed iv %u: no copy of the save before the load",
          interval);
    settings->uints.autosave_interval = 0;
@@ -2003,6 +2007,98 @@ static void lane_steep_failed(void)
    lane_steep_failed_at(0);
    lane_steep_failed_at(1);
    printf("[%s] steep_failed\n", failures == before ? "ok" : "FAIL");
+}
+
+/* steepgf: a per-game eep with can_snapshot and the timer on. The timer
+ * writes E1; while the game saves again, a user state load rolls eep
+ * back to O. A save of the files made at once, before a frame (the
+ * network command, or with @suspend the platform's suspend, written
+ * when it returns), writes O, and the copy before the load holds E1. */
+static void lane_steep_rolled_at(bool suspend)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char eepf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   char base[64];
+   unsigned char o[EEP_SIZE], e1[EEP_SIZE];
+   settings_t *settings = config_get_ptr();
+   bool was             = settings->bools.block_sram_overwrite;
+   unsigned n;
+   retro_time_t end;
+
+   lane_file(eepf, "steepgf", "eep");
+   lane_file(srmf, "steepgf", "srm");
+   filestream_delete(eepf);
+   if (save_backups_dir(bak, sizeof(bak), eepf))
+      folder_clear(bak);
+   settings->uints.autosave_interval    = 1;
+   settings->bools.block_sram_overwrite = false;
+   mode_start("steepgf", bin);
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   snprintf(base, sizeof(base), "%s.state", "steepgf");
+   fill_pathname_join(st, core_dir, base, sizeof(st));
+   filestream_delete(st);
+   core_eep()[0] = 0x31;
+   memcpy(o, core_eep(), sizeof(o));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!path_is_valid(st) && cpu_features_get_time_usec() < end)
+      passes(1);
+   CHECK(path_is_valid(st), "steep_rolled: no state saved");
+   core_eep()[0] = 0x32;
+   memcpy(e1, core_eep(), sizeof(e1));
+   end = cpu_features_get_time_usec() + 10000000;
+   while (     !file_holds(eepf, e1, sizeof(e1))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   CHECK(file_holds(eepf, e1, sizeof(e1)), "steep_rolled: E1 not written");
+   core_busy(1);
+   core_eep()[1] = 0x41;
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   /* Tasks only: no frame, so no check of the writer, until the save */
+   end = cpu_features_get_time_usec() + 10000000;
+   while (core_unserializes() == n && cpu_features_get_time_usec() < end)
+      task_queue_check();
+   CHECK(!memcmp(core_eep(), o, sizeof(o)),
+         "steep_rolled: eep %02x %02x after the load", core_eep()[0],
+         core_eep()[1]);
+   core_busy(0);
+   if (suspend)
+   {
+      retroarch_save_files_for_suspend();
+      CHECK(file_holds(eepf, o, sizeof(o)),
+            "steep_rolled: the suspend's save not written when it returned");
+   }
+   else
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+   passes(5);
+   switch_to(idle_bin);
+   CHECK(file_holds(eepf, o, sizeof(o)),
+         "steep_rolled suspend %d: the rolled-back save not in its file",
+         suspend);
+   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
+            sizeof(e1)) == 1,
+         "steep_rolled suspend %d: no copy of the save before the load",
+         suspend);
+   settings->uints.autosave_interval    = 0;
+   settings->bools.block_sram_overwrite = was;
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+}
+
+static void lane_steep_rolled(void)
+{
+   unsigned before = failures;
+   lane_steep_rolled_at(false);
+   lane_steep_rolled_at(true);
+   printf("[%s] steep_rolled\n", failures == before ? "ok" : "FAIL");
 }
 
 /* steepsr registers again inside retro_unserialize(): the restore of
@@ -2422,6 +2518,7 @@ int main(int argc, char *argv[])
    lane_sload();
    lane_steep();
    lane_steep_failed();
+   lane_steep_rolled();
    lane_steep_reregister();
    lane_steep_ahead();
    lane_replay();

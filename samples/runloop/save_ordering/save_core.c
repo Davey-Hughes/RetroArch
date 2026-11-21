@@ -250,7 +250,8 @@ static void register_items(unsigned n)
    items[1].flags         = !strcmp(mode, "frozen") && unloading
       ? RETRO_SAVE_FLAG_UNLOAD_WRITES : 0;
    /* steep<g|s>: eep, per-game or shared, is kept in states; steepsf
-    * has can_snapshot, steepsr registers again in retro_unserialize() */
+    * and steepgf have can_snapshot, steepsr registers again in
+    * retro_unserialize() */
    if (!strncmp(mode, "steep", 5))
    {
       items[1].scope          = mode[5] == 's'
@@ -311,7 +312,8 @@ static void register_items(unsigned n)
    iface.items             = srm_left ? items + 1 : items;
    iface.loaded            = item_loaded;
    iface.can_snapshot      = strcmp(mode, "snapshot") && strcmp(mode, "cap")
-      && strcmp(mode, "steepsf") && !snap_mode() ? NULL : item_can_snapshot;
+      && strcmp(mode, "steepsf") && strcmp(mode, "steepgf") && !snap_mode()
+      ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))

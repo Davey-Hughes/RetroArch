@@ -2566,10 +2566,11 @@ static autosave_t *autosave_main_write(unsigned i)
 }
 
 /* Main thread, before it writes the file of @handle itself: a state
- * load's image still in a slot is backed up from the image, oldest
- * first, as the worker would once it had written it. The slot is then
- * marked. False when a copy failed: the file, which may hold that
- * image with its copy not yet owed, must stay as it is. */
+ * load's image, or an item's snapshot, still in a slot is backed up
+ * from the image, oldest first, as the worker would once it had
+ * written it. The slot is then marked. False when a copy failed: the
+ * file, which may hold that image with its copy not yet owed, must
+ * stay as it is. */
 static bool autosave_main_pay(autosave_t *handle, bool sync)
 {
    unsigned n;
@@ -2579,10 +2580,20 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
       unsigned slot = n ? !handle->flush_fill : handle->flush_fill;
       int w         = retro_atomic_load_acquire_int(&handle->flush[slot]);
       int owed      = handle->flush_owed[slot] | (w & ~AUTOSAVE_FLUSH_BITS);
-      if ((w & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_KEPT
-            | AUTOSAVE_FLUSH_PAID | AUTOSAVE_FLUSH_SNAPSHOT))
-            != AUTOSAVE_FLUSH_FULL)
+      bool item     = handle->item != SAVE_ITEMS_NONE;
+      /* The main thread fills no snapshot while a slot is full */
+      bool snap     = (w & AUTOSAVE_FLUSH_SNAPSHOT) != 0;
+      /* An item's image owing nothing is still written: it may be the
+       * finished one an unfinished write must follow */
+      if (     (w & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_KEPT
+               | AUTOSAVE_FLUSH_PAID)) != AUTOSAVE_FLUSH_FULL
+            || (item && !owed))
          continue;
+      /* An unfinished image's write keeps the finished file first; the
+       * worker does once it has taken it */
+      if (!snap && !(w & AUTOSAVE_FLUSH_OUT))
+         save_file_owe_torn(handle->file,
+               item && !handle->flush_settled[slot]);
       for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)
       {
          unsigned seq = 0;
@@ -2590,9 +2601,10 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
          if (!(owed & (1 << r)))
             continue;
          res = save_backups_copy_image(handle->path,
-               (enum save_backup_reason)r, handle->flush_buf[slot],
-               handle->flush_size[slot], sync,
-               save_file_seq(handle->file, r, &seq));
+               (enum save_backup_reason)r,
+               snap ? handle->snapshot : handle->flush_buf[slot],
+               snap ? handle->snapshot_size : handle->flush_size[slot],
+               sync, save_file_seq(handle->file, r, &seq));
          if (res == SAVE_BACKUP_FAILED)
             break;
          if (res == SAVE_BACKUP_MADE)
@@ -4651,10 +4663,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       RARCH_LOG("[SRAM] \"%s\" is backed up before its next write.\n",
             it->path);
 #ifdef HAVE_THREADS
-   /* Memory that stays as it is, a state load's image, or a file
-    * written in place (no rename): its worker writes it. */
+   /* Memory that stays as it is, a state load's image, a file written
+    * in place (no rename), or one owed a copy that could not be made
+    * here: its worker writes it. */
    if (     r->autosave && !autosave_quitting(r->autosave)
-         && (kept || owed || filestream_atomic_in_place(it->path)))
+         && (kept || owed || filestream_atomic_in_place(it->path)
+            || (copy && !autosave_main_pay(r->autosave, sync))))
    {
       bool took =    autosave_flush(r->autosave, data, len, drop, owed,
                         kept, settled)
