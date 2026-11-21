@@ -322,7 +322,11 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
          correct. So we just give a warning if they don't match up. */
       serial_info.data_const = buf;
       serial_info.size       = state_size;
-      content_flush_saves_before_replay_load();
+      if (!handle->saves_backed_up)
+      {
+         handle->saves_backed_up = true;
+         content_flush_saves_before_replay_load();
+      }
       core_unserialize(&serial_info);
       free(buf);
       if (info_size != state_size)
@@ -981,8 +985,11 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
    {
       retro_ctx_serialize_info_t serial_info;
       handle->checkpoint_ready = false;
-      if (handle->checkpoint_jump)
+      if (handle->checkpoint_jump && !handle->saves_backed_up)
+      {
+         handle->saves_backed_up = true;
          content_flush_saves_before_replay_load();
+      }
       serial_info.data_const = handle->cur_save;
       serial_info.size       = handle->cur_save_size;
       if (!core_unserialize(&serial_info))

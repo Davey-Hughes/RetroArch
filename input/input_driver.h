@@ -267,6 +267,8 @@ struct bsv_movie
    bool checkpoint_ready;
    /* The ready checkpoint is where a start, seek or rewind lands */
    bool checkpoint_jump;
+   /* Saves are backed up once, before the first state a replay loads */
+   bool saves_backed_up;
 
    /* Netplay stages frames until their inputs have been confirmed. */
    const char *netplay_error;

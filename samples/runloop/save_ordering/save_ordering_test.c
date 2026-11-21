@@ -1774,6 +1774,155 @@ static void lane_replay(void)
    printf("[%s] replay\n", failures == before ? "ok" : "FAIL");
 }
 
+/* Seeks a playing replay back and forth: the save from before it
+ * stays in its file or a copy. */
+static void replay_scrub(const char *bak, const char *eepf,
+      const unsigned char *pre, const char *lane)
+{
+   input_driver_state_t *input_st = input_state_get_ptr();
+   unsigned k;
+   for (k = 0; k < 7; k++)
+   {
+      movie_seek_to_frame(input_st, 250);
+      passes(4);
+      movie_seek_to_frame(input_st, 70);
+      passes(4);
+      if (     !file_holds(eepf, pre, EEP_SIZE)
+            && !copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               pre, EEP_SIZE))
+      {
+         CHECK(false, "%s: after %u seeks back the save from before the "
+               "replay is in no file", lane, k + 1);
+         return;
+      }
+   }
+}
+
+/* Plays the recorded replay, scrubs it and stops it: the saves are
+ * backed up once, when it starts. */
+static void replay_play_once(const char *bak, const char *eepf,
+      const unsigned char *pre, const char *lane)
+{
+   const char *needle = "steeps.eep\" is backed up";
+   unsigned backups   = log_count(needle);
+   unsigned n         = core_unserializes();
+   command_event(CMD_EVENT_PLAY_REPLAY, NULL);
+   steep_wait(n);
+   passes(3);
+   CHECK(replay_on(), "%s: no replay", lane);
+   replay_scrub(bak, eepf, pre, lane);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   backups = log_count(needle) - backups;
+   CHECK(backups == 1, "%s: %u backups in one playback", lane, backups);
+}
+
+/* A replay backs up the saves once per playback, when it starts. A
+ * shared eep kept in states (steeps) is copied before the replay; seeking
+ * back and forth makes no more copies, so that copy outlives the prune,
+ * an earlier state load having taken the one copy it keeps. Playing the
+ * replay again backs up once more. */
+static void lane_replay_seek(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char rp[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char eepf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char pre[EEP_SIZE];
+   unsigned char again[EEP_SIZE];
+   settings_t *settings = config_get_ptr();
+   bool was             = settings->bools.replay_checkpoint_deserialize;
+   unsigned before      = failures;
+   unsigned char *mem;
+   unsigned n;
+   retro_time_t end;
+
+   settings->uints.autosave_interval             = 0;
+   settings->ints.replay_slot                    = 3;
+   settings->bools.replay_auto_index             = false;
+   settings->bools.replay_checkpoint_deserialize = true;
+   lane_file(eepf, "steeps", "eep");
+   lane_file(srmf, "steeps", "srm");
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   if (save_backups_dir(bak, sizeof(bak), eepf))
+      folder_clear(bak);
+   core_state_pad(1);
+   mode_start("steeps", bin);
+   mem = core_eep();
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "steeps.state", sizeof(st));
+   filestream_delete(st);
+   mem[0] = 0x10;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while (!path_is_valid(st) && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(3);
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   steep_wait(n);
+   passes(3);
+   mem[0] = 0x11;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+
+   /* eep 0x20 at the recording's start, 0x21-0x24 at its checkpoints */
+   fill_pathname_join(rp, core_dir, "steeps.replay3", sizeof(rp));
+   filestream_delete(rp);
+   settings->uints.replay_checkpoint_interval = 1;
+   mem[0] = 0x20;
+   passes(3);
+   command_event(CMD_EVENT_RECORD_REPLAY, NULL);
+   replay_wait(true);
+   passes(30);
+   mem[0] = 0x21;
+   passes(60);
+   mem[0] = 0x22;
+   passes(60);
+   mem[0] = 0x23;
+   passes(60);
+   mem[0] = 0x24;
+   passes(60);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   settings->uints.replay_checkpoint_interval = 0;
+   CHECK(path_is_valid(rp), "replay_seek: nothing recorded");
+
+   mem[0] = 0x50;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   memcpy(pre, mem, sizeof(pre));
+   replay_play_once(bak, eepf, pre, "replay_seek");
+   mem[0] = 0x60;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   memcpy(again, mem, sizeof(again));
+   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, pre,
+            EEP_SIZE) == 1,
+         "replay_seek: no copy of the save from before the replay");
+   printf("[%s] replay_seek\n", failures == before ? "ok" : "FAIL");
+
+   before = failures;
+   replay_play_once(bak, eepf, again, "replay_again");
+   mem[1] ^= 0xff;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   switch_to(idle_bin);
+   CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, again,
+            EEP_SIZE) == 1,
+         "replay_again: no copy of the save from before it played again");
+   settings->bools.replay_checkpoint_deserialize = was;
+   core_state_pad(0);
+   filestream_delete(bin);
+   filestream_delete(rp);
+   filestream_delete(st);
+   filestream_delete(eepf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] replay_again\n", failures == before ? "ok" : "FAIL");
+}
+
 /* steepsf: a shared eep with can_snapshot. E1 is saved; the game then
  * saves Y in two writes, and between them a user state load fails: no
  * image is put back, the core is not told, the file holds Y and the
@@ -2276,6 +2425,7 @@ int main(int argc, char *argv[])
    lane_steep_reregister();
    lane_steep_ahead();
    lane_replay();
+   lane_replay_seek();
    lane_roots();
 #ifndef _WIN32
    lane_initname();

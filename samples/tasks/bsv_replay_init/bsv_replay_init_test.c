@@ -1348,9 +1348,8 @@ static void lane_seek_no_checkpoint(void)
    lane_done("seek_no_checkpoint", NULL);
 }
 
-/* A replay backs up the save files before the loads it jumps with (its
- * start, a seek, a rewind), never before the checkpoints it meets
- * playing on. */
+/* A replay backs up the save files once, before the state it starts
+ * from, never before a seek or the checkpoints it meets playing on. */
 static void lane_jump_backup(const char *path)
 {
    static uint8_t v1[REPLAY_HEADER_V0V1_LEN_BYTES + STATE_SIZE + 4 + 12
@@ -1375,19 +1374,10 @@ static void lane_jump_backup(const char *path)
          loads);
 
    loads[n_loads = 0] = '\0';
-   for (i = 0; i < 20 && !n_loads; i++)
-      bsv_movie_frame_rewind(&input_st);
-   CHECK(!strcmp(loads, "FU"), "jump_backup: rewind: %s", loads);
-   /* Playing on meets the checkpoint again. */
+   CHECK(movie_seek_to_frame(&input_st, 70), "jump_backup: seek");
    frame(130);
    frame(131);
-   CHECK(!strcmp(loads, "FUU"), "jump_backup: after the rewind: %s", loads);
-
-   loads[n_loads = 0] = '\0';
-   CHECK(movie_seek_to_frame(&input_st, 70), "jump_backup: seek");
-   frame(132);
-   frame(133);
-   CHECK(!strcmp(loads, "FUFU"), "jump_backup: seek back: %s", loads);
+   CHECK(!strcmp(loads, "UU"), "jump_backup: seek back: %s", loads);
    close_content();
    input_st.bsv_movie_state.flags = 0;
 
@@ -1411,12 +1401,12 @@ static void lane_jump_backup(const char *path)
          RETRO_VFS_FILE_ACCESS_HINT_NONE, sizeof(v1));
    loads[n_loads = 0] = '\0';
    CHECK(bsv_movie_reset_playback(h), "jump_backup: version 1 start");
-   /* Left by a jump whose checkpoint a rewound frame dropped */
-   h->checkpoint_jump = true;
    CHECK(bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE,
             false), "jump_backup: version 1 checkpoint frame");
    bsv_movie_read_next_events(h, REPLAY_CPBEHAVIOR_DESERIALIZE, false);
-   CHECK(!strcmp(loads, "FUU"), "jump_backup: version 1: %s", loads);
+   /* as a seek back starts it again */
+   CHECK(bsv_movie_reset_playback(h), "jump_backup: version 1 seek back");
+   CHECK(!strcmp(loads, "FUUU"), "jump_backup: version 1: %s", loads);
    bsv_movie_free(h);
    lane_done("jump_backup", NULL);
 }
