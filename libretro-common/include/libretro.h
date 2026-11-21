@@ -3782,8 +3782,8 @@ struct retro_hw_shared_context_interface
  *   returns true or is \c NULL, except as below. At a save while it returns
  *   false, the ones at unload and before a state load included, it saves
  *   instead the last image it took while the answer was true, if no image
- *   it saved while the answer was false is newer, and asks again at the
- *   next save; it may put that image in a recovery file instead when the
+ *   it took to save while the answer was false is newer, and asks again at
+ *   the next save; it may put that image in a recovery file instead when the
  *   item's layout has changed since; before it has taken one, it may keep
  *   the file it filled the item from the same way. Otherwise it takes the
  *   current image. It takes the current image whatever the answer during a
@@ -3843,12 +3843,15 @@ struct retro_hw_shared_context_interface
  *   called.
  * - Save states. These rules apply to the state loads a user asks for
  *   (from a file or from memory, an undone load included) and to the first
- *   state a replay loads, the one it starts from when it is played. They
- *   never apply to run-ahead, rewind or netplay rollback loads, to the
- *   other states a replay loads (its checkpoints, as it plays on or when it
- *   seeks), or to a checkpoint a tool rolls back to. A replay's first load
- *   gets only the saving, copying and warning done before a load and
- *   restores nothing, so the replay plays as recorded. After a user's load
+ *   state a replay loads: its start state, loaded when it starts playing
+ *   or, while it is being recorded, at its first seek back. They never
+ *   apply to run-ahead, rewind or netplay rollback loads, to a replay's
+ *   later loads (its checkpoints as it plays on, and the states each seek
+ *   loads, its start state included), or to a checkpoint a tool rolls back
+ *   to. Seeking back while recording discards the play after the point it
+ *   returns to, as rewind does. A replay's first load gets only the
+ *   saving, copying and warning done before a load and restores nothing,
+ *   so the replay plays as recorded. After a user's load
  *   that succeeds, a frontend restores every frontend-owned item whose
  *   scope is \c RETRO_SAVE_SCOPE_SHARED, \c _ACCESSORY, \c _CONSOLE or
  *   \c _OTHER_CONTENT and calls \c loaded, because a state belongs to one
