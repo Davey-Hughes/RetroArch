@@ -19122,6 +19122,8 @@ static void test_state_load_taken_main_write(void)
          "state_load_taken: the save while true not kept");
    CHECK(holding(BACKUPS, e, 12) == 1,
          "state_load_taken: the finished save not in one copy");
+   CHECK(!holding(BACKUPS, y, 12),
+         "state_load_taken: the save while true copied");
    event_save_items_deinit();
 }
 

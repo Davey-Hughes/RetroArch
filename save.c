@@ -1457,7 +1457,11 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       save_file_owe(save->file, SAVE_BACKUP_CHANGED_ELSEWHERE);
    if (drop && save_file_longer_than(save->path, len - drop))
       save_file_owe(save->file, SAVE_BACKUP_CUT);
-   save_file_owe_torn(save->file, torn);
+   /* A slot the main thread paid is not written */
+   if (     !flush
+         || !(retro_atomic_load_acquire_int(&save->flush[save->flush_take])
+            & AUTOSAVE_FLUSH_PAID))
+      save_file_owe_torn(save->file, torn);
    if (!drop)
       paid = save_file_pay(save->file, save->path, image, len,
             true, true, !flush, era,
