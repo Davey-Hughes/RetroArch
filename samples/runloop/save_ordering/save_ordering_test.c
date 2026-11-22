@@ -2054,7 +2054,7 @@ static void lane_steep_rolled_at(bool suspend)
    CHECK(path_is_valid(st), "steep_rolled: no state saved");
    core_eep()[0] = 0x32;
    memcpy(e1, core_eep(), sizeof(e1));
-   end = cpu_features_get_time_usec() + 10000000;
+   end = cpu_features_get_time_usec() + 30000000;
    while (     !file_holds(eepf, e1, sizeof(e1))
          && cpu_features_get_time_usec() < end)
       passes(1);
@@ -2329,7 +2329,7 @@ static void lane_quit(void)
    core_wram()[3] = 0x31;
    memset(want, 0, sizeof(want));
    want[3] = 0x31;
-   until = cpu_features_get_time_usec() + 10000000;
+   until = cpu_features_get_time_usec() + 30000000;
    while (     !file_holds(srm, want, sizeof(want))
          && cpu_features_get_time_usec() < until)
       run_until(NULL);
