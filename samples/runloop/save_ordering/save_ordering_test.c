@@ -250,6 +250,16 @@ static unsigned copies_holding_wait(const char *folder, const char *path,
    return got;
 }
 
+/* file_holds() once it does, 10 s at most: an unsynced save owing a
+ * copy is written by its copy job. */
+static void file_holds_wait(const char *path, const unsigned char *data,
+      size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 10000 && !file_holds(path, data, len); i++)
+      retro_sleep(1);
+}
+
 /* Copies of @path in @folder for @reason, or with
  * SAVE_BACKUP_REASON_LAST for any reason but "unsaved", holding @data
  * when it is not NULL. */
@@ -1917,10 +1927,12 @@ static void lane_replay_seek(void)
    mem[0] = 0x50;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(pre, mem, sizeof(pre));
+   file_holds_wait(eepf, pre, EEP_SIZE);
    replay_play_once(bak, eepf, pre, "replay_seek");
    mem[0] = 0x60;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(again, mem, sizeof(again));
+   file_holds_wait(eepf, again, EEP_SIZE);
    CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, pre,
             EEP_SIZE) == 1,
          "replay_seek: no copy of the save from before the replay");
@@ -2271,8 +2283,8 @@ static void lane_initname(void)
    core_wram()[2] = 0x77;
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    fill_pathname_join(p, sub, SAVE_BACKUPS_DIR, sizeof(p));
-   CHECK(copies_holding(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
-            SRM_SIZE) == 1, "initname: no copy of the file");
+   CHECK(copies_holding_wait(p, sav, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1, "initname: no copy of the file");
    folder_clear(p);
    switch_to(idle_bin);
    filestream_delete(bin);
