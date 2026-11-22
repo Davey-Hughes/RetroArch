@@ -9648,6 +9648,21 @@ static void test_item_cut_noticed(void)
          "cut_noticed: shown twice");
 }
 
+#ifdef HAVE_THREADS
+static void jobs_done(void);
+#endif
+
+/* An unsynced save of the files; with threads, then the copy jobs it
+ * started are freed, holding any image whose copy failed. */
+static bool save_unsynced(void)
+{
+   bool ok = event_save_files(true, false, false, true, NULL);
+#ifdef HAVE_THREADS
+   jobs_done();
+#endif
+   return ok;
+}
+
 /* An item whose copy fails at an unsynced save goes to its own held
  * recovery file, replaced as its image changes, as save RAM's does. */
 static void test_item_held_unsynced(void)
@@ -9667,14 +9682,14 @@ static void test_item_held_unsynced(void)
    block_copies(true);
    wram[0] = 1;
    memcpy(first, image(), sizeof(first));
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && holds(blk_srm, other, sizeof(other)) && recovered() == 1
          && holding("cfg/recovery", first, sizeof(first)) == 1
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1
          && !notices(MSG_SAVE_BACKUP_FAILED),
          "item_held_unsynced: not held, or not shown");
    wram[0] = 2;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && holds(blk_srm, other, sizeof(other)) && recovered() == 1
          && holding("cfg/recovery", image(), 12) == 1
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1
@@ -9704,7 +9719,7 @@ static void test_item_held_close(void)
    put(blk_srm, other, sizeof(other));
    block_copies(true);
    wram[0] = 1;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && recovered() == 1,
          "item_held_close: not held");
    wram[0] = 2;
@@ -9740,7 +9755,7 @@ static void test_items_held_one_notice(void)
    block_copies(true);
    wram[0] = 1;
    card[0] = 1;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && recovered() == 2
          && holding("cfg/recovery", image(), 12) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1
@@ -9750,7 +9765,7 @@ static void test_items_held_one_notice(void)
          "items_held_one_notice: not held, or not one notice");
    wram[0] = 2;
    card[0] = 2;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && recovered() == 2
          && holding("cfg/recovery", image(), 12) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1
@@ -9826,7 +9841,7 @@ static void test_item_held_unwritable(void)
    put(blk_flash, cother, sizeof(cother));
    block_copies(true);
    card[0] = 1;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, held,
                sizeof(held)) == 1
          && holds(held, card, sizeof(card))
@@ -9839,7 +9854,7 @@ static void test_item_held_unwritable(void)
    put(blk_srm, other, sizeof(other));
    wram[0] = 1;
    card[0] = 2;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && holding("cfg/recovery", image(), 12) == 1
          && holds(blk_srm, other, sizeof(other))
          && holds(blk_flash, cother, sizeof(cother))
@@ -9897,12 +9912,15 @@ static void test_held_named_flush(void)
       wram[0]       = 1;
       legacy_ram[0] = 1;
       memcpy(want, pass ? legacy_ram : image(), size);
-      CHECK(     !event_save_files(true, false, false, true, NULL)
+      CHECK(     !save_unsynced()
             && holds(path, other, sizeof(other)) && recovered() == 1
             && holding("cfg/recovery", want, size) == 1
             && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
             "held_named_flush: not held, or not shown");
       event_flush_save_files(true, false, 0);
+#ifdef HAVE_THREADS
+      jobs_done();
+#endif
       CHECK(     holds(path, other, sizeof(other)) && recovered() == 1
             && holding("cfg/recovery", want, size) == 1
             && notices(MSG_SAVE_WRITE_RECOVERED) == 1
@@ -9939,7 +9957,7 @@ static void test_ram_item_held_one_notice(void)
    block_copies(true);
    legacy_ram[0] = 1;
    card[0]       = 1;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && recovered() == 2
          && holding("cfg/recovery", legacy_ram, 16) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1
@@ -9956,7 +9974,7 @@ static void test_ram_item_held_one_notice(void)
    put(inner, "x", 1);
    legacy_ram[0] = 2;
    card[0]       = 2;
-   CHECK(     !event_save_files(true, false, false, true, NULL)
+   CHECK(     !save_unsynced()
          && holding("cfg/recovery", card, sizeof(card)) == 1
          && holds(BLK_RAM, other, sizeof(other))
          && holds(blk_flash, cother, sizeof(cother))
@@ -14804,7 +14822,7 @@ static void left_out_no_memory_keeps_held(unsigned how)
    memcpy(blob_state, v2, sizeof(v2));
    blob_len = sizeof(v2);
    block_copies(true);
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "no_memory_held: the image not held");
    blob_fail_save = true;
@@ -14818,8 +14836,8 @@ static void left_out_no_memory_keeps_held(unsigned how)
    fill_bytes(v3, sizeof(v3), 0x33);
    memcpy(blob_state, v3, sizeof(v3));
    blob_len = sizeof(v3);
-   event_save_files(true, false, false, true, NULL);
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
+   save_unsynced();
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "no_memory_held: the next item replaced the held image");
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
@@ -14890,7 +14908,9 @@ static void test_left_out_no_memory_worker_keeps_held(void)
    fill_bytes(v4, sizeof(v4), 0x44);
    memcpy(blob_state, v4, sizeof(v4));
    blob_len = sizeof(v4);
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
+   if (save_item_files.files[0].autosave)
+      wait_worker_done(save_item_files.files[0].autosave);
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
          "no_memory_worker_held: the next item replaced the held image");
    CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -14926,7 +14946,7 @@ static void moved_item_keeps_held(unsigned named, bool moved)
    memcpy(blob_state, v2, sizeof(v2));
    blob_len = sizeof(v2);
    block_copies(true);
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "moved_held: the image not held");
    if (moved)
@@ -14936,8 +14956,8 @@ static void moved_item_keeps_held(unsigned named, bool moved)
    fill_bytes(v3, sizeof(v3), 0x33);
    memcpy(blob_state, v3, sizeof(v3));
    blob_len = sizeof(v3);
-   event_save_files(true, false, false, true, NULL);
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
+   save_unsynced();
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == (moved ? 1u : 0u),
          "moved_held: the held image not as its id says");
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
@@ -14946,7 +14966,7 @@ static void moved_item_keeps_held(unsigned named, bool moved)
          "moved_held: the file written with its copy owed");
    fill_bytes(v3, sizeof(v3), 0x34);
    memcpy(blob_state, v3, sizeof(v3));
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(     holding("cfg/recovery", v3, sizeof(v3)) == 1
          && recovered() == (moved ? 2u : 1u),
          "moved_held: not one file for each id");
@@ -15013,7 +15033,7 @@ static void moved_item_worker_keeps_held(unsigned named)
    memcpy(blob_state, v4, sizeof(v4));
    blob_len = sizeof(v4);
    autosave_deinit();
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
          "moved_worker_held: the worker's image replaced");
    CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -15021,7 +15041,7 @@ static void moved_item_worker_keeps_held(unsigned named)
    /* Once: the new id then replaces its own held image */
    fill_bytes(v4, sizeof(v4), 0x55);
    memcpy(blob_state, v4, sizeof(v4));
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(     holding("cfg/recovery", v3, sizeof(v3)) == 1
          && holding("cfg/recovery", v4, sizeof(v4)) == 1
          && recovered() == 2,
@@ -15145,7 +15165,8 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
    blob_len = sizeof(v4);
    if (moment == 2 || moment == 4)
    {
-      event_save_files(true, false, false, true, NULL);
+      save_unsynced();
+      wait_worker_done(h);
       CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
             "moved_mid_write: the main thread's new image not held");
    }
@@ -15165,7 +15186,7 @@ static void moved_item_mid_write(unsigned named, unsigned moment,
             "moved_mid_write: not one file for each id");
    }
    autosave_deinit();
-   event_save_files(true, false, false, true, NULL);
+   save_unsynced();
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
          "moved_mid_write: the old id's last image lost");
    CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -15196,7 +15217,7 @@ static void moved_image(autosave_t *h, const unsigned char *image, size_t len)
    blob_len = len;
    if (!h)
    {
-      event_save_files(true, false, false, true, NULL);
+      save_unsynced();
       return;
    }
    capture(h);
@@ -17147,7 +17168,7 @@ static void test_type_record_keeps_held(void)
       fill_bytes(v2, sizeof(v2), 0x70);
       memcpy(blob_state, v2, sizeof(v2));
       blob_len = sizeof(v2);
-      event_save_files(true, false, false, true, NULL);
+      save_unsynced();
       CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
             "type_keeps_held: the first image not held");
       items[0].format = "core:b";
@@ -17156,8 +17177,8 @@ static void test_type_record_keeps_held(void)
       fill_bytes(v3, sizeof(v3), 0x33);
       memcpy(blob_state, v3, sizeof(v3));
       blob_len = sizeof(v3);
-      event_save_files(true, false, false, true, NULL);
-      event_save_files(true, false, false, true, NULL);
+      save_unsynced();
+      save_unsynced();
       CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
             && holding("cfg/recovery", v3, sizeof(v3)) == 1,
             "type_keeps_held: the old type's image replaced");
@@ -17167,7 +17188,7 @@ static void test_type_record_keeps_held(void)
       fill_bytes(v4, sizeof(v4), 0x44);
       memcpy(blob_state, v4, sizeof(v4));
       blob_len = sizeof(v4);
-      event_save_files(true, false, false, true, NULL);
+      save_unsynced();
       CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
             && holding("cfg/recovery", v3, sizeof(v3)) == 1
             && holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -21582,6 +21603,86 @@ static void test_copy_job_done(void)
    }
 }
 
+/* A job whose copy fails holds its image in the file's one held file,
+ * named once: the next failing job's image replaces it, with no second
+ * file or notice. In pass 1 a synced save comes once that job has
+ * closed, before a check frees it: the job's image is held first, so
+ * the newer one replaces it. */
+static void test_copy_job_held(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      start();
+      path_mkdir(BLK);
+      block_copies(true);
+      blanked_item(blk_srm, file, sizeof(file));
+      CHECK(save_files_now() && one_job(), "job_held: no job");
+      jobs_done();
+      CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "job_held: not held, or not named");
+      wram[0] = 0x51;
+      save_files_now();
+      if (pass)
+      {
+         sthread_join(autosave_state.retired[0]->thread);
+         autosave_state.retired[0]->thread = NULL;
+         wram[0] = 0x52;
+         save_files();
+      }
+      jobs_done();
+      CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_BACKUP_FAILED),
+            "job_held: not replaced, or named again");
+      block_copies(false);
+      CHECK(save_files_now() && one_job(), "job_held: no job once copied");
+      jobs_done();
+      CHECK(     holds(blk_srm, image(), 12)
+            && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+            "job_held: not written once copied");
+   }
+}
+
+/* Two jobs of one save whose copies fail, freed at one check: a held
+ * file each, one notice for both. */
+static void test_copy_jobs_held_one_notice(void)
+{
+   unsigned char file[12], cfile[6];
+   struct retro_save_item items[2];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   fill_bytes(cfile, sizeof(cfile), 0x60);
+   put(blk_srm, file, sizeof(file));
+   put(blk_flash, cfile, sizeof(cfile));
+   items[0] = buffer_item("srm", blk_srm);
+   items[1] = card_item("card", blk_flash);
+   register_items(items, 2);
+   CHECK(!event_load_save_files(true), "jobs_one_notice: loaded");
+   block_copies(true);
+   wram[0] = 1;
+   card[0] = 1;
+   CHECK(     save_files_now() && autosave_state.num_retired == 2,
+         "jobs_one_notice: no jobs");
+   jobs_done();
+   CHECK(     holds(blk_srm, file, sizeof(file))
+         && holds(blk_flash, cfile, sizeof(cfile)) && recovered() == 2
+         && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1
+         && notices(MSG_SAVES_WRITE_RECOVERED) == 1
+         && !notices(MSG_SAVE_WRITE_RECOVERED),
+         "jobs_one_notice: not held, or not one notice");
+   block_copies(false);
+}
+
+
 /* The close joins a job still making its copy before it writes: its
  * image lands, after the copy, with no notice. */
 static void test_close_joins_copy(void)
@@ -21722,6 +21823,91 @@ static void test_type_change_copy_job(void)
             "copy_job: copied twice");
    }
 }
+
+/* An item's live worker given an unsynced save's image whose copy
+ * fails holds it in the file's held file, as a copy job does: the
+ * first (pass 0, a blanked save's first), or replacing what the main
+ * thread held there (pass 1); later failures replace it, named once.
+ * Pass 2: two items' workers fail in one save, one notice. */
+static void test_worker_held(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char file[12], other[20], cfile[6];
+      struct retro_save_item items[2];
+      autosave_t *h;
+      autosave_t *h2 = NULL;
+      unsigned n     = pass == 2 ? 2 : 1;
+      unsigned k;
+
+      start();
+      path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0xb0);
+      fill_bytes(other, sizeof(other), 0xd0);
+      fill_bytes(cfile, sizeof(cfile), 0x60);
+      put(blk_srm, file, sizeof(file));
+      put(blk_flash, cfile, sizeof(cfile));
+      items[0] = buffer_item("srm", blk_srm);
+      items[1] = card_item("card", blk_flash);
+      register_items(items, n);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (n == 2)
+      {
+         if (!(h2 = save_item_files.files[1].autosave))
+         {
+            CHECK(0, "worker_held: no second worker");
+            autosave_deinit();
+            return;
+         }
+         wait_requested(h2);
+         h2->interval = 0;
+      }
+      if (pass == 1)
+         put(blk_srm, other, sizeof(other));
+      else
+      {
+         memset(wram, 0, sizeof(wram));
+         memset(iram, 0, sizeof(iram));
+         memset(card, 0, sizeof(card));
+      }
+      block_copies(true);
+      for (k = 1; k < 4; k++)
+      {
+         wram[0] = (unsigned char)(k - 1);
+         card[0] = (unsigned char)(k - 1);
+         save_unsynced();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         autosave_check();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         CHECK(     recovered() == n
+               && holding("cfg/recovery", image(), 12) == 1
+               && (n == 1 || holding("cfg/recovery", card, sizeof(card))
+                  == 1)
+               && notices(n == 2 ? MSG_SAVES_WRITE_RECOVERED
+                  : MSG_SAVE_WRITE_RECOVERED) == 1
+               && (n == 1 || !notices(MSG_SAVE_WRITE_RECOVERED))
+               && !notices(MSG_SAVE_BACKUP_FAILED),
+               k == 1
+               ? "worker_held: not held, or not named"
+               : "worker_held: piled up, or named again");
+      }
+      block_copies(false);
+      wram[0] = 9;
+      save_unsynced();
+      wait_worker_done(h);
+      CHECK(holds(blk_srm, image(), 12),
+            "worker_held: not written once copied");
+      autosave_deinit();
+   }
+}
+
 #endif
 
 int main(void)
@@ -22159,10 +22345,13 @@ int main(void)
 #ifdef HAVE_THREADS
    test_copy_job_handoff();
    test_copy_job_done();
+   test_copy_job_held();
+   test_copy_jobs_held_one_notice();
    test_close_joins_copy();
    test_copy_job_start_fails();
    test_worker_woken_for_copy();
    test_type_change_copy_job();
+   test_worker_held();
 #endif
 
    save_items_clear();
