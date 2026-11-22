@@ -19226,6 +19226,47 @@ static void test_state_load_unpaid_synced(void)
    event_save_items_deinit();
 }
 
+/* A new game with no file: its worker's first copy, settling and not
+ * written, is lent to a suspend's save that has nothing to write. A
+ * state load then has no image waiting, and no empty copy is made
+ * before it. */
+static void test_state_load_lent_untouched(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   video_st.av_info.timing.fps = 60.0;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_init(false, 1), "state_load_lent: autosave_init");
+   if (!(h = save_item_files.files ? save_item_files.files[0].autosave
+                                   : NULL))
+   {
+      CHECK(0, "state_load_lent: no item worker");
+      return;
+   }
+   wait_requested(h);
+   capture(h);
+   snapshot_ready = false;
+   CHECK(save_files() && !exists(srm_path),
+         "state_load_lent: an untouched image written");
+   CHECK(!h->snapshot_last,
+         "state_load_lent: the lent copy still counted as waiting");
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   snapshot_ready = true;
+   wram[0]        = 1;
+   save_files();
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, image(), 12), "state_load_lent: not saved");
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "state_load_lent: a copy made of a save with no file");
+   event_save_items_deinit();
+}
+
 /* test_loaded_kept with a worker that has copied nothing yet. Pass 1:
  * get_generation, unchanged while the game said true, so the worker
  * only checked. */
@@ -20979,6 +21020,7 @@ int main(void)
    test_state_load_taken_main_write();
    test_state_load_copied_main_write();
    test_state_load_unpaid_synced();
+   test_state_load_lent_untouched();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
    test_snapshot_close_owed();

@@ -4883,12 +4883,13 @@ static void autosave_item_lend(autosave_t *h, struct save_item_file *r)
             == retro_atomic_load_acquire_int(&h->main_gen))
    {
       free(r->stopped);
-      r->stopped      = h->snapshot;
-      r->stopped_size = h->snapshot_size;
-      r->stopped_old  = false;
-      h->snapshot     = NULL;
-      h->snapshot_cap = 0;
-      h->snapshot_put = true;
+      r->stopped       = h->snapshot;
+      r->stopped_size  = h->snapshot_size;
+      r->stopped_old   = false;
+      h->snapshot      = NULL;
+      h->snapshot_cap  = 0;
+      h->snapshot_put  = true;
+      h->snapshot_last = false;
    }
 }
 
