@@ -19879,6 +19879,67 @@ static void test_item_keep_aside_handed(void)
    end_own_copy(h);
 }
 
+/* The worker's write of a handed image fails, then a suspend writes a
+ * torn image: the handed image's aside stays. */
+static void test_item_aside_failed_torn(void)
+{
+   unsigned char y1[12];
+   autosave_t *h = hold_own_copy(true);
+   if (!h)
+      return;
+   wram[1] = 2;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "aside_failed_torn: the save not set aside");
+   fail_writes_of("\x55\x02");
+   copy_rename(false);
+   wait_worker_done(h);
+   fail_writes_of(NULL);
+   CHECK(!holds(sav_path, y1, 12), "aside_failed_torn: written though failing");
+   snapshot_ready = false;
+   wram[1]        = 5;
+   save_files();
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
+         "aside_failed_torn: the aside removed by a torn save");
+   end_own_copy(h);
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
+         "aside_failed_torn: the aside removed at the close");
+}
+
+/* As test_item_aside_failed_torn, the handed image's aside a keep
+ * aside. */
+static void test_item_keep_aside_failed_torn(void)
+{
+   unsigned char t[12];
+   autosave_t *h = hold_own_copy(true);
+   if (!h)
+      return;
+   snapshot_ready = false;
+   wram[1]        = 3;
+   memcpy(t, image(), sizeof(t));
+   save_files();
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_failed_torn: the image the save never got not set "
+         "aside");
+   snapshot_ready = true;
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_failed_torn: the handed save not set aside");
+   fail_writes_of("\x55\x03");
+   copy_rename(false);
+   wait_worker_done(h);
+   fail_writes_of(NULL);
+   CHECK(!holds(sav_path, t, 12),
+         "keep_aside_failed_torn: written though failing");
+   snapshot_ready = false;
+   wram[1]        = 5;
+   save_files();
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_failed_torn: the aside removed by a torn save");
+   end_own_copy(h);
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_failed_torn: the aside removed at the close");
+}
+
 /* A new game with no file: its worker's first copy, settling and not
  * written, is lent to a suspend's save that has nothing to write. A
  * state load then has no image waiting, and no empty copy is made
@@ -21688,6 +21749,8 @@ int main(void)
    test_item_aside_waits_kept();
    test_item_aside_then_keep();
    test_item_keep_aside_handed();
+   test_item_aside_failed_torn();
+   test_item_keep_aside_failed_torn();
    test_state_load_lent_untouched();
    test_loaded_kept_worker();
    test_snapshot_close_newest();

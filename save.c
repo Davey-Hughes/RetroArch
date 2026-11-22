@@ -4790,7 +4790,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    ok = save_item_write(r->file, it->path, data, len, &drop,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
          flush, kept, live, worker, r->autosave, !settled);
-   if (ok && content_save_synced)
+   if (ok && settled && content_save_synced)
       save_item_aside_retire(i);
 #ifdef HAVE_THREADS
    if (r->autosave)
