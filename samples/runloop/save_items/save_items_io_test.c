@@ -15736,6 +15736,8 @@ static void test_same_name_recovery(void)
       memset(x, 0x58, sizeof(x));
       memset(y, 0x59, sizeof(y));
       memset(other, 0xee, sizeof(other));
+      memset(a, 0, sizeof(a));
+      memset(b, 0, sizeof(b));
       put(one, old, sizeof(old));
       put(two, old, sizeof(old));
       /* No copy can be made there */
