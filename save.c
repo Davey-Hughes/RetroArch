@@ -4985,7 +4985,11 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             r->stopped_old  = false;
             return false;
          }
-         if (!lend)
+         /* Synced: the platform may end the process before the writer
+          * has written it */
+         if (handed > 0 && sync && !flush && !lend)
+            save_item_aside_handed(set, i, data, len - drop);
+         else if (!lend)
             free(data);
          return handed > 0 ? !failing : flush;
       }
@@ -6103,6 +6107,21 @@ static void autosave_items_check(void)
    save_files_rec_end();
 }
 
+/* Ended writer @h wrote, synced, every image it was handed, its last
+ * an item's save, and no image waits for its file: an item's aside of
+ * an image handed to it goes */
+static void autosave_retired_aside(const autosave_t *h)
+{
+   unsigned i;
+   if (     !h->file || !h->final_kept || h->job_held
+         || retro_atomic_load_acquire_int(&h->failed)
+         || save_item_waiting(h->path))
+      return;
+   for (i = 0; i < save_item_files.num; i++)
+      if (save_item_files.files[i].file == h->file)
+         save_item_aside_retire(i);
+}
+
 /* Frees the retired writers and copy jobs that have ended; with
  * @jobs, only the copy jobs. */
 static void autosave_retired_reap(bool jobs)
@@ -6116,6 +6135,7 @@ static void autosave_retired_reap(bool jobs)
             && retro_atomic_load_acquire_int(&h->exited))
       {
          save_item_show_type(h->file, h->path, false);
+         autosave_retired_aside(h);
          autosave_writer_free(h, false);
       }
       else

@@ -22368,6 +22368,86 @@ static void test_type_change_job_borrow(void)
    }
 }
 
+/* A synced save handed to a copy job is set aside on return, and the
+ * aside goes once the job has written it (pass 0); it stays when the
+ * job's write fails (1). Two saves (2): the newer aside replaces the
+ * older. Pass 3: handed to a retired item writer. */
+static void test_handed_aside(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12];
+      char rec[PATH_MAX_LENGTH];
+      struct retro_save_item items[1];
+      struct save_item_file *r;
+
+      start();
+      if (pass < 3)
+      {
+         bool main = false;
+         blanked_item(srm_path, file, sizeof(file));
+         copy_rename(true);
+         CHECK(save_files_copy_held(&main) && !main && one_job(),
+               "handed_aside: no job");
+         wait_copy_held();
+      }
+      else
+      {
+         items[0] = buffer_item("srm", srm_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+         if (!start_autosave(false))
+            return;
+         worker_rename(srm_path, 2);
+         wram[0] = 1;
+         autosave_lock();
+         autosave_unlock();
+         wait_rename_held();
+         wram[0] = 2;
+         register_items(NULL, 0);
+         register_items(items, 1);
+         event_save_items_fill(false);
+      }
+      wram[0] = 0x31;
+      CHECK(save_files(), "handed_aside: the synced save failed");
+      r = &save_item_files.files[0];
+      CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+            "handed_aside: not set aside on return");
+      strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
+      if (pass == 2)
+      {
+         wram[0] = 0x32;
+         CHECK(     save_files() && r->handed_rec && !path_is_valid(rec)
+               && holding("cfg/recovery", image(), 12) == 1,
+               "handed_aside: the older aside kept");
+         if (r->handed_rec)
+            strlcpy(rec, r->handed_rec, sizeof(rec));
+      }
+      if (pass == 1)
+         fail_writes_of("\x31");
+      if (pass < 3)
+      {
+         copy_rename(false);
+         jobs_done();
+      }
+      else
+      {
+         retired_release();
+         autosave_deinit();
+      }
+      fail_writes_of(NULL);
+      if (pass == 1)
+         CHECK(     r->handed_rec && path_is_valid(rec)
+               && !holds(srm_path, image(), 12),
+               "handed_aside: removed though the write failed");
+      else
+         CHECK(     *rec && !r->handed_rec && !path_is_valid(rec)
+               && holds(srm_path, image(), 12),
+               "handed_aside: kept once written");
+   }
+}
+
 #endif
 
 int main(void)
@@ -22818,6 +22898,7 @@ int main(void)
    test_copy_job_then_worker();
    test_state_load_job_borrow();
    test_type_change_job_borrow();
+   test_handed_aside();
 #endif
 
    save_items_clear();
