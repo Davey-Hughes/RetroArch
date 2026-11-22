@@ -9,6 +9,7 @@ SOURCES := autosave_snapshot_test.c $(ROOT)/save_items.c \
            $(ROOT)/libretro-common/features/features_cpu.c \
            $(ROOT)/libretro-common/time/rtime.c \
            $(ROOT)/libretro-common/string/stdstring.c \
+           $(ROOT)/libretro-common/lists/string_list.c \
            $(ROOT)/libretro-common/compat/compat_strl.c
 
 # autosave_io_test: real files through file_stream, rzip and a test VFS.
