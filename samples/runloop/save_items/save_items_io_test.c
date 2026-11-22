@@ -8092,6 +8092,9 @@ static bool write_hooked;
 /* Writes of data that begins with these bytes fail while set */
 static const char *failing_bytes;
 static retro_atomic_int_t short_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Every rename into the copies' folder fails while set */
+static retro_atomic_int_t copy_renames_fail =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
 /* An open of srm_path itself for writing (in place) held while set */
 static bool open_hooked;
 static retro_atomic_int_t open_hold_mode =
@@ -8228,6 +8231,9 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
          retro_sleep(1);
       retro_atomic_store_release_int(&copy_rename_held, 0);
    }
+   if (     retro_atomic_load_acquire_int(&copy_renames_fail)
+         && strstr(new_path, backups_dir))
+      return -1;
    ret = retro_vfs_file_rename_impl(old_path, new_path);
    if (!ret && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_puts, 1);
@@ -8377,6 +8383,18 @@ static void copy_rename(bool on)
 {
    retro_atomic_store_release_int(&copy_rename_mode, on ? 1 : 0);
    if (on && !copy_hooked)
+   {
+      copy_hooked = true;
+      rename_vfs();
+   }
+}
+
+/* Every copy into the copies' folder fails while @on (each tries its
+ * numbers, then fails). Letting go leaves the VFS as it is. */
+static void copies_fail(bool on)
+{
+   retro_atomic_store_release_int(&copy_renames_fail, on ? 1 : 0);
+   if (!copy_hooked)
    {
       copy_hooked = true;
       rename_vfs();
@@ -21567,7 +21585,8 @@ static void test_copy_job_handoff(void)
 
 /* A job that has ended leaves nothing owed: the next save writes on the
  * main thread. One whose copy fails (pass 1) keeps the file, recovers
- * the image, names it, and the next save owes the copy again. */
+ * the image, names it, and the next save owes the copy again: it
+ * fails while the file holds an image. */
 static void test_copy_job_done(void)
 {
    unsigned pass;
@@ -21595,7 +21614,7 @@ static void test_copy_job_done(void)
             && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
             "job_done: failed copy not recovered or named");
       block_copies(false);
-      CHECK(save_files_now() && one_job(), "job_done: not owed again");
+      CHECK(!save_files_now() && one_job(), "job_done: not owed again");
       jobs_done();
       CHECK(     holds(path, image(), 12)
             && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
@@ -21607,11 +21626,12 @@ static void test_copy_job_done(void)
  * named once: the next failing job's image replaces it, with no second
  * file or notice. In pass 1 a synced save comes once that job has
  * closed, before a check frees it: the job's image is held first, so
- * the newer one replaces it. */
+ * the newer one replaces it. Pass 2: a save handing its image to that
+ * job fails, the file holding one already (E35). */
 static void test_copy_job_held(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       unsigned char file[12];
       start();
@@ -21626,13 +21646,26 @@ static void test_copy_job_held(void)
             && !notices(MSG_SAVE_BACKUP_FAILED),
             "job_held: not held, or not named");
       wram[0] = 0x51;
+      if (pass == 2)
+      {
+         held_start_fn = NULL;
+         retro_atomic_store_release_int(&thread_start_hold, 1);
+      }
       save_files_now();
-      if (pass)
+      if (pass == 1)
       {
          sthread_join(autosave_state.retired[0]->thread);
          autosave_state.retired[0]->thread = NULL;
          wram[0] = 0x52;
          save_files();
+      }
+      /* Handed to its job, which has not started */
+      if (pass == 2)
+      {
+         wram[0] = 0x53;
+         CHECK(!save_files_now() && one_job(),
+               "job_held: a handed image's save not failed");
+         retro_atomic_store_release_int(&thread_start_hold, 0);
       }
       jobs_done();
       CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
@@ -21641,11 +21674,199 @@ static void test_copy_job_held(void)
             && !notices(MSG_SAVE_BACKUP_FAILED),
             "job_held: not replaced, or named again");
       block_copies(false);
-      CHECK(save_files_now() && one_job(), "job_held: no job once copied");
+      CHECK(!save_files_now() && one_job(), "job_held: no job once copied");
       jobs_done();
       CHECK(     holds(blk_srm, image(), 12)
             && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
             "job_held: not written once copied");
+   }
+}
+
+/* A save whose image goes to a copy job fails while the file's last
+ * copy failed, the first save once copies work too; once a copy is
+ * made it succeeds, the held file still there: the job started (pass
+ * 0) or handed the image before it starts (pass 1). */
+static void test_copy_made_after_held(void)
+{
+   unsigned pass;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      start();
+      path_mkdir(BLK);
+      block_copies(true);
+      blanked_item(blk_srm, file, sizeof(file));
+      CHECK(save_files_now() && one_job(), "made_after_held: no job");
+      jobs_done();
+      wram[0] = 0x51;
+      CHECK(!save_files_now() && one_job(),
+            "made_after_held: a save after a failed copy not failed");
+      jobs_done();
+      CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1,
+            "made_after_held: not held");
+      block_copies(false);
+      wram[0] = 0x52;
+      CHECK(!save_files_now() && one_job(),
+            "made_after_held: the first save once copies work not failed");
+      jobs_done();
+      CHECK(     holds(blk_srm, image(), 12)
+            && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+            "made_after_held: not copied, then written");
+      event_flush_save_files(true, 0, bsl);
+      wram[0] = 0x53;
+      if (pass)
+      {
+         held_start_fn = NULL;
+         retro_atomic_store_release_int(&thread_start_hold, 1);
+      }
+      CHECK(save_files_now() && one_job(),
+            "made_after_held: a save once copied failed");
+      if (pass)
+      {
+         wram[0] = 0x54;
+         CHECK(save_files_now() && one_job(),
+               "made_after_held: a handed save once copied failed");
+         retro_atomic_store_release_int(&thread_start_hold, 0);
+      }
+      jobs_done();
+      CHECK(     holds(blk_srm, image(), 12)
+            && copies(BLK "/backups", SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0)
+               == 1,
+            "made_after_held: the state load's copy not made, then written");
+   }
+}
+
+/* A save whose cut end goes to the worker making the file's cut copy
+ * fails while the file's last copy failed. */
+static void test_cut_hand_failing(void)
+{
+   unsigned char file[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(sav_path, file, sizeof(file));
+   items[0]       = buffer_item("a", sav_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   copies_fail(true);
+   iram[0] = 0x76;
+   autosave_lock();
+   autosave_unlock();
+   wait_worker_done(h);
+   autosave_check();
+   wait_worker_done(h);
+   copies_fail(false);
+   copy_rename(true);
+   iram[0] = 0x77;
+   autosave_lock();
+   autosave_unlock();
+   wait_copy_held();
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   iram[0] = 0x78;
+   CHECK(!save_files_now(),
+         "cut_hand_failing: a save handed to the worker's cut copy after "
+         "a failed copy not failed");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
+   autosave_deinit();
+}
+
+/* A save handed to an item's live worker (pass 0) or to its retired
+ * writer (pass 1) fails while the file's last copy failed; once a
+ * copy is made, saves succeed again. */
+static void test_copy_failed_hands_writer(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      fill_bytes(file, sizeof(file), 0xb0);
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      memset(wram, 0, sizeof(wram));
+      memset(iram, 0, sizeof(iram));
+      copies_fail(true);
+      CHECK(save_unsynced(), "hands_writer: the first failure failed");
+      wait_worker_done(h);
+      autosave_check();
+      wait_worker_done(h);
+      CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+            && holding("cfg/recovery", image(), 12) == 1,
+            "hands_writer: not held");
+      if (!pass)
+      {
+         wram[0] = 1;
+         CHECK(!save_unsynced(),
+               "hands_writer: a save handed to its worker after a failed "
+               "copy not failed");
+         wait_worker_done(h);
+         autosave_check();
+         wait_worker_done(h);
+         /* Synced, in place: its worker writes it */
+         in_place_srm = true;
+         wram[0] = 4;
+         CHECK(!save_files(),
+               "hands_writer: a synced save its worker writes after a "
+               "failed copy not failed");
+         wait_worker_done(h);
+         autosave_check();
+         wait_worker_done(h);
+         in_place_srm = false;
+         copies_fail(false);
+         wram[0] = 2;
+         CHECK(!save_unsynced(),
+               "hands_writer: the first save once copies work not failed");
+         wait_worker_done(h);
+         autosave_check();
+         CHECK(holds(srm_path, image(), 12),
+               "hands_writer: not written once copied");
+         wram[0] = 3;
+         CHECK(save_unsynced(), "hands_writer: a save once copied failed");
+         wait_worker_done(h);
+         CHECK(holds(srm_path, image(), 12),
+               "hands_writer: not written after");
+         autosave_deinit();
+         continue;
+      }
+      /* Its worker held in the blanked copy, then retired */
+      copies_fail(false);
+      copy_rename(true);
+      wram[0] = 1;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      register_items(NULL, 0);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[0] = 2;
+      CHECK(!save_files_now() && autosave_state.num_retired == 1,
+            "hands_writer: a save handed to its retired writer after a "
+            "failed copy not failed");
+      copy_rename(false);
+      retired_gone();
+      CHECK(     holds(srm_path, image(), 12)
+            && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+            "hands_writer: the retired writer's image not written");
+      wram[0] = 3;
+      CHECK(save_files_now(), "hands_writer: a save once copied failed");
+      autosave_deinit();
    }
 }
 
@@ -21805,7 +22026,7 @@ static void test_type_change_copy_job(void)
                && holding("cfg/recovery", old, sizeof(old)) == 1,
                "copy_job: failed copy not recovered");
          block_copies(false);
-         CHECK(save_files_copy_held(&main) && !main, "copy_job: the save");
+         CHECK(!save_files_copy_held(&main) && !main, "copy_job: the save");
          jobs_done();
          CHECK(holds(path, image(), 12), "copy_job: new type not written");
          CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
@@ -22346,6 +22567,9 @@ int main(void)
    test_copy_job_handoff();
    test_copy_job_done();
    test_copy_job_held();
+   test_copy_made_after_held();
+   test_copy_failed_hands_writer();
+   test_cut_hand_failing();
    test_copy_jobs_held_one_notice();
    test_close_joins_copy();
    test_copy_job_start_fails();

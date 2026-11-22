@@ -167,6 +167,7 @@ struct save_file
    /* save_file_held_name() of the last recovery file it was kept in */
    retro_atomic_int_t rec_name;
    char *held_path;
+   retro_atomic_int_t copy_failed; /* its last copy failed */
    /* Save RAM at the first frame or in the last recovery file */
    uint32_t rec_crc;
    /* Save RAM's own: an item at its path moves rec_crc */
@@ -259,6 +260,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->type_place, 0);
    retro_atomic_int_init(&f->cut_place, 0);
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
+   retro_atomic_int_init(&f->copy_failed, 0);
    retro_atomic_int_init(&f->era, 0);
    retro_atomic_int_init(&f->held_era, 0);
    retro_atomic_int_init(&f->held_place, 0);
@@ -457,6 +459,15 @@ static bool save_image_blank(const void *data, size_t len)
       if (p[i] != p[0])
          return false;
    return true;
+}
+
+/* Any thread: the outcome of a copy of @f's file */
+static void save_file_copied(struct save_file *f,
+      enum save_backup_result res)
+{
+   if (f)
+      retro_atomic_store_release_int(&f->copy_failed,
+            res == SAVE_BACKUP_FAILED);
 }
 
 static int save_file_era(struct save_file *f)
@@ -745,6 +756,7 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
          continue;
       res = save_backups_copy_file_at(path, (enum save_backup_reason)r,
             sync, save_file_seq(f, r, &seq), &place);
+      save_file_copied(f, res);
       if (res == SAVE_BACKUP_FAILED)
       {
          retro_atomic_fetch_or_int(&f->owed, 1 << r);
@@ -1690,6 +1702,7 @@ static void autosave_copy_final(autosave_t *save)
    enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
    enum save_backup_result res   = save_backups_copy_image_at(save->path,
          why, save->final, save->final_size, true, NULL, &place);
+   save_file_copied(save->file, res);
    if (res == SAVE_BACKUP_FAILED)
    {
       autosave_recover(save, save->final, save->final_size, true);
@@ -2795,6 +2808,7 @@ static bool autosave_main_pay(autosave_t *handle, bool sync)
                snap ? handle->snapshot : handle->flush_buf[slot],
                snap ? handle->snapshot_size : handle->flush_size[slot],
                sync, save_file_seq(handle->file, r, &seq));
+         save_file_copied(handle->file, res);
          if (res == SAVE_BACKUP_FAILED)
             break;
          if (res == SAVE_BACKUP_MADE)
@@ -4708,7 +4722,7 @@ static bool save_item_write(struct save_file *f, const char *path,
          if (!took)
             return autosave_flush_refused(f, path, data, len, sync);
          content_save_written();
-         return true;
+         return !retro_atomic_load_acquire_int(&f->copy_failed);
       }
 #endif
       else if (f && copy && unpaid == (1 << SAVE_BACKUP_CUT))
@@ -4891,6 +4905,9 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
 #ifdef HAVE_THREADS
    autosave_t *writer       = save_file_writer(it->path);
    bool unpaid              = false;
+   /* Its last copy failed: this image may only be held too */
+   bool failing             = r->file
+      && retro_atomic_load_acquire_int(&r->file->copy_failed);
 #endif
 
    if (save_item_untouched(r->initial, r->initial_crc, r->initial_size,
@@ -4938,7 +4955,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          }
          if (!lend)
             free(data);
-         return handed > 0 || flush;
+         return handed > 0 ? !failing : flush;
       }
    }
    else
@@ -4966,7 +4983,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             autosave_flush_refused(r->file, it->path, data, len, sync);
          if (!lend)
             free(data);
-         return took;
+         return took && !failing;
       }
       /* A lent image is the caller's again once this returns */
       if (     !lend
@@ -4976,7 +4993,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       {
          r->settled = false;
          content_save_written();
-         return true;
+         return !failing;
       }
    }
    /* Memory that stays as it is, a state load's image, a file written
@@ -4999,7 +5016,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_item_aside_handed(set, i, data, len - drop);
       else if (!lend)
          free(data);
-      return took;
+      return took && !failing;
    }
    live = autosave_main_write_handle(r->autosave);
    if (r->autosave)
@@ -5516,6 +5533,7 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
       (enum save_backup_reason)o->copy_reason;
    enum save_backup_result res   = save_backups_copy_image_at(o->path,
          why, o->data, o->len, sync, NULL, &place);
+   save_file_copied(o->file, res);
    if (res == SAVE_BACKUP_FAILED)
    {
       bool made = save_file_recover(o->file, o->path, o->data, o->len,
