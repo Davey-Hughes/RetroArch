@@ -329,22 +329,21 @@ static bool save_file_holds_torn(struct save_file *f)
          & SAVE_FILE_HOLDS_TORN);
 }
 
+/* In owed, below the marks: a finished file's mid-save copy is owed or
+ * made, until an image lands */
+#define SAVE_FILE_OWED_TORN_SEEN (1 << 15)
+
 /* Where an image lands, or is found already held: @torn, taken while
  * can_snapshot() said false */
 static void save_file_set_torn(struct save_file *f, bool torn)
 {
-   if (f && torn)
+   if (!f)
+      return;
+   if (torn)
       retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_HOLDS_TORN);
-   else if (f)
+   else
       retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_HOLDS_TORN);
-}
-
-/* Before a @torn image's write: one mid-save copy of a finished file,
- * paid by that write */
-static void save_file_owe_torn(struct save_file *f, bool torn)
-{
-   if (torn && f && !save_file_holds_torn(f))
-      save_file_owe(f, SAVE_BACKUP_MID_SAVE);
+   retro_atomic_fetch_and_int(&f->owed, ~SAVE_FILE_OWED_TORN_SEEN);
 }
 
 /* In owed above the reasons and their marks: raised in the step that
@@ -366,6 +365,15 @@ static void save_file_owe_once(struct save_file *f,
          return;
    } while (!retro_atomic_cas_int(&f->owed, owed,
             owed | seen | (1 << reason)));
+}
+
+/* Before a @torn image's write: one mid-save copy of a finished file,
+ * paid by that write */
+static void save_file_owe_torn(struct save_file *f, bool torn)
+{
+   if (torn && f && !save_file_holds_torn(f))
+      save_file_owe_once(f, SAVE_BACKUP_MID_SAVE,
+            SAVE_FILE_OWED_TORN_SEEN);
 }
 
 /* @path's size and mtime in one word, so either thread reads or keeps

@@ -19125,6 +19125,59 @@ static void test_state_load_taken_main_write(void)
    event_save_items_deinit();
 }
 
+/* As test_state_load_taken_main_write, the worker held later: it has
+ * made its mid-save copy of E and is at the rename of its image. The
+ * save while true makes no second copy of E. */
+static void test_state_load_copied_main_write(void)
+{
+   unsigned char e[12], y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   worker_rename(srm_path, 0);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   memcpy(e, image(), sizeof(e));
+   capture(h);
+   CHECK(holds(srm_path, e, 12),
+         "state_load_copied: the finished save not written");
+   snapshot_ready = false;
+   wram[0]        = 3;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 4;
+   retro_atomic_store_release_int(&worker_rename_mode, 2);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_rename_held();
+   CHECK(   (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+            & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT
+               | AUTOSAVE_FLUSH_SNAPSHOT))
+         == (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT),
+         "state_load_copied: the worker not held with the slot taken");
+   CHECK(holds(srm_path, e, 12) && holding(BACKUPS, e, 12) == 1,
+         "state_load_copied: the worker's own copy not made");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, y, 12),
+         "state_load_copied: the save while true not kept");
+   CHECK(holding(BACKUPS, e, 12) == 1,
+         "state_load_copied: the finished save not in one copy");
+   event_save_items_deinit();
+}
+
 /* The copy a state load owes waits for the worker and cannot be made.
  * A synced save while true is then the worker's to write: when it
  * returns, a recovery file holds its image, and is gone once the save
@@ -20922,6 +20975,7 @@ int main(void)
    test_state_load_queued_main_write();
    test_state_load_snapshot_main_write();
    test_state_load_taken_main_write();
+   test_state_load_copied_main_write();
    test_state_load_unpaid_synced();
    test_loaded_kept_worker();
    test_snapshot_close_newest();

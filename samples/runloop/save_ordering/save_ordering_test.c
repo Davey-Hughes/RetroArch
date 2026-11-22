@@ -1936,7 +1936,7 @@ static void lane_steep_failed_at(unsigned interval)
    static char srmf[PATH_MAX_LENGTH];
    char core_dir[PATH_MAX_LENGTH];
    char base[64];
-   unsigned char e1[EEP_SIZE], y[EEP_SIZE];
+   unsigned char e1[EEP_SIZE], y[EEP_SIZE], at_load[EEP_SIZE];
    unsigned char after;
    unsigned told;
    settings_t *settings = config_get_ptr();
@@ -1962,6 +1962,7 @@ static void lane_steep_failed_at(unsigned interval)
    filestream_write_file(st, "garbage!", 8);
    core_busy(1);
    core_eep()[0] = 0x40;
+   memcpy(at_load, core_eep(), sizeof(at_load));
    passes(2);
    n    = core_unserializes();
    mark = strlen(core_log());
@@ -1986,12 +1987,14 @@ static void lane_steep_failed_at(unsigned interval)
    CHECK(file_holds(eepf, y, sizeof(y)),
          "steep_failed iv %u: the game's save not in its file", interval);
    /* A timer image taken while the game saved makes the load save that
-    * image, keeping E1 as its mid-save copy first; the save makes a
-    * second when it finds the worker at that image. */
+    * image, keeping E1 as its one mid-save copy first. */
    CHECK(   copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, e1,
                sizeof(e1)) == 1
-         || (interval && copies_holding(bak, eepf, SAVE_BACKUP_MID_SAVE,
-               e1, sizeof(e1)) >= 1),
+         || (     interval
+               && copies_holding(bak, eepf, SAVE_BACKUP_MID_SAVE, e1,
+                     sizeof(e1)) == 1
+               && copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+                     at_load, sizeof(at_load)) == 1),
          "steep_failed iv %u: no copy of the save before the load",
          interval);
    settings->uints.autosave_interval = 0;
