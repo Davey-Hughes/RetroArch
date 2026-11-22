@@ -22448,6 +22448,47 @@ static void test_handed_aside(void)
    }
 }
 
+/* A state load's flush taken by a copy job whose copy fails: the image
+ * the load replaces goes to a recovery file, never the held one, as
+ * the main thread's flush does. Pass 1: the put-back borrows it. */
+static void test_state_load_job_recovered(void)
+{
+   unsigned pass;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], pre[12];
+      struct save_file *f;
+
+      start();
+      path_mkdir(BLK);
+      block_copies(true);
+      blanked_item(blk_srm, file, sizeof(file));
+      memcpy(pre, image(), sizeof(pre));
+      if (pass)
+         event_save_items_back_begin(true);
+      event_flush_save_items(true, false, bsl);
+      CHECK(one_job(), "job_recovered: no job");
+      if (pass)
+      {
+         event_save_items_back_take();
+         wram[0] = 0x71;
+         event_save_items_back_put(true);
+         CHECK(!memcmp(image(), pre, sizeof(pre)),
+               "job_recovered: not put back");
+      }
+      jobs_done();
+      f = save_file_at(blk_srm);
+      CHECK(     holds(blk_srm, file, sizeof(file))
+            && recovered() == 1
+            && holding("cfg/recovery", pre, sizeof(pre)) == 1
+            && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+            && f && retro_atomic_load_acquire_int(&f->held)
+               == SAVE_FILE_HELD_NONE,
+            "job_recovered: held, or not recovered");
+   }
+}
+
 #endif
 
 int main(void)
@@ -22899,6 +22940,7 @@ int main(void)
    test_state_load_job_borrow();
    test_type_change_job_borrow();
    test_handed_aside();
+   test_state_load_job_recovered();
 #endif
 
    save_items_clear();
