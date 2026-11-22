@@ -19470,6 +19470,246 @@ static void test_state_load_unpaid_synced_told(void)
    event_save_items_deinit();
 }
 
+/* As test_state_load_copying_synced: a state load while false at
+ * @before, the worker held inside its own mid-save copy */
+static void hold_state_load_copy(autosave_t *h, unsigned char before)
+{
+   snapshot_ready = false;
+   wram[0]        = before;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = before + 1;
+   retro_atomic_store_release_int(&copy_rename_mode, 1);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_copy_held();
+}
+
+/* As test_state_load_copying_synced: once the worker has saved the
+ * image a recovery file holds, a later save, not synced, removes that
+ * file before it writes. */
+static void test_item_aside_retired_landed(void)
+{
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   hold_state_load_copy(h, 3);
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   CHECK(save_files() && holding("cfg/recovery", y, 12) == 1,
+         "aside_retired_landed: no file holds the save on return");
+   copy_rename(false);
+   wait_flushed(h);
+   ran(60.0);
+   wram[0] = 6;
+   CHECK(event_save_files(true, false, false, true, NULL),
+         "aside_retired_landed: the unsynced save failed");
+   CHECK(!holding("cfg/recovery", y, 12),
+         "aside_retired_landed: the aside left once the worker saved it");
+   autosave_deinit();
+   close_items();
+   event_save_items_deinit();
+}
+
+/* As test_state_load_unpaid_synced: once the worker has saved the
+ * image, a later synced save removes its recovery file. */
+static void test_state_load_unpaid_retired(void)
+{
+   unsigned char y[12], z[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   path_mkdir(BLK);
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   worker_rename(blk_srm, 2);
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   snapshot_ready = false;
+   wram[0]        = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   block_copies(true);
+   snapshot_ready = true;
+   wram[0]        = 4;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "unpaid_retired: no file holds the save on return");
+   block_copies(false);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   wram[0] = 5;
+   memcpy(z, image(), sizeof(z));
+   CHECK(save_files() && holds(blk_srm, z, 12),
+         "unpaid_retired: the later synced save not written");
+   CHECK(!holding("cfg/recovery", y, 12),
+         "unpaid_retired: the aside left after a later synced save");
+   autosave_deinit();
+   close_items();
+   CHECK(!holding("cfg/recovery", y, 12),
+         "unpaid_retired: the aside left after the close");
+   event_save_items_deinit();
+}
+
+/* As test_state_load_copying_refused: the worker's write refused, a
+ * save not synced keeps the recovery file and a synced one removes
+ * it. */
+static void test_item_aside_kept_unsynced(void)
+{
+   unsigned char y[12], w[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   hold_state_load_copy(h, 3);
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "aside_kept_unsynced: no file holds the save on return");
+   worker_rename(srm_path, 1);
+   copy_rename(false);
+   wait_flushed(h);
+   ran(60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "aside_kept_unsynced: not told though the worker failed");
+   worker_rename(NULL, 0);
+   wram[0] = 6;
+   CHECK(event_save_files(true, false, false, true, NULL),
+         "aside_kept_unsynced: the unsynced save failed");
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "aside_kept_unsynced: an unsynced save removed the aside");
+   wram[0] = 7;
+   memcpy(w, image(), sizeof(w));
+   CHECK(save_files() && holds(srm_path, w, 12),
+         "aside_kept_unsynced: the synced save not written");
+   CHECK(!holding("cfg/recovery", y, 12),
+         "aside_kept_unsynced: a synced save left the aside");
+   autosave_deinit();
+   close_items();
+   event_save_items_deinit();
+}
+
+/* A suspend's save while false sets aside the image it never got, and
+ * the close while false the image then: a later synced save keeps
+ * both files. */
+static void test_item_keep_aside_kept(void)
+{
+   unsigned char e[12], t[12], z[12], c[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   memcpy(e, image(), sizeof(e));
+   capture(h);
+   CHECK(holds(srm_path, e, 12),
+         "keep_aside_kept: the finished save not written");
+   snapshot_ready = false;
+   wram[0]        = 3;
+   memcpy(t, image(), sizeof(t));
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_kept: the image the save never got not set aside");
+   snapshot_ready = true;
+   wram[0]        = 4;
+   memcpy(z, image(), sizeof(z));
+   CHECK(save_files() && holds(srm_path, z, 12),
+         "keep_aside_kept: the later synced save not written");
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_kept: a later synced save removed the keep aside");
+   snapshot_ready = false;
+   wram[0]        = 5;
+   memcpy(c, image(), sizeof(c));
+   autosave_deinit();
+   close_items();
+   CHECK(   holding("cfg/recovery", c, 12) == 1
+         && holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_kept: the close's aside or the keep aside removed");
+   event_save_items_deinit();
+}
+
+/* Two suspends whose saves are the worker's to write, the first image
+ * saved before the second suspend: each recovery file goes once a
+ * newer one is made or the worker has saved its image. */
+static void test_item_aside_second_suspend(void)
+{
+   unsigned char y1[12], y2[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   hold_state_load_copy(h, 3);
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "aside_second_suspend: the first save not set aside");
+   copy_rename(false);
+   wait_flushed(h);
+   hold_state_load_copy(h, 6);
+   snapshot_ready = true;
+   wram[0]        = 8;
+   memcpy(y2, image(), sizeof(y2));
+   save_files();
+   CHECK(!holding("cfg/recovery", y1, 12),
+         "aside_second_suspend: the first aside left after a newer one "
+         "was made, or after its image landed");
+   CHECK(holding("cfg/recovery", y2, 12) == 1,
+         "aside_second_suspend: the second save not set aside");
+   copy_rename(false);
+   wait_flushed(h);
+   wram[0] = 9;
+   CHECK(   event_save_files(true, false, false, true, NULL)
+         && !holding("cfg/recovery", y2, 12),
+         "aside_second_suspend: the second aside left once saved");
+   autosave_deinit();
+   close_items();
+   event_save_items_deinit();
+}
+
 /* A new game with no file: its worker's first copy, settling and not
  * written, is lent to a suspend's save that has nothing to write. A
  * state load then has no image waiting, and no empty copy is made
@@ -21269,6 +21509,11 @@ int main(void)
    test_state_load_copying_kept_end();
    test_state_load_unpaid_synced();
    test_state_load_unpaid_synced_told();
+   test_item_aside_retired_landed();
+   test_state_load_unpaid_retired();
+   test_item_aside_kept_unsynced();
+   test_item_keep_aside_kept();
+   test_item_aside_second_suspend();
    test_state_load_lent_untouched();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
