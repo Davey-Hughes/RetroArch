@@ -4754,6 +4754,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    {
       /* A handed write drops its end once the file is copied */
       if (     !drop && it->tail_size
+            && !blob && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)
             && !save_file_matches(it->path, data, len))
          drop = it->tail_size;
       if (save_item_aside(set, i, data, len - drop))

@@ -19329,6 +19329,55 @@ static void test_state_load_copying_refused(void)
    event_save_items_deinit();
 }
 
+/* As test_state_load_copying_synced, the save file 16 bytes: the item
+ * (no EXACT_SIZE) keeps and writes its last 4, so the recovery file
+ * holds them too and goes at the close. */
+static void test_state_load_copying_kept_end(void)
+{
+   unsigned char file[16], y[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   fill_bytes(file, sizeof(file), 0x20);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   snapshot_ready = false;
+   wram[0]        = 3;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 4;
+   retro_atomic_store_release_int(&copy_rename_mode, 1);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_copy_held();
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), 12);
+   memcpy(y + 12, file + 12, 4);
+   CHECK(save_files() && holding("cfg/recovery", y, 16) == 1,
+         "state_load_copying_kept_end: no file holds the save on return");
+   copy_rename(false);
+   wait_flushed(h);
+   ran(60.0);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, y, 16),
+         "state_load_copying_kept_end: the save not kept with its end");
+   CHECK(!recovered(),
+         "state_load_copying_kept_end: a recovery file after the close");
+   event_save_items_deinit();
+}
+
 /* The copy a state load owes waits for the worker and cannot be made.
  * A synced save while true is then the worker's to write: when it
  * returns, a recovery file holds its image, and is gone once the save
@@ -21215,6 +21264,7 @@ int main(void)
    test_state_load_copied_main_write();
    test_state_load_copying_synced();
    test_state_load_copying_refused();
+   test_state_load_copying_kept_end();
    test_state_load_unpaid_synced();
    test_state_load_unpaid_synced_told();
    test_state_load_lent_untouched();
