@@ -1206,6 +1206,9 @@ struct autosave
    /* Main thread: a put-back or an orphan holds final too; the last
     * to let go frees it (autosave_job_unlend()) */
    bool final_lent;
+   /* A copy-only job's image is in no copy or recovery file: written
+    * by the job before it closes */
+   bool copy_nowhere;
    /* save_file_era() when final was filled */
    int final_era;
    /* buffer is not on disk: written at the next copy whatever it
@@ -1424,8 +1427,9 @@ static void autosave_serve(autosave_t *save)
 
 /* A flush's image that could not be written: no later check has it. The
  * main thread shows the flag; a worker neither logs nor notifies. A
- * failed copy is told only when the image is lost. */
-static void autosave_recover(autosave_t *save, const void *image,
+ * failed copy is told only when the image is lost. False when no
+ * recovery file holds it. */
+static bool autosave_recover(autosave_t *save, const void *image,
       size_t len, bool copy_failed)
 {
    char *rec  = NULL;
@@ -1449,6 +1453,7 @@ static void autosave_recover(autosave_t *save, const void *image,
               | SAVE_FILE_RECOVERY_MADE
             : SAVE_FILE_FLUSH_LOST
               | (copy_failed ? SAVE_FILE_BACKUP_FAILED : 0));
+   return made;
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
@@ -1700,7 +1705,8 @@ static bool autosave_take_flush(autosave_t *save)
 
 /* A copy job's image of an item that left: copied for copy_reason,
  * which the file then no longer owes; when the copy fails, recovered,
- * the file still owing it. */
+ * the file still owing it, or left to its orphan when no recovery file
+ * takes it. */
 static void autosave_copy_final(autosave_t *save)
 {
    enum save_backup_reason why   =
@@ -1711,7 +1717,8 @@ static void autosave_copy_final(autosave_t *save)
    save_file_copied(save->file, res);
    if (res == SAVE_BACKUP_FAILED)
    {
-      autosave_recover(save, save->final, save->final_size, true);
+      save->copy_nowhere = !autosave_recover(save, save->final,
+            save->final_size, true);
       save_file_owe(save->file, why);
       return;
    }
@@ -2021,6 +2028,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->job_held              = false;
    handle->final_kept            = false;
    handle->final_lent            = false;
+   handle->copy_nowhere          = false;
    handle->final_era             = 0;
    retro_atomic_int_init(&handle->quit, 0);
    retro_atomic_int_init(&handle->exited, 0);
@@ -3583,6 +3591,10 @@ struct save_item_orphan
    bool copy_only;
    /* Taken while can_snapshot() said false */
    bool torn;
+#ifdef HAVE_THREADS
+   /* Its own copy-only job, which borrows data until it ends */
+   autosave_t *job;
+#endif
 };
 
 static struct save_item_files
@@ -3682,6 +3694,14 @@ static void save_item_orphans_free(void)
    for (i = 0; i < save_item_files.num_orphans; i++)
    {
       free(save_item_files.orphans[i].path);
+#ifdef HAVE_THREADS
+      /* Its copy job frees it */
+      if (save_item_files.orphans[i].job)
+      {
+         save_item_files.orphans[i].job->final_lent = false;
+         continue;
+      }
+#endif
       free(save_item_files.orphans[i].data);
    }
    free(save_item_files.orphans);
@@ -5482,23 +5502,6 @@ static void save_item_back_own(struct save_item_back *b, void *data,
 #endif
 }
 
-#ifdef HAVE_THREADS
-/* Main thread: copy job @h writes over or frees its image while a
- * put-back or an orphan holds it, which keeps it */
-static void autosave_job_unlend(autosave_t *h)
-{
-   unsigned i;
-   for (i = 0; i < save_item_backs.num; i++)
-      if (save_item_backs.items[i].job == h)
-      {
-         save_item_backs.items[i].job = NULL;
-         h->final                     = NULL;
-         h->final_cap                 = 0;
-      }
-   h->final_lent = false;
-}
-#endif
-
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
       bool flush, bool kept, int owed)
@@ -5678,6 +5681,53 @@ static unsigned save_item_orphans_retiring(unsigned *back, unsigned num)
    return n;
 }
 
+#ifdef HAVE_THREADS
+/* Orphan @i's own copy job copied it, or a recovery file holds it: it
+ * goes, its file owing what it did */
+static void save_item_orphan_copied(unsigned i)
+{
+   struct save_item_orphan *o = &save_item_files.orphans[i];
+   unsigned *back             = (unsigned*)malloc(sizeof(*back));
+   save_file_owe_bits(o->file, o->owe_after);
+   if (back)
+      back[0] = o->memory;
+   free(o->path);
+   free(o->data);
+   save_item_files.num_orphans--;
+   memmove(o, o + 1, (save_item_files.num_orphans - i) * sizeof(*o));
+   save_item_memories_give_back(back,
+         save_item_orphans_retiring(back, 1));
+   if (!save_item_files.num_orphans)
+      save_item_orphans_free();
+}
+
+/* Main thread: copy job @h writes over or frees its image while a
+ * put-back or an orphan holds it, which keeps it; an orphan it has
+ * copied goes, one it could put nowhere waits in memory */
+static void autosave_job_unlend(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < save_item_backs.num; i++)
+      if (save_item_backs.items[i].job == h)
+      {
+         save_item_backs.items[i].job = NULL;
+         h->final                     = NULL;
+      }
+   for (i = 0; i < save_item_files.num_orphans; i++)
+      if (save_item_files.orphans[i].job == h)
+      {
+         save_item_files.orphans[i].job = NULL;
+         h->final                       = NULL;
+         if (!h->copy_nowhere)
+            save_item_orphan_copied(i);
+         break;
+      }
+   if (!h->final)
+      h->final_cap = 0;
+   h->final_lent = false;
+}
+#endif
+
 /* The last images of items that left, before anything else writes
  * their files. Without @copy, one to copy for a type change waits. */
 static bool content_save_orphans(bool sync, bool rewrite, bool copy,
@@ -5692,11 +5742,25 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
    for (i = k = 0; i < save_item_files.num_orphans; i++)
    {
       struct save_item_orphan *o = &save_item_files.orphans[i];
+#ifdef HAVE_THREADS
+      /* Its file's last copy failed: it may stay only in memory */
+      bool failing;
+#endif
       if (!o->file)
          o->file = save_file_at(o->path);
+#ifdef HAVE_THREADS
+      failing = o->file
+         && retro_atomic_load_acquire_int(&o->file->copy_failed);
+#endif
       if (save_file_open(o->path))
       {
-         if (!flush)
+         bool waits = !flush;
+#ifdef HAVE_THREADS
+         /* Its own copy job is no wait */
+         if (o->job)
+            waits = waits && failing;
+#endif
+         if (waits)
          {
             ret                  = false;
             save_files_in_memory = true;
@@ -5712,15 +5776,20 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
             continue;
          }
 #ifdef HAVE_THREADS
-         /* A copy job copies it, then the file owes what it did. */
-         if (!sync && autosave_start_job(o->file, o->path, o->data, o->len,
-                  0, o->owe_after, AUTOSAVE_FLUSH_COPY_ONLY, o->copy_reason,
-                  !o->torn, o->item, false, false, false))
+         /* A copy job borrows it: it stays until the job ends, then the
+          * file owes what it did */
+         if (!sync && (o->job = autosave_start_job(o->file, o->path,
+                  o->data, o->len, 0, 0, AUTOSAVE_FLUSH_COPY_ONLY,
+                  o->copy_reason, !o->torn, o->item, false, false, true)))
          {
-            o->data      = NULL;
-            o->owe_after = 0;
+            if (failing)
+            {
+               ret                  = false;
+               save_files_in_memory = true;
+            }
+            save_item_files.orphans[k++] = *o;
+            continue;
          }
-         else
 #endif
          if (!save_item_copy_taken(o, sync))
          {
@@ -6370,6 +6439,9 @@ static void save_item_orphan_add(const save_item_t *it, unsigned item,
    o->copy_reason  = SAVE_BACKUP_CORE_CHANGED;
    o->item         = item;
    o->torn         = torn;
+#ifdef HAVE_THREADS
+   o->job          = NULL;
+#endif
 }
 
 /* The legacy memory item @it of the last set retired, when @set leaves

@@ -6329,6 +6329,10 @@ static void test_two_types_one_notice(void)
          "two_types_one_notice: not one notice for the folder");
 }
 
+#ifdef HAVE_THREADS
+static void jobs_done(void);
+#endif
+
 /* A type change's old image that can be neither copied nor recovered
  * stays in memory, the file held, until a save can copy it. */
 static void test_type_change_nowhere(void)
@@ -6360,6 +6364,10 @@ static void test_type_change_nowhere(void)
       CHECK(     !event_save_files(true, false, pass == 1, true, NULL)
             && holds(blk_srm, file, sizeof(file)),
             "type_nowhere: written before its copy");
+#ifdef HAVE_THREADS
+      if (!pass)
+         jobs_done();
+#endif
       CHECK(     save_item_files.num_orphans == 1 && !recovered()
             && notices(MSG_SAVE_WRITE_FAILED),
             "type_nowhere: the old image dropped");
@@ -6402,11 +6410,21 @@ static void test_type_change_nowhere_gone(void)
    register_items(NULL, 0);
    block_copies(true);
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+#ifdef HAVE_THREADS
+   /* Copied by a job: the first failure replies saved (E35) */
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && !event_save_files_in_memory() && !event_save_files_held()
+         && save_item_files.num_orphans == 1
+         && holds(blk_srm, file, sizeof(file)),
+         "type_nowhere_gone: replied in memory before its job ran");
+   jobs_done();
+#else
    CHECK(     !event_save_files(true, false, false, true, NULL)
          && event_save_files_in_memory() && !event_save_files_held()
          && save_item_files.num_orphans == 1
          && holds(blk_srm, file, sizeof(file)),
          "type_nowhere_gone: replied saved, or not in memory");
+#endif
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    block_copies(false);
    CHECK(     save_files() && !save_item_files.num_orphans
@@ -9665,10 +9683,6 @@ static void test_item_cut_noticed(void)
    CHECK(save_files() && notices(MSG_SAVE_RAM_CUT_COPIED) == 1,
          "cut_noticed: shown twice");
 }
-
-#ifdef HAVE_THREADS
-static void jobs_done(void);
-#endif
 
 /* An unsynced save of the files; with threads, then the copy jobs it
  * started are freed, holding any image whose copy failed. */
@@ -17975,7 +17989,7 @@ static void test_type_record_leaves(void)
       retired_gone();
       if (pass)
       {
-         event_save_files(true, false, false, true, NULL);
+         save_unsynced();
          if (pass == 1)
             save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
                   "as_core");
@@ -22260,6 +22274,100 @@ static void test_state_load_job_borrow(void)
    }
 }
 
+/* A type change's old image, the new type gone: its copy job borrows
+ * it, and it stays listed, no wait for a save, until the job ends:
+ * then it goes once copied (pass 0) or recovered (2). Copied and
+ * recovered nowhere (1), it waits in memory, the first save saying
+ * saved and later ones only in memory until a copy is made. Pass 3:
+ * the set ends while the job copies, which keeps the image. */
+static void test_type_change_job_borrow(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12];
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      const char *path = pass % 3 ? blk_srm : srm_path;
+      const char *dir  = pass % 3 ? BLK "/backups" : BACKUPS;
+      autosave_t *h;
+
+      start();
+      path_mkdir(BLK);
+      memcpy(file, image(), sizeof(file));
+      put(path, file, sizeof(file));
+      items[0]        = buffer_item("a", path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0] = blob_item("b", path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      blob_len = 0;
+      register_items(NULL, 0);
+      if (pass % 3)
+         block_copies(true);
+      if (pass == 1)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      if (pass % 3 == 0)
+         copy_rename(true);
+      CHECK(     save_files_now() && !event_save_files_in_memory()
+            && one_job(), "type_job_borrow: no job, or not saved");
+      h = one_job() ? autosave_state.retired[0] : NULL;
+      CHECK(     save_item_files.num_orphans == 1 && h
+            && h->final == save_item_files.orphans[0].data,
+            "type_job_borrow: the image not borrowed from its orphan");
+      if (pass == 3)
+      {
+         wait_copy_held();
+         event_save_items_deinit();
+         copy_rename(false);
+         jobs_done();
+         CHECK(     !autosave_state.num_retired
+               && copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && holding(dir, want, 12) == 1,
+               "type_job_borrow: the job's copy at the end");
+         continue;
+      }
+      if (!pass)
+      {
+         wait_copy_held();
+         CHECK(     save_files_now() && !event_save_files_in_memory()
+               && save_item_files.num_orphans == 1,
+               "type_job_borrow: its own copy counted as a wait");
+         copy_rename(false);
+      }
+      jobs_done();
+      if (pass == 1)
+      {
+         CHECK(     save_item_files.num_orphans == 1 && !recovered()
+               && notices(MSG_SAVE_WRITE_FAILED),
+               "type_job_borrow: not kept in memory");
+         CHECK(     !save_files_now() && event_save_files_in_memory()
+               && one_job(),
+               "type_job_borrow: a later save not only in memory");
+         jobs_done();
+         save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+               "as_core");
+         block_copies(false);
+         save_files_now();
+         jobs_done();
+      }
+      CHECK(     !save_item_files.num_orphans
+            && holds(path, file, sizeof(file))
+            && copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
+               == (pass == 2 ? 0u : 1u)
+            && (pass == 2 ? recovered() : holding(dir, want, 12)) == 1,
+            "type_job_borrow: kept once copied or recovered");
+      if (pass == 1)
+         CHECK(save_files_now() && !event_save_files_in_memory(),
+               "type_job_borrow: only in memory once copied");
+   }
+}
+
 #endif
 
 int main(void)
@@ -22709,6 +22817,7 @@ int main(void)
    test_worker_held();
    test_copy_job_then_worker();
    test_state_load_job_borrow();
+   test_type_change_job_borrow();
 #endif
 
    save_items_clear();
