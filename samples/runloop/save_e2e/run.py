@@ -1022,8 +1022,12 @@ class Commands:
         """Commands are read: one sent before is lost."""
         deadline = time.time() + timeout
         while time.time() < deadline and self.r.proc.poll() is None:
-            if self.ask(b'GET_STATUS').startswith('GET_STATUS'):
-                return True
+            try:
+                if self.ask(b'GET_STATUS').startswith('GET_STATUS'):
+                    return True
+            except ConnectionResetError:
+                # Windows: the port is not open yet
+                time.sleep(0.05)
         return False
 
     def send(self, cmd):
