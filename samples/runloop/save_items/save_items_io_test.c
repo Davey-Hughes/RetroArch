@@ -21565,6 +21565,44 @@ static void test_copy_off_main(void)
          "copy_off_main: written over without its copy");
 }
 
+/* A copy job's image taken while the game saves leaves its file torn,
+ * as its item's write does: the finished file is backed up once, the
+ * torn one after it not as a finished one. */
+static void test_copy_job_torn(void)
+{
+   unsigned char file[12];
+   char newest[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   use_can_snapshot = true;
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "copy_job_torn: not loaded");
+   /* As a state load leaves it; its copy is the mid-save one too */
+   save_file_owe(save_file_at(srm_path), SAVE_BACKUP_BEFORE_STATE_LOAD);
+   snapshot_ready = false;
+   wram[0]        = 0x42;
+#ifdef HAVE_THREADS
+   CHECK(save_files_now() && one_job(), "copy_job_torn: no copy job");
+   jobs_done();
+#else
+   CHECK(save_files_now(), "copy_job_torn: the save failed");
+#endif
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, newest, sizeof(newest))
+            == 1
+         && holds(newest, file, sizeof(file)),
+         "copy_job_torn: the finished file not backed up once first");
+   wram[0] = 0x43;
+   CHECK(save_files_now(), "copy_job_torn: the second save failed");
+   CHECK(     holds(srm_path, image(), 12)
+         && !copies(BACKUPS, SAVE_BACKUP_MID_SAVE, NULL, 0),
+         "copy_job_torn: the torn file backed up as a finished one");
+}
+
 #ifdef HAVE_THREADS
 /* A save while the job makes its copy hands it the newer image, which
  * takes the older one's place: the job writes only the newest, after
@@ -22923,6 +22961,7 @@ int main(void)
    test_item_in_place_failed_then();
    test_item_no_room();
    test_copy_off_main();
+   test_copy_job_torn();
 #ifdef HAVE_THREADS
    test_copy_job_handoff();
    test_copy_job_done();
