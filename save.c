@@ -1203,6 +1203,9 @@ struct autosave
    /* Main thread: that image is still in its item's memory (not a
     * state load's flush): only there when no held file takes it */
    bool final_kept;
+   /* Main thread: a put-back or an orphan holds final too; the last
+    * to let go frees it (autosave_job_unlend()) */
+   bool final_lent;
    /* save_file_era() when final was filled */
    int final_era;
    /* buffer is not on disk: written at the next copy whatever it
@@ -1253,9 +1256,11 @@ static struct autosave_st autosave_state;
 
 static void autosave_items_check(void);
 static void autosave_retired_reap(bool jobs);
-static bool autosave_start_job(struct save_file *f, const char *path,
-      void *data, size_t len, size_t drop, int owed, int bits, int reason,
-      bool settled, unsigned item, bool compress, bool kept);
+static autosave_t *autosave_start_job(struct save_file *f,
+      const char *path, void *data, size_t len, size_t drop, int owed,
+      int bits, int reason, bool settled, unsigned item, bool compress,
+      bool kept, bool lent);
+static void autosave_job_unlend(autosave_t *h);
 static void autosave_items_start(bool fresh);
 static void autosave_items_free(bool carry);
 static void autosave_item_retire(unsigned i);
@@ -2015,6 +2020,7 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->copy_reason           = SAVE_BACKUP_CORE_CHANGED;
    handle->job_held              = false;
    handle->final_kept            = false;
+   handle->final_lent            = false;
    handle->final_era             = 0;
    retro_atomic_int_init(&handle->quit, 0);
    retro_atomic_int_init(&handle->exited, 0);
@@ -2280,6 +2286,8 @@ static void autosave_free(autosave_t *handle, bool log, bool *carry)
              || memcmp(handle->buffer, mem_info.data, handle->bufsize);
    }
 
+   if (handle->final_lent)
+      autosave_job_unlend(handle);
    free(handle->snapshot);
    free(handle->flush_buf[0]);
    free(handle->flush_buf[1]);
@@ -2705,6 +2713,9 @@ static int autosave_hand(autosave_t *h, const void *data, size_t len,
       }
    } while (!retro_atomic_cas_int(&h->final_state, w,
             AUTOSAVE_FLUSH_NEWEST));
+   /* Never over an image another holds: it keeps that one */
+   if (h->final_lent)
+      autosave_job_unlend(h);
    if (len > h->final_cap)
    {
       void *grown = realloc(h->final, len);
@@ -4986,11 +4997,10 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             free(data);
          return took && !failing;
       }
-      /* A lent image is the caller's again once this returns */
-      if (     !lend
-            && autosave_start_job(r->file, it->path, data, len, drop, owed,
+      /* A lent image stays the put-back's too, not copied */
+      if (autosave_start_job(r->file, it->path, data, len, drop, owed,
                0, 0, settled, i, save_item_stored_encoded(it, compress),
-               !flush || kept))
+               !flush || kept, lend))
       {
          r->settled = false;
          content_save_written();
@@ -5409,6 +5419,10 @@ struct save_item_back
 {
    const void *data;
    void *owned;
+#ifdef HAVE_THREADS
+   /* The copy job owned is lent to, which frees it once let go */
+   autosave_t *job;
+#endif
    size_t len;
    bool want;
 };
@@ -5450,14 +5464,40 @@ static struct save_item_back *save_item_back_of(unsigned i)
 }
 
 static void save_item_back_own(struct save_item_back *b, void *data,
-      size_t len)
+      size_t len, const char *path)
 {
+#ifdef HAVE_THREADS
+   autosave_t *w;
+#endif
    if (!b || !data)
       return;
    b->data  = data;
    b->owned = data;
    b->len   = len;
+#ifdef HAVE_THREADS
+   /* A copy job took it by pointer */
+   if (     (w = save_file_writer(path))
+         && w->final_lent && w->final == data)
+      b->job = w;
+#endif
 }
+
+#ifdef HAVE_THREADS
+/* Main thread: copy job @h writes over or frees its image while a
+ * put-back or an orphan holds it, which keeps it */
+static void autosave_job_unlend(autosave_t *h)
+{
+   unsigned i;
+   for (i = 0; i < save_item_backs.num; i++)
+      if (save_item_backs.items[i].job == h)
+      {
+         save_item_backs.items[i].job = NULL;
+         h->final                     = NULL;
+         h->final_cap                 = 0;
+      }
+   h->final_lent = false;
+}
+#endif
 
 static bool content_save_item_file(const save_items_set_t *set,
       unsigned i, bool compress, bool sync, bool rewrite, bool copy,
@@ -5489,7 +5529,7 @@ static bool content_save_item_file(const save_items_set_t *set,
    {
       ok = !data || save_item_put(set, i, data, len, compress, sync,
             rewrite, copy, flush, kept, owed, true, b != NULL);
-      save_item_back_own(b, data, len);
+      save_item_back_own(b, data, len, set->items[i].path);
       /* Found before the copy is owed after it */
       if (b && !data)
          b->data = save_item_kept_image(set, i, &b->len, &b->owned);
@@ -5519,7 +5559,7 @@ static bool content_save_item_file(const save_items_set_t *set,
       return false;
    ok = !data || save_item_put(set, i, data, len, compress, sync,
          rewrite, copy, flush, kept, owed, ready, b != NULL);
-   save_item_back_own(b, data, len);
+   save_item_back_own(b, data, len, set->items[i].path);
    return ok;
 }
 
@@ -5675,7 +5715,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          /* A copy job copies it, then the file owes what it did. */
          if (!sync && autosave_start_job(o->file, o->path, o->data, o->len,
                   0, o->owe_after, AUTOSAVE_FLUSH_COPY_ONLY, o->copy_reason,
-                  !o->torn, o->item, false, false))
+                  !o->torn, o->item, false, false, false))
          {
             o->data      = NULL;
             o->owe_after = 0;
@@ -6020,12 +6060,15 @@ static void autosave_retired_reap(bool jobs)
  * cut, to a copy job: the only writer of @path until it ends, it makes
  * the copies @f owes, writes @data and then owes @owed; with @bits
  * AUTOSAVE_FLUSH_COPY_ONLY it copies @data for @reason instead.
- * @settled as autosave_flush()'s. The job frees @data. @kept: @data
- * stays in its item's memory. False, @data still the caller's, when
- * none could start: no room on the retired list or no thread. */
-static bool autosave_start_job(struct save_file *f, const char *path,
-      void *data, size_t len, size_t drop, int owed, int bits, int reason,
-      bool settled, unsigned item, bool compress, bool kept)
+ * @settled as autosave_flush()'s. The job frees @data unless @lent:
+ * the caller holds it too, a put-back or an orphan, and the last to
+ * let go frees it. @kept: @data stays in its item's memory. NULL,
+ * @data still the caller's, when none could start: no room on the
+ * retired list or no thread. */
+static autosave_t *autosave_start_job(struct save_file *f,
+      const char *path, void *data, size_t len, size_t drop, int owed,
+      int bits, int reason, bool settled, unsigned item, bool compress,
+      bool kept, bool lent)
 {
    unsigned i;
    autosave_t *h;
@@ -6039,13 +6082,13 @@ static bool autosave_start_job(struct save_file *f, const char *path,
       autosave_t **list = (autosave_t**)realloc(autosave_state.retired,
             cap * sizeof(*list));
       if (!list)
-         return false;
+         return NULL;
       autosave_state.retired     = list;
       autosave_state.retired_cap = cap;
    }
    if (!(h = autosave_new_writer(path, "", NULL, 0, 0, compress,
          SAVE_ITEMS_NONE, SAVE_ITEMS_NONE, true, true, f)))
-      return false;
+      return NULL;
    /* Not through autosave_new_writer(), which keeps an item's room */
    h->item          = item;
    h->copy_reason   = reason;
@@ -6063,10 +6106,11 @@ static bool autosave_start_job(struct save_file *f, const char *path,
    {
       h->final = NULL;
       autosave_free(h, false, NULL);
-      return false;
+      return NULL;
    }
+   h->final_lent = lent;
    autosave_state.retired[autosave_state.num_retired++] = h;
-   return true;
+   return h;
 }
 
 /* Item @i's writer leaves it: it writes what it holds, then the last
@@ -6943,7 +6987,17 @@ static void save_item_backs_free(void)
 {
    unsigned i;
    for (i = 0; i < save_item_backs.num; i++)
+   {
+#ifdef HAVE_THREADS
+      /* Its job frees it */
+      if (save_item_backs.items[i].job)
+      {
+         save_item_backs.items[i].job->final_lent = false;
+         continue;
+      }
+#endif
       free(save_item_backs.items[i].owned);
+   }
    free(save_item_backs.items);
    memset(&save_item_backs, 0, sizeof(save_item_backs));
 }

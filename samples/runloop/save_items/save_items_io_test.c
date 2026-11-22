@@ -22173,6 +22173,93 @@ static void test_worker_held(void)
    }
 }
 
+static autosave_t *closing_job;
+/* 1 while closing_job is held before it closes, 2 to let it go */
+static retro_atomic_int_t close_held = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+/* cas_before: holds closing_job at its swap to closed only */
+static void hold_job_close(void)
+{
+   if (retro_atomic_load_acquire_int(&closing_job->final_state))
+   {
+      retro_atomic_store_release_int(&cas_before_armed, 1);
+      return;
+   }
+   retro_atomic_store_release_int(&close_held, 1);
+   while (retro_atomic_load_acquire_int(&close_held) == 1)
+      retro_sleep(1);
+}
+
+/* A state load with autosave off, its file owing a copy: the flush's
+ * copy job takes the image the put-back puts back, which reads it in
+ * place, no copy made. Let go while the job copies (pass 0); a save
+ * after the job wrote it, before it closed, hands a newer image (1);
+ * the job freed first (2); the load failed (3). */
+static void test_state_load_job_borrow(void)
+{
+   unsigned pass;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12], pre[12], second[12];
+      sthread_t *t;
+      bool main;
+
+      start();
+      blanked_item(srm_path, file, sizeof(file));
+      memcpy(pre, image(), sizeof(pre));
+      copy_rename(true);
+      retro_atomic_store_release_int(&save_returned, 0);
+      retro_atomic_store_release_int(&save_timed_out, 0);
+      t = sthread_create(copy_watchdog, NULL);
+      event_save_items_back_begin(true);
+      event_flush_save_items(true, false, bsl);
+      retro_atomic_store_release_int(&save_returned, 1);
+      sthread_join(t);
+      main = retro_atomic_load_acquire_int(&save_timed_out) != 0;
+      event_save_items_back_take();
+      CHECK(!main && one_job(), "job_borrow: no job, or copied on main");
+      wait_copy_held();
+      /* retro_unserialize() */
+      wram[0] = 0x71;
+      if (pass == 1 && one_job())
+      {
+         closing_job = autosave_state.retired[0];
+         retro_atomic_store_release_int(&close_held, 0);
+         cas_watch  = &closing_job->final_state;
+         cas_before = hold_job_close;
+         retro_atomic_store_release_int(&cas_before_armed, 1);
+         copy_rename(false);
+         while (retro_atomic_load_acquire_int(&close_held) != 1)
+            retro_sleep(1);
+         wram[0] = 0x72;
+         memcpy(second, image(), sizeof(second));
+         CHECK(save_files_now(), "job_borrow: the newer save refused");
+         retro_atomic_store_release_int(&close_held, 2);
+         wram[0] = 0x71;
+      }
+      else if (pass == 2)
+      {
+         copy_rename(false);
+         jobs_done();
+         CHECK(!autosave_state.num_retired, "job_borrow: the job not freed");
+      }
+      event_save_items_back_put(pass != 3);
+      CHECK(     pass == 3 ? wram[0] == 0x71
+               : !memcmp(image(), pre, sizeof(pre)),
+            "job_borrow: not the flush's image put back");
+      copy_rename(false);
+      jobs_done();
+      retro_atomic_store_release_int(&cas_before_armed, 0);
+      cas_watch = NULL;
+      CHECK(     !autosave_state.num_retired
+            && holds(srm_path, pass == 1 ? second : pre, 12)
+            && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+            && holding(BACKUPS, file, sizeof(file)) == 1 && !recovered(),
+            "job_borrow: not written after its copy");
+   }
+}
+
 #endif
 
 int main(void)
@@ -22621,6 +22708,7 @@ int main(void)
    test_type_change_copy_job();
    test_worker_held();
    test_copy_job_then_worker();
+   test_state_load_job_borrow();
 #endif
 
    save_items_clear();
