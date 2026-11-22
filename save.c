@@ -3330,6 +3330,9 @@ struct save_item_file
    bool aside_owed;
    /* The worker was handed that aside's image */
    bool aside_handed;
+   /* The recovery file of an image the worker was handed, until a later
+    * write of the item lands */
+   char *handed_rec;
    /* Since the last frame, a synced save set its image aside at this
     * generation */
    uint64_t aside_generation;
@@ -3523,6 +3526,7 @@ void event_save_items_deinit(void)
       free(save_item_files.files[i].unload);
       free(save_item_files.files[i].aside);
       free(save_item_files.files[i].stopped);
+      free(save_item_files.files[i].handed_rec);
    }
    free(save_item_files.files);
    save_item_orphans_free();
@@ -4637,48 +4641,51 @@ static bool save_item_aside(const save_items_set_t *set, unsigned i,
 
 /* Removes item @i's recovery file of an image its worker was handed:
  * a later write of the item is synced */
-static void save_item_aside_retire(const save_items_set_t *set,
-      unsigned i)
+static void save_item_aside_retire(unsigned i)
 {
-   char *rec;
    struct save_item_file *r = &save_item_files.files[i];
-   if (!r->aside_handed || !r->aside_made)
+   if (!r->handed_rec)
       return;
-   if (     (rec = (char*)malloc(PATH_MAX_LENGTH))
-         && save_backups_find_recovery(rec, PATH_MAX_LENGTH,
-            set->items[i].path, INT64_MIN)
-         && save_file_held_name(rec) == r->aside_made
-         && filestream_delete(rec) == 0)
-      RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n", rec);
-   free(rec);
-   r->aside_made   = 0;
-   r->aside_owed   = false;
-   r->aside_handed = false;
+   if (filestream_delete(r->handed_rec) == 0)
+      RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
+            r->handed_rec);
+   free(r->handed_rec);
+   r->handed_rec = NULL;
+   if (r->aside_handed)
+   {
+      r->aside_made   = 0;
+      r->aside_owed   = false;
+      r->aside_handed = false;
+   }
 }
 
 #ifdef HAVE_THREADS
-/* save_item_aside() of an image item @i's worker was handed; the file
- * an earlier one made goes once this one is held */
+/* save_item_aside() of an image item @i's worker was handed, noting the
+ * file that holds it, a keep aside's too; the earlier noted file goes
+ * once another holds this one */
 static void save_item_aside_handed(const save_items_set_t *set,
       unsigned i, void *data, size_t len)
 {
+   char *rec;
    struct save_item_file *r = &save_item_files.files[i];
-   int earlier              = r->aside_handed ? r->aside_made : 0;
-   char *rec                = earlier
-      ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
-   if (     rec
-         && !(   save_backups_find_recovery(rec, PATH_MAX_LENGTH,
-                    set->items[i].path, INT64_MIN)
-              && save_file_held_name(rec) == earlier))
-      *rec = '\0';
-   if (save_item_aside(set, i, data, len))
+   if (!save_item_aside(set, i, data, len))
+      return;
+   r->aside_handed = true;
+   if (!r->aside_made || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   if (     !save_backups_find_recovery(rec, PATH_MAX_LENGTH,
+               set->items[i].path, INT64_MIN)
+         || save_file_held_name(rec) != r->aside_made)
    {
-      r->aside_handed = true;
-      if (     rec && *rec && r->aside_made != earlier
-            && filestream_delete(rec) == 0)
-         RARCH_LOG("[SRAM] Removed \"%s\": a newer one holds it.\n", rec);
+      free(rec);
+      return;
    }
-   free(rec);
+   if (     r->handed_rec && !string_is_equal(r->handed_rec, rec)
+         && filestream_delete(r->handed_rec) == 0)
+      RARCH_LOG("[SRAM] Removed \"%s\": a newer one holds it.\n",
+            r->handed_rec);
+   free(r->handed_rec);
+   r->handed_rec = rec;
 }
 #endif
 
@@ -4784,7 +4791,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_item_stored_encoded(it, compress), sync, rewrite, copy,
          flush, kept, live, worker, r->autosave, !settled);
    if (ok && content_save_synced)
-      save_item_aside_retire(set, i);
+      save_item_aside_retire(i);
 #ifdef HAVE_THREADS
    if (r->autosave)
    {
@@ -5226,12 +5233,12 @@ static bool content_save_item_file(const save_items_set_t *set,
 #ifdef HAVE_THREADS
    /* Its worker has written, synced, every image it was handed, and no
     * write since can be undone; failed read last */
-   if (     r->aside_handed && r->aside_made
+   if (     r->handed_rec
          && r->autosave && !autosave_quitting(r->autosave)
          && !autosave_flush_waiting(r->autosave)
          && !retro_atomic_load_acquire_int(&r->autosave->failed)
          && !(sync ? rewrite : save_files_unsynced))
-      save_item_aside_retire(set, i);
+      save_item_aside_retire(i);
    /* A true answer ends the wait, as at a check */
    if (ready && r->autosave)
       r->autosave->refusing = false;
@@ -6376,6 +6383,7 @@ void event_save_items_registered(void)
          save_item_file_close(old, i, set);
          save_item_aside_tell(old, i);
          free(save_item_files.files[i].stopped);
+         free(save_item_files.files[i].handed_rec);
 #ifdef HAVE_THREADS
          autosave_item_retire(i);
 #endif

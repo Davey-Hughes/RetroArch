@@ -19710,6 +19710,175 @@ static void test_item_aside_second_suspend(void)
    event_save_items_deinit();
 }
 
+/* As test_hand_off_both_slots_out pass 1: the worker held in its own
+ * write's copy (the file changed elsewhere), both slots free */
+static autosave_t *hold_own_copy(bool snap)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   int64_t mtime = 0;
+   start();
+   use_can_snapshot = snap;
+   fill_bytes(file, sizeof(file), 0x20);
+   fill_bytes(other, sizeof(other), 0x90);
+   put(sav_path, file, sizeof(file));
+   CHECK(   path_get_mtime(sav_path, &mtime)
+         && path_set_mtime(sav_path, mtime - 60),
+         "hold_own_copy: cannot age the file");
+   items[0] = buffer_item("a", sav_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return NULL;
+   put(sav_path, other, sizeof(other));
+   copy_rename(true);
+   wram[0] = 0x55;
+   iram[0] = 0x77;
+   autosave_lock();
+   autosave_unlock();
+   wait_copy_held();
+   return h;
+}
+
+static void end_own_copy(autosave_t *h)
+{
+   fail_writes_of(NULL);
+   copy_rename(false);
+   wait_worker_done(h);
+   autosave_deinit();
+   close_items();
+   event_save_items_deinit();
+}
+
+/* Two suspends handed to the worker: the second's recovery file
+ * made, the first's goes; once both are saved, the second's goes. */
+static void test_item_aside_two_handed(void)
+{
+   unsigned char y1[12], y2[12];
+   autosave_t *h = hold_own_copy(false);
+   if (!h)
+      return;
+   wram[1] = 2;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "two_handed: the first save not set aside");
+   wram[1] = 3;
+   memcpy(y2, image(), sizeof(y2));
+   CHECK(save_files() && holding("cfg/recovery", y2, 12) == 1,
+         "two_handed: the second save not set aside");
+   CHECK(!holding("cfg/recovery", y1, 12),
+         "two_handed: the first aside left after a newer one was made");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(holds(sav_path, y2, 12), "two_handed: the second not saved");
+   wram[1] = 4;
+   CHECK(   event_save_files(true, false, false, true, NULL)
+         && !holding("cfg/recovery", y2, 12),
+         "two_handed: the second aside left once saved");
+   end_own_copy(h);
+}
+
+/* The second suspend's recovery file cannot be written: the
+ * first's stays. */
+static void test_item_aside_newer_fails(void)
+{
+   unsigned char y1[12];
+   autosave_t *h = hold_own_copy(false);
+   if (!h)
+      return;
+   wram[1] = 2;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "newer_fails: the first save not set aside");
+   wram[1] = 3;
+   fail_writes_of("\x55\x03");
+   save_files();
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
+         "newer_fails: the first aside removed though no newer one "
+         "was written");
+   end_own_copy(h);
+}
+
+/* A save while the handed image still waits keeps its aside. */
+static void test_item_aside_waits_kept(void)
+{
+   unsigned char y1[12];
+   autosave_t *h = hold_own_copy(false);
+   if (!h)
+      return;
+   wram[1] = 2;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "waits_kept: the first save not set aside");
+   wram[1] = 5;
+   event_save_files(true, false, false, true, NULL);
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
+         "waits_kept: removed while its image waited");
+   end_own_copy(h);
+}
+
+/* A keep aside after an insurance aside: once the worker has saved
+ * the handed image, a synced save removes its aside, not the keep
+ * aside. */
+static void test_item_aside_then_keep(void)
+{
+   unsigned char y1[12], t[12];
+   autosave_t *h = hold_own_copy(true);
+   if (!h)
+      return;
+   wram[1] = 2;
+   memcpy(y1, image(), sizeof(y1));
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+         "then_keep: the first save not set aside");
+   snapshot_ready = false;
+   wram[1]        = 3;
+   memcpy(t, image(), sizeof(t));
+   save_files();
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "then_keep: the image the save never got not set aside");
+   copy_rename(false);
+   wait_worker_done(h);
+   snapshot_ready = true;
+   wram[1]        = 4;
+   CHECK(save_files() && holds(sav_path, image(), 12),
+         "then_keep: the synced save not written");
+   CHECK(!holding("cfg/recovery", y1, 12),
+         "then_keep: the insurance aside left after a synced save");
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "then_keep: the keep aside removed");
+   end_own_copy(h);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "then_keep: the keep aside not told");
+}
+
+/* A keep aside, then its image handed to the worker: the keep aside's
+ * file is that image's insurance and goes once it is saved. */
+static void test_item_keep_aside_handed(void)
+{
+   unsigned char t[12];
+   autosave_t *h = hold_own_copy(true);
+   if (!h)
+      return;
+   snapshot_ready = false;
+   wram[1]        = 3;
+   memcpy(t, image(), sizeof(t));
+   save_files();
+   CHECK(holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_handed: the image the save never got not set aside");
+   snapshot_ready = true;
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+         "keep_aside_handed: the handed save not set aside");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(holds(sav_path, t, 12), "keep_aside_handed: the image not saved");
+   wram[1] = 4;
+   CHECK(   event_save_files(true, false, false, true, NULL)
+         && !holding("cfg/recovery", t, 12),
+         "keep_aside_handed: the aside left once saved");
+   end_own_copy(h);
+}
+
 /* A new game with no file: its worker's first copy, settling and not
  * written, is lent to a suspend's save that has nothing to write. A
  * state load then has no image waiting, and no empty copy is made
@@ -21514,6 +21683,11 @@ int main(void)
    test_item_aside_kept_unsynced();
    test_item_keep_aside_kept();
    test_item_aside_second_suspend();
+   test_item_aside_two_handed();
+   test_item_aside_newer_fails();
+   test_item_aside_waits_kept();
+   test_item_aside_then_keep();
+   test_item_keep_aside_handed();
    test_state_load_lent_untouched();
    test_loaded_kept_worker();
    test_snapshot_close_newest();
