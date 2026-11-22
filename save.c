@@ -1464,8 +1464,8 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       save_file_owe_torn(save->file, torn);
    if (!drop)
       paid = save_file_pay(save->file, save->path, image, len,
-            true, true, !flush, era,
-            &changed, NULL, 0);
+            true, true, !flush, era, &changed,
+            flush && save->item != SAVE_ITEMS_NONE ? &unpaid : NULL, 0);
    else if ((paid = save_file_pay(save->file, save->path, image,
                len - drop, true, true, false, era, &changed, &unpaid, 0)))
       len -= drop;
@@ -1544,7 +1544,9 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
    if (!(retro_atomic_load_acquire_int(
                &save->flush[save->flush_take]) & AUTOSAVE_FLUSH_PAID))
       autosave_recover(save, image, len, !paid);
-   else if (!paid && save->file)
+   /* An item's pay that only met a copy under way failed none */
+   else if (     !paid && save->file
+            && (unpaid || save->item == SAVE_ITEMS_NONE))
       retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED);
 }
 
