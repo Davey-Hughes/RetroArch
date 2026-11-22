@@ -4554,6 +4554,7 @@ static void test_orphan_lands_after_given_back(void)
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
 static bool serve_until_requested(autosave_t *h);
+static void close_items(void);
 #endif
 
 /* The close as runloop.c makes it: the image just before
@@ -15922,7 +15923,8 @@ static void test_hold_eras(void)
 /* A save of the files, synced and not, while the item's worker is
  * held in the cut copy its own write owes: the main thread hands its
  * write to that worker, which writes it after that copy, its end
- * dropped, with no notice and no recovery file. */
+ * dropped, with no notice. Synced, a recovery file holds the image
+ * from the save's return until the close; not synced, none is made. */
 static void test_item_write_hands_to_worker(void)
 {
    unsigned pass;
@@ -15952,17 +15954,55 @@ static void test_item_write_hands_to_worker(void)
       CHECK(     event_save_files(true, false, !pass, true, NULL)
             && holds(sav_path, file, 16),
             "item_write_hands_to_worker: not handed to the worker");
+      CHECK(pass ? !recovered()
+                 :    recovered() == 1
+                   && holding("cfg/recovery", want, 12) == 1,
+            "item_write_hands_to_worker: the image in no synced file, or "
+            "a recovery file for a save not synced");
       copy_rename(false);
       wait_worker_done(h);
+      ran(60.0);
       CHECK(holds(sav_path, want, 12),
             "item_write_hands_to_worker: the handed image not last");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
             && holding(BACKUPS, file, 16) == 1,
             "item_write_hands_to_worker: not one copy, of the old save");
-      CHECK(!recovered() && !notices(MSG_SAVE_BACKUP_FAILED),
-            "item_write_hands_to_worker: a recovery file or a notice");
+      CHECK(     !notices(MSG_SAVE_BACKUP_FAILED)
+            && !notices(MSG_SAVE_RECOVERY_NEWER),
+            "item_write_hands_to_worker: a notice");
       autosave_deinit();
+      close_items();
+      CHECK(!recovered(),
+            "item_write_hands_to_worker: a recovery file after the close");
    }
+}
+
+/* As item_write_hands_to_worker, the worker not held: the synced save
+ * is the main thread's, which drops the end, so nothing is set aside. */
+static void test_item_write_synced_drops_end(void)
+{
+   unsigned char file[16];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x20);
+   put(sav_path, file, sizeof(file));
+   items[0]       = buffer_item("a", sav_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   iram[0] = 0x78;
+   memcpy(want, image(), sizeof(want));
+   CHECK(save_files() && holds(sav_path, want, 12),
+         "item_write_synced_drops_end: not written, its end dropped");
+   CHECK(!recovered(),
+         "item_write_synced_drops_end: set aside though the file holds it");
+   autosave_deinit();
+   close_items();
+   CHECK(!recovered(),
+         "item_write_synced_drops_end: a recovery file after the close");
 }
 
 /* As item_write_hands_to_worker for an item with no end to drop,
@@ -19180,6 +19220,115 @@ static void test_state_load_copied_main_write(void)
    event_save_items_deinit();
 }
 
+/* The worker is held inside its own mid-save copy of E. A synced save
+ * while true meets that copy under way and is the worker's to write:
+ * when it returns, a recovery file holds its image, untold, and is
+ * gone once the save holds it at the close. */
+static void test_state_load_copying_synced(void)
+{
+   unsigned char e[12], y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   bool ok;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   memcpy(e, image(), sizeof(e));
+   capture(h);
+   CHECK(holds(srm_path, e, 12),
+         "state_load_copying: the finished save not written");
+   snapshot_ready = false;
+   wram[0]        = 3;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 4;
+   retro_atomic_store_release_int(&copy_rename_mode, 1);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_copy_held();
+   CHECK(   (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+            & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT
+               | AUTOSAVE_FLUSH_SNAPSHOT))
+         == (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_OUT),
+         "state_load_copying: the worker not held with the slot taken");
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   ok = save_files();
+   CHECK(ok && holding("cfg/recovery", y, 12) == 1,
+         "state_load_copying: no file holds the save on return");
+   copy_rename(false);
+   wait_flushed(h);
+   ran(60.0);
+   CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+         "state_load_copying: told though the worker saved it");
+   autosave_deinit();
+   close_items();
+   CHECK(!holding("cfg/recovery", y, 12),
+         "state_load_copying: the recovery file left once the save holds it");
+   CHECK(holds(srm_path, y, 12),
+         "state_load_copying: the save while true not kept");
+   CHECK(holding(BACKUPS, e, 12) == 1,
+         "state_load_copying: the finished save not in one copy");
+   event_save_items_deinit();
+}
+
+/* As test_state_load_copying_synced, the worker's write of the save
+ * refused: its recovery file is told. */
+static void test_state_load_copying_refused(void)
+{
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   copy_rename(true);
+   copy_rename(false);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   snapshot_ready = false;
+   wram[0]        = 3;
+   capture(h);
+   runloop_st.core_frames += 5 * AUTOSAVE_SETTLE_FRAMES + 1;
+   autosave_lock();
+   autosave_unlock();
+   wram[0] = 4;
+   retro_atomic_store_release_int(&copy_rename_mode, 1);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_copy_held();
+   snapshot_ready = true;
+   wram[0]        = 5;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "state_load_copying_refused: no file holds the save on return");
+   worker_rename(srm_path, 1);
+   copy_rename(false);
+   wait_flushed(h);
+   ran(60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "state_load_copying_refused: not told though the worker failed");
+   worker_rename(NULL, 0);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(srm_path, y, 12),
+         "state_load_copying_refused: not saved at the close");
+   event_save_items_deinit();
+}
+
 /* The copy a state load owes waits for the worker and cannot be made.
  * A synced save while true is then the worker's to write: when it
  * returns, a recovery file holds its image, and is gone once the save
@@ -19223,6 +19372,50 @@ static void test_state_load_unpaid_synced(void)
          "state_load_unpaid: not saved after the copy before the load");
    CHECK(!holding("cfg/recovery", y, 12),
          "state_load_unpaid: the recovery file left once the save holds it");
+   event_save_items_deinit();
+}
+
+/* As test_state_load_unpaid_synced, the state load made while true:
+ * its image waits for the worker and none went aside before. The
+ * save's recovery file is not told once the worker has saved it. */
+static void test_state_load_unpaid_synced_told(void)
+{
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   path_mkdir(BLK);
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   worker_rename(blk_srm, 2);
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0] = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   block_copies(true);
+   wram[0] = 4;
+   memcpy(y, image(), sizeof(y));
+   save_files();
+   CHECK(holding("cfg/recovery", y, 12) == 1,
+         "state_load_unpaid_told: no file holds the save on return");
+   block_copies(false);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   ran(60.0);
+   CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+         "state_load_unpaid_told: told though the worker saved it");
+   autosave_deinit();
+   close_items();
+   CHECK(holds(blk_srm, y, 12), "state_load_unpaid_told: not saved");
+   CHECK(!holding("cfg/recovery", y, 12),
+         "state_load_unpaid_told: the recovery file left once the save "
+         "holds it");
    event_save_items_deinit();
 }
 
@@ -20944,6 +21137,7 @@ int main(void)
    test_given_back_state_load();
    test_cut_owed_during_claim();
    test_item_write_hands_to_worker();
+   test_item_write_synced_drops_end();
    test_item_write_hands_to_worker_changed();
    test_hand_off_both_slots_out();
    test_item_write_cut_unpaid_stays();
@@ -21019,7 +21213,10 @@ int main(void)
    test_state_load_snapshot_main_write();
    test_state_load_taken_main_write();
    test_state_load_copied_main_write();
+   test_state_load_copying_synced();
+   test_state_load_copying_refused();
    test_state_load_unpaid_synced();
+   test_state_load_unpaid_synced_told();
    test_state_load_lent_untouched();
    test_loaded_kept_worker();
    test_snapshot_close_newest();

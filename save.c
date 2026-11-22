@@ -3322,6 +3322,8 @@ struct save_item_file
    int aside_made;
    int aside_place;
    bool aside_owed;
+   /* The worker was handed that aside's image */
+   bool aside_handed;
    /* Since the last frame, a synced save set its image aside at this
     * generation */
    uint64_t aside_generation;
@@ -3479,6 +3481,22 @@ static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
    struct save_item_file *r = &save_item_files.files[i];
    if (!r->aside_owed)
       return;
+#ifdef HAVE_THREADS
+   /* Not while its worker may still write it, nor once it has */
+   if (r->aside_handed && r->autosave && !autosave_quitting(r->autosave))
+   {
+      bool waits = ((  retro_atomic_load_acquire_int(&r->autosave->flush[0])
+                     | retro_atomic_load_acquire_int(&r->autosave->flush[1]))
+                    & AUTOSAVE_FLUSH_FULL) != 0;
+      /* Read last: a failed write is marked before its slot empties */
+      if (!retro_atomic_load_acquire_int(&r->autosave->failed))
+      {
+         if (!waits)
+            r->aside_owed = false;
+         return;
+      }
+   }
+#endif
    r->aside_owed = false;
    r->aside_told = true;
    save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, set->items[i].path,
@@ -4608,7 +4626,7 @@ static bool save_item_take(const save_items_set_t *set, unsigned i,
    return true;
 }
 
-static void save_item_aside(const save_items_set_t *set, unsigned i,
+static bool save_item_aside(const save_items_set_t *set, unsigned i,
       void *data, size_t len);
 
 /* Writes item @i's image @data and frees it unless @lend. @flush: a
@@ -4697,7 +4715,10 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       /* Synced: the platform may end the process before the worker
        * has written it */
       if (took && unpaid && sync && !flush && !lend)
-         save_item_aside(set, i, data, len);
+      {
+         if (save_item_aside(set, i, data, len - drop))
+            r->aside_handed = true;
+      }
       else if (!lend)
          free(data);
       return took;
@@ -4726,6 +4747,20 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       save_items_drop_tail(i);
    if (ok && sync)
       save_file_keep_recovery_at(r->file, it->path);
+#ifdef HAVE_THREADS
+   /* Synced: its worker may have been handed it behind a copy under
+    * way */
+   if (ok && sync && !flush && !lend && worker)
+   {
+      /* A handed write drops its end once the file is copied */
+      if (     !drop && it->tail_size
+            && !save_file_matches(it->path, data, len))
+         drop = it->tail_size;
+      if (save_item_aside(set, i, data, len - drop))
+         r->aside_handed = true;
+      return ok;
+   }
+#endif
    if (!lend)
       free(data);
    return ok;
@@ -4791,11 +4826,12 @@ static bool save_item_keeps(const save_items_set_t *set, unsigned i,
 /* @data, item @i's image its file kept another over: a new recovery
  * file, synced, unless a write would skip it or the newest recovery
  * file holds it, its notice held for save_item_aside_tell(). Frees
- * @data. */
-static void save_item_aside(const save_items_set_t *set, unsigned i,
+ * @data. True when a recovery file holds it. */
+static bool save_item_aside(const save_items_set_t *set, unsigned i,
       void *data, size_t len)
 {
    char *rec;
+   bool held                = true;
    int64_t saved            = 0;
    int64_t made             = 0;
    int64_t newest           = 0;
@@ -4815,7 +4851,7 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
          || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
    {
       free(data);
-      return;
+      return false;
    }
    if (     !save_backups_find_recovery(rec, PATH_MAX_LENGTH, path,
                INT64_MIN)
@@ -4843,6 +4879,7 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
                && (retro_atomic_load_acquire_int(&r->file->flags)
                   & SAVE_FILE_NAME_SHARED)
             ? 0 : save_file_held_name(rec);
+         r->aside_handed = false;
          if (!r->aside_told)
          {
             r->aside_owed  = true;
@@ -4859,6 +4896,7 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
                   "recovery folder took it.\n", path);
          r->aside_told = true;
          r->lost_told  = true;
+         held          = false;
       }
    }
    else
@@ -4869,6 +4907,7 @@ static void save_item_aside(const save_items_set_t *set, unsigned i,
    }
    free(rec);
    free(data);
+   return held;
 }
 
 #ifdef HAVE_THREADS
