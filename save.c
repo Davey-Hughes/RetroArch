@@ -1459,13 +1459,14 @@ static bool autosave_hold(autosave_t *h, const void *image, size_t len,
 }
 
 /* Copy job @h's last image whose copy failed, once the job has closed:
- * held. Else, as at the main thread's save, it stays only in its
- * item's memory when it is still there and not @closing; or it is
- * recovered, as a flush's image is. */
+ * held while it is still in its item's memory (not a state load's
+ * flush), as at the main thread's save. Else, unless @closing, it
+ * stays only there; or it is recovered, as a flush's image is. */
 static void autosave_job_hold(autosave_t *h, bool closing)
 {
    h->job_held = false;
-   if (autosave_hold(h, h->final, h->final_size, h->final_era))
+   if (     h->final_kept
+         && autosave_hold(h, h->final, h->final_size, h->final_era))
       return;
    if (closing || !h->final_kept)
    {
