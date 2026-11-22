@@ -1962,7 +1962,7 @@ HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
-               'symlink_save_kept',
+               'symlink_save_kept', 'owed_copy_fails_then_kill',
                'no_rewrite_at_launch', 'unreadable_backed_up',
                'explicit_save_copies', 'folder_check_each_load',
                'folder_check_override', 'folder_off_recovers',
