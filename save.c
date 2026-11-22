@@ -1252,7 +1252,7 @@ struct autosave
 static struct autosave_st autosave_state;
 
 static void autosave_items_check(void);
-static void autosave_retired_reap(void);
+static void autosave_retired_reap(bool jobs);
 static bool autosave_start_job(struct save_file *f, const char *path,
       void *data, size_t len, size_t drop, int owed, int bits, int reason,
       bool settled, unsigned item, bool compress, bool kept);
@@ -4658,7 +4658,7 @@ void event_save_items_fill(bool is_sram_load_disabled)
 #ifdef HAVE_THREADS
    /* With autosave off, no check frees the copy jobs. */
    if (!autosave_state.interval)
-      autosave_retired_reap();
+      autosave_retired_reap(false);
 #endif
    if (runloop_state_get_ptr()->save_load_hold)
       return;
@@ -5989,19 +5989,21 @@ static void autosave_items_check(void)
       retro_atomic_store_release_int(&h->snapshot_requested, 0);
       retro_eventcount_notify(&h->ec);
    }
-   autosave_retired_reap();
+   autosave_retired_reap(false);
    save_files_rec_end();
 }
 
-/* Frees the retired writers and copy jobs that have ended. */
-static void autosave_retired_reap(void)
+/* Frees the retired writers and copy jobs that have ended; with
+ * @jobs, only the copy jobs. */
+static void autosave_retired_reap(bool jobs)
 {
    unsigned i, k;
    save_files_rec_begin();
    for (i = k = 0; i < autosave_state.num_retired; i++)
    {
       autosave_t *h = autosave_state.retired[i];
-      if (retro_atomic_load_acquire_int(&h->exited))
+      if (     (h->job || !jobs)
+            && retro_atomic_load_acquire_int(&h->exited))
       {
          save_item_show_type(h->file, h->path, false);
          autosave_writer_free(h, false);
@@ -6155,6 +6157,8 @@ static void autosave_items_start(bool fresh)
 
    if (!autosave_state.interval || !save_item_files.loaded || !set)
       return;
+   /* A job that has ended leaves its file to the item's worker */
+   autosave_retired_reap(true);
    for (i = 0; i < save_item_files.num; i++)
    {
       if (fresh)

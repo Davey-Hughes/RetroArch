@@ -22045,6 +22045,50 @@ static void test_type_change_copy_job(void)
    }
 }
 
+/* A copy job still making its copy when autosave starts: its item has
+ * no worker beside it. Once the job has ended, the next frame's fill
+ * frees it and starts the worker, which writes the item's next
+ * change. */
+static void test_copy_job_then_worker(void)
+{
+   unsigned char file[12];
+   autosave_t *h;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_now() && one_job(), "job_then_worker: no job");
+   wait_copy_held();
+   CHECK(     autosave_init(false, 1) && save_item_files.files
+         && !save_item_files.files[0].autosave,
+         "job_then_worker: a worker beside the job");
+   copy_rename(false);
+   sthread_join(autosave_state.retired[0]->thread);
+   autosave_state.retired[0]->thread = NULL;
+   event_save_items_fill(false);
+   h = save_item_files.files[0].autosave;
+   CHECK(!autosave_state.num_retired && h,
+         "job_then_worker: no worker once the job ended");
+   if (!h)
+   {
+      autosave_deinit();
+      return;
+   }
+   wait_requested(h);
+   h->interval = 0;
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+         "job_then_worker: the job's image not written after its copy");
+   wram[0] = 0x31;
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(holds(srm_path, image(), 12),
+         "job_then_worker: the next change not written");
+   autosave_deinit();
+}
+
 /* An item's live worker given an unsynced save's image whose copy
  * fails holds it in the file's held file, as a copy job does: the
  * first (pass 0, a blanked save's first), or replacing what the main
@@ -22576,6 +22620,7 @@ int main(void)
    test_worker_woken_for_copy();
    test_type_change_copy_job();
    test_worker_held();
+   test_copy_job_then_worker();
 #endif
 
    save_items_clear();
