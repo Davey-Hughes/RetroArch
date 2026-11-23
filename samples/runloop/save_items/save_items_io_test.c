@@ -19962,6 +19962,42 @@ static void test_item_aside_two_handed(void)
    end_own_copy(h);
 }
 
+/* A save not synced hands its image to the worker in a lent file; a
+ * suspend of the same image is set aside in a file of its own, never
+ * a lent one. Once the worker has saved it the lent files are gone and
+ * the aside stays until the next save. */
+static void test_item_aside_after_lent(void)
+{
+   unsigned char y[12];
+   struct save_item_file *r;
+   autosave_t *h = hold_own_copy(false);
+   if (!h)
+      return;
+   r       = &save_item_files.files[0];
+   wram[1] = 2;
+   memcpy(y, image(), sizeof(y));
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && holding("cfg/recovery", y, 12) == 1
+         && !recovered_unlent(NULL, 0),
+         "aside_after_lent: the image not lent");
+   CHECK(     save_files() && r->handed_rec
+         && save_file_not_lent(r->handed_rec, r->file)
+         && recovered_unlent(NULL, 0) == 1
+         && recovered_unlent(y, 12) == 1,
+         "aside_after_lent: set aside in a lent file");
+   copy_rename(false);
+   wait_worker_done(h);
+   CHECK(     holds(sav_path, y, 12) && r->handed_rec
+         && path_is_valid(r->handed_rec) && recovered() == 1
+         && holding("cfg/recovery", y, 12) == 1,
+         "aside_after_lent: not the aside alone once saved");
+   wram[1] = 4;
+   CHECK(     event_save_files(true, false, false, true, NULL)
+         && !r->handed_rec && !recovered(),
+         "aside_after_lent: the aside left once saved");
+   end_own_copy(h);
+}
+
 /* The second suspend's recovery file cannot be written: the
  * first's stays. */
 static void test_item_aside_newer_fails(void)
@@ -25221,6 +25257,7 @@ int main(void)
    test_item_keep_aside_kept();
    test_item_aside_second_suspend();
    test_item_aside_two_handed();
+   test_item_aside_after_lent();
    test_item_aside_newer_fails();
    test_item_aside_waits_kept();
    test_item_aside_then_keep();
