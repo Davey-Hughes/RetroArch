@@ -1480,7 +1480,7 @@ static char *autosave_lend(struct save_file *f, const char *path,
 /* Lent file @rec's image was written, or a newer one took its place */
 static void autosave_lent_drop(char **rec)
 {
-   if (!*rec)
+   if (!rec || !*rec)
       return;
    filestream_delete(*rec);
    free(*rec);
@@ -1528,13 +1528,31 @@ static bool autosave_recover(autosave_t *save, char **lent,
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
- * file. False when that file does not hold it. */
-static bool autosave_hold(autosave_t *h, const void *image, size_t len,
-      int era)
+ * file, which its lent file *@rec becomes when there is none yet; the
+ * lent file goes. False when that file does not hold it. */
+static bool autosave_hold(autosave_t *h, char **rec, const void *image,
+      size_t len, int era)
 {
-   if (!save_file_hold(h->file, h->path, image, len, false, true, era))
+   struct save_file *f = h->file;
+   if (     rec && *rec
+         && era == retro_atomic_load_acquire_int(&f->era)
+         && retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_NONE,
+            SAVE_FILE_HELD_BUSY))
+   {
+      free(f->held_path);
+      f->held_path = *rec;
+      *rec         = NULL;
+      retro_atomic_store_release_int(&f->held_place,
+            (int)save_backups_place_of(f->held_path));
+      retro_atomic_store_release_int(&f->held_era, era);
+      retro_atomic_store_release_int(&f->held_name,
+            save_file_held_name(f->held_path));
+      retro_atomic_store_release_int(&f->held, SAVE_FILE_HELD_MADE);
+   }
+   else if (!save_file_hold(f, h->path, image, len, false, true, era))
       return false;
-   retro_atomic_fetch_or_int(&h->file->flags, SAVE_FILE_BACKUP_FAILED
+   autosave_lent_drop(rec);
+   retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED
          | SAVE_FILE_BACKUP_HELD);
    return true;
 }
@@ -1548,16 +1566,21 @@ static void autosave_job_hold(autosave_t *h, bool closing)
    void *image = h->held_later ? h->later : h->final;
    size_t len  = h->held_later ? h->later_size : h->final_size;
    bool kept   = h->held_later ? h->later_kept : h->final_kept;
+   /* later has no lent file; final's is of an older image */
+   char **rec  = h->held_later ? NULL : &h->final_rec;
    h->job_held = false;
+   if (h->held_later)
+      autosave_lent_drop(&h->final_rec);
    if (     kept
-         && autosave_hold(h, image, len,
+         && autosave_hold(h, rec, image, len,
             h->held_later ? h->later_era : h->final_era))
       return;
    if (closing || !kept)
    {
-      autosave_recover(h, NULL, image, len, true);
+      autosave_recover(h, rec, image, len, true);
       return;
    }
+   autosave_lent_drop(rec);
    retro_atomic_fetch_or_int(&h->file->flags, SAVE_FILE_BACKUP_FAILED);
 }
 
@@ -1732,7 +1755,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       if (save->job && !paid && save->file)
          save->job_held = true;
       else if (!(hold && !paid && save->file
-            && autosave_hold(save, image, len, era)))
+            && autosave_hold(save, NULL, image, len, era)))
          autosave_recover(save, rec, image, len, !paid);
    }
    /* An item's pay that only met a copy under way failed none */
@@ -1852,7 +1875,8 @@ static bool autosave_take_final(autosave_t *save)
             retro_atomic_load_acquire_int(&save->main_gen),
             save_file_era(save->file), true, save->final_settled, false,
             &save->final_rec);
-      autosave_lent_drop(&save->final_rec);
+      if (!save->job_held)
+         autosave_lent_drop(&save->final_rec);
       /* later, and a newer claim on it, stay */
       do
       {
@@ -2401,6 +2425,8 @@ static void autosave_free(autosave_t *handle, bool log, bool *carry)
 
    if (handle->job_held)
       autosave_job_hold(handle, log);
+   /* Its failed image's, once a later image was written after it */
+   autosave_lent_drop(&handle->final_rec);
    save_file_settle_held(handle->file);
    /* No check runs after the worker's last flush. */
    save_file_check_notices(handle->file, handle->path, log);
