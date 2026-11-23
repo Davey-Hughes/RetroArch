@@ -24952,11 +24952,12 @@ static void test_job_lent_file(void)
  * fails after the cut copy, so the image less its end goes to a
  * recovery file of its own, named once, and the lent file is deleted;
  * pass 2: the close joins the worker, which writes it, and it is
- * deleted. */
+ * deleted; pass 3: as pass 1, but no file of its own can be made, so
+ * the lent file, end and all, is the recovery file, named once. */
 static void test_worker_lent_file(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
       unsigned char file[16];
       unsigned char whole[16];
@@ -24978,13 +24979,18 @@ static void test_worker_lent_file(void)
       autosave_unlock();
       wait_copy_held();
       iram[0] = 0x78;
+      if (pass == 3)
+         wram[0] = 0x5a;
       memcpy(whole, image(), 12);
       memcpy(whole + 12, file + 12, 4);
       CHECK(     save_files_now() && holds(sav_path, file, 16)
             && recovered() == 1 && holding("cfg/recovery", whole, 16) == 1,
             "worker_lent: the image and its end not on disk");
-      if (pass == 1)
+      if (pass == 1 || pass == 3)
          worker_rename(sav_path, 1);
+      /* Every write of the image fails, its recovery files' too */
+      if (pass == 3)
+         fail_writes_of("\x5a");
       if (pass == 2)
       {
          sthread_t *t = sthread_create(release_copy, NULL);
@@ -24997,6 +25003,18 @@ static void test_worker_lent_file(void)
          wait_worker_done(h);
          worker_rename(NULL, 0);
          autosave_deinit();
+         fail_writes_of(NULL);
+      }
+      if (pass == 3)
+      {
+         CHECK(     holds(sav_path, file, 16) && recovered() == 1
+               && holding("cfg/recovery", whole, 16) == 1
+               && !holding(BACKUPS, image(), 12)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && !notices(MSG_SAVE_WRITE_FAILED),
+               "worker_lent: the lent file not kept as the recovery file "
+               "and named once when no other could be made");
+         continue;
       }
       if (pass == 1)
       {

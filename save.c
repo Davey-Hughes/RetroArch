@@ -1601,44 +1601,43 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
    *rec = NULL;
 }
 
-/* A flush's image that could not be written: no later check has it; its
- * lent file *@lent, if it holds just this image, is the recovery file
- * unless an existing one holds it; else the lent file goes. The main
- * thread shows the flag; a worker neither logs nor notifies. A failed
- * copy is told only when the image is lost. False when no recovery
- * file holds it. */
+/* A flush's image that could not be written: no later check has it. An
+ * existing recovery file holding it wins; else, when its lent file
+ * *@lent holds more (the end a cut drops), a file of its own is made;
+ * else the lent file, if any, is the recovery file. Any other lent file
+ * goes. The main thread shows the flag; a worker neither logs nor
+ * notifies. A failed copy is told only when the image is lost. False
+ * when no recovery file holds it. */
 static bool autosave_recover(autosave_t *save, char **lent,
       const void *image, size_t len, bool copy_failed)
 {
    char *rec  = NULL;
    bool made  = false;
    bool named = false;
-   if (save_file_lent_fits(lent, len))
+   if (len)
+      rec = (char*)malloc(PATH_MAX_LENGTH);
+   /* Named once: the held file, say, may hold it already */
+   if (rec && save_file_lent_fits(lent, len))
    {
-      /* Named once: the held file, say, may hold it already */
-      if (     (rec = (char*)malloc(PATH_MAX_LENGTH))
-            && save_backups_recovered(rec, PATH_MAX_LENGTH, save->path,
-               image, len, true, true, save_file_mine, save->file))
-      {
+      if ((made = save_backups_recovered(rec, PATH_MAX_LENGTH, save->path,
+               image, len, true, true, save_file_mine, save->file)))
          retro_atomic_store_release_int(&save->file->rec_name,
                save_file_held_name(rec));
-         autosave_lent_drop(save->file, lent);
-      }
-      else
-      {
-         free(rec);
-         rec   = *lent;
-         *lent = NULL;
-         retro_atomic_store_release_int(&save->file->rec_name,
-               save_file_held_name(rec));
-         save_file_lent_end(save->file, rec);
-      }
-      made  = true;
    }
-   else if (     len
-         && (rec = (char*)malloc(PATH_MAX_LENGTH)))
+   else if (rec)
       made = save_file_recover_own(save->file, rec, PATH_MAX_LENGTH,
             save->path, image, len, true, false) != 0;
+   /* With the end a cut drops too, it beats no file */
+   if (!made && lent && *lent)
+   {
+      free(rec);
+      rec   = *lent;
+      *lent = NULL;
+      retro_atomic_store_release_int(&save->file->rec_name,
+            save_file_held_name(rec));
+      save_file_lent_end(save->file, rec);
+      made  = true;
+   }
    autosave_lent_drop(save->file, lent);
    if (made && save->file)
    {
