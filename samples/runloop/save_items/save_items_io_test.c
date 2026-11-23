@@ -22025,14 +22025,16 @@ static void test_handed_aside_said_held(void)
 /* A save whose cut end goes to the worker making the file's cut copy
  * fails while the file's last copy failed. That copy held nothing: the
  * save is said held while its own lent file is (pass 0), and only in
- * memory with nowhere to lend it (pass 1) or once the worker's slots
- * are both full, so its lent file is dropped (pass 2). Pass 3: a newer
- * image the full slots refuse goes to a recovery file, its lent file,
- * and is said only in memory, as a refused flush is. */
+ * memory with nowhere to lend it (pass 1). Pass 2: with both of the
+ * worker's slots full, the slot filled last holds the same bytes in its
+ * lent file, so the save is said held, its own lent file dropped; pass
+ * 4: that slot has no lent file, only in memory. Pass 3: a newer image
+ * the full slots refuse goes to a recovery file, its lent file, and is
+ * said only in memory, as a refused flush is. */
 static void test_cut_hand_failing(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 4; pass++)
+   for (pass = 0; pass < 5; pass++)
    {
       unsigned char file[16];
       struct retro_save_item items[1];
@@ -22062,14 +22064,14 @@ static void test_cut_hand_failing(void)
       wait_copy_held();
       items[0].num_segments = 1;
       register_items(items, 1);
-      if (pass == 1)
+      if (pass == 1 || pass == 4)
          save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
                "as_core");
       iram[0] = 0x78;
       CHECK(!save_files_now(),
             "cut_hand_failing: a save handed to the worker's cut copy "
             "after a failed copy not failed");
-      if (pass == 1)
+      if (pass == 1 || pass == 4)
          CHECK(event_save_files_in_memory() && !event_save_files_held(),
                "cut_hand_failing: a save handed to the worker's cut copy "
                "with no lent file not said only in memory");
@@ -22087,9 +22089,26 @@ static void test_cut_hand_failing(void)
          CHECK(!save_files_now(),
                "cut_hand_failing: a save the worker's full slots dropped "
                "not failed");
+         CHECK(event_save_files_held() && !event_save_files_in_memory(),
+               "cut_hand_failing: a save a full slot's lent file holds "
+               "not said held");
+      }
+      if (pass == 4)
+      {
+         iram[0] = 0x79;
+         CHECK(     !save_files_now() && event_save_files_in_memory()
+               && !event_save_files_held(),
+               "cut_hand_failing: a second save with no lent file not said "
+               "only in memory");
+         save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL,
+               "as_core");
+         iram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots took "
+               "without a lent file not failed");
          CHECK(event_save_files_in_memory() && !event_save_files_held(),
-               "cut_hand_failing: a save whose lent file the worker's full "
-               "slots dropped not said only in memory");
+               "cut_hand_failing: a save its own lent file was dropped for "
+               "a slot with none not said only in memory");
       }
       if (pass == 3)
       {

@@ -1251,6 +1251,8 @@ struct autosave
     * deleted once written, else kept as its recovery file */
    char *flush_rec[2];
    char *final_rec;
+   /* Main thread: the slot's image was filled with its lent file */
+   bool flush_lent[2];
    /* Main thread: the lent file for the slot autosave_fill() fills */
    char *lend;
    /* A copy job's image of an item that left, its orphan's: copied for
@@ -2365,6 +2367,8 @@ static autosave_t *autosave_new_writer(const char *path,
    handle->flush_rec[0]          = NULL;
    handle->flush_rec[1]          = NULL;
    handle->final_rec             = NULL;
+   handle->flush_lent[0]         = false;
+   handle->flush_lent[1]         = false;
    handle->lend                  = NULL;
    handle->copy                  = NULL;
    handle->copy_size             = 0;
@@ -2872,6 +2876,7 @@ static bool autosave_fill(autosave_t *handle, unsigned slot,
       handle->flush_cap[slot] = len;
    }
    autosave_lent_drop(handle->file, &handle->flush_rec[slot]);
+   handle->flush_lent[slot] = handle->lend != NULL;
    handle->flush_rec[slot] = handle->lend;
    handle->lend            = NULL;
    memcpy(handle->flush_buf[slot], data, len);
@@ -2962,21 +2967,22 @@ static bool autosave_flush_hold(autosave_t *handle, const void *data,
 
 /* autosave_flush_hold() of an item's image a copy comes before: on
  * disk, lent, until the worker writes it. *@lent_file, unless NULL:
- * its lent file went with it. *@refused, unless NULL: the lent file of
- * an image not taken nor kept, for autosave_flush_refused(). */
+ * the slot that took it has a lent file of these bytes, its own or one
+ * the slot already held them in. *@refused, unless NULL: the lent file
+ * of an image not taken nor kept, for autosave_flush_refused(). */
 static bool autosave_flush_lent(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled,
       bool sync, bool hold, bool *lent_file, char **refused)
 {
    bool took;
-   bool lent    = false;
    handle->lend = autosave_lend(handle->file, handle->path, data, len,
          sync);
-   lent         = handle->lend != NULL;
    took         = autosave_flush_hold(handle, data, len, drop, owed, kept,
          settled, hold);
+   /* The slot filled or taken is the one before flush_fill; the worker
+    * takes the other first, so its lent file is still there */
    if (lent_file)
-      *lent_file = lent && !handle->lend;
+      *lent_file = took && handle->flush_lent[!handle->flush_fill];
    if (!took && !kept && refused)
    {
       *refused     = handle->lend;
@@ -5869,6 +5875,7 @@ static void autosave_item_owe(autosave_t *h, int owed)
    fill                 = h->flush_fill;
    h->snapshot_last     = false;
    h->flush_size[fill]  = 0;
+   h->flush_lent[fill]  = false;
    h->flush_owed[fill]  = owed;
    h->flush_fill        = !fill;
    retro_atomic_store_release_int(&h->flush[fill],
