@@ -3956,7 +3956,9 @@ bool runloop_environment_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE:
          return save_items_get_frontend_interface(
                (struct retro_save_frontend_interface*)data,
-               RETRO_SAVE_INSTANCE_PRIMARY);
+               RETRO_SAVE_INSTANCE_PRIMARY,
+               config_get_ptr()->bools.save_file_compression
+               ? RETRO_SAVE_COMPRESSION_STANDARD : RETRO_SAVE_COMPRESSION_OFF);
 
       case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
       {

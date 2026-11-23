@@ -85,11 +85,24 @@ HEADER_CHECK(flag_core_rewrites, RETRO_SAVE_FLAG_CORE_REWRITES == 8);
 HEADER_CHECK(flag_live_elsewhere, RETRO_SAVE_FLAG_LIVE_ELSEWHERE == 16);
 HEADER_CHECK(flag_host_clock, RETRO_SAVE_FLAG_HOST_CLOCK == 32);
 HEADER_CHECK(flag_sensitive, RETRO_SAVE_FLAG_SENSITIVE == 64);
-HEADER_CHECK(flag_may_transform,
-      RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM == 128);
+HEADER_CHECK(flag_raw_only, RETRO_SAVE_FLAG_RAW_ONLY == 128);
 HEADER_CHECK(flag_hardware_shared, RETRO_SAVE_FLAG_HARDWARE_SHARED == 256);
 HEADER_CHECK(flag_exact_size, RETRO_SAVE_FLAG_EXACT_SIZE == 512);
 HEADER_CHECK(flag_unload_writes, RETRO_SAVE_FLAG_UNLOAD_WRITES == 1024);
+HEADER_CHECK(flag_core_encodes, RETRO_SAVE_FLAG_CORE_ENCODES == 2048);
+HEADER_CHECK(compression_off, RETRO_SAVE_COMPRESSION_OFF == 0);
+HEADER_CHECK(compression_standard, RETRO_SAVE_COMPRESSION_STANDARD == 1);
+HEADER_CHECK(compression_core, RETRO_SAVE_COMPRESSION_CORE == 2);
+HEADER_CHECK(compression_dummy, RETRO_SAVE_COMPRESSION_DUMMY == INT_MAX);
+HEADER_CHECK(frontend_event_compression,
+      RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED == 0);
+HEADER_CHECK(frontend_event_dummy, RETRO_SAVE_FRONTEND_EVENT_DUMMY == INT_MAX);
+HEADER_CHECK(fi_compression_last,
+      offsetof(struct retro_save_frontend_interface, compression)
+      > offsetof(struct retro_save_frontend_interface, get_issues));
+HEADER_CHECK(iface_frontend_event_last,
+      offsetof(struct retro_save_interface, frontend_event)
+      > offsetof(struct retro_save_interface, entries));
 
 HEADER_CHECK(no_legacy, RETRO_SAVE_NO_LEGACY_MEMORY == 0xffffffffu);
 HEADER_CHECK(legacy_none, RETRO_SAVE_LEGACY_NONE == 0xffffffffu);
@@ -561,7 +574,7 @@ void header_fill_item(struct retro_save_item *item,
                         | RETRO_SAVE_FLAG_LIVE_ELSEWHERE
                         | RETRO_SAVE_FLAG_HOST_CLOCK
                         | RETRO_SAVE_FLAG_SENSITIVE
-                        | RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM
+                        | RETRO_SAVE_FLAG_RAW_ONLY
                         | RETRO_SAVE_FLAG_HARDWARE_SHARED;
    item->id             = "wram";
    item->label          = "Battery RAM";

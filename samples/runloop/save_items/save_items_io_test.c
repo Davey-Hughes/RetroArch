@@ -700,7 +700,7 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
    CHECK(save_items_get_frontend_interface(&fi,
-            RETRO_SAVE_INSTANCE_PRIMARY), "the frontend interface");
+            RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
    CHECK(save_items_register(&iface, &paths), "registration refused");
    while (tell && save_items_take_left_out())
@@ -854,35 +854,34 @@ static void test_untouched_buffer_no_file(void)
    CHECK(holds(srm_path, image(), 12), "untouched: change not written");
 }
 
-/* Raw unless the core lets the frontend transform it; rzip reads a raw
- * file either way. */
+/* Compressed when the user asks, unless the core keeps the file raw;
+ * rzip reads a raw file either way. */
 static void test_raw_by_default(void)
 {
    static const unsigned char zeros[12] = {0};
    struct retro_save_item items[1];
    start();
-   items[0] = buffer_item("srm", srm_path);
+   items[0]       = buffer_item("srm", srm_path);
+   items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
    register_items(items, 1);
    event_load_save_files(false);
    wram[1] = 9;
    CHECK(event_save_files(true, true, true, true, NULL),
          "raw: save failed");
-   CHECK(holds(srm_path, image(), 12), "raw: compressed without leave");
+   CHECK(holds(srm_path, image(), 12), "raw: RAW_ONLY compressed");
 
    start();
-   items[0]       = buffer_item("srm", srm_path);
-   items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   items[0] = buffer_item("srm", srm_path);
    put(srm_path, zeros, sizeof(zeros));
    register_items(items, 1);
    CHECK(event_load_save_files(false), "raw: the raw file not read");
    wram[1] = 9;
    CHECK(event_save_files(true, true, true, true, NULL),
-         "raw: transform save failed");
+         "raw: compressed save failed");
    CHECK(is_rzip(srm_path) && reads_as(srm_path, image(), 12),
-         "raw: not compressed with leave");
+         "raw: not compressed by default");
    relaunch();
-   items[0]       = buffer_item("srm", srm_path);
-   items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   items[0] = buffer_item("srm", srm_path);
    register_items(items, 1);
    CHECK(event_load_save_files(false) && wram[1] == 9,
          "raw: the compressed file not read back");
@@ -1364,7 +1363,7 @@ static void test_storage_change_tail(void)
 }
 
 /* A successor at the file that took the tail but not the record
- * (FRONTEND_MAY_TRANSFORM flips): the closed record's last image
+ * (RAW_ONLY flips): the closed record's last image
  * keeps the end, written before the successor's fill or taken by it.
  * Pass 1: the fill first; 2: cut too; 3: a moved id; 4: a grow
  * pending. */
@@ -1399,7 +1398,7 @@ static void test_flag_change_tail(void)
          items[0].num_segments = 1;
       if (pass == 3)
          items[0].id = "srm2";
-      items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+      items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
       CHECK(save_item_files.num_orphans == 1, "flag_tail: no orphan");
       if (pass == 1)
@@ -1458,7 +1457,7 @@ static void test_cut_no_memory_tail(void)
    memcpy(want, file, sizeof(want));
    wram[0] = want[0] = 1;
    items[0].num_segments = 1;
-   items[0].flags        = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   items[0].flags        = RETRO_SAVE_FLAG_RAW_ONLY;
    /* The 4 cut bytes and the 8 past the item */
    fail_malloc_size = 12;
    register_items(items, 1);
@@ -1858,7 +1857,7 @@ static void test_cut_before_fill(void)
       register_items(items, 1);
       items[0].num_segments = 1;
       if (pass == 2)
-         items[0].flags |= RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+         items[0].flags |= RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
       event_load_save_files(pass == 1);
       wram[0] = 1;
@@ -7170,7 +7169,6 @@ static void test_exact_drop_copied_compressed(void)
    static unsigned char big[65536];
    static struct retro_save_segment seg[2];
    struct retro_save_item items[1];
-   const int may = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
    start();
    memset(big, 0x33, sizeof(big));
    seg[0].data = big;
@@ -7179,7 +7177,6 @@ static void test_exact_drop_copied_compressed(void)
    seg[1].size = sizeof(big);
    items[0]              = buffer_item("a", sav_path);
    items[0].format       = "core:z";
-   items[0].flags        = may;
    items[0].segments     = seg;
    items[0].num_segments = 1;
    register_items(items, 1);
@@ -7196,7 +7193,7 @@ static void test_exact_drop_copied_compressed(void)
    items[0].segments = seg;
    register_items(items, 1);
    event_save_items_fill(false);
-   items[0].flags    = may | RETRO_SAVE_FLAG_EXACT_SIZE;
+   items[0].flags    = RETRO_SAVE_FLAG_EXACT_SIZE;
    register_items(items, 1);
    event_save_items_fill(false);
    big[0] = 1;
@@ -10643,7 +10640,7 @@ static void retired_gone(void)
 }
 
 /* The worker writes a changed item whole through its own temporary:
- * compressed only when the item lets the frontend transform it; an
+ * compressed unless the item keeps the file raw; an
  * untouched or unchanged one is not written. */
 static void test_autosave_item(void)
 {
@@ -10658,7 +10655,7 @@ static void test_autosave_item(void)
       start();
       items[0] = buffer_item("srm", srm_path);
       if (pass)
-         items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+         items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
       event_load_save_files(false);
       if (!(h = start_autosave(true)))
@@ -10669,7 +10666,7 @@ static void test_autosave_item(void)
       iram[0] = 6;
       capture(h);
       CHECK(     reads_as(srm_path, image(), 12)
-            && is_rzip(srm_path) == (pass == 1),
+            && is_rzip(srm_path) == (pass == 0),
             "autosave_item: not written, or encoded against its flags");
       CHECK(!exists(tmp) && !saved(srm_path),
             "autosave_item: a temporary left, or the main thread wrote");
@@ -13860,7 +13857,7 @@ static void test_flag_change_tail_worker(void)
       wram[2] = want[2] = 3;
       if (pass)
          worker_rename(srm_path, 2);
-      items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+      items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
       CHECK(     autosave_state.num_retired == 1
             && !save_item_files.num_orphans,
@@ -14161,7 +14158,7 @@ static void test_reap_before_fill(void)
    wram[0] = 1;
    memcpy(last, image(), sizeof(last));
    /* Another item at the file in its place */
-   items[0].flags = RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM;
+   items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
    register_items(items, 1);
    wait_exited(h);
    autosave_check();

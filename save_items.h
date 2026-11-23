@@ -47,10 +47,11 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_LIVE_ELSEWHERE \
     | RETRO_SAVE_FLAG_HOST_CLOCK \
     | RETRO_SAVE_FLAG_SENSITIVE \
-    | RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM \
+    | RETRO_SAVE_FLAG_RAW_ONLY \
     | RETRO_SAVE_FLAG_HARDWARE_SHARED \
     | RETRO_SAVE_FLAG_EXACT_SIZE \
-    | RETRO_SAVE_FLAG_UNLOAD_WRITES)
+    | RETRO_SAVE_FLAG_UNLOAD_WRITES \
+    | RETRO_SAVE_FLAG_CORE_ENCODES)
 #define SAVE_ITEMS_FEATURES RETRO_SAVE_FEATURE_LEGACY_LOAD
 
 /* The smallest retro_save_interface::item_size accepted: version 1's
@@ -192,9 +193,11 @@ struct save_items_paths
 save_items_state_t *save_items_state_get_ptr(void);
 
 /* RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE for one instance
- * (enum retro_save_instance). */
+ * (enum retro_save_instance); @compression, the user's
+ * (enum retro_save_compression). */
 bool save_items_get_frontend_interface(
-      struct retro_save_frontend_interface *fi, unsigned instance);
+      struct retro_save_frontend_interface *fi, unsigned instance,
+      unsigned compression);
 
 /* RETRO_ENVIRONMENT_SET_SAVE_INTERFACE. The old set becomes
  * save_items_state::previous either way. On failure nothing is

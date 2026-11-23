@@ -865,13 +865,15 @@ static void save_items_check_item(save_items_check_t *c,
             RETRO_SAVE_VERDICT_IGNORED, "RETRO_SAVE_FLAG_EXACT_SIZE",
             "EXACT_SIZE: it applies only to FRONTEND_BUFFER items");
    if (     known
-         && (src->flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM)
+         && (src->flags & RETRO_SAVE_FLAG_RAW_ONLY)
          && !buffer && !blob)
       save_items_find(c, i, src, RETRO_SAVE_FIELD_FLAGS,
-            RETRO_SAVE_VERDICT_IGNORED,
-            "RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM",
-            "FRONTEND_MAY_TRANSFORM: it applies only to frontend-owned "
-            "items");
+            RETRO_SAVE_VERDICT_IGNORED, "RETRO_SAVE_FLAG_RAW_ONLY",
+            "RAW_ONLY: it applies only to frontend-owned items");
+   if (known && (src->flags & RETRO_SAVE_FLAG_CORE_ENCODES) && !blob)
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_FLAGS,
+            RETRO_SAVE_VERDICT_IGNORED, "RETRO_SAVE_FLAG_CORE_ENCODES",
+            "CORE_ENCODES: it applies only to FRONTEND_BLOB items");
    if ((src->flags & RETRO_SAVE_FLAG_DIFF_OF_CONTENT) && !src->base_hash)
       save_items_find(c, i, src, RETRO_SAVE_FIELD_BASE_HASH,
             RETRO_SAVE_VERDICT_IGNORED, NULL,
@@ -1932,7 +1934,8 @@ static unsigned RETRO_CALLCONV save_items_get_no_issues(
 }
 
 bool save_items_get_frontend_interface(
-      struct retro_save_frontend_interface *fi, unsigned instance)
+      struct retro_save_frontend_interface *fi, unsigned instance,
+      unsigned compression)
 {
    if (!fi)
       return true;
@@ -1953,6 +1956,7 @@ bool save_items_get_frontend_interface(
    fi->notify            = save_items_notify;
    fi->get_issues        = instance == RETRO_SAVE_INSTANCE_PRIMARY
       ? save_items_get_issues : save_items_get_no_issues;
+   fi->compression       = compression;
    return true;
 }
 

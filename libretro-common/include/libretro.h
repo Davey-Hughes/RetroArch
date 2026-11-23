@@ -3961,11 +3961,15 @@ struct retro_hw_shared_context_interface
  *   records of its own, in folders of the save directory that it keeps for
  *   its own files, such as \c backups and \c records: a core puts no item
  *   there, and a frontend leaves out one that does; \c get_issues names the
- *   folder. It writes a file raw and whole unless the item carries
- *   \c RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM, and only when the bytes differ
- *   from the file, or, with no file, from the image it filled the item with,
- *   so no file appears for an untouched buffer and an in-game erase still
- *   reaches disk.
+ *   folder. It writes a file whole, raw unless the user chose to compress
+ *   save files and the item lacks \c RETRO_SAVE_FLAG_RAW_ONLY; a
+ *   \c RETRO_SAVE_FLAG_CORE_ENCODES blob under core-specific compression is
+ *   stored exactly as \c blob_save gave it. It writes only when the bytes
+ *   differ from the file, or, with no file, from the image it filled the
+ *   item with, so no file appears for an untouched buffer and an in-game
+ *   erase still reaches disk. A frontend reads every encoding it may have
+ *   written, so a change of the setting never stops a file from loading; a
+ *   file keeps its encoding until its bytes next change.
  *
  * @param[in] data <tt>const struct retro_save_interface *</tt>.
  * Behavior is undefined if \c NULL.
@@ -7792,9 +7796,9 @@ enum retro_save_write_timing
 /** Holds credentials or personal data. A frontend never uploads it. */
 #define RETRO_SAVE_FLAG_SENSITIVE              ((uint64_t)1 << 6)
 
-/** The frontend may store the file in another encoding (compressed). Without
- * it, frontend-owned files are written raw. */
-#define RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM ((uint64_t)1 << 7)
+/** Other programs read this file directly: a frontend writes it raw, whatever
+ * its save file compression. Frontend-owned items only. */
+#define RETRO_SAVE_FLAG_RAW_ONLY               ((uint64_t)1 << 7)
 
 /** The hardware shares this memory more widely than it is stored (a console
  * EEPROM stored per game). */
@@ -7812,6 +7816,13 @@ enum retro_save_write_timing
  * the one just before, and the core keeps the item's buffers and callbacks
  * working until \c retro_deinit. */
 #define RETRO_SAVE_FLAG_UNLOAD_WRITES          ((uint64_t)1 << 10)
+
+/** The blob's encoding is the core's own, compressed or not. When the user
+ * picks \c RETRO_SAVE_COMPRESSION_CORE, a frontend stores the bytes
+ * \c blob_save gives as they are; otherwise it treats them as any blob.
+ * \c RETRO_SAVE_STORAGE_FRONTEND_BLOB only. Such an encoding never begins
+ * with the bytes "#RZIPv". */
+#define RETRO_SAVE_FLAG_CORE_ENCODES           ((uint64_t)1 << 11)
 
 /** One memory block of a frontend-owned buffer. */
 struct retro_save_segment
@@ -8173,6 +8184,24 @@ struct retro_save_issue
 typedef unsigned (RETRO_CALLCONV *retro_save_get_issues_t)(
       const struct retro_save_issue **issues);
 
+/** What \c retro_save_frontend_interface::compression reports. */
+enum retro_save_compression
+{
+   /** Save files are written raw. */
+   RETRO_SAVE_COMPRESSION_OFF      = 0,
+
+   /** The frontend compresses the frontend-owned files it writes, except
+    * \c RETRO_SAVE_FLAG_RAW_ONLY items. Core-written files stay raw. */
+   RETRO_SAVE_COMPRESSION_STANDARD = 1,
+
+   /** As \c _STANDARD, but blobs marked \c RETRO_SAVE_FLAG_CORE_ENCODES are
+    * stored as the core encodes them, and a core may compress the files it
+    * writes itself in its own format. */
+   RETRO_SAVE_COMPRESSION_CORE     = 2,
+
+   RETRO_SAVE_COMPRESSION_DUMMY    = INT_MAX
+};
+
 /**
  * Filled by the frontend. Callbacks are valid after a \c true return from
  * \c RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE.
@@ -8200,6 +8229,11 @@ struct retro_save_frontend_interface
    retro_save_get_path_t   get_path;
    retro_save_notify_t     notify;
    retro_save_get_issues_t get_issues;
+
+   /** Out: \c enum retro_save_compression, the user's choice when the call
+    * was made. \c RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED reports a
+    * later change. */
+   unsigned compression;
 };
 
 /**
@@ -8273,6 +8307,25 @@ typedef bool (RETRO_CALLCONV *retro_save_blob_load_t)(unsigned item,
 
 struct retro_save_entry_interface;
 
+/** Events a frontend reports through \c retro_save_interface::frontend_event.
+ * A core ignores an event it does not know. */
+enum retro_save_frontend_event
+{
+   /** The user changed the save file compression: \c value is the new
+    * \c enum retro_save_compression. A core encodes the files it writes
+    * from then on; files already written may stay as they are, since every
+    * encoding it wrote must still load. */
+   RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED = 0,
+
+   RETRO_SAVE_FRONTEND_EVENT_DUMMY               = INT_MAX
+};
+
+/** Reports a \c retro_save_frontend_event with its value. Called on the main
+ * thread between \c retro_run calls, never inside another save callback, and
+ * only for a \c RETRO_SAVE_INSTANCE_PRIMARY instance. */
+typedef void (RETRO_CALLCONV *retro_save_frontend_event_t)(unsigned event,
+      uint64_t value);
+
 /**
  * Filled by the core. Optional callbacks may be \c NULL. Requests never
  * block: a long operation returns \c RETRO_SAVE_RESULT_PENDING and the
@@ -8306,6 +8359,8 @@ struct retro_save_interface
 
    /** Entry listing for containers and folders; \c NULL when none. */
    const struct retro_save_entry_interface *entries;
+
+   retro_save_frontend_event_t frontend_event; /* Optional - may be NULL */
 };
 
 /** What kind of save an entry is. */

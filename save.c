@@ -4098,8 +4098,7 @@ static struct save_item_files
 
 static bool save_item_stored_encoded(const save_item_t *it, bool compress)
 {
-   return compress
-      && (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM);
+   return compress && !(it->item.flags & RETRO_SAVE_FLAG_RAW_ONLY);
 }
 
 /* @o's file owed "unreadable" before it was refused: a refused image
@@ -6314,8 +6313,8 @@ static void autosave_job_unlend(autosave_t *h)
 
 /* The last images of items that left, before anything else writes
  * their files. Without @copy, one to copy for a type change waits. */
-static bool content_save_orphans(bool sync, bool rewrite, bool copy,
-      bool flush, bool kept)
+static bool content_save_orphans(bool compress, bool sync, bool rewrite,
+      bool copy, bool flush, bool kept)
 {
    unsigned i, k, ahead;
    unsigned first = 0;
@@ -6413,7 +6412,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
       {
          /* Already told: a menu or pause retry is quiet */
          bool ok = save_item_write(o->file, o->path, o->data, o->len,
-               &o->drop, o->encoded, sync, rewrite, copy, flush,
+               &o->drop, o->encoded && compress, sync, rewrite, copy, flush,
                kept && o->failed, NULL, NULL, NULL, o->torn);
          save_item_told_type(o->file, o->path);
          if (!ok)
@@ -6470,8 +6469,8 @@ static bool content_save_items(bool compress, bool sync, bool rewrite,
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
    save_files_rec_begin();
-   ret                         = content_save_orphans(sync, rewrite,
-         copy, flush, kept);
+   ret                         = content_save_orphans(compress, sync,
+         rewrite, copy, flush, kept);
    for (i = 0; set && i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up
             && save_items_frontend_owned(&set->items[i])
@@ -7049,8 +7048,8 @@ static bool save_item_same_file(const save_item_t *a,
          && save_items_frontend_owned(b)
          && a->item.storage == b->item.storage
          && string_is_equal(a->path, b->path)
-         &&    (a->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM)
-            == (b->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM);
+         &&    (a->item.flags & RETRO_SAVE_FLAG_RAW_ONLY)
+            == (b->item.flags & RETRO_SAVE_FLAG_RAW_ONLY);
 }
 
 /* Takes @image, @torn if taken while can_snapshot() said false; with
@@ -7091,8 +7090,7 @@ static void save_item_orphan_add(const save_item_t *it, unsigned item,
    o->initial      = r->initial;
    o->initial_crc  = r->initial_crc;
    o->initial_size = r->initial_size;
-   o->encoded      =
-      (it->item.flags & RETRO_SAVE_FLAG_FRONTEND_MAY_TRANSFORM) != 0;
+   o->encoded      = save_item_stored_encoded(it, true);
    o->copy_only    = false;
    o->copy_reason  = SAVE_BACKUP_CORE_CHANGED;
    o->item         = item;
@@ -8134,7 +8132,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
    if (is_sram_used)
    {
       save_files_unsynced = false;
-      content_save_orphans(true, rewrite, true, false, false);
+      content_save_orphans(compress_files, true, rewrite, true, false, false);
    }
    else
       save_item_orphans_recover(true);
