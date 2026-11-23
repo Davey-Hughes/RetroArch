@@ -18,6 +18,8 @@ static size_t fail_malloc_size;
 static bool fail_callocs;
 static bool fail_save_reallocs;
 static bool fail_items_reallocs;
+/* save.c's reallocs to fail_realloc_size bytes fail */
+static size_t fail_realloc_size;
 
 static void *io_test_malloc(size_t len)
 {
@@ -35,7 +37,7 @@ static void *io_test_calloc(size_t n, size_t len)
 
 static void *io_test_save_realloc(void *ptr, size_t len)
 {
-   if (fail_save_reallocs)
+   if (fail_save_reallocs || (len && len == fail_realloc_size))
       return NULL;
    return realloc(ptr, len);
 }
@@ -23582,6 +23584,287 @@ static void test_copy_lent_while_job_writes(void)
          "lent_writing: the old image lost, or not copied");
 }
 
+/* A cut while a copy job writes its image: a save meanwhile leaves the
+ * shorter image in memory (pass 0); once the job has ended (pass 1:
+ * before the cut), a save's job copies the file, which holds the cut
+ * bytes, then writes. Each cut's copy holds what the file held. */
+static void test_cut_after_handed(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16];
+      unsigned char first[12];
+      struct retro_save_item items[1];
+
+      start();
+      fill_bytes(file, sizeof(file), 0x30);
+      put(srm_path, file, sizeof(file));
+      items[0]       = buffer_item("srm", srm_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      CHECK(event_load_save_files(false), "cut_after_handed: not loaded");
+      wram[0] = 0x11;
+      memcpy(first, image(), sizeof(first));
+      if (!pass)
+         worker_rename(srm_path, 2);
+      CHECK(save_files_now() && one_job(), "cut_after_handed: no job");
+      if (!pass)
+         wait_rename_held();
+      else
+         jobs_done();
+      items[0].num_segments = 1;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      wram[1] = 0x22;
+      CHECK(pass ? save_files_now()
+                 : !save_files_now() && event_save_files_in_memory(),
+            "cut_after_handed: the save");
+      if (!pass)
+      {
+         CHECK(     one_job() && holds(srm_path, file, sizeof(file))
+               && !recovered(), "cut_after_handed: handed past the cut");
+         retro_atomic_store_release_int(&worker_rename_mode, 0);
+         jobs_done();
+         worker_rename(NULL, 0);
+         CHECK(holds(srm_path, first, sizeof(first)),
+               "cut_after_handed: the job's image not written");
+         CHECK(save_files_now(), "cut_after_handed: the next save");
+      }
+      jobs_done();
+      CHECK(holds(srm_path, wram, 8), "cut_after_handed: not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 2
+            && holding(BACKUPS, file, sizeof(file)) == 1
+            && holding(BACKUPS, first, sizeof(first)) == 1
+            && !recovered() && !errors(),
+            "cut_after_handed: the cut bytes not copied first");
+   }
+}
+
+/* A type change while a copy job makes its copy, then two saves: the
+ * first lends the job the old type's image, listed until it is
+ * copied, and hands it the new type's; the second's image takes that
+ * one's place and keeps the lent copy. One copy of each, the newest written, the type change
+ * named once. */
+static void test_handed_twice_keeps_copy(void)
+{
+   unsigned char file[12];
+   unsigned char old[12];
+   bool main = false;
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0]        = buffer_item("a", srm_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "handed_twice: not loaded");
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "handed_twice: no job");
+   wait_copy_held();
+   wram[1] = 0x45;
+   memcpy(old, image(), sizeof(old));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(     save_files_now() && one_job()
+         && save_item_files.num_orphans == 1
+         && save_item_files.orphans[0].job == autosave_state.retired[0]
+         && autosave_state.retired[0]->copy
+            == save_item_files.orphans[0].data,
+         "handed_twice: the old image not lent");
+   wram[3] = 0x55;
+   CHECK(     save_files_now() && one_job()
+         && save_item_files.num_orphans == 1,
+         "handed_twice: the second save");
+   CHECK(holds(srm_path, file, sizeof(file)) && !recovered(),
+         "handed_twice: written before its copies");
+   copy_rename(false);
+   jobs_done();
+   CHECK(holds(srm_path, image(), 12), "handed_twice: newest not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && holding(BACKUPS, old, sizeof(old)) == 1
+         && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+         && !save_item_files.num_orphans && !recovered() && !errors(),
+         "handed_twice: the lent copy lost, or a copy named twice");
+}
+
+/* Two saves after a cut while a copy job holds its image in its copy:
+ * each newer image takes the older one's place, and the job copies
+ * the file once, then writes the newest. */
+static void test_cut_handed_twice(void)
+{
+   unsigned char file[16];
+   bool main = false;
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x30);
+   put(srm_path, file, sizeof(file));
+   items[0]       = buffer_item("srm", srm_path);
+   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "cut_twice: not loaded");
+   wram[0] = 0x11;
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(), "cut_twice: no job");
+   wait_copy_held();
+   items[0].num_segments = 1;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] = 0x22;
+   CHECK(save_files_now() && one_job(), "cut_twice: the first save");
+   wram[2] = 0x33;
+   CHECK(save_files_now() && one_job(), "cut_twice: the second save");
+   CHECK(holds(srm_path, file, sizeof(file)), "cut_twice: written first");
+   copy_rename(false);
+   jobs_done();
+   CHECK(holds(srm_path, wram, 8), "cut_twice: newest not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && !recovered() && !errors(),
+         "cut_twice: the file not copied once");
+   wram[3] = 0x44;
+   CHECK(     save_files_now() && !autosave_state.num_retired
+         && holds(srm_path, wram, 8)
+         && copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1,
+         "cut_twice: copied again");
+}
+
+/* No memory to hand the new type's image to the copy job a state
+ * load's flush started for the old type's: the image, which the load
+ * will replace, waits in the job's later slot, taken by pointer, and
+ * is written once the job has copied the old image. Nothing recovered,
+ * the type change named once. The next save writes the memory. */
+static void test_hand_no_memory(void)
+{
+   unsigned char file[12];
+   unsigned char old[12];
+   unsigned char want[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   items[0] = card_item("a", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   card[0] ^= 0xff;
+   memcpy(old, file, sizeof(old));
+   old[0]   = card[0];
+   items[0] = buffer_item("b", srm_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] ^= 0xff;
+   memcpy(want, image(), sizeof(want));
+   /* Room on the retired list, so only the hand allocates */
+   autosave_state.retired = (autosave_t**)realloc(autosave_state.retired,
+         4 * sizeof(*autosave_state.retired));
+   autosave_state.retired_cap = 4;
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   fail_realloc_size = sizeof(want);
+   event_flush_save_files(true, false, 0);
+   fail_realloc_size = 0;
+   CHECK(     one_job() && autosave_state.retired[0]->later
+         && !autosave_state.retired[0]->final,
+         "hand_no_memory: no job, or the image not waiting");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(     holds(srm_path, want, sizeof(want))
+         && holding(BACKUPS, old, sizeof(old)) == 1,
+         "hand_no_memory: the flush's image lost, or the old not copied");
+   CHECK(     !recovered() && !notices(MSG_SAVE_WRITE_RECOVERED)
+         && !errors(),
+         "hand_no_memory: the flush's image recovered, or told");
+   wram[2] ^= 0xff;
+   CHECK(     save_files_now() && !autosave_state.num_retired
+         && holds(srm_path, image(), 12),
+         "hand_no_memory: not written by the next save");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && !holding(BACKUPS, want, sizeof(want)) && !recovered()
+         && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
+         "hand_no_memory: copied twice, or not named once");
+}
+
+/* A type change while the old type's retired writer still writes its
+ * last image, then the new type's item leaves: its last image waits
+ * for the writer, only in memory, and the save after it ends copies
+ * the file, which holds the old type's last image, then writes it.
+ * When that copy fails (pass 1), it waits in memory and in the held
+ * file, and is written once the copy is made. */
+static void test_carried_orphan(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char want[12];
+      unsigned char last[12];
+      struct retro_save_item items[1];
+      const char *path = pass ? blk_srm : sav_path;
+      const char *dir  = pass ? BLK "/backups" : BACKUPS;
+      autosave_t *h;
+
+      start();
+      if (pass)
+         path_mkdir(BLK);
+      items[0]        = buffer_item("a", path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(path, 2);
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      wait_rename_held();
+      event_save_items_fill(false);
+      wram[2] = 9;
+      memcpy(last, image(), sizeof(last));
+      items[0] = card_item("card", card_path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(save_item_files.num_orphans == 1, "carried_orphan: no orphan");
+      CHECK(     !save_files_now() && event_save_files_in_memory()
+            && save_item_files.num_orphans == 1
+            && autosave_state.num_retired == 1,
+            "carried_orphan: written beside the writer");
+      writer_ended(h);
+      autosave_deinit();
+      CHECK(holds(path, want, sizeof(want)),
+            "carried_orphan: the old type's last image not written");
+      if (pass)
+      {
+         block_copies(true);
+         CHECK(     !save_files_now() && save_item_files.num_orphans == 1
+               && holds(path, want, sizeof(want)) && recovered() == 1
+               && holding("cfg/recovery", last, sizeof(last)) == 1
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "carried_orphan: written uncopied, not held, or dropped");
+         block_copies(false);
+      }
+      CHECK(save_files_now() && !save_item_files.num_orphans,
+            "carried_orphan: still waiting");
+      CHECK(     holds(path, last, sizeof(last))
+            && copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(dir, want, sizeof(want)) == 1
+            && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+            && recovered() == pass,
+            "carried_orphan: the old type not copied, or the last lost");
+   }
+}
+
 #endif
 
 int main(void)
@@ -24053,6 +24336,11 @@ int main(void)
    test_worker_copy_fails();
    test_carrier_final_and_copy_fail();
    test_copy_lent_while_job_writes();
+   test_cut_after_handed();
+   test_handed_twice_keeps_copy();
+   test_cut_handed_twice();
+   test_hand_no_memory();
+   test_carried_orphan();
 #endif
 
    save_items_clear();
