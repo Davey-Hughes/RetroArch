@@ -562,20 +562,12 @@ static void save_file_lent_end(struct save_file *f, const char *rec)
          return;
 }
 
-/* Lent file *@lent holds just the @len bytes it stands for: lent
- * whole, it holds the end a cut image drops too */
-static bool save_file_lent_fits(char **lent, size_t len)
-{
-   return lent && *lent && path_get_size(*lent) == (int64_t)len;
-}
-
-/* save_backups_recover_new(), or lent file *@lent, which then is it,
- * if it holds just these bytes */
+/* save_backups_recover_new(), or lent file *@lent, which then is it */
 static size_t save_file_recover_new(struct save_file *f, char *s,
       size_t len, const char *path, const void *data, size_t data_len,
       bool sync, char **lent)
 {
-   if (!save_file_lent_fits(lent, data_len))
+   if (!lent || !*lent)
       return save_backups_recover_new(s, len, path, data, data_len, sync);
    strlcpy(s, *lent, len);
    free(*lent);
@@ -585,12 +577,12 @@ static size_t save_file_recover_new(struct save_file *f, char *s,
 }
 
 /* save_backups_recover_found() past live lent files; a new file is
- * lent file *@lent if it holds just these bytes */
+ * lent file *@lent if any */
 static size_t save_file_recover_found(struct save_file *f, char *s,
       size_t len, const char *path, const void *data, size_t data_len,
       bool sync, bool *existing, char **lent)
 {
-   if (!save_file_lent_fits(lent, data_len))
+   if (!lent || !*lent)
       return save_backups_recover_found(s, len, path, data, data_len,
             sync, existing, save_file_not_lent, f);
    if ((*existing = save_backups_recovered(s, len, path, data, data_len,
@@ -654,7 +646,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
  * recovery file while a copy @path owes fails: made once (with @make),
  * then replaced as the image changes. Never over another era's image.
  * False when no file holds it. @rec, when given, names the held file.
- * A made one is lent file *@lent if it holds just these bytes. */
+ * A made one is lent file *@lent, if any. */
 static bool save_file_hold_named(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make, int era,
       char *rec, size_t rec_len, char **lent)
@@ -1601,6 +1593,13 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
    *rec = NULL;
 }
 
+/* Lent file *@lent holds just the @len bytes it stands for: lent
+ * whole, it holds the end a cut image drops too */
+static bool save_file_lent_fits(char **lent, size_t len)
+{
+   return lent && *lent && path_get_size(*lent) == (int64_t)len;
+}
+
 /* A flush's image that could not be written: no later check has it. An
  * existing recovery file holding it wins; else, when its lent file
  * *@lent holds more (the end a cut drops), a file of its own is made;
@@ -1657,9 +1656,8 @@ static bool autosave_recover(autosave_t *save, char **lent,
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
- * file, which its lent file *@rec becomes when one is made and it
- * holds just @image; else the lent file goes. False when that file does
- * not hold it. */
+ * file, which its lent file *@rec becomes when one is made; else the
+ * lent file goes. False when that file does not hold it. */
 static bool autosave_hold(autosave_t *h, char **rec, const void *image,
       size_t len, int era)
 {
@@ -3520,13 +3518,12 @@ static bool save_file_recover(struct save_file *f, const char *path,
 
 #ifdef HAVE_THREADS
 /* An image a worker did not take goes to a recovery file: its lent
- * file *@lent, if it holds just this image, unless an existing one
- * holds it. A save of the files says it is only in memory. */
+ * file *@lent, if any, unless an existing one holds it. A save of the
+ * files says it is only in memory. */
 static bool autosave_flush_refused(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, char **lent)
 {
-   char *rec = save_file_lent_fits(lent, len)
-      ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   char *rec = lent && *lent ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (rec)
    {
       if (save_backups_recovered(rec, PATH_MAX_LENGTH, path, data, len,
@@ -3546,8 +3543,8 @@ static bool autosave_flush_refused(struct save_file *f, const char *path,
    }
    else
    {
-      save_file_recover(f, path, data, len, sync);
       autosave_lent_drop(f, lent);
+      save_file_recover(f, path, data, len, sync);
    }
    save_files_in_memory = true;
    return false;
@@ -5874,7 +5871,6 @@ static void autosave_item_owe(autosave_t *h, int owed)
    fill                 = h->flush_fill;
    h->snapshot_last     = false;
    h->flush_size[fill]  = 0;
-   h->flush_lent[fill]  = false;
    h->flush_owed[fill]  = owed;
    h->flush_fill        = !fill;
    retro_atomic_store_release_int(&h->flush[fill],
