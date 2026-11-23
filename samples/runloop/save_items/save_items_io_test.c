@@ -24589,6 +24589,91 @@ static void test_worker_lent_file(void)
    }
 }
 
+/* An item's live worker given an unsynced save's image whose copy
+ * fails holds it as a copy job does (E29/E30): its lent file becomes
+ * the file's held file (pass 0, a blanked save's first), or the
+ * image replaces what the main thread held there (pass 1); later
+ * failures replace it, named once. Pass 2: two items' workers fail in
+ * one save, one notice. */
+static void test_worker_lent_held(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char file[12], other[20], cfile[6];
+      struct retro_save_item items[2];
+      autosave_t *h;
+      autosave_t *h2 = NULL;
+      unsigned n     = pass == 2 ? 2 : 1;
+      unsigned k;
+
+      start();
+      path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0xb0);
+      fill_bytes(other, sizeof(other), 0xd0);
+      fill_bytes(cfile, sizeof(cfile), 0x60);
+      put(blk_srm, file, sizeof(file));
+      put(blk_flash, cfile, sizeof(cfile));
+      items[0] = buffer_item("srm", blk_srm);
+      items[1] = card_item("card", blk_flash);
+      register_items(items, n);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (n == 2)
+      {
+         if (!(h2 = save_item_files.files[1].autosave))
+         {
+            CHECK(0, "worker_lent_held: no second worker");
+            autosave_deinit();
+            return;
+         }
+         wait_requested(h2);
+         h2->interval = 0;
+      }
+      if (pass == 1)
+         put(blk_srm, other, sizeof(other));
+      else
+      {
+         memset(wram, 0, sizeof(wram));
+         memset(iram, 0, sizeof(iram));
+         memset(card, 0, sizeof(card));
+      }
+      block_copies(true);
+      for (k = 1; k < 4; k++)
+      {
+         wram[0] = (unsigned char)(k - 1);
+         card[0] = (unsigned char)(k - 1);
+         save_unsynced();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         autosave_check();
+         wait_worker_done(h);
+         if (h2)
+            wait_worker_done(h2);
+         CHECK(     recovered() == n
+               && holding("cfg/recovery", image(), 12) == 1
+               && (n == 1 || holding("cfg/recovery", card, sizeof(card))
+                  == 1)
+               && notices(n == 2 ? MSG_SAVES_WRITE_RECOVERED
+                  : MSG_SAVE_WRITE_RECOVERED) == 1
+               && (n == 1 || !notices(MSG_SAVE_WRITE_RECOVERED))
+               && !notices(MSG_SAVE_BACKUP_FAILED),
+               k == 1
+               ? "worker_lent_held: not held, or not named"
+               : "worker_lent_held: piled up, or named again");
+      }
+      block_copies(false);
+      wram[0] = 9;
+      save_unsynced();
+      wait_worker_done(h);
+      CHECK(holds(blk_srm, image(), 12),
+            "worker_lent_held: not written once copied");
+      autosave_deinit();
+   }
+}
+
 #endif
 
 int main(void)
@@ -25076,6 +25161,7 @@ int main(void)
    test_given_back_close();
    test_job_lent_file();
    test_worker_lent_file();
+   test_worker_lent_held();
 #endif
 
    save_items_clear();

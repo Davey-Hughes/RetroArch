@@ -1755,7 +1755,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
       if (save->job && !paid && save->file)
          save->job_held = true;
       else if (!(hold && !paid && save->file
-            && autosave_hold(save, NULL, image, len, era)))
+            && autosave_hold(save, rec, image, len, era)))
          autosave_recover(save, rec, image, len, !paid);
    }
    /* An item's pay that only met a copy under way failed none */
