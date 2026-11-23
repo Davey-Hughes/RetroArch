@@ -22898,7 +22898,7 @@ static void test_type_changes_each_told(void)
  * later slot, the newer in place of the older, and is written right
  * after the job's write. Nothing is recovered or told, no copy is made
  * on the main thread, and each put-back restores its own load's
- * image. */
+ * image. The next save backs up the newest load's image first. */
 static void test_state_load_job_later(void)
 {
    const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
@@ -22958,6 +22958,13 @@ static void test_state_load_job_later(void)
          && !notices(MSG_SAVE_WRITE_FAILED)
          && !notices(MSG_SAVE_BACKUP_FAILED),
          "job_later: recovered or told at the end");
+   wram[0] = 0x40;
+   CHECK(save_files_now() && one_job(), "job_later: no job after");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 2
+         && holding(BACKUPS, newest, sizeof(newest)) == 1,
+         "job_later: the newest load's save not backed up");
 }
 
 /* A replay played twice within a copy job's run: the second playback's
@@ -23980,6 +23987,48 @@ static void test_close_join_copies(void)
    }
 }
 
+/* A save a copy job refuses while it writes its image, not a state
+ * load's (that waits in the job's later slot), is kept as the item's
+ * stopped image, only in memory: the close while the game is saving
+ * writes it, not the memory, which goes to a recovery file. */
+static void test_close_job_refused(void)
+{
+   unsigned char file[12];
+   unsigned char put_by_job[12];
+   unsigned char refused[12];
+   unsigned char mid[12];
+
+   start();
+   use_can_snapshot = true;
+   blanked_item(srm_path, file, sizeof(file));
+   worker_rename(srm_path, 2);
+   CHECK(save_files_now() && one_job(), "job_refused: no job");
+   memcpy(put_by_job, image(), sizeof(put_by_job));
+   wait_rename_held();
+   wram[0] = 0x51;
+   memcpy(refused, image(), sizeof(refused));
+   CHECK(     !save_files_now() && event_save_files_in_memory()
+         && one_job() && save_item_files.files[0].stopped
+         && !holds(srm_path, put_by_job, 12),
+         "job_refused: written beside its job, or not kept");
+   snapshot_ready = false;
+   wram[1]        = 0x52;
+   memcpy(mid, image(), sizeof(mid));
+   retired_release();
+   CHECK(holds(srm_path, put_by_job, 12),
+         "job_refused: the second hand taken");
+   autosave_deinit();
+   close_items();
+   CHECK(!holds(srm_path, mid, 12),
+         "job_refused: mid-save memory over the job's image");
+   CHECK(holds(srm_path, refused, 12),
+         "job_refused: the refused image not written");
+   CHECK(     recovered() == 1 && holding("cfg/recovery", mid, 12) == 1
+         && notices(MSG_SAVE_RECOVERY_NEWER) == 1,
+         "job_refused: the memory not set aside once, or not told");
+   event_save_items_deinit();
+}
+
 /* At the close, an old type's image waiting to be copied and the new
  * type's blank image, whose file owes a copy: the close joins any job
  * first (pass 1: one still copying the file from an earlier save),
@@ -24585,6 +24634,7 @@ int main(void)
    test_hand_no_memory();
    test_carried_orphan();
    test_close_join_copies();
+   test_close_job_refused();
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();
 #endif
