@@ -24925,6 +24925,13 @@ static void test_job_lent_file(void)
       if (pass)
          copies_fail(true);
       copy_rename(false);
+      if (!pass && one_job())
+      {
+         sthread_join(autosave_state.retired[0]->thread);
+         autosave_state.retired[0]->thread = NULL;
+         CHECK(holds(srm_path, image(), 12) && !recovered(),
+               "job_lent: a lent file left until the reap");
+      }
       jobs_done();
       copies_fail(false);
       if (!pass)
