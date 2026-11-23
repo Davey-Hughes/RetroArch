@@ -21805,6 +21805,8 @@ static void test_copy_made_after_held(void)
       wram[0] = 0x51;
       CHECK(!save_files_now() && one_job(),
             "made_after_held: a save after a failed copy not failed");
+      CHECK(event_save_files_held() && !event_save_files_in_memory(),
+            "made_after_held: a save after a failed copy not said held");
       jobs_done();
       CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
             && holding("cfg/recovery", image(), 12) == 1,
@@ -21813,6 +21815,8 @@ static void test_copy_made_after_held(void)
       wram[0] = 0x52;
       CHECK(!save_files_now() && one_job(),
             "made_after_held: the first save once copies work not failed");
+      CHECK(event_save_files_held() && !event_save_files_in_memory(),
+            "made_after_held: the first save once copies work not said held");
       jobs_done();
       CHECK(     holds(blk_srm, image(), 12)
             && copies(BLK "/backups", SAVE_BACKUP_BLANKED, NULL, 0) == 1,
@@ -21826,6 +21830,8 @@ static void test_copy_made_after_held(void)
       }
       CHECK(save_files_now() && one_job(),
             "made_after_held: a save once copied failed");
+      CHECK(!event_save_files_held(),
+            "made_after_held: a save once copied said held");
       if (pass)
       {
          wram[0] = 0x54;
@@ -21877,6 +21883,9 @@ static void test_cut_hand_failing(void)
    CHECK(!save_files_now(),
          "cut_hand_failing: a save handed to the worker's cut copy after "
          "a failed copy not failed");
+   CHECK(event_save_files_held(),
+         "cut_hand_failing: a save handed to the worker's cut copy not "
+         "said held");
    copy_rename(false);
    wait_worker_done(h);
    CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
@@ -21919,6 +21928,8 @@ static void test_copy_failed_hands_writer(void)
          CHECK(!save_unsynced(),
                "hands_writer: a save handed to its worker after a failed "
                "copy not failed");
+         CHECK(event_save_files_held(),
+               "hands_writer: a save handed to its worker not said held");
          wait_worker_done(h);
          autosave_check();
          wait_worker_done(h);
@@ -21928,6 +21939,9 @@ static void test_copy_failed_hands_writer(void)
          CHECK(!save_files(),
                "hands_writer: a synced save its worker writes after a "
                "failed copy not failed");
+         CHECK(event_save_files_held(),
+               "hands_writer: a synced save its worker writes not said "
+               "held");
          wait_worker_done(h);
          autosave_check();
          wait_worker_done(h);
@@ -21962,6 +21976,9 @@ static void test_copy_failed_hands_writer(void)
       CHECK(!save_files_now() && autosave_state.num_retired == 1,
             "hands_writer: a save handed to its retired writer after a "
             "failed copy not failed");
+      CHECK(event_save_files_held(),
+            "hands_writer: a save handed to its retired writer not said "
+            "held");
       copy_rename(false);
       retired_gone();
       CHECK(     holds(srm_path, image(), 12)

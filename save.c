@@ -5062,6 +5062,17 @@ void event_save_items_ran(void)
    }
 }
 
+#ifdef HAVE_THREADS
+/* A handed save fails while its file's last copy failed: its caller
+ * is told the image is held. */
+static bool save_item_handed(bool failing)
+{
+   if (failing)
+      save_files_held = true;
+   return !failing;
+}
+#endif
+
 /* @data to @path, after the copies @f owes. With @drop, its last
  * *@drop bytes go once the file is copied for the cut; while that copy
  * fails they are written too, *@drop becomes 0, and the copy stays
@@ -5095,7 +5106,8 @@ static bool save_item_write(struct save_file *f, const char *path,
          if (!took)
             return autosave_flush_refused(f, path, data, len, sync);
          content_save_written();
-         return !retro_atomic_load_acquire_int(&f->copy_failed);
+         return save_item_handed(
+               retro_atomic_load_acquire_int(&f->copy_failed) != 0);
       }
 #endif
       else if (f && copy && unpaid == (1 << SAVE_BACKUP_CUT))
@@ -5343,7 +5355,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             save_item_aside_handed(set, i, data, len - drop);
          else if (!lend)
             free(data);
-         return handed > 0 ? !failing : flush;
+         return handed > 0 ? save_item_handed(failing) : flush;
       }
    }
    else
@@ -5371,7 +5383,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             autosave_flush_refused(r->file, it->path, data, len, sync);
          if (!lend)
             free(data);
-         return took && !failing;
+         return took && save_item_handed(failing);
       }
       /* A lent image stays the put-back's too, not copied. Never
        * beside a closed writer not yet freed: one writer per file. */
@@ -5383,7 +5395,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       {
          r->settled = settled;
          content_save_written();
-         return !failing;
+         return save_item_handed(failing);
       }
    }
    /* Memory that stays as it is, a state load's image, a file written
@@ -5406,7 +5418,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_item_aside_handed(set, i, data, len - drop);
       else if (!lend)
          free(data);
-      return took && !failing;
+      return took && save_item_handed(failing);
    }
    live = autosave_main_write_handle(r->autosave);
    if (r->autosave)
