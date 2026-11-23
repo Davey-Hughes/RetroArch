@@ -1419,12 +1419,12 @@ static bool autosave_flush_waiting(autosave_t *save)
          & AUTOSAVE_FLUSH_FULL) != 0;
 }
 
-/* A join of @save's worker, or of one it replaced, would wait for a
- * write. */
+/* A join of @save's worker, or of one it replaced, could wait for a
+ * write: the worker is not idle, waiting for the copy it asked for. */
 static bool autosave_writing(autosave_t *save)
 {
    return   save->prev
-         || retro_atomic_load_seq_cst_int(&save->committing)
+         || !retro_atomic_load_acquire_int(&save->snapshot_requested)
          || autosave_flush_waiting(save);
 }
 
@@ -2894,8 +2894,10 @@ void autosave_check(void)
       }
       save_file_settle_held(handle->file);
       /* The worker asked and is waiting: the snapshot is ours to fill
-       * until the flag clears. */
-      if (     !retro_atomic_load_acquire_int(&handle->snapshot_requested)
+       * until the flag clears. None while a restart waits, so each
+       * worker comes to wait idle. */
+      if (     autosave_state.restart
+            || !retro_atomic_load_acquire_int(&handle->snapshot_requested)
             || (task_save_files && save_item_slot_held(i)))
          continue;
       /* A core may move or resize its memory at any time. */
@@ -6787,7 +6789,8 @@ static void autosave_items_check(void)
       save_file_settle_held(h->file);
       save_file_check_notices(h->file, h->path, false);
       save_item_show_type(h->file, h->path, false);
-      if (     !retro_atomic_load_acquire_int(&h->snapshot_requested)
+      if (     autosave_state.restart
+            || !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || autosave_flush_waiting(h)
             || !autosave_fill_item(h))
          continue;

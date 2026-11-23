@@ -24919,26 +24919,71 @@ static void test_compression_restart_locked(void)
 }
 
 /* A change of the compression mode while an item's worker is held in
- * its image's rename (pass 0), or a copy job in its copy with an image
- * handed to it (pass 1): nothing is joined while held, and autosave
- * starts again at a later check. The held image lands once, its copy
- * is made once, and the newest is written in the new mode. A restart
- * still waiting when autosave ends is dropped (pass 2). */
+ * its image's rename (pass 0), a copy job in its copy with an image
+ * handed to it (pass 1), or a worker in the copy it makes before its
+ * write (pass 3, other workers idle): nothing is joined while held,
+ * no copy is served meanwhile, and autosave starts again at a later
+ * check. The held image lands once, its copy is made once, and the
+ * newest is written in the new mode. A restart still waiting when
+ * autosave ends is dropped (pass 2). */
 static void test_compression_restart(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
       unsigned char file[12];
       unsigned char held[12];
-      struct retro_save_item items[1];
+      struct retro_save_item items[2];
       bool main = false;
       sthread_t *t;
       unsigned i, n;
       autosave_t *h;
+      autosave_t *b = NULL;
+      autosave_t *c = NULL;
 
       start();
-      if (pass != 1)
+      if (pass == 3)
+      {
+         unsigned char other[16];
+         int64_t mtime = 0;
+         fill_bytes(file, sizeof(file), 0x60);
+         put(srm_path, file, sizeof(file));
+         CHECK(     path_get_mtime(srm_path, &mtime)
+               && path_set_mtime(srm_path, mtime - 60),
+               "restart: cannot age the file");
+         legacy_size = 4;
+         path_init_savefile_rtc(sav_path);
+         items[0] = buffer_item("srm", srm_path);
+         items[1] = buffer_item("b", b_path);
+         register_items(items, 2);
+         event_load_save_files(false);
+         if (!(h = start_autosave(false)))
+            return;
+         if (     !(b = save_item_files.files[1].autosave)
+               || !(c = autosave_state.list[0]))
+         {
+            CHECK(0, "restart: no other workers");
+            return;
+         }
+         wait_requested(b);
+         wait_requested(c);
+         b->interval = 0;
+         c->interval = 0;
+         fill_bytes(other, sizeof(other), 0x90);
+         put(srm_path, other, sizeof(other));
+         copy_rename(true);
+         wram[0] = 1;
+         memcpy(held, image(), sizeof(held));
+         autosave_lock();
+         autosave_unlock();
+         wait_copy_held();
+         wait_requested(b);
+         wait_requested(c);
+         /* A copy served now leaves its flag clear while it rests */
+         b->interval = 3600;
+         c->interval = 3600;
+      }
+      else if (pass != 1)
       {
          fill_bytes(file, sizeof(file), 0x60);
          put(srm_path, file, sizeof(file));
@@ -24978,6 +25023,10 @@ static void test_compression_restart(void)
             && autosave_state.restart
             && autosave_state.compression == RETRO_SAVE_COMPRESSION_OFF,
             "restart: joined or restarted while held");
+      if (pass == 3 && autosave_state.restart)
+         CHECK(     retro_atomic_load_acquire_int(&b->snapshot_requested)
+               && retro_atomic_load_acquire_int(&c->snapshot_requested),
+               "restart: a copy served while the restart waits");
       worker_rename(NULL, 0);
       copy_rename(false);
       if (pass == 2)
@@ -25024,7 +25073,9 @@ static void test_compression_restart(void)
       CHECK(     is_rzip(srm_path) && reads_as(srm_path, image(), 12)
             && retro_atomic_load_acquire_int(&srm_renames) == (int)n + 2,
             "restart: the newest not written in the new mode");
-      CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == pass
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == (pass == 1)
+            && copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE, NULL, 0)
+               == (pass == 3)
             && !recovered() && !errors(),
             "restart: the copy not made once, or recovered");
       retro_atomic_store_release_int(&restart_lane_done, 1);
