@@ -100,6 +100,16 @@ static sthread_t *io_test_sthread_create(void (*fn)(void*), void *data)
    return sthread_create(fn, data);
 }
 #define sthread_create io_test_sthread_create
+
+/* Set at each join: the close has reached its join. */
+static retro_atomic_int_t thread_joined = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static void io_test_sthread_join(sthread_t *t)
+{
+   retro_atomic_store_release_int(&thread_joined, 1);
+   sthread_join(t);
+}
+#define sthread_join io_test_sthread_join
 #endif
 #define malloc io_test_malloc
 #define calloc io_test_calloc
@@ -23865,6 +23875,239 @@ static void test_carried_orphan(void)
    }
 }
 
+/* Lets the held copy go once the close joins a thread, or after 5 s
+ * when none does. */
+static void release_at_join(void *data)
+{
+   unsigned i;
+   (void)data;
+   for (i = 0; i < 5000; i++)
+   {
+      if (retro_atomic_load_acquire_int(&thread_joined))
+         break;
+      retro_sleep(1);
+   }
+   copy_rename(false);
+}
+
+static sthread_t *close_at_join(void)
+{
+   retro_atomic_store_release_int(&thread_joined, 0);
+   return sthread_create(release_at_join, NULL);
+}
+
+/* The close joins a job still making its copy before its own save,
+ * which writes the newest image itself, copying nothing again. The
+ * game still saving at the close (passes 1-4), the file keeps what the
+ * job left, and the memory it did not take goes to a recovery file,
+ * named once, unless one holds it: the job's own image (1) or one
+ * handed to it (2), the memory changed since; the job's write failed,
+ * its image recovered (3); a synced save handed to the job, set aside
+ * until the final write saves it (4). */
+static void test_close_join_copies(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      unsigned char file[12];
+      unsigned char put_by_job[12];
+      unsigned char kept[12];
+      bool main  = false;
+      bool aside = pass == 1 || pass == 2;
+      sthread_t *t;
+      unsigned n;
+
+      start();
+      use_can_snapshot = pass > 0;
+      blanked_item(srm_path, file, sizeof(file));
+      copy_rename(true);
+      CHECK(save_files_copy_held(&main) && !main && one_job(),
+            "close_join: no job");
+      wait_copy_held();
+      n = notice_num;
+      if (pass == 2)
+      {
+         wram[0] = 0x51;
+         CHECK(save_files_now() && one_job(), "close_join: not handed");
+      }
+      if (pass == 4)
+      {
+         wram[0] = 0x51;
+         CHECK(save_files() && one_job() && recovered() == 1,
+               "close_join: a synced hand not set aside");
+      }
+      memcpy(put_by_job, image(), sizeof(put_by_job));
+      memcpy(kept, pass == 3 ? file : put_by_job, sizeof(kept));
+      snapshot_ready = !pass;
+      if (pass < 3)
+         wram[1] = 0x52;
+      if (pass == 3)
+         worker_rename(srm_path, 1);
+      t = close_at_join();
+      autosave_deinit();
+      CHECK(     !autosave_state.num_retired && holds(srm_path, kept, 12)
+            && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+            "close_join: the job's image not landed at the join");
+      CHECK(save_files(), "close_join: the close's save failed");
+      CHECK(holds(srm_path, pass ? kept : image(), 12),
+            pass ? "close_join: the settled image not kept"
+                 : "close_join: the newest not written");
+      snapshot_ready = !pass || pass == 4;
+      event_save_items_unloading(true, false);
+      event_save_items_final(true, false, false);
+      CHECK(holds(srm_path, pass ? kept : image(), 12),
+            "close_join: the final write changed the file");
+      copy_rename(false);
+      worker_rename(NULL, 0);
+      sthread_join(t);
+      jobs_done();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+            && holding(BACKUPS, file, sizeof(file)) == 1
+            &&    copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+               == 1u + (pass == 3)
+            && holding(BACKUPS, put_by_job, 12) == (pass == 3)
+            && !errors(),
+            "close_join: copied twice, or the job's image not recovered");
+      CHECK(     recovered() == (aside ? 1u : 0u)
+            && holding("cfg/recovery", image(), 12) == (aside ? 1u : 0u)
+            && notices(MSG_SAVE_RECOVERY_NEWER) == (aside ? 1u : 0u)
+            && notices(MSG_SAVE_WRITE_RECOVERED) == (pass == 3)
+            && notice_num == n + (aside || pass == 3),
+            "close_join: the memory not set aside once, or shown");
+      CHECK(logged('I', KEPT) == (pass ? 1u : 0u),
+            "close_join: kept not logged once");
+      event_save_items_deinit();
+   }
+}
+
+/* At the close, an old type's image waiting to be copied and the new
+ * type's blank image, whose file owes a copy: the close joins any job
+ * first (pass 1: one still copying the file from an earlier save),
+ * then its save copies the old image, then the file if still owed, on
+ * the main thread, and writes. Each copy once, the change named
+ * once. */
+static void test_close_orphan_and_record_owe_copy(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      unsigned char old[12];
+      bool main = false;
+      struct retro_save_item items[1];
+      sthread_t *t = NULL;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x60);
+      put(srm_path, file, sizeof(file));
+      items[0]        = buffer_item("a", srm_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      CHECK(event_load_save_files(false), "close_orphan: not loaded");
+      if (pass)
+      {
+         memset(wram, 0, sizeof(wram));
+         memset(iram, 0, sizeof(iram));
+         copy_rename(true);
+         CHECK(save_files_copy_held(&main) && !main && one_job(),
+               "close_orphan: no job");
+         wait_copy_held();
+      }
+      wram[1] = 0x45;
+      memcpy(old, image(), sizeof(old));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].copy_only,
+            "close_orphan: no old type's image");
+      memset(wram, 0, sizeof(wram));
+      memset(iram, 0, sizeof(iram));
+      if (pass)
+         t = close_at_join();
+      /* A job the close's save started stays at its start. */
+      held_start_fn = NULL;
+      retro_atomic_store_release_int(&thread_start_hold, 1);
+      autosave_deinit();
+      CHECK(!autosave_state.num_retired, "close_orphan: a job not joined");
+      CHECK(     save_files() && !save_item_files.num_orphans
+            && !autosave_state.num_retired,
+            "close_orphan: a job at the close, or the old image left");
+      retro_atomic_store_release_int(&thread_start_hold, 0);
+      if (t)
+      {
+         copy_rename(false);
+         sthread_join(t);
+      }
+      jobs_done();
+      CHECK(holds(srm_path, image(), 12), "close_orphan: new type not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BACKUPS, old, sizeof(old)) == 1
+            && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+            && holding(BACKUPS, file, sizeof(file)) == 1,
+            "close_orphan: a copy missing, twice or of the wrong image");
+      /* Pass 1: the job pays the file's own debt first, from the file
+       * (E16's cost), named too. */
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1 + pass
+            && !recovered() && !errors(),
+            "close_orphan: recovered, or not named once");
+   }
+}
+
+/* Save RAM given back by an item that left while a job still copied
+ * its file: the close joins the job, then its save writes the item's
+ * last image and save RAM after it (D102), the last image copied first
+ * (D22); nothing waits for a later write (E3). */
+static void test_given_back_close(void)
+{
+   static const unsigned char blank[12] = {0};
+   unsigned char file[12];
+   unsigned char last[12];
+   bool main = false;
+   struct retro_save_item items[1];
+   sthread_t *t;
+
+   start();
+   legacy_size = 12;
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "given_back_close: not loaded");
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   copy_rename(true);
+   save_files_copy_held(&main);
+   CHECK(!main && one_job(), "given_back_close: no job");
+   wait_copy_held();
+   wram[0] = 0x51;
+   memcpy(last, image(), sizeof(last));
+   register_items(NULL, 0);
+   event_save_items_fill(false);
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   t = close_at_join();
+   autosave_deinit();
+   CHECK(     !autosave_state.num_retired && holds(srm_path, blank, 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+         "given_back_close: the job's image not landed at the join");
+   save_files();
+   copy_rename(false);
+   sthread_join(t);
+   jobs_done();
+   CHECK(holds(srm_path, legacy_ram, 12) && !save_item_files.num_orphans,
+         "given_back_close: save RAM or the last image left for later");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1 && !recovered()
+         && !errors(),
+         "given_back_close: a copy missing or twice, or recovered");
+}
+
 #endif
 
 int main(void)
@@ -24341,6 +24584,9 @@ int main(void)
    test_cut_handed_twice();
    test_hand_no_memory();
    test_carried_orphan();
+   test_close_join_copies();
+   test_close_orphan_and_record_owe_copy();
+   test_given_back_close();
 #endif
 
    save_items_clear();

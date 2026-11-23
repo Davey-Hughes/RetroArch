@@ -40,6 +40,8 @@
  *          quiet), type changes and refused sets (typechange, typewait,
  *          tpakmove, dropset, dropnow, grow, typelost, typeretire), and
  *          can_snapshot (snapshot, cap).
+ *  depart  a core that stops registering the item in save RAM's
+ *          place: its last image is written, then save RAM over it.
  *  roots   a type change in retro_load_game(), before this content's
  *          copy folders are set: the copy lands in this content's.
  *  initname  a type named in retro_init(), another in retro_load_game():
@@ -2345,6 +2347,48 @@ static void lane_held(void)
 }
 #endif
 
+/* A core that stops registering the item in save RAM's place: the
+ * next save writes the item's last image, then save RAM, given back,
+ * over it, the longer image copied first (cut); the not-loaded copy
+ * save RAM's first write owes after the leave is that same file. Later
+ * saves and the close write save RAM, as before the interface. */
+static void lane_depart(void)
+{
+   static char b[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH];
+   unsigned char last[SRM_SIZE];
+   unsigned char ram[32];
+   unsigned before = failures;
+
+   lane_file(b, "depart", "srm");
+   filestream_write_file(b, pattern, SRM_SIZE);
+   mode_start("depart", bin);
+   memcpy(last, pattern, SRM_SIZE);
+   last[1]        = 0x44;
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(copied(b, SAVE_BACKUP_CUT, last, SRM_SIZE),
+         "depart: no copy of the last image");
+   CHECK(file_holds(b, core_wram(), 32), "depart: save RAM not saved");
+   CHECK(log_count("(cut) before writing it") == 1,
+         "depart: the copy not logged once");
+   CHECK(log_count("(not-loaded) before writing it") == 1,
+         "depart: save RAM's first write not owed a copy");
+   core_wram()[3] = 0x33;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(file_holds(b, core_wram(), 32), "depart: a later save not saved");
+   core_wram()[4] = 0x55;
+   memcpy(ram, core_wram(), sizeof(ram));
+   switch_to(idle_bin);
+   CHECK(file_holds(b, ram, sizeof(ram)), "depart: the close not saved");
+   CHECK(copied(b, SAVE_BACKUP_CUT, last, SRM_SIZE),
+         "depart: the copy changed");
+   CHECK(lane_files(b, SAVE_BACKUP_REASON_LAST, 1, 0), "depart: files");
+   filestream_delete(b);
+   filestream_delete(bin);
+   printf("[%s] depart\n", failures == before ? "ok" : "FAIL");
+}
+
 /* Quitting with item workers running: the last images are written,
  * and (under SANITIZER) nothing reads a save file's record or an item
  * buffer after the close frees it. */
@@ -2565,6 +2609,7 @@ int main(int argc, char *argv[])
 #ifndef _WIN32
    lane_initname();
 #endif
+   lane_depart();
 #ifdef HAVE_CLOUDSYNC
    lane_held();
 #endif
