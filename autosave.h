@@ -33,6 +33,10 @@ void autosave_check(void);
 
 bool autosave_init(bool compress_files, unsigned autosave_interval);
 
+/* A change of the compression mode (enum retro_save_compression):
+ * autosave starts again in it once no writer is busy. */
+void autosave_restart(unsigned compression);
+
 void autosave_deinit(void);
 
 /* autosave_deinit() before an autosave_init(): it starts unwritten each

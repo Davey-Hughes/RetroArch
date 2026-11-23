@@ -8239,6 +8239,8 @@ static retro_atomic_int_t short_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* Every rename into the copies' folder fails while set */
 static retro_atomic_int_t copy_renames_fail =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+/* Temporaries renamed over srm_path */
+static retro_atomic_int_t srm_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* An open of srm_path itself for writing (in place) held while set */
 static bool open_hooked;
 static retro_atomic_int_t open_hold_mode =
@@ -8378,6 +8380,8 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
    if (     retro_atomic_load_acquire_int(&copy_renames_fail)
          && strstr(new_path, backups_dir))
       return -1;
+   if (string_is_equal(new_path, srm_path))
+      retro_atomic_fetch_add_seq_cst_int(&srm_renames, 1);
    ret = retro_vfs_file_rename_impl(old_path, new_path);
    if (!ret && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_puts, 1);
@@ -21760,6 +21764,98 @@ static void test_compression_changed_called(void)
    event_save_items_deinit();
 }
 
+/* Each mode and item kind: the file holds the image raw, rzip, or as
+ * blob_save gave it (a CORE_ENCODES blob under _CORE, also once it has
+ * left its item), and reads back under any mode. CORE_ENCODES is
+ * ignored on a buffer. */
+static void test_compression_matrix(void)
+{
+   unsigned mode, kind;
+   for (mode = RETRO_SAVE_COMPRESSION_OFF;
+         mode <= RETRO_SAVE_COMPRESSION_CORE; mode++)
+      for (kind = 0; kind < 6; kind++)
+      {
+         unsigned char want[16];
+         struct retro_save_item items[1];
+         struct retro_save_item other[1];
+         bool blob    = kind == 2 || kind == 3 || kind == 5;
+         bool encodes = kind == 2 || kind == 4 || kind == 5;
+         bool rzip    =    mode != RETRO_SAVE_COMPRESSION_OFF && kind != 1
+                       && !(   blob && encodes
+                            && mode == RETRO_SAVE_COMPRESSION_CORE);
+         size_t len   = blob ? sizeof(want) : 12;
+
+         start();
+         blob_len = sizeof(want);
+         items[0] = blob ? blob_item("blob", srm_path)
+                         : buffer_item("srm", srm_path);
+         if (kind == 1)
+            items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
+         else if (encodes)
+            items[0].flags = RETRO_SAVE_FLAG_CORE_ENCODES;
+         register_items(items, 1);
+         event_load_save_files(false);
+         wram[1] = 9;
+         fill_bytes(blob_state, sizeof(want), (unsigned char)(0x40 + kind));
+         memcpy(want, blob ? blob_state : image(), len);
+         if (kind == 5)
+         {
+            other[0] = buffer_item("other", sav_path);
+            register_items(other, 1);
+            event_save_items_fill(false);
+            CHECK(save_item_files.num_orphans == 1, "matrix: no orphan");
+         }
+         CHECK(content_save_items(mode, true, false, true, false, false, 0),
+               "matrix: the save failed");
+         CHECK(     is_rzip(srm_path) == rzip
+               && (rzip ? reads_as(srm_path, want, len)
+                        : holds(srm_path, want, len)),
+               "matrix: stored in the wrong form");
+         relaunch();
+         blob_len = sizeof(want);
+         register_items(items, 1);
+         CHECK(     event_load_save_files(false)
+               && !memcmp(blob ? blob_state : image(), want, len),
+               "matrix: not read back");
+         event_save_items_deinit();
+      }
+}
+
+/* Risk 13: a CORE_ENCODES blob beginning "#RZIPv", which the header
+ * forbids, is stored as given under _CORE, then read as the rzip file
+ * it is not: unreadable, never handed to blob_load. */
+static void test_core_encodes_rzip_magic(void)
+{
+   unsigned char given[32];
+   struct retro_save_item items[1];
+
+   start();
+   blob_len = sizeof(given);
+   items[0]       = blob_item("blob", srm_path);
+   items[0].flags = RETRO_SAVE_FLAG_CORE_ENCODES;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(given, 0, sizeof(given));
+   memcpy(given, "#RZIPv\001#", 8);
+   given[10] = 1;
+   given[12] = 16;
+   given[20] = 8;
+   memset(given + 24, 0xee, 8);
+   memcpy(blob_state, given, sizeof(given));
+   CHECK(     content_save_items(RETRO_SAVE_COMPRESSION_CORE, true, false,
+                  true, false, false, 0)
+         && holds(srm_path, given, sizeof(given)),
+         "rzip_magic: not stored as given");
+   relaunch();
+   blob_len = sizeof(given);
+   register_items(items, 1);
+   CHECK(     !event_load_save_files(false)
+         && notices(MSG_SAVE_FILE_UNREADABLE) == 1
+         && memcmp(blob_state, given, sizeof(given)),
+         "rzip_magic: read as the core's bytes");
+   event_save_items_deinit();
+}
+
 /* An unsynced save of the files, as a network or web request makes */
 static bool save_files_now(void)
 {
@@ -24560,6 +24656,141 @@ static sthread_t *close_at_join(void)
    return sthread_create(release_at_join, NULL);
 }
 
+static retro_atomic_int_t restart_lane_done =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+
+/* Lets the held worker or copy go once a join is reached, or once the
+ * lane is done: a join while held would wait for it forever. */
+static void release_held_at_join(void *data)
+{
+   (void)data;
+   while (     !retro_atomic_load_acquire_int(&thread_joined)
+            && !retro_atomic_load_acquire_int(&restart_lane_done))
+      retro_sleep(1);
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   copy_rename(false);
+}
+
+static bool restarted(void)
+{
+   return   !autosave_state.restart
+         && autosave_state.compression == RETRO_SAVE_COMPRESSION_STANDARD;
+}
+
+/* A change of the compression mode while an item's worker is held in
+ * its image's rename (pass 0), or a copy job in its copy with an image
+ * handed to it (pass 1): nothing is joined while held, and autosave
+ * starts again at a later check. The held image lands once, its copy
+ * is made once, and the newest is written in the new mode. A restart
+ * still waiting when autosave ends is dropped (pass 2). */
+static void test_compression_restart(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char file[12];
+      unsigned char held[12];
+      struct retro_save_item items[1];
+      bool main = false;
+      sthread_t *t;
+      unsigned i, n;
+      autosave_t *h;
+
+      start();
+      if (pass != 1)
+      {
+         fill_bytes(file, sizeof(file), 0x60);
+         put(srm_path, file, sizeof(file));
+         items[0] = buffer_item("srm", srm_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+         if (!(h = start_autosave(false)))
+            return;
+         worker_rename(srm_path, 2);
+         wram[0] = 1;
+         memcpy(held, image(), sizeof(held));
+         autosave_lock();
+         autosave_unlock();
+         wait_rename_held();
+      }
+      else
+      {
+         blanked_item(srm_path, file, sizeof(file));
+         copy_rename(true);
+         CHECK(save_files_copy_held(&main) && !main && one_job(),
+               "restart: no job");
+         wait_copy_held();
+         wram[0] = 0x51;
+         memcpy(held, image(), sizeof(held));
+         CHECK(     save_files_now() && one_job()
+               && autosave_init(false, 1),
+               "restart: not handed");
+      }
+      n = (unsigned)retro_atomic_load_acquire_int(&srm_renames);
+      retro_atomic_store_release_int(&thread_joined, 0);
+      retro_atomic_store_release_int(&restart_lane_done, 0);
+      t = sthread_create(release_held_at_join, NULL);
+      autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+      for (i = 0; i < 3; i++)
+         autosave_check();
+      CHECK(     !retro_atomic_load_acquire_int(&thread_joined)
+            && autosave_state.restart
+            && autosave_state.compression == RETRO_SAVE_COMPRESSION_OFF,
+            "restart: joined or restarted while held");
+      worker_rename(NULL, 0);
+      copy_rename(false);
+      if (pass == 2)
+      {
+         retro_atomic_store_release_int(&restart_lane_done, 1);
+         sthread_join(t);
+         autosave_deinit();
+         CHECK(autosave_init(false, 1), "restart: autosave_init");
+         for (i = 0; i < 3; i++)
+            autosave_check();
+         CHECK(     !autosave_state.restart
+               && autosave_state.compression == RETRO_SAVE_COMPRESSION_OFF,
+               "restart: a waiting restart outlived autosave");
+         autosave_deinit();
+         event_save_items_deinit();
+         continue;
+      }
+      for (i = 0; i < 5000 && !restarted(); i++)
+      {
+         retro_sleep(1);
+         autosave_check();
+      }
+      CHECK(restarted(), "restart: not restarted once the writer ended");
+      if (     !restarted()
+            || !(h = save_item_files.files[0].autosave))
+      {
+         CHECK(!restarted(), "restart: no worker after the restart");
+         retro_atomic_store_release_int(&restart_lane_done, 1);
+         sthread_join(t);
+         autosave_deinit();
+         event_save_items_deinit();
+         continue;
+      }
+      wait_requested(h);
+      h->interval = 0;
+      capture(h);
+      CHECK(     holds(srm_path, held, sizeof(held))
+            && retro_atomic_load_acquire_int(&srm_renames) == (int)n + 1,
+            "restart: the held image not landed once");
+      wram[1] = 0x52;
+      capture(h);
+      CHECK(     is_rzip(srm_path) && reads_as(srm_path, image(), 12)
+            && retro_atomic_load_acquire_int(&srm_renames) == (int)n + 2,
+            "restart: the newest not written in the new mode");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == pass
+            && !recovered() && !errors(),
+            "restart: the copy not made once, or recovered");
+      retro_atomic_store_release_int(&restart_lane_done, 1);
+      sthread_join(t);
+      autosave_deinit();
+      event_save_items_deinit();
+   }
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -25359,6 +25590,8 @@ int main(void)
    test_untouched_buffer_no_file();
    test_raw_by_default();
    test_compression_changed_called();
+   test_compression_matrix();
+   test_core_encodes_rzip_magic();
    test_legacy_retired();
    test_load_prefix_and_cut();
    test_blob();
@@ -25727,6 +25960,7 @@ int main(void)
    test_snapshot_close_handed_retired();
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
+   test_compression_restart();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
    test_close_aside_stopped();
