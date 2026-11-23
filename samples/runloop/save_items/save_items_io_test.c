@@ -22659,6 +22659,43 @@ static void test_type_job_gives_back(void)
    }
 }
 
+/* A synced save handed to a copy job is set aside; an unsynced write
+ * after the job closed, before it is freed, can still be undone: the
+ * aside stays at the free, and goes once a synced save writes. */
+static void test_handed_aside_unsynced(void)
+{
+   unsigned char file[12];
+   char rec[PATH_MAX_LENGTH];
+   bool main = false;
+   struct save_item_file *r;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "aside_unsynced: no job");
+   wait_copy_held();
+   wram[0] = 0x31;
+   CHECK(save_files(), "aside_unsynced: the synced save failed");
+   r = &save_item_files.files[0];
+   CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+         "aside_unsynced: not set aside on return");
+   strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
+   copy_rename(false);
+   jobs_joined();
+   wram[0] = 0x32;
+   CHECK(     save_files_now() && holds(srm_path, image(), 12),
+         "aside_unsynced: the unsynced save not written");
+   event_save_items_fill(false);
+   CHECK(     !autosave_state.num_retired && *rec && r->handed_rec
+         && path_is_valid(rec),
+         "aside_unsynced: removed though a write since can be undone");
+   wram[0] = 0x33;
+   CHECK(     save_files() && !r->handed_rec && !path_is_valid(rec)
+         && holds(srm_path, image(), 12),
+         "aside_unsynced: kept once a synced save wrote");
+}
+
 #endif
 
 int main(void)
@@ -23114,6 +23151,7 @@ int main(void)
    test_state_load_job_recovered();
    test_copy_job_closed_writer();
    test_type_job_gives_back();
+   test_handed_aside_unsynced();
 #endif
 
    save_items_clear();

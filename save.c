@@ -6111,14 +6111,14 @@ static void autosave_items_check(void)
 }
 
 /* Ended writer @h wrote, synced, every image it was handed, its last
- * an item's save, and no image waits for its file: an item's aside of
- * an image handed to it goes */
+ * an item's save, no image waits for its file, and no write since can
+ * be undone: an item's aside of an image handed to it goes */
 static void autosave_retired_aside(const autosave_t *h)
 {
    unsigned i;
    if (     !h->file || !h->final_kept || h->job_held
          || retro_atomic_load_acquire_int(&h->failed)
-         || save_item_waiting(h->path))
+         || save_item_waiting(h->path) || save_files_unsynced)
       return;
    for (i = 0; i < save_item_files.num; i++)
       if (save_item_files.files[i].file == h->file)
