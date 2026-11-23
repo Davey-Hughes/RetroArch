@@ -1460,17 +1460,12 @@ size_t save_backups_place_dir(char *s, size_t len, const char *path,
          SAVE_BACKUPS_RECOVERY_DIR, len);
 }
 
-bool save_backups_recovered(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool beside,
-      save_backups_mine_t mine, void *mine_data)
+bool save_backups_recovery_settle(const char *s, bool sync, bool beside)
 {
    bool ok;
    char *dir;
    RFILE *file;
-   if (     !save_backups_find_mine(s, len, path, INT64_MIN, mine,
-               mine_data)
-         || !filestream_matches_buf(s, data, data_len))
-      return false;
+   size_t len = strlen(s) + 1;
    /* Newer than the save again, so it is announced. Away from a missing
     * folder there is no save to be newer than. */
    if (beside)
@@ -1492,6 +1487,17 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
       free(dir);
    }
    return ok;
+}
+
+bool save_backups_recovered(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
+{
+   if (     !save_backups_find_mine(s, len, path, INT64_MIN, mine,
+               mine_data)
+         || !filestream_matches_buf(s, data, data_len))
+      return false;
+   return save_backups_recovery_settle(s, sync, beside);
 }
 
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,

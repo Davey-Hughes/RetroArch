@@ -22888,7 +22888,12 @@ static void test_state_load_job_recovered(void)
          CHECK(!memcmp(image(), pre, sizeof(pre)),
                "job_recovered: not put back");
       }
+      retro_atomic_store_release_int(&recovery_syncs, 0);
+      open_hooked = true;
+      rename_vfs();
       jobs_done();
+      CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+            "job_recovered: the lent file kept unsynced");
       f = save_file_at(blk_srm);
       CHECK(     holds(blk_srm, file, sizeof(file))
             && recovered() == 1
@@ -24508,11 +24513,15 @@ static void test_close_join_copies(void)
          wram[1] = 0x52;
       if (pass == 3)
          worker_rename(srm_path, 1);
+      retro_atomic_store_release_int(&recovery_syncs, 0);
       t = close_at_join();
       autosave_deinit();
       CHECK(     !autosave_state.num_retired && holds(srm_path, kept, 12)
             && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
             "close_join: the job's image not landed at the join");
+      CHECK(     pass != 3
+            || retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+            "close_join: the job's kept lent file not synced");
       CHECK(save_files(), "close_join: the close's save failed");
       CHECK(holds(srm_path, pass ? kept : image(), 12),
             pass ? "close_join: the settled image not kept"
@@ -24998,6 +25007,7 @@ static void test_worker_lent_file(void)
       /* Every write of the image fails, its recovery files' too */
       if (pass == 3)
          fail_writes_of("\x5a");
+      retro_atomic_store_release_int(&recovery_syncs, 0);
       if (pass == 2)
       {
          sthread_t *t = sthread_create(release_copy, NULL);
@@ -25021,6 +25031,8 @@ static void test_worker_lent_file(void)
                && !notices(MSG_SAVE_WRITE_FAILED),
                "worker_lent: the lent file not kept as the recovery file "
                "and named once when no other could be made");
+         CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
+               "worker_lent: the kept lent file not synced");
          continue;
       }
       if (pass == 1)

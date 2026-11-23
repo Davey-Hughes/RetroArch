@@ -287,10 +287,14 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
 size_t save_backups_find_mine(char *s, size_t len, const char *path,
       int64_t mtime, save_backups_mine_t mine, void *mine_data);
 
+/* Recovery file @s, as save_backups_recover() leaves one. @sync: it
+ * may not have been synced when written, so it is now, and false if
+ * that fails. @beside: it is made newer than the save. */
+bool save_backups_recovery_settle(const char *s, bool sync, bool beside);
+
 /* Whether the newest recovery file of @path that @mine takes (any
- * without), its path in @s, holds @data. @sync: it may not have been
- * synced when written, so it is now, and false if that fails. @beside:
- * it is made newer than the save, as save_backups_recover() does. */
+ * without), its path in @s, holds @data; then
+ * save_backups_recovery_settle() of it. */
 bool save_backups_recovered(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
       save_backups_mine_t mine, void *mine_data);

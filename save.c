@@ -1632,6 +1632,9 @@ static bool autosave_recover(autosave_t *save, char **lent,
       free(rec);
       rec   = *lent;
       *lent = NULL;
+      /* Maybe lent unsynced: as the file it stands in for, kept if the
+       * sync fails */
+      save_backups_recovery_settle(rec, true, true);
       retro_atomic_store_release_int(&save->file->rec_name,
             save_file_held_name(rec));
       save_file_lent_end(save->file, rec);
