@@ -562,13 +562,34 @@ static void save_file_lent_end(struct save_file *f, const char *rec)
          return;
 }
 
-/* save_backups_recover_found() past live lent files */
+/* save_backups_recover_new(), or lent file *@lent, which then is it */
+static size_t save_file_recover_new(struct save_file *f, char *s,
+      size_t len, const char *path, const void *data, size_t data_len,
+      bool sync, char **lent)
+{
+   if (!lent || !*lent)
+      return save_backups_recover_new(s, len, path, data, data_len, sync);
+   strlcpy(s, *lent, len);
+   free(*lent);
+   *lent = NULL;
+   save_file_lent_end(f, s);
+   return strlen(s);
+}
+
+/* save_backups_recover_found() past live lent files; a new file is
+ * lent file *@lent if any */
 static size_t save_file_recover_found(struct save_file *f, char *s,
       size_t len, const char *path, const void *data, size_t data_len,
-      bool sync, bool *existing)
+      bool sync, bool *existing, char **lent)
 {
-   return save_backups_recover_found(s, len, path, data, data_len, sync,
-         existing, save_file_not_lent, f);
+   if (!lent || !*lent)
+      return save_backups_recover_found(s, len, path, data, data_len,
+            sync, existing, save_file_not_lent, f);
+   if ((*existing = save_backups_recovered(s, len, path, data, data_len,
+               sync, false, save_file_not_lent, f)))
+      return strlen(s);
+   return save_file_recover_new(f, s, len, path, data, data_len, sync,
+         lent);
 }
 
 /* save_backups_recover(), or with @away save_backups_recover_away(),
@@ -602,7 +623,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
    char *rec     = len ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (     rec
          && save_file_recover_found(f, rec, PATH_MAX_LENGTH, path, data,
-            len, sync, &existing)
+            len, sync, &existing, NULL)
          && (  !existing
             ||    retro_atomic_load_acquire_int(&f->aside_name)
                == save_file_held_name(rec)
@@ -624,10 +645,11 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
 /* @data, taken at @era and meant for @path, in the session's one
  * recovery file while a copy @path owes fails: made once (with @make),
  * then replaced as the image changes. Never over another era's image.
- * False when no file holds it. @rec, when given, names the held file. */
+ * False when no file holds it. @rec, when given, names the held file.
+ * A made one is lent file *@lent, if any. */
 static bool save_file_hold_named(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make, int era,
-      char *rec, size_t rec_len)
+      char *rec, size_t rec_len, char **lent)
 {
    bool ok       = false;
    bool existing = false;
@@ -662,14 +684,14 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
    else if ((   f->held_path
              || (f->held_path = (char*)malloc(PATH_MAX_LENGTH)))
          && save_file_recover_found(f, f->held_path, PATH_MAX_LENGTH, path,
-            data, len, sync, &existing))
+            data, len, sync, &existing, lent))
    {
       ok = true;
       if (existing && !save_file_found_safe(f, f->held_path))
       {
          existing = false;
-         ok       = save_backups_recover_new(f->held_path, PATH_MAX_LENGTH,
-               path, data, len, sync) != 0;
+         ok       = save_file_recover_new(f, f->held_path, PATH_MAX_LENGTH,
+               path, data, len, sync, lent) != 0;
       }
       if (ok)
          retro_atomic_store_release_int(&f->held_place,
@@ -694,7 +716,8 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
 static bool save_file_hold(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make, int era)
 {
-   return save_file_hold_named(f, path, data, len, sync, make, era, NULL, 0);
+   return save_file_hold_named(f, path, data, len, sync, make, era, NULL, 0,
+         NULL);
 }
 
 /* Main thread: a held image of an earlier era stays in its file */
@@ -1569,9 +1592,10 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
 }
 
 /* A flush's image that could not be written: no later check has it; its
- * lent file *@lent, if any, is the recovery file. The main thread shows
- * the flag; a worker neither logs nor notifies. A failed copy is told
- * only when the image is lost. False when no recovery file holds it. */
+ * lent file *@lent, if any, is the recovery file unless an existing one
+ * holds it. The main thread shows the flag; a worker neither logs nor
+ * notifies. A failed copy is told only when the image is lost. False
+ * when no recovery file holds it. */
 static bool autosave_recover(autosave_t *save, char **lent,
       const void *image, size_t len, bool copy_failed)
 {
@@ -1580,12 +1604,25 @@ static bool autosave_recover(autosave_t *save, char **lent,
    bool named = false;
    if (lent && *lent)
    {
-      rec   = *lent;
-      *lent = NULL;
+      /* Named once: the held file, say, may hold it already */
+      if (     (rec = (char*)malloc(PATH_MAX_LENGTH))
+            && save_backups_recovered(rec, PATH_MAX_LENGTH, save->path,
+               image, len, true, true, save_file_mine, save->file))
+      {
+         retro_atomic_store_release_int(&save->file->rec_name,
+               save_file_held_name(rec));
+         autosave_lent_drop(save->file, lent);
+      }
+      else
+      {
+         free(rec);
+         rec   = *lent;
+         *lent = NULL;
+         retro_atomic_store_release_int(&save->file->rec_name,
+               save_file_held_name(rec));
+         save_file_lent_end(save->file, rec);
+      }
       made  = true;
-      retro_atomic_store_release_int(&save->file->rec_name,
-            save_file_held_name(rec));
-      save_file_lent_end(save->file, rec);
    }
    else if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH)))
@@ -1609,29 +1646,14 @@ static bool autosave_recover(autosave_t *save, char **lent,
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
- * file, which its lent file *@rec becomes when there is none yet; the
+ * file, which its lent file *@rec becomes when one is made; else the
  * lent file goes. False when that file does not hold it. */
 static bool autosave_hold(autosave_t *h, char **rec, const void *image,
       size_t len, int era)
 {
    struct save_file *f = h->file;
-   if (     rec && *rec
-         && era == retro_atomic_load_acquire_int(&f->era)
-         && retro_atomic_cas_int(&f->held, SAVE_FILE_HELD_NONE,
-            SAVE_FILE_HELD_BUSY))
-   {
-      free(f->held_path);
-      f->held_path = *rec;
-      *rec         = NULL;
-      retro_atomic_store_release_int(&f->held_place,
-            (int)save_backups_place_of(f->held_path));
-      retro_atomic_store_release_int(&f->held_era, era);
-      retro_atomic_store_release_int(&f->held_name,
-            save_file_held_name(f->held_path));
-      save_file_lent_end(f, f->held_path);
-      retro_atomic_store_release_int(&f->held, SAVE_FILE_HELD_MADE);
-   }
-   else if (!save_file_hold(f, h->path, image, len, false, true, era))
+   if (!save_file_hold_named(f, h->path, image, len, false, true, era,
+            NULL, 0, rec))
       return false;
    autosave_lent_drop(f, rec);
    retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_BACKUP_FAILED
@@ -3682,7 +3704,7 @@ static bool content_save_image(struct save_file *f, const char *path,
          bool held;
          char *rec = (char*)calloc(1, PATH_MAX_LENGTH);
          held      = save_file_hold_named(f, path, data, len, sync, false,
-               save_file_era(f), rec, rec ? PATH_MAX_LENGTH : 0);
+               save_file_era(f), rec, rec ? PATH_MAX_LENGTH : 0, NULL);
          if (held)
             RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n",
                   rec && *rec ? rec : path);
