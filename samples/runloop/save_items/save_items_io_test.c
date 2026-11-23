@@ -24515,7 +24515,7 @@ static void test_job_lent_file(void)
             && holding("cfg/recovery", image(), 12) == 1
             && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
             "job_lent: the lent file not kept and named once");
-      CHECK(save_files_now() && one_job(), "job_lent: copy not owed again");
+      CHECK(!save_files_now() && one_job(), "job_lent: copy not owed again");
       jobs_done();
       CHECK(     holds(srm_path, image(), 12) && recovered() == 1
             && holding("cfg/recovery", image(), 12) == 1,
