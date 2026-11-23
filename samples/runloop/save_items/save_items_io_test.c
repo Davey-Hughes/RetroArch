@@ -23644,8 +23644,8 @@ static void test_cut_after_handed(void)
 /* A type change while a copy job makes its copy, then two saves: the
  * first lends the job the old type's image, listed until it is
  * copied, and hands it the new type's; the second's image takes that
- * one's place and keeps the lent copy. One copy of each, the newest written, the type change
- * named once. */
+ * one's place and keeps the lent copy. One copy of each, the newest
+ * written, the type change named once. */
 static void test_handed_twice_keeps_copy(void)
 {
    unsigned char file[12];
