@@ -13418,6 +13418,41 @@ static void test_save_files_hands_to_retired(void)
    autosave_deinit();
 }
 
+/* A plain item's file taken by a RAW_ONLY item while its retired
+ * writer still writes: the image handed to that writer is stored raw,
+ * with Save File Compression on. */
+static void test_handed_retired_raw_only(void)
+{
+   unsigned char newer[12];
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(true))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] = 1;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   wram[0]        = 2;
+   items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] = 3;
+   memcpy(newer, image(), sizeof(newer));
+   CHECK(     autosave_state.num_retired == 1
+         && event_save_files(true, true, false, true, NULL)
+         && !exists(srm_path),
+         "handed_raw_only: not handed to the retired writer");
+   retired_release();
+   CHECK(!is_rzip(srm_path) && holds(srm_path, newer, 12),
+         "handed_raw_only: stored rzip");
+   autosave_deinit();
+}
+
 /* An unsynced SAVE_FILES while the retired writer writes its last
  * image: not saved, only in memory; the next save writes it (synced,
  * so no later lane rewrites). */
@@ -15875,11 +15910,11 @@ static void test_moved_item_kept_flush(void)
    event_save_items_fill(false);
    fill_bytes(a, sizeof(a), 0x61);
    fill_bytes(b, sizeof(b), 0x62);
-   autosave_flush(h, a, sizeof(a), 0, 0, true, false);
+   autosave_flush(h, a, sizeof(a), 0, 0, true, false, h->compress);
    wait_worker_done(h);
    CHECK(holding("cfg/recovery", a, sizeof(a)) == 1,
          "moved_kept_flush: the kept image not held");
-   autosave_flush(h, b, sizeof(b), 0, 0, true, false);
+   autosave_flush(h, b, sizeof(b), 0, 0, true, false, h->compress);
    wait_worker_done(h);
    CHECK(     holding("cfg/recovery", v2, sizeof(v2)) == 1
          && !holding("cfg/recovery", a, sizeof(a))
@@ -22807,6 +22842,35 @@ static void test_type_change_copy_job(void)
    }
 }
 
+/* With Save File Compression on, the copy-only job of the item that
+ * left writes the new item's image handed to it rzip, as the item's
+ * own write would. */
+static void test_copy_job_handed_compressed(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   items[0] = card_item("a", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   card[0] ^= 0xff;
+   items[0] = buffer_item("b", srm_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[1] ^= 0xff;
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   CHECK(     event_save_files(true, true, false, true, NULL)
+         && one_job(), "copy_job_compressed: no job for the old type");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(is_rzip(srm_path) && reads_as(srm_path, image(), 12),
+         "copy_job_compressed: the new type's image not stored rzip");
+}
+
 /* A copy job still making its copy when autosave starts: its item has
  * no worker beside it. Once the job has ended, the next frame's fill
  * frees it and starts the worker, which writes the item's next
@@ -25940,6 +26004,7 @@ int main(void)
    test_retire_no_memory();
    test_retired_then_new_item();
    test_save_files_hands_to_retired();
+   test_handed_retired_raw_only();
    test_explicit_save_refused_retired();
    test_explicit_save_same_retired();
    test_explicit_save_orphan_retired();
@@ -26109,6 +26174,7 @@ int main(void)
    test_copy_job_start_fails();
    test_worker_woken_for_copy();
    test_type_change_copy_job();
+   test_copy_job_handed_compressed();
    test_worker_held();
    test_copy_job_then_worker();
    test_state_load_job_borrow();
