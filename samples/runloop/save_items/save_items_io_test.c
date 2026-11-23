@@ -22970,6 +22970,146 @@ static void test_refused_lent_to_job(void)
          && !save_item_files.num_orphans,
          "refused_job: not copied as unreadable");
 }
+/* A file not loaded, whose copy keeps failing: each unsynced save's
+ * job holds its newest image in the file's one held file, named once,
+ * and leaves the file as it is; once the copy can be made, the next
+ * save's job makes it, then writes, and nothing of the failures is
+ * left: the save after writes on the main thread. */
+static void test_copy_failed_again(void)
+{
+   unsigned char file[12];
+   unsigned char first[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x60);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   CHECK(!event_load_save_files(true), "failed_again: loaded");
+   block_copies(true);
+   wram[0] = 0x21;
+   memcpy(first, image(), sizeof(first));
+   CHECK(save_files_now() && one_job(), "failed_again: no job");
+   jobs_done();
+   wram[0] = 0x22;
+   CHECK(!save_files_now() && one_job(), "failed_again: no job again");
+   jobs_done();
+   CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
+         && !holding("cfg/recovery", first, sizeof(first))
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "failed_again: not held, replaced or named once");
+   block_copies(false);
+   wram[0] = 0x23;
+   CHECK(!save_files_now() && one_job(), "failed_again: not owed again");
+   jobs_done();
+   CHECK(     holds(blk_srm, image(), 12)
+         && copies(BLK "/backups", SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BLK "/backups", file, sizeof(file)) == 1,
+         "failed_again: not copied, then written");
+   wram[0] = 0x24;
+   CHECK(     save_files_now() && !autosave_state.num_retired
+         && holds(blk_srm, image(), 12) && recovered() == 1
+         && copies(BLK "/backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "failed_again: a failure left behind");
+}
+
+/* A job handed a newer image while it makes its copy, which then
+ * fails: the newest image goes to a recovery file, named once; the
+ * file stays as it is and still owes the copy. */
+static void test_copy_job_fails_handed(void)
+{
+   unsigned char file[12];
+   bool main = false;
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   CHECK(!event_load_save_files(true), "fails_handed: loaded");
+   wram[0] = 0x31;
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "fails_handed: no job");
+   wait_copy_held();
+   wram[0] = 0x32;
+   CHECK(save_files_now() && one_job(), "fails_handed: not handed");
+   copies_fail(true);
+   copy_rename(false);
+   jobs_done();
+   copies_fail(false);
+   CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
+         && holding("cfg/recovery", image(), 12) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "fails_handed: the newest image lost, or not named once");
+   CHECK(!save_files_now() && one_job(), "fails_handed: copy not owed again");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1,
+         "fails_handed: not copied, then written");
+}
+
+/* An old type's copy job whose copy fails, and an item that left the
+ * new type's last image meanwhile: the old image goes to a recovery
+ * file; the last image waits in memory while its file's copy fails,
+ * and is written once the copy is made. */
+static void test_orphan_job_fails_handed(void)
+{
+   unsigned char file[12];
+   unsigned char old[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x70);
+   put(blk_srm, file, sizeof(file));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "orphan_fails: not loaded");
+   wram[1] = 0x44;
+   memcpy(old, image(), sizeof(old));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 0x45;
+   memcpy(last, image(), sizeof(last));
+   items[0] = card_item("card", card_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(save_item_files.num_orphans == 2, "orphan_fails: no orphans");
+   block_copies(true);
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   /* The last image waits behind the job (D1 = A) */
+   CHECK(     !save_files_now() && event_save_files_in_memory()
+         && one_job(),
+         "orphan_fails: no job, or the waiting image not said");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
+         && holding("cfg/recovery", old, sizeof(old)) == 1
+         && save_item_files.num_orphans == 1,
+         "orphan_fails: the old image not recovered, or the last lost");
+   CHECK(     !save_files_now() && save_item_files.num_orphans == 1
+         && holds(blk_srm, file, sizeof(file)),
+         "orphan_fails: the last image written uncopied, or dropped");
+   block_copies(false);
+   CHECK(save_files_now() && !save_item_files.num_orphans,
+         "orphan_fails: the last image still waits");
+   CHECK(     holds(blk_srm, last, sizeof(last))
+         && copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BLK "/backups", file, sizeof(file)) == 1,
+         "orphan_fails: not copied, then written");
+}
+
 #endif
 
 int main(void)
@@ -23431,6 +23571,9 @@ int main(void)
    test_type_changes_each_told();
    test_state_load_job_later();
    test_refused_lent_to_job();
+   test_copy_failed_again();
+   test_copy_job_fails_handed();
+   test_orphan_job_fails_handed();
 #endif
 
    save_items_clear();
