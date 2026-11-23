@@ -5182,13 +5182,14 @@ void event_save_items_ran(void)
 
 #ifdef HAVE_THREADS
 /* A handed save fails while @f's last copy failed: its caller is told
- * it is held, in its @lent_file or @f's held one, or only in memory. */
+ * it is held, in a file of its own (@in_file: its lent file or
+ * insurance aside) or @f's held one, or only in memory. */
 static bool save_item_handed(struct save_file *f, bool failing,
-      bool lent_file)
+      bool in_file)
 {
    if (!failing)
       return true;
-   if (     lent_file
+   if (     in_file
          || retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
       save_files_held = true;
    else
@@ -5371,23 +5372,23 @@ static void save_item_aside_retire(unsigned i)
 #ifdef HAVE_THREADS
 /* save_item_aside() of an image item @i's worker was handed, noting the
  * file that holds it, a keep aside's too; the earlier noted file goes
- * once another holds this one */
-static void save_item_aside_handed(const save_items_set_t *set,
+ * once another holds this one. True when a recovery file holds it. */
+static bool save_item_aside_handed(const save_items_set_t *set,
       unsigned i, void *data, size_t len)
 {
    char *rec;
    struct save_item_file *r = &save_item_files.files[i];
    if (!save_item_aside(set, i, data, len))
-      return;
+      return false;
    r->aside_handed = true;
    if (!r->aside_made || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
-      return;
+      return true;
    if (     !save_backups_find_mine(rec, PATH_MAX_LENGTH,
                set->items[i].path, INT64_MIN, save_file_not_lent, r->file)
          || save_file_held_name(rec) != r->aside_made)
    {
       free(rec);
-      return;
+      return true;
    }
    if (     r->handed_rec && !string_is_equal(r->handed_rec, rec)
          && filestream_delete(r->handed_rec) == 0)
@@ -5395,6 +5396,7 @@ static void save_item_aside_handed(const save_items_set_t *set,
             r->handed_rec);
    free(r->handed_rec);
    r->handed_rec = rec;
+   return true;
 }
 #endif
 
@@ -5464,6 +5466,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       }
       if (handed)
       {
+         bool aside = false;
          r->settled = handed > 0 && settled;
          if (handed < 0 && !flush)
             save_files_in_memory = true;
@@ -5479,11 +5482,12 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          /* Synced: the platform may end the process before the writer
           * has written it */
          if (handed > 0 && sync && !flush && !lend)
-            save_item_aside_handed(set, i, data, len - drop);
+            aside = save_item_aside_handed(set, i, data, len - drop);
          else if (!lend)
             free(data);
          return handed > 0
-            ? save_item_handed(r->file, failing, lent_file) : flush;
+            ? save_item_handed(r->file, failing, lent_file || aside)
+            : flush;
       }
    }
    else
@@ -5534,9 +5538,10 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          && (kept || owed || filestream_atomic_in_place(it->path)
             || (unpaid = copy && !autosave_main_pay(r->autosave, sync))))
    {
-      bool took =    autosave_flush(r->autosave, data, len, drop, owed,
-                        kept, settled)
-                  || kept;
+      bool aside = false;
+      bool took  =    autosave_flush(r->autosave, data, len, drop, owed,
+                         kept, settled)
+                   || kept;
       if (took)
          content_save_written();
       else
@@ -5544,10 +5549,10 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       /* Synced: the platform may end the process before the worker
        * has written it */
       if (took && unpaid && sync && !flush && !lend)
-         save_item_aside_handed(set, i, data, len - drop);
+         aside = save_item_aside_handed(set, i, data, len - drop);
       else if (!lend)
          free(data);
-      return took && save_item_handed(r->file, failing, false);
+      return took && save_item_handed(r->file, failing, aside);
    }
    live = autosave_main_write_handle(r->autosave);
    if (r->autosave)

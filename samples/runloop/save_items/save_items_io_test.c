@@ -21976,6 +21976,52 @@ static void test_copy_failed_memory_said(void)
          "copy_failed_memory_said: not written once copies work");
 }
 
+/* A synced save handed to a copy job not yet started fails while the
+ * file's last copy failed and held nothing (no recovery folder). Its
+ * insurance aside goes beside the save: said held, not only in memory,
+ * and gone once the job writes it. */
+static void test_handed_aside_said_held(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   wram[0] = 1;
+   CHECK(     !save_files_now()
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "handed_aside_said_held: the failed save not said only in memory");
+   block_copies(false);
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   wram[0] = 2;
+   CHECK(!save_files_now() && one_job(),
+         "handed_aside_said_held: the next save not handed to a job");
+   wram[0] = 3;
+   CHECK(     !save_files() && one_job()
+         && holding(BLK "/backups", image(), 12) == 1,
+         "handed_aside_said_held: a synced save handed to the job not "
+         "failed, or not set aside");
+   CHECK(event_save_files_held() && !event_save_files_in_memory(),
+         "handed_aside_said_held: set aside, but said only in memory");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(     holds(blk_srm, image(), 12) && !recovered()
+         && copies(BLK "/backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+         && !holding(BLK "/backups", image(), 12),
+         "handed_aside_said_held: not written, or still set aside");
+}
+
 /* A save whose cut end goes to the worker making the file's cut copy
  * fails while the file's last copy failed. That copy held nothing: the
  * save is said held while its own lent file is (pass 0), and only in
@@ -25350,6 +25396,7 @@ int main(void)
    test_copy_failed_memory_said();
    test_copy_failed_hands_writer();
    test_cut_hand_failing();
+   test_handed_aside_said_held();
    test_copy_jobs_held_one_notice();
    test_close_joins_copy();
    test_copy_job_start_fails();
