@@ -24235,11 +24235,13 @@ static sthread_t *close_at_join(void)
  * named once, unless one holds it: the job's own image (1) or one
  * handed to it (2), the memory changed since; the job's write failed,
  * its image recovered (3); a synced save handed to the job, set aside
- * until the final write saves it (4). */
+ * until the final write saves it (4). Pass 5: the job's copy fails, its
+ * lent file the held file; a newer image saved, the memory back to the
+ * held one by the close: that file holds it, so no aside. */
 static void test_close_join_copies(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 5; pass++)
+   for (pass = 0; pass < 6; pass++)
    {
       unsigned char file[12];
       unsigned char put_by_job[12];
@@ -24271,6 +24273,45 @@ static void test_close_join_copies(void)
       }
       memcpy(put_by_job, image(), sizeof(put_by_job));
       memcpy(kept, pass == 3 ? file : put_by_job, sizeof(kept));
+      if (pass == 5)
+      {
+         char lent[PATH_MAX_LENGTH];
+         unsigned char newer[12];
+         lent[0] = '\0';
+         CHECK(     copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, lent,
+                     sizeof(lent)) == 1
+               && holds(lent, put_by_job, 12),
+               "close_join: the job's image not lent");
+         copies_fail(true);
+         copy_rename(false);
+         jobs_done();
+         copies_fail(false);
+         CHECK(     !autosave_state.num_retired && holds(srm_path, file, 12)
+               && recovered() == 1 && holds(lent, put_by_job, 12)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "close_join: the job's image not held in its lent file");
+         wram[1] = 0x52;
+         memcpy(newer, image(), sizeof(newer));
+         CHECK(save_files(), "close_join: the newer image's save failed");
+         jobs_done();
+         CHECK(     holds(srm_path, newer, 12)
+               && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+               "close_join: the newer image not copied, then written");
+         /* The memory back to the held image */
+         wram[1]        = put_by_job[1];
+         snapshot_ready = false;
+         autosave_deinit();
+         close_items();
+         CHECK(     holds(srm_path, newer, 12) && logged('I', KEPT) == 1
+               && recovered() == 1 && holds(lent, put_by_job, 12)
+               && !notices(MSG_SAVE_RECOVERY_NEWER)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && notice_num == n + 1 && !errors(),
+               "close_join: the memory set aside though the held file "
+               "holds it");
+         event_save_items_deinit();
+         continue;
+      }
       snapshot_ready = !pass;
       if (pass < 3)
          wram[1] = 0x52;
