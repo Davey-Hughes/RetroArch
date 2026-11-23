@@ -25085,6 +25085,102 @@ static void test_compression_restart(void)
    }
 }
 
+/* Images handed in another encoding than their writer's, as between a
+ * mode change and its restart: a flush to the live worker, held in its
+ * write while the restart waits (pass 0), and a state load waiting in
+ * a busy copy job's later slot (pass 1). Each is stored in its own
+ * encoding; the held flush is not joined, and lands once before the
+ * restart. */
+static void test_compression_carried(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char newer[12];
+      struct retro_save_item items[1];
+      sthread_t *t;
+      unsigned i;
+
+      start();
+      if (!pass)
+      {
+         unsigned n;
+         items[0] = buffer_item("srm", srm_path);
+         register_items(items, 1);
+         event_load_save_files(false);
+         if (!start_autosave(false))
+            return;
+         worker_rename(srm_path, 2);
+         wram[0] = 1;
+         memcpy(newer, image(), sizeof(newer));
+         event_flush_kept_save_files(true, true);
+         wait_rename_held();
+         n = (unsigned)retro_atomic_load_acquire_int(&srm_renames);
+         retro_atomic_store_release_int(&thread_joined, 0);
+         retro_atomic_store_release_int(&restart_lane_done, 0);
+         t = sthread_create(release_held_at_join, NULL);
+         autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+         for (i = 0; i < 3; i++)
+            autosave_check();
+         CHECK(     !retro_atomic_load_acquire_int(&thread_joined)
+               && autosave_state.restart
+               && autosave_state.compression == RETRO_SAVE_COMPRESSION_OFF,
+               "carried: joined or restarted while its flush was held");
+         worker_rename(NULL, 0);
+         for (i = 0; i < 5000 && !restarted(); i++)
+         {
+            retro_sleep(1);
+            autosave_check();
+         }
+         CHECK(restarted(), "carried: not restarted once the flush landed");
+         CHECK(retro_atomic_load_acquire_int(&srm_renames) == (int)n + 1,
+               "carried: the flush not landed once");
+         retro_atomic_store_release_int(&restart_lane_done, 1);
+         sthread_join(t);
+         /* Not into later lanes, when a check failed */
+         autosave_state.restart = false;
+      }
+      else
+      {
+         unsigned char file[12];
+         unsigned k;
+         blanked_item(srm_path, file, sizeof(file));
+         copy_rename(true);
+         /* The first load starts the job, raw; the second waits */
+         for (k = 0; k < 2; k++)
+         {
+            if (k)
+               wram[0] = 0x71;
+            memcpy(newer, image(), sizeof(newer));
+            retro_atomic_store_release_int(&save_returned, 0);
+            retro_atomic_store_release_int(&save_timed_out, 0);
+            t = sthread_create(copy_watchdog, NULL);
+            event_flush_save_items(true, k != 0,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+            retro_atomic_store_release_int(&save_returned, 1);
+            sthread_join(t);
+            CHECK(     !retro_atomic_load_acquire_int(&save_timed_out)
+                  && one_job(),
+                  "carried: no job, or copied on main");
+            if (!k)
+               wait_copy_held();
+         }
+         CHECK(     one_job()
+               && (retro_atomic_load_acquire_int(
+                     &autosave_state.retired[0]->final_state)
+                  & AUTOSAVE_FLUSH_LATER),
+               "carried: not waiting in the job's later slot");
+         copy_rename(false);
+         jobs_done();
+      }
+      CHECK(     is_rzip(srm_path)
+            && reads_as(srm_path, newer, sizeof(newer)),
+            "carried: not stored in its own encoding");
+      autosave_deinit();
+      event_save_items_deinit();
+   }
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -26259,6 +26355,7 @@ int main(void)
    test_state_load_refused_retired();
    test_compression_restart();
    test_compression_restart_locked();
+   test_compression_carried();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
