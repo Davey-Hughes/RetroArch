@@ -2951,10 +2951,11 @@ static bool autosave_flush_hold(autosave_t *handle, const void *data,
 
 /* autosave_flush_hold() of an item's image a copy comes before: on
  * disk, lent, until the worker writes it. *@lent_file, unless NULL:
- * its lent file went with it. */
+ * its lent file went with it. *@refused, unless NULL: the lent file of
+ * an image not taken nor kept, for autosave_flush_refused(). */
 static bool autosave_flush_lent(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled,
-      bool sync, bool hold, bool *lent_file)
+      bool sync, bool hold, bool *lent_file, char **refused)
 {
    bool took;
    bool lent    = false;
@@ -2965,6 +2966,11 @@ static bool autosave_flush_lent(autosave_t *handle, const void *data,
          settled, hold);
    if (lent_file)
       *lent_file = lent && !handle->lend;
+   if (!took && !kept && refused)
+   {
+      *refused     = handle->lend;
+      handle->lend = NULL;
+   }
    autosave_lent_drop(handle->file, &handle->lend);
    return took;
 }
@@ -3448,6 +3454,32 @@ static bool save_items_rec_named(const char *rec)
    return false;
 }
 
+/* Recovery file @rec holds the image meant for @path: the user is
+ * told, once */
+static void save_file_rec_made(struct save_file *f, const char *path,
+      const char *rec)
+{
+   bool named = false;
+   if (f)
+   {
+      named =  save_file_unhold(f, rec)
+            && save_file_held_told(f, rec);
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
+   }
+   if (!named && !save_items_rec_named(rec))
+      save_file_rec_notice(path, save_backups_place_of(rec), true);
+   RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+   if (save_items_rec_once && !save_items_rec_named(rec))
+   {
+      union string_list_elem_attr attr;
+      attr.i = 0;
+      if (!save_items_rec_shown)
+         save_items_rec_shown = string_list_new();
+      if (save_items_rec_shown)
+         string_list_append(save_items_rec_shown, rec, attr);
+   }
+}
+
 /* The image a close or flush write could not put in @path goes to a
  * recovery file, uncompressed; either way the user is told. An erase
  * leaves nothing to recover. False when it is lost. */
@@ -3455,32 +3487,14 @@ static bool save_file_recover(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
    bool made  = false;
-   bool named = false;
    char *rec  = NULL;
    if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH))
          && save_file_recover_own(f, rec, PATH_MAX_LENGTH, path, data, len,
                sync, false))
    {
-      if (f)
-      {
-         named =  save_file_unhold(f, rec)
-               && save_file_held_told(f, rec);
-         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
-      }
-      if (!named && !save_items_rec_named(rec))
-         save_file_rec_notice(path, save_backups_place_of(rec), true);
-      RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+      save_file_rec_made(f, path, rec);
       made = true;
-      if (save_items_rec_once && !save_items_rec_named(rec))
-      {
-         union string_list_elem_attr attr;
-         attr.i = 0;
-         if (!save_items_rec_shown)
-            save_items_rec_shown = string_list_new();
-         if (save_items_rec_shown)
-            string_list_append(save_items_rec_shown, rec, attr);
-      }
    }
    else
       save_file_notice(MSG_SAVE_WRITE_FAILED, path, true);
@@ -3489,12 +3503,35 @@ static bool save_file_recover(struct save_file *f, const char *path,
 }
 
 #ifdef HAVE_THREADS
-/* An image a worker did not take goes to a recovery file; a save of
- * the files says it is only in memory. */
+/* An image a worker did not take goes to a recovery file: its lent
+ * file *@lent, if any, unless an existing one holds it. A save of the
+ * files says it is only in memory. */
 static bool autosave_flush_refused(struct save_file *f, const char *path,
-      const void *data, size_t len, bool sync)
+      const void *data, size_t len, bool sync, char **lent)
 {
-   save_file_recover(f, path, data, len, sync);
+   char *rec = lent && *lent ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   if (rec)
+   {
+      if (save_backups_recovered(rec, PATH_MAX_LENGTH, path, data, len,
+               true, true, save_file_mine, f))
+         autosave_lent_drop(f, lent);
+      else
+      {
+         strlcpy(rec, *lent, PATH_MAX_LENGTH);
+         free(*lent);
+         *lent = NULL;
+         save_file_lent_end(f, rec);
+      }
+      retro_atomic_store_release_int(&f->rec_name,
+            save_file_held_name(rec));
+      save_file_rec_made(f, path, rec);
+      free(rec);
+   }
+   else
+   {
+      autosave_lent_drop(f, lent);
+      save_file_recover(f, path, data, len, sync);
+   }
    save_files_in_memory = true;
    return false;
 }
@@ -3659,14 +3696,16 @@ static bool content_save_image(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (((1 << SAVE_BACKUP_REASON_LAST) - 1) << SAVE_FILE_PAYING)))
       {
-         bool took = worker->item != SAVE_ITEMS_NONE
+         char *refused = NULL;
+         bool took     = worker->item != SAVE_ITEMS_NONE
             ? autosave_flush_lent(worker, data, len, 0, 0, false,
                   worker->wrote_settled, sync, kept || (!sync && !flush),
-                  NULL)
+                  NULL, &refused)
             : autosave_flush(worker, data, len, 0, 0, false,
                   worker->wrote_settled);
          if (!took)
-            return autosave_flush_refused(f, path, data, len, sync);
+            return autosave_flush_refused(f, path, data, len, sync,
+                  &refused);
          content_save_written();
          return true;
       }
@@ -3862,7 +3901,7 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
          if (!autosave_flush(handle, live.data, live.size, 0, 0, false,
                false))
             return autosave_flush_refused(f, ram.path, live.data,
-                  live.size, sync);
+                  live.size, sync, NULL);
          content_save_written();
          return true;
       }
@@ -5224,13 +5263,15 @@ static bool save_item_write(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
       {
+         char *refused  = NULL;
          bool lent_file = false;
          bool took      = autosave_flush_lent(worker, data, len, *drop, 0,
                false, worker->wrote_settled, sync,
-               kept || (!sync && !flush), &lent_file);
+               kept || (!sync && !flush), &lent_file, &refused);
          *drop          = 0;
          if (!took)
-            return autosave_flush_refused(f, path, data, len, sync);
+            return autosave_flush_refused(f, path, data, len, sync,
+                  &refused);
          content_save_written();
          return save_item_handed(f,
                retro_atomic_load_acquire_int(&f->copy_failed) != 0,
@@ -5506,14 +5547,16 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    {
       if (r->autosave)
       {
-         bool took =    autosave_flush_lent(r->autosave, data, len, drop,
-                           owed, kept, settled, sync, kept || !flush,
-                           &lent_file)
-                     || kept;
+         char *refused = NULL;
+         bool took     =    autosave_flush_lent(r->autosave, data, len,
+                               drop, owed, kept, settled, sync,
+                               kept || !flush, &lent_file, &refused)
+                         || kept;
          if (took)
             content_save_written();
          else
-            autosave_flush_refused(r->file, it->path, data, len, sync);
+            autosave_flush_refused(r->file, it->path, data, len, sync,
+                  &refused);
          if (!lend)
             free(data);
          return took && save_item_handed(r->file, failing, lent_file);
@@ -5545,7 +5588,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       if (took)
          content_save_written();
       else
-         autosave_flush_refused(r->file, it->path, data, len, sync);
+         autosave_flush_refused(r->file, it->path, data, len, sync,
+               NULL);
       /* Synced: the platform may end the process before the worker
        * has written it */
       if (took && unpaid && sync && !flush && !lend)
@@ -7618,7 +7662,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
          else
             autosave_flush_refused(save_file_get(i),
                   task_save_files->elems[i].data, mem_info.data,
-                  mem_info.size, false);
+                  mem_info.size, false, NULL);
          continue;
       }
 #endif

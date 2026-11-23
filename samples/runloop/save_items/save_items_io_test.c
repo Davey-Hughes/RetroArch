@@ -22026,11 +22026,13 @@ static void test_handed_aside_said_held(void)
  * fails while the file's last copy failed. That copy held nothing: the
  * save is said held while its own lent file is (pass 0), and only in
  * memory with nowhere to lend it (pass 1) or once the worker's slots
- * are both full, so its lent file is dropped (pass 2). */
+ * are both full, so its lent file is dropped (pass 2). Pass 3: a newer
+ * image the full slots refuse goes to a recovery file, its lent file,
+ * and is said only in memory, as a refused flush is. */
 static void test_cut_hand_failing(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
       unsigned char file[16];
       struct retro_save_item items[1];
@@ -22089,10 +22091,27 @@ static void test_cut_hand_failing(void)
                "cut_hand_failing: a save whose lent file the worker's full "
                "slots dropped not said only in memory");
       }
+      if (pass == 3)
+      {
+         wram[0] = 0x79;
+         CHECK(!save_files_now() && event_save_files_held(),
+               "cut_hand_failing: a newer second save not said held");
+         wram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots refused "
+               "not failed");
+         /* The slots' two lent files live */
+         CHECK(     event_save_files_in_memory() && !event_save_files_held()
+               && recovered_unlent(NULL, 0) == 1
+               && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+               "cut_hand_failing: a save the worker's full slots refused "
+               "not kept in its lent file, named once");
+      }
       save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
       copy_rename(false);
       wait_worker_done(h);
-      if (pass == 2)
+      if (pass >= 2)
       {
          CHECK(save_files_now(),
                "cut_hand_failing: the dropped save not handed once copied");
