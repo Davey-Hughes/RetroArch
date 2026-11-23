@@ -23023,6 +23023,138 @@ static void test_replay_job_later(void)
          "replay_later: a playback's save not backed up once");
 }
 
+/* Two state loads within a copy job's run, the copy the second load's
+ * waiting image owes failing: that image, never written, goes to a
+ * recovery file once the job has closed, named once, and the first
+ * load's image, written, is not recovered too. */
+static void test_job_later_copy_failed(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned char file[12], pre[12], newest[12];
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   memcpy(pre, image(), sizeof(pre));
+   copy_rename(true);
+   event_flush_save_items(true, false, bsl);
+   CHECK(one_job(), "later_copy_failed: no job");
+   wait_copy_held();
+   wram[0] = 0x72;
+   memcpy(newest, image(), sizeof(newest));
+   event_flush_save_items(true, false, bsl);
+   CHECK(     one_job() && autosave_state.retired[0]->later,
+         "later_copy_failed: the second load's image not waiting");
+   worker_rename(srm_path, 2);
+   copy_rename(false);
+   wait_rename_held();
+   copies_fail(true);
+   worker_rename(NULL, 0);
+   jobs_done();
+   copies_fail(false);
+   CHECK(     !autosave_state.num_retired && holds(srm_path, pre, 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1,
+         "later_copy_failed: the first load's image not written");
+   CHECK(     recovered() == 1
+         && holding("cfg/recovery", newest, sizeof(newest)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
+         "later_copy_failed: the waiting image not recovered and named "
+         "once");
+}
+
+/* A state load while the game saves, a copy job's later slot holding
+ * the last finished save: the put-back restores that image, the
+ * newest, not the one the job writes before it; the unfinished image
+ * goes aside. */
+static void test_job_later_put_back(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned char file[12], newest[12], mid[12];
+
+   start();
+   use_can_snapshot = true;
+   blanked_item(srm_path, file, sizeof(file));
+   /* Its copy made, so its file owes none and the saves are finished */
+   worker_rename(srm_path, 2);
+   event_flush_save_items(true, false, bsl);
+   CHECK(one_job(), "later_put_back: no job");
+   wait_rename_held();
+   wram[0] = 0x72;
+   memcpy(newest, image(), sizeof(newest));
+   event_flush_save_items(true, false, bsl);
+   CHECK(     one_job() && autosave_state.retired[0]->later,
+         "later_put_back: the second load's image not waiting");
+   wram[1] = 0x73;
+   memcpy(mid, image(), sizeof(mid));
+   snapshot_ready = false;
+   event_save_items_back_begin(true);
+   event_flush_save_items(true, false, bsl);
+   event_save_items_back_take();
+   wram[0] = 0x10;
+   event_save_items_back_put(true);
+   CHECK(!memcmp(image(), newest, sizeof(newest)),
+         "later_put_back: not the newest finished save put back");
+   worker_rename(NULL, 0);
+   jobs_done();
+   CHECK(     !autosave_state.num_retired
+         && holds(srm_path, newest, sizeof(newest)) && recovered() == 1
+         && holding("cfg/recovery", mid, sizeof(mid)) == 1,
+         "later_put_back: the newest image not written last, or the "
+         "unfinished one not set aside");
+}
+
+/* A type change while a flush's image waits in a state load's copy
+ * job's later slot, the old type's item gone with no image: the new
+ * type's item is filled from that image, the newest, and the
+ * core-changed copy owed once it is written holds it. */
+static void test_type_change_job_later(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned char file[12], newest[12];
+   char name[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0] = blob_item("a", srm_path);
+   register_items(items, 1);
+   CHECK(event_load_save_files(false) && blob_len == sizeof(file),
+         "type_later: not loaded");
+   memset(blob_state, 0, blob_len);
+   copy_rename(true);
+   event_flush_save_items(true, false, bsl);
+   CHECK(one_job(), "type_later: no job");
+   wait_copy_held();
+   blob_state[0] = 0x32;
+   memcpy(newest, blob_state, sizeof(newest));
+   /* Owing nothing, so its copy is the type change's alone */
+   event_flush_save_items(true, false, 0);
+   CHECK(     one_job() && autosave_state.retired[0]->later,
+         "type_later: the flush's image not waiting");
+   blob_len = 0;
+   items[0] = buffer_item("b", srm_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(image(), newest, sizeof(newest)),
+         "type_later: not filled from the newest image");
+   copy_rename(false);
+   jobs_done();
+   CHECK(     !autosave_state.num_retired
+         && holds(srm_path, newest, sizeof(newest)),
+         "type_later: the newest image not written last");
+   wram[2] ^= 0xff;
+   CHECK(save_files_now(), "type_later: the new type's save");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, name,
+            sizeof(name)) == 1
+         && holds(name, newest, sizeof(newest)),
+         "type_later: the core-changed copy missing, or not of the "
+         "newest image");
+   CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1 && !recovered()
+         && !errors(), "type_later: recovered, or not named once");
+}
+
 /* A refused image's copy-only orphan, its file held by a running copy
  * job: lent to that job, which copies it as unreadable, not as a type
  * change. */
@@ -24794,6 +24926,9 @@ int main(void)
    test_type_changes_each_told();
    test_state_load_job_later();
    test_replay_job_later();
+   test_job_later_copy_failed();
+   test_job_later_put_back();
+   test_type_change_job_later();
    test_refused_lent_to_job();
    test_copy_failed_again();
    test_copy_job_fails_handed();
