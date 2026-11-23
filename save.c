@@ -1293,7 +1293,7 @@ static void autosave_retired_reap(bool jobs);
 static autosave_t *autosave_start_job(struct save_file *f,
       const char *path, void *data, size_t len, size_t drop, int owed,
       int bits, int reason, bool settled, unsigned item, bool compress,
-      bool kept, bool lent);
+      bool kept, bool lent, bool *lent_file);
 static void autosave_job_unlend(autosave_t *h);
 static void autosave_final_unlend(autosave_t *h);
 static void autosave_backs_keep(autosave_t *h, const void *image);
@@ -2843,16 +2843,21 @@ static bool autosave_flush_hold(autosave_t *handle, const void *data,
 }
 
 /* autosave_flush_hold() of an item's image a copy comes before: on
- * disk, lent, until the worker writes it. */
+ * disk, lent, until the worker writes it. *@lent_file, unless NULL:
+ * its lent file went with it. */
 static bool autosave_flush_lent(autosave_t *handle, const void *data,
       size_t len, size_t drop, int owed, bool kept, bool settled,
-      bool sync, bool hold)
+      bool sync, bool hold, bool *lent_file)
 {
    bool took;
+   bool lent    = false;
    handle->lend = autosave_lend(handle->file, handle->path, data, len,
          sync);
+   lent         = handle->lend != NULL;
    took         = autosave_flush_hold(handle, data, len, drop, owed, kept,
          settled, hold);
+   if (lent_file)
+      *lent_file = lent && !handle->lend;
    autosave_lent_drop(&handle->lend);
    return took;
 }
@@ -2868,9 +2873,11 @@ static void autosave_owe_final(autosave_t *h, int owed);
  * never waits. 1 when handed; -1 while the last image is being
  * written, is owed a copy of itself or a later one waits: the next
  * save of the files hands it again; 0 once the writer has closed: the
- * main thread writes the file itself. */
+ * main thread writes the file itself. *@lent_file: handed in a lent
+ * file. */
 static int autosave_hand(autosave_t *h, const void *data, size_t len,
-      size_t drop, int owed, bool settled, bool flush, bool sync)
+      size_t drop, int owed, bool settled, bool flush, bool sync,
+      bool *lent_file)
 {
    int w;
    int carried;
@@ -2926,6 +2933,7 @@ static int autosave_hand(autosave_t *h, const void *data, size_t len,
    h->final_era     = save_file_era(h->file);
    autosave_lent_drop(&h->final_rec);
    h->final_rec     = autosave_lend(h->file, h->path, data, len, sync);
+   *lent_file       = h->final_rec != NULL;
    retro_atomic_fetch_or_int(&h->final_state,
          AUTOSAVE_FLUSH_FULL | owed | carried);
    retro_atomic_fetch_and_int(&h->final_state, ~AUTOSAVE_FLUSH_NEWEST);
@@ -3544,7 +3552,8 @@ static bool content_save_image(struct save_file *f, const char *path,
       {
          bool took = worker->item != SAVE_ITEMS_NONE
             ? autosave_flush_lent(worker, data, len, 0, 0, false,
-                  worker->wrote_settled, sync, kept || (!sync && !flush))
+                  worker->wrote_settled, sync, kept || (!sync && !flush),
+                  NULL)
             : autosave_flush(worker, data, len, 0, 0, false,
                   worker->wrote_settled);
          if (!took)
@@ -5064,12 +5073,14 @@ void event_save_items_ran(void)
 
 #ifdef HAVE_THREADS
 /* A handed save fails while @f's last copy failed: its caller is told
- * where that copy's image went, held or only in memory. */
-static bool save_item_handed(struct save_file *f, bool failing)
+ * it is held, in its @lent_file or @f's held one, or only in memory. */
+static bool save_item_handed(struct save_file *f, bool failing,
+      bool lent_file)
 {
    if (!failing)
       return true;
-   if (retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
+   if (     lent_file
+         || retro_atomic_load_acquire_int(&f->held) == SAVE_FILE_HELD_MADE)
       save_files_held = true;
    else
       save_files_in_memory = true;
@@ -5103,15 +5114,17 @@ static bool save_item_write(struct save_file *f, const char *path,
             && (retro_atomic_load_acquire_int(&f->owed)
                & (SAVE_FILE_REASONS << SAVE_FILE_PAYING)))
       {
-         bool took = autosave_flush_lent(worker, data, len, *drop, 0,
+         bool lent_file = false;
+         bool took      = autosave_flush_lent(worker, data, len, *drop, 0,
                false, worker->wrote_settled, sync,
-               kept || (!sync && !flush));
-         *drop     = 0;
+               kept || (!sync && !flush), &lent_file);
+         *drop          = 0;
          if (!took)
             return autosave_flush_refused(f, path, data, len, sync);
          content_save_written();
          return save_item_handed(f,
-               retro_atomic_load_acquire_int(&f->copy_failed) != 0);
+               retro_atomic_load_acquire_int(&f->copy_failed) != 0,
+               lent_file);
       }
 #endif
       else if (f && copy && unpaid == (1 << SAVE_BACKUP_CUT))
@@ -5297,6 +5310,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    /* Its last copy failed: this image may only be held too */
    bool failing             = r->file
       && retro_atomic_load_acquire_int(&r->file->copy_failed);
+   bool lent_file           = false;
 #endif
 
    if (save_item_untouched(r->initial, r->initial_crc, r->initial_size,
@@ -5316,7 +5330,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    if (writer)
    {
       int handed = autosave_hand(writer, data, len, drop, owed, settled,
-            flush, sync);
+            flush, sync, &lent_file);
       bool later = handed < 0 && flush
          && autosave_hand_later(writer, data, len, drop, owed, settled,
                kept, lend);
@@ -5359,7 +5373,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             save_item_aside_handed(set, i, data, len - drop);
          else if (!lend)
             free(data);
-         return handed > 0 ? save_item_handed(r->file, failing) : flush;
+         return handed > 0
+            ? save_item_handed(r->file, failing, lent_file) : flush;
       }
    }
    else
@@ -5379,7 +5394,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
       if (r->autosave)
       {
          bool took =    autosave_flush_lent(r->autosave, data, len, drop,
-                           owed, kept, settled, sync, kept || !flush)
+                           owed, kept, settled, sync, kept || !flush,
+                           &lent_file)
                      || kept;
          if (took)
             content_save_written();
@@ -5387,7 +5403,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             autosave_flush_refused(r->file, it->path, data, len, sync);
          if (!lend)
             free(data);
-         return took && save_item_handed(r->file, failing);
+         return took && save_item_handed(r->file, failing, lent_file);
       }
       /* A lent image stays the put-back's too, not copied. Never
        * beside a closed writer not yet freed: one writer per file. */
@@ -5395,11 +5411,11 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             && autosave_start_job(r->file, it->path, data, len, drop,
                owed, 0, 0, settled, i,
                save_item_stored_encoded(it, compress), !flush || kept,
-               lend))
+               lend, &lent_file))
       {
          r->settled = settled;
          content_save_written();
-         return save_item_handed(r->file, failing);
+         return save_item_handed(r->file, failing, lent_file);
       }
    }
    /* Memory that stays as it is, a state load's image, a file written
@@ -5422,7 +5438,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          save_item_aside_handed(set, i, data, len - drop);
       else if (!lend)
          free(data);
-      return took && save_item_handed(r->file, failing);
+      return took && save_item_handed(r->file, failing, false);
    }
    live = autosave_main_write_handle(r->autosave);
    if (r->autosave)
@@ -6182,7 +6198,7 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
                && (o->job = autosave_start_job(o->file, o->path,
                   o->data, o->len, 0, o->owe_after,
                   AUTOSAVE_FLUSH_COPY_ONLY, o->copy_reason, !o->torn,
-                  o->item, false, false, true)))
+                  o->item, false, false, true, NULL)))
          {
             if (failing)
             {
@@ -6563,13 +6579,14 @@ static void autosave_retired_reap(bool jobs)
  * owes @owed, and writes an image handed after it (autosave_hand()).
  * @settled as autosave_flush()'s. The job frees @data unless @lent:
  * the caller holds it too, a put-back or an orphan, and the last to
- * let go frees it. @kept: @data stays in its item's memory. NULL,
- * @data still the caller's, when none could start: no room on the
- * retired list or no thread. */
+ * let go frees it. @kept: @data stays in its item's memory.
+ * *@lent_file, unless NULL: @data waits in a lent file. NULL, @data
+ * still the caller's, when none could start: no room on the retired
+ * list or no thread. */
 static autosave_t *autosave_start_job(struct save_file *f,
       const char *path, void *data, size_t len, size_t drop, int owed,
       int bits, int reason, bool settled, unsigned item, bool compress,
-      bool kept, bool lent)
+      bool kept, bool lent, bool *lent_file)
 {
    unsigned i;
    autosave_t *h;
@@ -6610,6 +6627,8 @@ static autosave_t *autosave_start_job(struct save_file *f,
       h->final_era     = save_file_era(f);
       h->final_rec     = autosave_lend(f, path, data, len, false);
       bits            |= AUTOSAVE_FLUSH_FULL | owed;
+      if (lent_file)
+         *lent_file    = h->final_rec != NULL;
    }
    retro_atomic_store_release_int(&h->quit, 1);
    retro_atomic_store_release_int(&h->final_state, bits);

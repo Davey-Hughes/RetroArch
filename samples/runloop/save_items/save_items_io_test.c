@@ -21885,48 +21885,63 @@ static void test_copy_failed_memory_said(void)
 }
 
 /* A save whose cut end goes to the worker making the file's cut copy
- * fails while the file's last copy failed; that copy held nothing. */
+ * fails while the file's last copy failed. That copy held nothing: the
+ * save is said held while its own lent file is (pass 0), and only in
+ * memory with nowhere to lend it (pass 1). */
 static void test_cut_hand_failing(void)
 {
-   unsigned char file[16];
-   struct retro_save_item items[1];
-   autosave_t *h;
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[16];
+      struct retro_save_item items[1];
+      autosave_t *h;
 
-   start();
-   fill_bytes(file, sizeof(file), 0x20);
-   put(sav_path, file, sizeof(file));
-   items[0]       = buffer_item("a", sav_path);
-   items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
-   register_items(items, 1);
-   event_load_save_files(false);
-   if (!(h = start_autosave(false)))
-      return;
-   copies_fail(true);
-   iram[0] = 0x76;
-   autosave_lock();
-   autosave_unlock();
-   wait_worker_done(h);
-   autosave_check();
-   wait_worker_done(h);
-   copies_fail(false);
-   copy_rename(true);
-   iram[0] = 0x77;
-   autosave_lock();
-   autosave_unlock();
-   wait_copy_held();
-   items[0].num_segments = 1;
-   register_items(items, 1);
-   iram[0] = 0x78;
-   CHECK(!save_files_now(),
-         "cut_hand_failing: a save handed to the worker's cut copy after "
-         "a failed copy not failed");
-   CHECK(event_save_files_in_memory() && !event_save_files_held(),
-         "cut_hand_failing: a save handed to the worker's cut copy not "
-         "said only in memory");
-   copy_rename(false);
-   wait_worker_done(h);
-   CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
-   autosave_deinit();
+      start();
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      copies_fail(true);
+      iram[0] = 0x76;
+      autosave_lock();
+      autosave_unlock();
+      wait_worker_done(h);
+      autosave_check();
+      wait_worker_done(h);
+      copies_fail(false);
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      items[0].num_segments = 1;
+      register_items(items, 1);
+      if (pass)
+         save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
+               "as_core");
+      iram[0] = 0x78;
+      CHECK(!save_files_now(),
+            "cut_hand_failing: a save handed to the worker's cut copy "
+            "after a failed copy not failed");
+      if (pass)
+         CHECK(event_save_files_in_memory() && !event_save_files_held(),
+               "cut_hand_failing: a save handed to the worker's cut copy "
+               "with no lent file not said only in memory");
+      else
+         CHECK(event_save_files_held() && !event_save_files_in_memory(),
+               "cut_hand_failing: a save handed to the worker's cut copy "
+               "in its lent file not said held");
+      save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+      copy_rename(false);
+      wait_worker_done(h);
+      CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
+      autosave_deinit();
+   }
 }
 
 /* A save handed to an item's live worker (pass 0) or to its retired
