@@ -16002,6 +16002,8 @@ static void test_same_name_recovery(void)
       snprintf(msg, sizeof(msg), "same_name %u: the last image lost", c);
       CHECK(holding("cfg/recovery", y, IMAGE) >= 1, msg);
    }
+   /* Its retired writer joined here: a lane run alone ends with it */
+   autosave_deinit();
 }
 
 /* A save counts on the recovery files it made itself */
