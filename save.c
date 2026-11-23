@@ -6684,6 +6684,10 @@ static void autosave_items_free(bool carry)
       if (h)
       {
          autosave_item_stop(h, r);
+         /* Joined: as save_item_aside_tell() for a live worker */
+         if (     r->aside_handed && !autosave_flush_waiting(h)
+               && !retro_atomic_load_acquire_int(&h->failed))
+            r->aside_owed = false;
          if (carry)
          {
             r->carried    = true;

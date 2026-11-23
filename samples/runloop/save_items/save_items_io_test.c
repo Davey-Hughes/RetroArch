@@ -24069,6 +24069,68 @@ static void test_close_job_aside_told(void)
    }
 }
 
+/* test_close_job_aside_told's passes 0-1 with the item's live worker,
+ * held in the cut copy its own write owes: once the worker has written
+ * the synced save handed to it, the kept close does not tell it. Pass
+ * 2: the worker's write fails, and it is told. */
+static void test_close_worker_aside_told(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned char file[16];
+      unsigned char handed[12];
+      struct retro_save_item items[1];
+      sthread_t *t;
+
+      start();
+      use_can_snapshot = true;
+      fill_bytes(file, sizeof(file), 0x20);
+      put(sav_path, file, sizeof(file));
+      items[0]       = buffer_item("a", sav_path);
+      items[0].flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      copy_rename(true);
+      iram[0] = 0x77;
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      wram[0] = 0x4f;
+      CHECK(save_files_now(), "worker_aside_told: the unsynced save failed");
+      wram[0] = 0x51;
+      memcpy(handed, image(), sizeof(handed));
+      CHECK(     save_files() && holds(sav_path, file, 16)
+            && holding("cfg/recovery", handed, 12) == 1,
+            "worker_aside_told: a synced hand not set aside");
+      snapshot_ready = false;
+      if (pass == 1)
+         wram[1] = 0x52;
+      if (pass == 2)
+         fail_writes_of("\x51");
+      t = close_at_join();
+      autosave_deinit();
+      CHECK(pass == 2 || holds(sav_path, handed, 12),
+            "worker_aside_told: the handed image not written at the join");
+      close_items();
+      fail_writes_of(NULL);
+      copy_rename(false);
+      sthread_join(t);
+      CHECK(     pass == 2
+            || (holds(sav_path, handed, 12) && logged('I', KEPT) == 1),
+            "worker_aside_told: the handed image not kept");
+      /* The memory with the file's end it does not cover */
+      memcpy(file, image(), 12);
+      CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == (pass != 0)
+            && (pass != 1 || holding("cfg/recovery", file, 16) == 1),
+            "worker_aside_told: the worker's written image told, or the "
+            "memory not set aside and told");
+      event_save_items_deinit();
+   }
+}
+
 /* A save a copy job refuses while it writes its image, not a state
  * load's (that waits in the job's later slot), is kept as the item's
  * stopped image, only in memory: the close while the game is saving
@@ -24717,6 +24779,7 @@ int main(void)
    test_carried_orphan();
    test_close_join_copies();
    test_close_job_aside_told();
+   test_close_worker_aside_told();
    test_close_job_refused();
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();
