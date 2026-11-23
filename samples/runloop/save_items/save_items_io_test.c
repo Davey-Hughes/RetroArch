@@ -24294,15 +24294,17 @@ static void test_close_join_copies(void)
       worker_rename(NULL, 0);
       sthread_join(t);
       jobs_done();
+      /* Pass 3's recovery file is the job's lent file, kept */
       CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
             && holding(BACKUPS, file, sizeof(file)) == 1
-            &&    copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
-               == 1u + (pass == 3)
-            && holding(BACKUPS, put_by_job, 12) == (pass == 3)
+            && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
+            && !holding(BACKUPS, put_by_job, 12)
+            && holding("cfg/recovery", put_by_job, 12) == (pass == 3)
             && !errors(),
             "close_join: copied twice, or the job's image not recovered");
-      CHECK(     recovered() == (aside ? 1u : 0u)
-            && holding("cfg/recovery", image(), 12) == (aside ? 1u : 0u)
+      CHECK(     recovered() == (aside || pass == 3 ? 1u : 0u)
+            &&    holding("cfg/recovery", image(), 12)
+               == (aside || pass == 3 ? 1u : 0u)
             && notices(MSG_SAVE_RECOVERY_NEWER) == (aside ? 1u : 0u)
             && notices(MSG_SAVE_WRITE_RECOVERED) == (pass == 3)
             && notice_num == n + (aside || pass == 3),
