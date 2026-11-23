@@ -22883,6 +22883,10 @@ static void test_state_load_job_recovered(void)
       struct save_file *f;
 
       start();
+      /* Hooked before any writer runs: it counts recovery syncs */
+      open_hooked = true;
+      rename_vfs();
+      retro_atomic_store_release_int(&recovery_syncs, 0);
       path_mkdir(BLK);
       block_copies(true);
       blanked_item(blk_srm, file, sizeof(file));
@@ -22899,9 +22903,6 @@ static void test_state_load_job_recovered(void)
          CHECK(!memcmp(image(), pre, sizeof(pre)),
                "job_recovered: not put back");
       }
-      retro_atomic_store_release_int(&recovery_syncs, 0);
-      open_hooked = true;
-      rename_vfs();
       jobs_done();
       CHECK(retro_atomic_load_acquire_int(&recovery_syncs) == 1,
             "job_recovered: the lent file kept unsynced");

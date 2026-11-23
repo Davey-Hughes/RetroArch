@@ -228,6 +228,14 @@ size_t save_backups_recover_found(char *s, size_t len, const char *path,
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
 
+bool save_backups_recovery_settle(const char *s, bool sync, bool beside)
+{
+   (void)s;
+   (void)sync;
+   (void)beside;
+   return true;
+}
+
 bool save_backups_recovered(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
       save_backups_mine_t mine, void *mine_data)
