@@ -180,6 +180,7 @@ static void test_negotiate(void)
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.interface_version == 1);
+   assert(fi.compression == RETRO_SAVE_COMPRESSION_OFF);
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,

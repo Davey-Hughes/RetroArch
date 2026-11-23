@@ -559,6 +559,7 @@ void header_fill_frontend(struct retro_save_frontend_interface *fi)
    fi->storage_kinds     = ~(uint64_t)0;
    fi->item_flags        = ~(uint64_t)0;
    fi->features          = ~(uint64_t)0;
+   fi->compression       = RETRO_SAVE_COMPRESSION_DUMMY;
    fi->get_path          = NULL;
    fi->notify            = NULL;
    fi->get_issues        = NULL;

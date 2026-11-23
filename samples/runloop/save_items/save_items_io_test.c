@@ -21949,6 +21949,61 @@ static void release_copy(void *data)
 }
 #endif
 
+/* Compression on: an orphan's write and a copy job's follow the
+ * setting and its item's RAW_ONLY, a plain item's rzip (passes 0, 2),
+ * a RAW_ONLY one's raw (1, 3). Passes 2-3 are a job's without
+ * threads too: the save writes it itself. */
+static void test_compression_setting_on(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12], want[12];
+      struct retro_save_item items[1];
+      struct retro_save_item other[1];
+      bool raw = pass == 1 || pass == 3;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x60);
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      if (raw)
+         items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass < 2)
+      {
+         wram[1] = 9;
+         memcpy(want, image(), sizeof(want));
+         other[0] = buffer_item("other", sav_path);
+         register_items(other, 1);
+         event_save_items_fill(false);
+         CHECK(save_item_files.num_orphans == 1, "setting_on: no orphan");
+      }
+      else
+      {
+         memset(wram, 0, sizeof(wram));
+         memset(iram, 0, sizeof(iram));
+         memcpy(want, image(), sizeof(want));
+      }
+      CHECK(event_save_files(true, true, pass < 2, true, NULL),
+            "setting_on: the save failed");
+#ifdef HAVE_THREADS
+      if (pass >= 2)
+      {
+         CHECK(one_job(), "setting_on: no copy job");
+         jobs_done();
+      }
+#endif
+      CHECK(     is_rzip(srm_path) == !raw
+            && (raw ? holds(srm_path, want, sizeof(want))
+                    : reads_as(srm_path, want, sizeof(want))),
+            pass < 2 ? "setting_on: an orphan stored in the wrong form"
+                     : "setting_on: a job's write in the wrong form");
+      event_save_items_deinit();
+   }
+}
+
 /* A copy an item's file owes is made off the main thread, by a copy
  * job that writes the image after it; the main thread copies nothing.
  * Without threads the save makes it itself. */
@@ -25601,6 +25656,7 @@ int main(void)
    test_compression_changed_called();
    test_compression_matrix();
    test_core_encodes_rzip_magic();
+   test_compression_setting_on();
    test_legacy_retired();
    test_load_prefix_and_cut();
    test_blob();
