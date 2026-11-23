@@ -22948,6 +22948,58 @@ static void test_state_load_job_later(void)
          "job_later: recovered or told at the end");
 }
 
+/* A replay played twice within a copy job's run: the second playback's
+ * first load, refused by the busy job, waits in its later slot, whose
+ * write makes the copies the file owes first. Each playback's save from
+ * before it is backed up once. */
+static void test_replay_job_later(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned char file[12], first[12], second[12];
+   unsigned n;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   memcpy(first, image(), sizeof(first));
+   copy_rename(true);
+   for (n = 0; n < 2; n++)
+   {
+      sthread_t *t;
+      bool main;
+      if (n)
+      {
+         wram[0] = 0x31;
+         memcpy(second, image(), sizeof(second));
+      }
+      retro_atomic_store_release_int(&save_returned, 0);
+      retro_atomic_store_release_int(&save_timed_out, 0);
+      t = sthread_create(copy_watchdog, NULL);
+      event_flush_save_files(true, false, bsl);
+      retro_atomic_store_release_int(&save_returned, 1);
+      sthread_join(t);
+      main = retro_atomic_load_acquire_int(&save_timed_out) != 0;
+      CHECK(!main && one_job(), "replay_later: no job, or copied on main");
+      if (!n)
+         wait_copy_held();
+   }
+   copy_rename(false);
+   jobs_done();
+   CHECK(     !autosave_state.num_retired && holds(srm_path, second, 12)
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1
+         && holding(BACKUPS, first, sizeof(first)) == 1,
+         "replay_later: written before the first playback's copy");
+   wram[0] = 0x40;
+   CHECK(save_files_now() && one_job(), "replay_later: no job after");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 2
+         && holding(BACKUPS, second, sizeof(second)) == 1
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && !recovered() && !notices(MSG_SAVE_WRITE_RECOVERED),
+         "replay_later: a playback's save not backed up once");
+}
+
 /* A refused image's copy-only orphan, its file held by a running copy
  * job: lent to that job, which copies it as unreadable, not as a type
  * change. */
@@ -23990,6 +24042,7 @@ int main(void)
    test_orphan_while_job_runs();
    test_type_changes_each_told();
    test_state_load_job_later();
+   test_replay_job_later();
    test_refused_lent_to_job();
    test_copy_failed_again();
    test_copy_job_fails_handed();
