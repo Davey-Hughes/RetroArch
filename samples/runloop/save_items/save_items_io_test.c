@@ -958,6 +958,31 @@ static unsigned recovered(void)
    return copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0);
 }
 
+/* Recovery files holding @data (any with NULL), past live lent files:
+ * one is unmarked only once deleted or adopted */
+static unsigned recovered_unlent(const void *data, size_t len)
+{
+   size_t i;
+   unsigned n = 0;
+   struct string_list *list = dir_list_new("cfg/recovery", NULL, false,
+         true, false, false);
+   for (i = 0; list && i < list->size; i++)
+   {
+      struct save_backup_name name;
+      struct save_file *f;
+      const char *rec = list->elems[i].data;
+      bool lent       = false;
+      for (f = save_file_list; f; f = f->next)
+         lent = lent || !save_file_not_lent(rec, f);
+      if (     !lent && save_backups_parse(path_basename(rec), &name)
+            && path_is_valid(rec) && (!data || holds(rec, data, len)))
+         n++;
+   }
+   if (list)
+      string_list_free(list);
+   return n;
+}
+
 /* Files in @dir (copies or recovery files) holding @data */
 static unsigned holding(const char *dir, const void *data, size_t len)
 {
@@ -10272,9 +10297,11 @@ static void test_same_name_bounded(void)
                   1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          else
             event_save_files(true, false, route != 2, true, NULL);
-         if (recovered() > most)
-            most = recovered();
-         snprintf(n, sizeof(n), " %u", recovered());
+         /* Not the flushes' lent files, while they live */
+         unsigned now = recovered_unlent(NULL, 0);
+         if (now > most)
+            most = now;
+         snprintf(n, sizeof(n), " %u", now);
          strlcat(counts, n, sizeof(counts));
       }
       snprintf(msg, sizeof(msg), "same_name_bounded %u: files%s", route,
@@ -15906,9 +15933,11 @@ static void test_same_name_recovery(void)
                1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          event_flush_save_files(true, false,
                1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         /* Not the flushes' lent files, while they live */
          snprintf(msg, sizeof(msg), "same_name %u: %u files for one image",
-               c, recovered());
-         CHECK(recovered() == 1 && holding("cfg/recovery", x, IMAGE) == 1,
+               c, recovered_unlent(NULL, 0));
+         CHECK(     recovered_unlent(NULL, 0) == 1
+               && recovered_unlent(x, IMAGE) == 1,
                msg);
          continue;
       }
@@ -16069,7 +16098,8 @@ static void test_hold_eras(void)
  * held in the cut copy its own write owes: the main thread hands its
  * write to that worker, which writes it after that copy, its end
  * dropped, with no notice. Synced, a recovery file holds the image
- * from the save's return until the close; not synced, none is made. */
+ * from the save's return until the close; not synced, only its lent
+ * file. */
 static void test_item_write_hands_to_worker(void)
 {
    unsigned pass;
@@ -16099,8 +16129,9 @@ static void test_item_write_hands_to_worker(void)
       CHECK(     event_save_files(true, false, !pass, true, NULL)
             && holds(sav_path, file, 16),
             "item_write_hands_to_worker: not handed to the worker");
-      CHECK(pass ? !recovered()
-                 :    recovered() == 1
+      /* And the save's lent file, with its end */
+      CHECK(pass ? recovered() == 1
+                 :    recovered() == 2
                    && holding("cfg/recovery", want, 12) == 1,
             "item_write_hands_to_worker: the image in no synced file, or "
             "a recovery file for a save not synced");
@@ -16242,8 +16273,9 @@ static void test_hand_off_both_slots_out(void)
       CHECK(     !event_save_files(true, false, false, true, NULL)
             && event_save_files_in_memory() && !event_save_files_held(),
             "hand_off_both_out: said saved, or not in memory");
+      /* And the two handed images' lent files */
       CHECK(     recovered() + copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
-               == 1
+               == 3
             && image_files(third, pass ? 12 : sizeof(third)) == 1,
             "hand_off_both_out: the third image not in a recovery file");
       copy_rename(false);
@@ -19408,7 +19440,8 @@ static void test_state_load_copying_synced(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    ok = save_files();
-   CHECK(ok && holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(ok && holding("cfg/recovery", y, 12) == 2,
          "state_load_copying: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -19458,7 +19491,8 @@ static void test_state_load_copying_refused(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    save_files();
-   CHECK(holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(holding("cfg/recovery", y, 12) == 2,
          "state_load_copying_refused: no file holds the save on return");
    worker_rename(srm_path, 1);
    copy_rename(false);
@@ -19509,7 +19543,8 @@ static void test_state_load_copying_kept_end(void)
    wram[0]        = 5;
    memcpy(y, image(), 12);
    memcpy(y + 12, file + 12, 4);
-   CHECK(save_files() && holding("cfg/recovery", y, 16) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y, 16) == 2,
          "state_load_copying_kept_end: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -19652,7 +19687,8 @@ static void test_item_aside_retired_landed(void)
    snapshot_ready = true;
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
-   CHECK(save_files() && holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y, 12) == 2,
          "aside_retired_landed: no file holds the save on return");
    copy_rename(false);
    wait_flushed(h);
@@ -19737,7 +19773,8 @@ static void test_item_aside_kept_unsynced(void)
    wram[0]        = 5;
    memcpy(y, image(), sizeof(y));
    save_files();
-   CHECK(holding("cfg/recovery", y, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(holding("cfg/recovery", y, 12) == 2,
          "aside_kept_unsynced: no file holds the save on return");
    worker_rename(srm_path, 1);
    copy_rename(false);
@@ -19828,7 +19865,8 @@ static void test_item_aside_second_suspend(void)
    snapshot_ready = true;
    wram[0]        = 5;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "aside_second_suspend: the first save not set aside");
    copy_rename(false);
    wait_flushed(h);
@@ -19840,7 +19878,7 @@ static void test_item_aside_second_suspend(void)
    CHECK(!holding("cfg/recovery", y1, 12),
          "aside_second_suspend: the first aside left after a newer one "
          "was made, or after its image landed");
-   CHECK(holding("cfg/recovery", y2, 12) == 1,
+   CHECK(holding("cfg/recovery", y2, 12) == 2,
          "aside_second_suspend: the second save not set aside");
    copy_rename(false);
    wait_flushed(h);
@@ -19904,13 +19942,15 @@ static void test_item_aside_two_handed(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* Each: the aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "two_handed: the first save not set aside");
    wram[1] = 3;
    memcpy(y2, image(), sizeof(y2));
-   CHECK(save_files() && holding("cfg/recovery", y2, 12) == 1,
+   CHECK(save_files() && holding("cfg/recovery", y2, 12) == 2,
          "two_handed: the second save not set aside");
-   CHECK(!holding("cfg/recovery", y1, 12),
+   /* Its lent file only */
+   CHECK(holding("cfg/recovery", y1, 12) == 1,
          "two_handed: the first aside left after a newer one was made");
    copy_rename(false);
    wait_worker_done(h);
@@ -19932,12 +19972,13 @@ static void test_item_aside_newer_fails(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "newer_fails: the first save not set aside");
    wram[1] = 3;
    fail_writes_of("\x55\x03");
    save_files();
-   CHECK(holding("cfg/recovery", y1, 12) == 1,
+   CHECK(holding("cfg/recovery", y1, 12) == 2,
          "newer_fails: the first aside removed though no newer one "
          "was written");
    end_own_copy(h);
@@ -19952,11 +19993,12 @@ static void test_item_aside_waits_kept(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "waits_kept: the first save not set aside");
    wram[1] = 5;
    event_save_files(true, false, false, true, NULL);
-   CHECK(holding("cfg/recovery", y1, 12) == 1,
+   CHECK(holding("cfg/recovery", y1, 12) == 2,
          "waits_kept: removed while its image waited");
    end_own_copy(h);
 }
@@ -19972,7 +20014,8 @@ static void test_item_aside_then_keep(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "then_keep: the first save not set aside");
    snapshot_ready = false;
    wram[1]        = 3;
@@ -20010,7 +20053,8 @@ static void test_item_keep_aside_handed(void)
    CHECK(holding("cfg/recovery", t, 12) == 1,
          "keep_aside_handed: the image the save never got not set aside");
    snapshot_ready = true;
-   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+   /* The keep aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 2,
          "keep_aside_handed: the handed save not set aside");
    copy_rename(false);
    wait_worker_done(h);
@@ -20032,7 +20076,8 @@ static void test_item_aside_failed_torn(void)
       return;
    wram[1] = 2;
    memcpy(y1, image(), sizeof(y1));
-   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 1,
+   /* The aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", y1, 12) == 2,
          "aside_failed_torn: the save not set aside");
    fail_writes_of("\x55\x02");
    copy_rename(false);
@@ -20065,7 +20110,8 @@ static void test_item_keep_aside_failed_torn(void)
          "keep_aside_failed_torn: the image the save never got not set "
          "aside");
    snapshot_ready = true;
-   CHECK(save_files() && holding("cfg/recovery", t, 12) == 1,
+   /* The keep aside and the save's lent file */
+   CHECK(save_files() && holding("cfg/recovery", t, 12) == 2,
          "keep_aside_failed_torn: the handed save not set aside");
    fail_writes_of("\x55\x03");
    copy_rename(false);
@@ -22608,14 +22654,16 @@ static void test_handed_aside(void)
       wram[0] = 0x31;
       CHECK(save_files(), "handed_aside: the synced save failed");
       r = &save_item_files.files[0];
-      CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+      /* A job's: and the hand's lent file */
+      CHECK(     r->handed_rec
+            && holding("cfg/recovery", image(), 12) == 1u + (pass < 3),
             "handed_aside: not set aside on return");
       strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
       if (pass == 2)
       {
          wram[0] = 0x32;
          CHECK(     save_files() && r->handed_rec && !path_is_valid(rec)
-               && holding("cfg/recovery", image(), 12) == 1,
+               && holding("cfg/recovery", image(), 12) == 2,
                "handed_aside: the older aside kept");
          if (r->handed_rec)
             strlcpy(rec, r->handed_rec, sizeof(rec));
@@ -22836,7 +22884,8 @@ static void test_handed_aside_unsynced(void)
    wram[0] = 0x31;
    CHECK(save_files(), "aside_unsynced: the synced save failed");
    r = &save_item_files.files[0];
-   CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 1,
+   /* And the hand's lent file */
+   CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 2,
          "aside_unsynced: not set aside on return");
    strlcpy(rec, r->handed_rec ? r->handed_rec : "", sizeof(rec));
    copy_rename(false);
@@ -23046,7 +23095,9 @@ static void test_state_load_job_later(void)
       CHECK(     !memcmp(image(), n ? (n == 1 ? older : newest) : pre,
                   sizeof(pre)),
             "job_later: not the flush's image put back");
-      CHECK(     !recovered() && notice_num == told,
+      /* Only the job's own image's lent file */
+      CHECK(     recovered() == 1 && holding("cfg/recovery", pre, 12) == 1
+            && notice_num == told,
             "job_later: a busy job's image recovered or told");
    }
    copy_rename(false);
@@ -24178,7 +24229,8 @@ static void test_close_join_copies(void)
       if (pass == 4)
       {
          wram[0] = 0x51;
-         CHECK(save_files() && one_job() && recovered() == 1,
+         /* The aside and the hand's lent file */
+         CHECK(save_files() && one_job() && recovered() == 2,
                "close_join: a synced hand not set aside");
       }
       memcpy(put_by_job, image(), sizeof(put_by_job));
@@ -24253,7 +24305,8 @@ static void test_close_job_aside_told(void)
       wait_copy_held();
       wram[0] = 0x51;
       memcpy(put_by_job, image(), sizeof(put_by_job));
-      CHECK(save_files() && one_job() && recovered() == 1,
+      /* The aside and the hand's lent file */
+      CHECK(save_files() && one_job() && recovered() == 2,
             "job_aside_told: a synced hand not set aside");
       if (pass == 2)
       {
