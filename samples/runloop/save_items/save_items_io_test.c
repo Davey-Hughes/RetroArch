@@ -23997,11 +23997,13 @@ static void test_close_join_copies(void)
  * or changed since and told for its own aside (1). Pass 2: the job
  * freed while a write since can be undone, then a frame. A frame while
  * the job writes it: not told before it ends (3), then told only if its
- * write failed (4). */
+ * write failed (4). A state load after the hand, its image in the
+ * handed one's place (5) or waiting behind its write (6): the job
+ * writes a newer image, so not told either. */
 static void test_close_job_aside_told(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 5; pass++)
+   for (pass = 0; pass < 7; pass++)
    {
       unsigned char file[12];
       unsigned char put_by_job[12];
@@ -24030,6 +24032,32 @@ static void test_close_job_aside_told(void)
          CHECK(     !autosave_state.num_retired
                && !notices(MSG_SAVE_RECOVERY_NEWER),
                "job_aside_told: told once the job wrote it");
+         event_save_items_deinit();
+         continue;
+      }
+      if (pass >= 5)
+      {
+         if (pass == 6)
+         {
+            worker_rename(srm_path, 2);
+            copy_rename(false);
+            wait_rename_held();
+         }
+         wram[1] = 0x53;
+         event_flush_save_items(true, false,
+               1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+         CHECK(     one_job()
+               && (autosave_state.retired[0]->later != NULL) == (pass == 6),
+               "job_aside_told: the load's image not where it should be");
+         worker_rename(NULL, 0);
+         copy_rename(false);
+         jobs_done();
+         ran(60.0);
+         CHECK(     !autosave_state.num_retired
+               && holds(srm_path, image(), 12)
+               && !notices(MSG_SAVE_RECOVERY_NEWER),
+               "job_aside_told: told after the job wrote a state load's "
+               "newer image");
          event_save_items_deinit();
          continue;
       }

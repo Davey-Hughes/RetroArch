@@ -6384,18 +6384,19 @@ static void autosave_items_check(void)
    save_files_rec_end();
 }
 
-/* Ended writer @h wrote, synced, every image it was handed, its last
- * an item's save (no state load's image), and no image waits for its
- * file: an item's aside of an image handed to it is not told, as a
- * live worker's; with @retire, and no write since can be undone, it
- * goes */
+/* Ended writer @h wrote, synced, every image it was handed, or a newer
+ * one: an item's aside of an image handed to it is not told, as a live
+ * worker's. With @retire, its last an item's save (no state load's
+ * image), no image waiting for its file and no write since that can
+ * be undone, it goes */
 static void autosave_retired_aside(const autosave_t *h, bool retire)
 {
    unsigned i;
-   if (     !h->file || !h->final_kept || h->later || h->job_held
-         || retro_atomic_load_acquire_int(&h->failed)
-         || save_item_waiting(h->path))
+   if (     !h->file || h->job_held
+         || retro_atomic_load_acquire_int(&h->failed))
       return;
+   retire = retire && h->final_kept && !h->later && !save_files_unsynced
+         && !save_item_waiting(h->path);
    for (i = 0; i < save_item_files.num; i++)
    {
       struct save_item_file *r = &save_item_files.files[i];
@@ -6403,7 +6404,7 @@ static void autosave_retired_aside(const autosave_t *h, bool retire)
          continue;
       if (r->aside_handed)
          r->aside_owed = false;
-      if (retire && !save_files_unsynced)
+      if (retire)
          save_item_aside_retire(i);
    }
 }
