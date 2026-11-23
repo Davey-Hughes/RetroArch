@@ -258,17 +258,19 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
-/* As save_backups_recover_away(); *@existing: the file already held
- * @data, so is not the caller's to replace */
-size_t save_backups_recover_found(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool *existing);
-
 /* As save_backups_recover_away(), always in a file of its own */
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync);
 
-/* Whether the caller made the recovery file @file */
+/* Whether the caller may take the recovery file @file */
 typedef bool (*save_backups_mine_t)(const char *file, void *data);
+
+/* As save_backups_recover_away(), where only a file @mine takes (any
+ * without) serves; *@existing: the file already held @data, so is not
+ * the caller's to replace */
+size_t save_backups_recover_found(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool *existing,
+      save_backups_mine_t mine, void *mine_data);
 
 /* As save_backups_recover(), or without @beside
  * save_backups_recover_away(), where only a file @mine takes serves */
@@ -280,6 +282,18 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
  * any), from where save_backups_recover() writes; its length, or 0. */
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime);
+
+/* As save_backups_find_recovery(), of the files @mine takes */
+size_t save_backups_find_mine(char *s, size_t len, const char *path,
+      int64_t mtime, save_backups_mine_t mine, void *mine_data);
+
+/* Whether the newest recovery file of @path that @mine takes (any
+ * without), its path in @s, holds @data. @sync: it may not have been
+ * synced when written, so it is now, and false if that fails. @beside:
+ * it is made newer than the save, as save_backups_recover() does. */
+bool save_backups_recovered(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data);
 
 /* Whether recovery files of @a and @b can go by one name: in a folder
  * both are looked for in, a cut leaves the same game and extension */

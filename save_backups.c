@@ -1460,14 +1460,7 @@ size_t save_backups_place_dir(char *s, size_t len, const char *path,
          SAVE_BACKUPS_RECOVERY_DIR, len);
 }
 
-static size_t save_backups_find_mine(char *s, size_t len,
-      const char *path, int64_t mtime, save_backups_mine_t mine,
-      void *mine_data);
-
-/* Whether the newest recovery file of @path that @mine takes (any
- * without), its path in @s, holds @data. @sync: it may not have been
- * synced when written, so it is now, and false if that fails. */
-static bool save_backups_recovered(char *s, size_t len, const char *path,
+bool save_backups_recovered(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
       save_backups_mine_t mine, void *mine_data)
 {
@@ -1555,11 +1548,12 @@ size_t save_backups_recover_away(char *s, size_t len, const char *path,
 }
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool *existing)
+      const void *data, size_t data_len, bool sync, bool *existing,
+      save_backups_mine_t mine, void *mine_data)
 {
    *existing = false;
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, existing, NULL, NULL);
+         false, existing, mine, mine_data);
 }
 
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
@@ -1613,7 +1607,7 @@ static void save_backups_newest_unsaved(char *s, size_t len,
       string_list_free(list);
 }
 
-static size_t save_backups_find_mine(char *s, size_t len,
+size_t save_backups_find_mine(char *s, size_t len,
       const char *path, int64_t mtime, save_backups_mine_t mine,
       void *mine_data)
 {

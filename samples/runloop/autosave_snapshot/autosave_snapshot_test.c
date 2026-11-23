@@ -219,10 +219,29 @@ size_t save_backups_recover_away(char *s, size_t len, const char *path,
 }
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
-      const void *data, size_t data_len, bool sync, bool *existing)
+      const void *data, size_t data_len, bool sync, bool *existing,
+      save_backups_mine_t mine, void *mine_data)
 {
+   (void)mine;
+   (void)mine_data;
    *existing = false;
    return save_backups_recover(s, len, path, data, data_len, sync);
+}
+
+bool save_backups_recovered(char *s, size_t len, const char *path,
+      const void *data, size_t data_len, bool sync, bool beside,
+      save_backups_mine_t mine, void *mine_data)
+{
+   (void)path;
+   (void)data;
+   (void)data_len;
+   (void)sync;
+   (void)beside;
+   (void)mine;
+   (void)mine_data;
+   if (len)
+      s[0] = '\0';
+   return false;
 }
 
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
@@ -231,11 +250,13 @@ size_t save_backups_recover_new(char *s, size_t len, const char *path,
    return save_backups_recover(s, len, path, data, data_len, sync);
 }
 
-size_t save_backups_find_recovery(char *s, size_t len, const char *path,
-      int64_t mtime)
+size_t save_backups_find_mine(char *s, size_t len, const char *path,
+      int64_t mtime, save_backups_mine_t mine, void *mine_data)
 {
    (void)path;
    (void)mtime;
+   (void)mine;
+   (void)mine_data;
    if (len)
       s[0] = '\0';
    return 0;
