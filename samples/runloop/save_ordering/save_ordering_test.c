@@ -2547,7 +2547,7 @@ int main(int argc, char *argv[])
    fprintf(f, "sort_savefiles_by_content_enable = \"false\"\n");
    fprintf(f, "savestate_auto_save = \"false\"\n");
    fprintf(f, "savestate_auto_load = \"false\"\n");
-   fprintf(f, "save_file_compression = \"false\"\n");
+   fprintf(f, "save_file_compression = \"0\"\n");
    fprintf(f, "autosave_interval = \"0\"\n");
    fprintf(f, "core_assets_directory = \"%s/assets\"\n", dir);
    fclose(f);
