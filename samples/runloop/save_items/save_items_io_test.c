@@ -19604,6 +19604,53 @@ static void test_state_load_unpaid_synced(void)
    event_save_items_deinit();
 }
 
+/* As test_state_load_unpaid_synced: that save's copy fails and nothing
+ * is held, so a second save of its image, the live worker's to write
+ * too, fails early. Its insurance aside holds it: said held, not only
+ * in memory. */
+static void test_worker_aside_said_held(void)
+{
+   unsigned char y[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   use_can_snapshot = true;
+   path_mkdir(BLK);
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   worker_rename(blk_srm, 2);
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   snapshot_ready = false;
+   wram[0]        = 3;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   block_copies(true);
+   snapshot_ready = true;
+   wram[0]        = 4;
+   memcpy(y, image(), sizeof(y));
+   CHECK(save_files() && holding("cfg/recovery", y, 12) == 1,
+         "worker_aside_said_held: the first synced save failed, or not set "
+         "aside");
+   CHECK(!save_files() && holding("cfg/recovery", y, 12) == 1,
+         "worker_aside_said_held: a save after the failed copy not failed, "
+         "or not set aside once");
+   CHECK(event_save_files_held() && !event_save_files_in_memory(),
+         "worker_aside_said_held: set aside, but said only in memory");
+   block_copies(false);
+   worker_rename(NULL, 0);
+   wait_flushed(h);
+   autosave_deinit();
+   close_items();
+   CHECK(holds(blk_srm, y, 12) && !holding("cfg/recovery", y, 12),
+         "worker_aside_said_held: not saved, or still set aside");
+   event_save_items_deinit();
+}
+
 /* As test_state_load_unpaid_synced, the state load made while true:
  * its image waits for the worker and none went aside before. The
  * save's recovery file is not told once the worker has saved it. */
@@ -25441,6 +25488,7 @@ int main(void)
    test_state_load_copying_refused();
    test_state_load_copying_kept_end();
    test_state_load_unpaid_synced();
+   test_worker_aside_said_held();
    test_state_load_unpaid_synced_told();
    test_item_aside_retired_landed();
    test_state_load_unpaid_retired();
