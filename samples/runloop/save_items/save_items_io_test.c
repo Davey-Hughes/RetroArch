@@ -21897,11 +21897,12 @@ static void test_copy_failed_memory_said(void)
 /* A save whose cut end goes to the worker making the file's cut copy
  * fails while the file's last copy failed. That copy held nothing: the
  * save is said held while its own lent file is (pass 0), and only in
- * memory with nowhere to lend it (pass 1). */
+ * memory with nowhere to lend it (pass 1) or once the worker's slots
+ * are both full, so its lent file is dropped (pass 2). */
 static void test_cut_hand_failing(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       unsigned char file[16];
       struct retro_save_item items[1];
@@ -21931,14 +21932,14 @@ static void test_cut_hand_failing(void)
       wait_copy_held();
       items[0].num_segments = 1;
       register_items(items, 1);
-      if (pass)
+      if (pass == 1)
          save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL,
                "as_core");
       iram[0] = 0x78;
       CHECK(!save_files_now(),
             "cut_hand_failing: a save handed to the worker's cut copy "
             "after a failed copy not failed");
-      if (pass)
+      if (pass == 1)
          CHECK(event_save_files_in_memory() && !event_save_files_held(),
                "cut_hand_failing: a save handed to the worker's cut copy "
                "with no lent file not said only in memory");
@@ -21946,9 +21947,29 @@ static void test_cut_hand_failing(void)
          CHECK(event_save_files_held() && !event_save_files_in_memory(),
                "cut_hand_failing: a save handed to the worker's cut copy "
                "in its lent file not said held");
+      if (pass == 2)
+      {
+         iram[0] = 0x79;
+         CHECK(!save_files_now() && event_save_files_held(),
+               "cut_hand_failing: a second save handed to the worker's cut "
+               "copy not said held");
+         iram[0] = 0x7a;
+         CHECK(!save_files_now(),
+               "cut_hand_failing: a save the worker's full slots dropped "
+               "not failed");
+         CHECK(event_save_files_in_memory() && !event_save_files_held(),
+               "cut_hand_failing: a save whose lent file the worker's full "
+               "slots dropped not said only in memory");
+      }
       save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
       copy_rename(false);
       wait_worker_done(h);
+      if (pass == 2)
+      {
+         CHECK(save_files_now(),
+               "cut_hand_failing: the dropped save not handed once copied");
+         wait_worker_done(h);
+      }
       CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
       autosave_deinit();
    }
