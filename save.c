@@ -6375,19 +6375,27 @@ static void autosave_items_check(void)
 }
 
 /* Ended writer @h wrote, synced, every image it was handed, its last
- * an item's save (no state load's image), no image waits for its
- * file, and no write since can be undone: an item's aside of an image
- * handed to it goes */
-static void autosave_retired_aside(const autosave_t *h)
+ * an item's save (no state load's image), and no image waits for its
+ * file: an item's aside of an image handed to it is not told, as a
+ * live worker's; with @retire, and no write since can be undone, it
+ * goes */
+static void autosave_retired_aside(const autosave_t *h, bool retire)
 {
    unsigned i;
    if (     !h->file || !h->final_kept || h->later || h->job_held
          || retro_atomic_load_acquire_int(&h->failed)
-         || save_item_waiting(h->path) || save_files_unsynced)
+         || save_item_waiting(h->path))
       return;
    for (i = 0; i < save_item_files.num; i++)
-      if (save_item_files.files[i].file == h->file)
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      if (r->file != h->file)
+         continue;
+      if (r->aside_handed)
+         r->aside_owed = false;
+      if (retire && !save_files_unsynced)
          save_item_aside_retire(i);
+   }
 }
 
 /* Frees the retired writers and copy jobs that have ended; with
@@ -6403,7 +6411,7 @@ static void autosave_retired_reap(bool jobs)
             && retro_atomic_load_acquire_int(&h->exited))
       {
          save_item_show_type(h->file, h->path, false);
-         autosave_retired_aside(h);
+         autosave_retired_aside(h, true);
          /* Off the list first: its free may look the list up */
          memmove(&autosave_state.retired[i],
                &autosave_state.retired[i + 1],
@@ -6686,6 +6694,12 @@ static void autosave_items_free(bool carry)
       autosave_t *h = autosave_state.retired[0];
       memmove(&autosave_state.retired[0], &autosave_state.retired[1],
             --autosave_state.num_retired * sizeof(h));
+      autosave_serve(h);
+      retro_atomic_store_release_int(&h->quit, 1);
+      retro_eventcount_notify(&h->ec);
+      sthread_join(h->thread);
+      h->thread = NULL;
+      autosave_retired_aside(h, false);
       autosave_item_free(h);
    }
    free(autosave_state.retired);
