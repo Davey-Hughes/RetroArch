@@ -4022,6 +4022,20 @@ static bool save_file_open(const char *path)
    return save_file_writer(path) != NULL;
 }
 
+#ifdef HAVE_THREADS
+/* An item's live worker writes @path. */
+static bool save_item_worker_at(const char *path)
+{
+   unsigned i;
+   for (i = 0; i < save_item_files.num; i++)
+      if (     save_item_files.files[i].autosave
+            && SAVE_PATH_EQUAL(save_item_files.files[i].autosave->path,
+               path))
+         return true;
+   return false;
+}
+#endif
+
 /* The newest image still waiting for @path, which is newer than the
  * file; NULL when none. */
 static struct save_item_orphan *save_item_waiting(const char *path)
@@ -6036,8 +6050,10 @@ static bool content_save_orphans(bool sync, bool rewrite, bool copy,
          }
 #ifdef HAVE_THREADS
          /* A copy job borrows it: it stays until the job ends, the job
-          * owing what it did */
-         if (!sync && (o->job = autosave_start_job(o->file, o->path,
+          * owing what it did; an item's live worker stays the file's
+          * only writer. */
+         if (     !sync && !save_item_worker_at(o->path)
+               && (o->job = autosave_start_job(o->file, o->path,
                   o->data, o->len, 0, o->owe_after,
                   AUTOSAVE_FLUSH_COPY_ONLY, o->copy_reason, !o->torn,
                   o->item, false, false, true)))

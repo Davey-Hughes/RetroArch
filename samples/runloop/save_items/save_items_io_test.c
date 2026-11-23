@@ -64,8 +64,32 @@ static void held_start(void *data)
    held_start_fn(data);
 }
 
+/* While set, the next thread save.c starts has ended before
+ * sthread_create() returns: a copy job closed before the save hands it
+ * anything. */
+static bool thread_start_run;
+static retro_atomic_int_t thread_ran = RETRO_ATOMIC_INT_INITIALIZER(0);
+static void (*ran_start_fn)(void*);
+
+static void ran_start(void *data)
+{
+   ran_start_fn(data);
+   retro_atomic_store_release_int(&thread_ran, 1);
+}
+
 static sthread_t *io_test_sthread_create(void (*fn)(void*), void *data)
 {
+   if (thread_start_run)
+   {
+      sthread_t *t;
+      thread_start_run = false;
+      ran_start_fn     = fn;
+      retro_atomic_store_release_int(&thread_ran, 0);
+      if ((t = sthread_create(ran_start, data)))
+         while (!retro_atomic_load_acquire_int(&thread_ran))
+            retro_sleep(1);
+      return t;
+   }
    if (retro_atomic_load_acquire_int(&thread_start_hold) && !held_start_fn)
    {
       held_start_fn = fn;
@@ -23110,6 +23134,402 @@ static void test_orphan_job_fails_handed(void)
          "orphan_fails: not copied, then written");
 }
 
+/* A type change while the old type's retired writer still writes its
+ * last image: a save meanwhile leaves the new type's image in memory,
+ * and says so. Once the writer is freed, a save's job copies the file,
+ * which then holds that last image, and writes the new type's (pass
+ * 0). Ended but not yet freed, the writer stays the file's one writer:
+ * the main thread copies and writes, and so does a second save (pass
+ * 1). Nothing recovered; the type change named once. */
+static void test_type_change_retired_busy(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char last[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(sav_path, 2);
+      wram[1] = 0x44;
+      memcpy(last, image(), sizeof(last));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      wait_rename_held();
+      event_save_items_fill(false);
+      wram[2] = 9;
+      CHECK(     !save_files_now() && event_save_files_in_memory()
+            && autosave_state.num_retired == 1 && !recovered(),
+            "retired_busy: handed past the last image");
+      writer_ended(h);
+      CHECK(holds(sav_path, last, sizeof(last)),
+            "retired_busy: the last image not written");
+      if (!pass)
+      {
+         autosave_deinit();
+         CHECK(save_files_now() && one_job(), "retired_busy: no job");
+      }
+      else
+      {
+         CHECK(     save_files_now() && autosave_state.num_retired == 1
+               && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && holds(sav_path, image(), 12),
+               "retired_busy: a job beside the ended writer");
+         wram[3] = 0x0a;
+         CHECK(     save_files_now() && autosave_state.num_retired == 1
+               && holds(sav_path, image(), 12),
+               "retired_busy: the second save not written");
+      }
+      jobs_done();
+      autosave_deinit();
+      CHECK(holds(sav_path, image(), 12),
+            "retired_busy: new type not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BACKUPS, last, sizeof(last)) == 1
+            && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+            && !recovered() && !errors(),
+            "retired_busy: the last image not copied once, or recovered");
+   }
+}
+
+/* A type change while the old type's worker still makes a copy its
+ * file owes: the worker makes that copy, writes its flush and then
+ * its last image; the next save's job copies the file for the type
+ * change, then writes. Each copy holds its own image. */
+static void test_retired_owes_and_type_change(void)
+{
+   unsigned char file[12];
+   unsigned char last[12];
+   bool main = false;
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(sav_path, file, sizeof(file));
+   items[0]        = buffer_item("a", sav_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "retired_owes: not loaded");
+   if (!(h = start_autosave(false)))
+      return;
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main, "retired_owes: the save");
+   wait_copy_held();
+   wram[1] = 0x44;
+   memcpy(last, image(), sizeof(last));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(     !save_files_now() && event_save_files_in_memory()
+         && autosave_state.num_retired == 1
+         && holds(sav_path, file, sizeof(file)),
+         "retired_owes: written before the worker's copy");
+   copy_rename(false);
+   autosave_deinit();
+   CHECK(holds(sav_path, last, sizeof(last)),
+         "retired_owes: the last image not written");
+   CHECK(save_files_now() && one_job(), "retired_owes: no job");
+   jobs_done();
+   CHECK(holds(sav_path, image(), 12), "retired_owes: new type not written");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1
+         && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+         && !recovered() && !errors(),
+         "retired_owes: a copy missing or of the wrong image");
+}
+
+/* Two type changes while the oldest type's retired writer still
+ * writes its last image (pass 0), or has written it and not yet been
+ * freed (pass 1): the middle type's image waits to be copied, and the
+ * file owes a copy of the oldest. Once the writer is freed, a save's
+ * job copies the middle image, then the file, before it writes the
+ * newest: a copy of each old type, nothing recovered. With the job
+ * closed before the newest is handed (passes 2 and 3), no second job
+ * starts beside it: the main thread copies the file and writes it. */
+static void test_two_type_changes_while_retired_writes(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char a1[12];
+      unsigned char b1[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+
+      start();
+      items[0]        = buffer_item("a", sav_path);
+      items[0].format = "core:a";
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(sav_path, 2);
+      wram[1] = 0x44;
+      memcpy(a1, image(), sizeof(a1));
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      wait_rename_held();
+      event_save_items_fill(false);
+      wram[2] = 9;
+      memcpy(b1, image(), sizeof(b1));
+      if (pass & 1)
+         writer_ended(h);
+      items[0].id     = "c";
+      items[0].format = "core:c";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].copy_only,
+            "two_changes: the middle image not kept to copy");
+      wram[3] = 5;
+      if (!(pass & 1))
+      {
+         CHECK(     !save_files_now() && event_save_files_in_memory()
+               && save_item_files.num_orphans == 1
+               && autosave_state.num_retired == 1,
+               "two_changes: copied or written beside the writer");
+         writer_ended(h);
+      }
+      autosave_deinit();
+      CHECK(holds(sav_path, a1, sizeof(a1)),
+            "two_changes: the oldest type's last image not written");
+      /* The job waits to start, or has closed, when the newest is
+       * handed. */
+      held_start_fn = NULL;
+      if (pass & 2)
+         thread_start_run = true;
+      else
+         retro_atomic_store_release_int(&thread_start_hold, 1);
+      CHECK(     save_files_now() && one_job()
+            && save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].job
+               == autosave_state.retired[0]
+            && (!(pass & 2) || holds(sav_path, image(), 12)),
+            "two_changes: no job, or none after a closed one");
+      thread_start_run = false;
+      retro_atomic_store_release_int(&thread_start_hold, 0);
+      jobs_done();
+      CHECK(holds(sav_path, image(), 12), "two_changes: newest not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2
+            && holding(BACKUPS, a1, sizeof(a1)) == 1
+            && holding(BACKUPS, b1, sizeof(b1)) == 1,
+            "two_changes: an old type's image not copied");
+      CHECK(     notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+            && !recovered() && !errors(),
+            "two_changes: not named once, or recovered");
+   }
+}
+
+/* Checks until @path holds @data: the worker writes its next copy. */
+static bool checked_holds(const char *path, const void *data, size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 5000; i++)
+   {
+      autosave_check();
+      if (holds(path, data, len))
+         return true;
+      retro_sleep(1);
+   }
+   return false;
+}
+
+/* A type change whose old image waits to be copied while the new
+ * type's worker runs: the save copies it itself, with no job beside
+ * the worker, and the new type is written after it with no second
+ * copy. A copy that fails (pass 1) recovers the old image, named, the
+ * file left as it was and owing its copy; once copies work, the
+ * worker copies the file and writes. */
+static void test_worker_copy_fails(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      unsigned char old[12];
+      struct retro_save_item items[1];
+      const char *path = pass ? blk_srm : srm_path;
+      const char *dir  = pass ? BLK "/backups" : BACKUPS;
+
+      start();
+      if (pass)
+         path_mkdir(BLK);
+      fill_bytes(file, sizeof(file), 0x70);
+      put(path, file, sizeof(file));
+      items[0] = card_item("a", path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      card[0] ^= 0xff;
+      memcpy(old, file, sizeof(old));
+      old[0]   = card[0];
+      items[0] = buffer_item("b", path);
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].copy_only,
+            "worker_copy_fails: no old image to copy");
+      if (!start_autosave(false))
+         return;
+      if (pass)
+         block_copies(true);
+      wram[1] ^= 0xff;
+      save_files_now();
+      CHECK(     !autosave_state.num_retired
+            && !save_item_files.num_orphans,
+            "worker_copy_fails: a job beside the worker, or not copied");
+      if (!pass)
+      {
+         CHECK(wait_holds(path, image(), 12),
+               "worker_copy_fails: new type not written");
+         autosave_deinit();
+         CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && holding(dir, old, sizeof(old)) == 1
+               && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
+               && !recovered() && !errors(),
+               "worker_copy_fails: not copied once from the old image");
+         continue;
+      }
+      CHECK(     holds(path, file, sizeof(file))
+            && holding("cfg/recovery", old, sizeof(old)) == 1,
+            "worker_copy_fails: the old image not recovered");
+      block_copies(false);
+      wram[2] ^= 0xff;
+      CHECK(checked_holds(path, image(), 12),
+            "worker_copy_fails: not written once copies work");
+      autosave_deinit();
+      CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(dir, file, sizeof(file)) == 1
+            && holding("cfg/recovery", old, sizeof(old)) == 1,
+            "worker_copy_fails: the file not copied once copies work");
+   }
+}
+
+/* The old type's retired writer fails its last write, and the next
+ * save's job fails the type change's copy: each image is in one
+ * recovery file, named once, the file as it was; once copies work,
+ * the file is copied and the newest image written. */
+static void test_carrier_final_and_copy_fail(void)
+{
+   char tmp[PATH_MAX_LENGTH];
+   unsigned char first[12];
+   unsigned char want[12];
+   unsigned char last[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(first, sizeof(first), 0x30);
+   put(blk_srm, first, sizeof(first));
+   items[0]        = buffer_item("a", blk_srm);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "final_and_copy: not loaded");
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(blk_srm, 2);
+   wram[1] = 0x44;
+   memcpy(want, image(), sizeof(want));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   wait_rename_held();
+   event_save_items_fill(false);
+   wram[2] = 9;
+   memcpy(last, image(), sizeof(last));
+   CHECK(     !save_files_now() && event_save_files_in_memory()
+         && !recovered(), "final_and_copy: the save");
+   /* Its last write's rename fails */
+   strlcpy(tmp, blk_srm, sizeof(tmp));
+   strlcat(tmp, AUTOSAVE_TMP_SUFFIX, sizeof(tmp));
+   filestream_delete(tmp);
+   block_copies(true);
+   writer_ended(h);
+   CHECK(     holds(blk_srm, first, sizeof(first)) && recovered() == 1
+         && holding("cfg/recovery", want, sizeof(want)) == 1,
+         "final_and_copy: the last image not recovered");
+   autosave_deinit();
+   CHECK(save_files_now() && one_job(), "final_and_copy: no job");
+   jobs_done();
+   CHECK(     holds(blk_srm, first, sizeof(first)) && recovered() == 2
+         && holding("cfg/recovery", want, sizeof(want)) == 1
+         && holding("cfg/recovery", last, sizeof(last)) == 1
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+         "final_and_copy: an image lost, recovered twice or not named");
+   block_copies(false);
+   wram[3] = 7;
+   /* Saves fail until a copy is made (E35) */
+   CHECK(!save_files_now() && one_job(), "final_and_copy: not owed again");
+   jobs_done();
+   CHECK(     holds(blk_srm, image(), 12)
+         && copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BLK "/backups", first, sizeof(first)) == 1
+         && recovered() == 2 && notices(MSG_SAVE_WRITE_RECOVERED) == 2,
+         "final_and_copy: not copied, then written");
+}
+
+/* A type change while a copy job writes its last image: the old
+ * type's image is not lent to it then, and waits; the next save's job
+ * copies it before writing the new type. */
+static void test_copy_lent_while_job_writes(void)
+{
+   unsigned char file[12];
+   unsigned char old[12];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   items[0]        = buffer_item("a", srm_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   CHECK(event_load_save_files(false), "lent_writing: not loaded");
+   memset(wram, 0, sizeof(wram));
+   memset(iram, 0, sizeof(iram));
+   worker_rename(srm_path, 2);
+   CHECK(save_files_now() && one_job(), "lent_writing: no job");
+   wait_rename_held();
+   wram[1] = 0x45;
+   memcpy(old, image(), sizeof(old));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(     !save_files_now() && event_save_files_in_memory()
+         && save_item_files.num_orphans == 1
+         && !save_item_files.orphans[0].job && one_job(),
+         "lent_writing: lent to a job writing its last");
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+   jobs_done();
+   worker_rename(NULL, 0);
+   CHECK(save_files_now() && one_job(), "lent_writing: no second job");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1
+         && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+         && holding(BACKUPS, old, sizeof(old)) == 1
+         && !save_item_files.num_orphans && !recovered(),
+         "lent_writing: the old image lost, or not copied");
+}
+
 #endif
 
 int main(void)
@@ -23574,6 +23994,12 @@ int main(void)
    test_copy_failed_again();
    test_copy_job_fails_handed();
    test_orphan_job_fails_handed();
+   test_type_change_retired_busy();
+   test_retired_owes_and_type_change();
+   test_two_type_changes_while_retired_writes();
+   test_worker_copy_fails();
+   test_carrier_final_and_copy_fail();
+   test_copy_lent_while_job_writes();
 #endif
 
    save_items_clear();
