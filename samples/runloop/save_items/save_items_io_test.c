@@ -6399,13 +6399,17 @@ static void test_type_change_nowhere(void)
       save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
 #ifdef HAVE_THREADS
       /* Unsynced, copied by a job: the first failure replies saved
-       * (E35), and the job writes nothing over the file */
+       * (E35), and the job writes nothing over the file. The job waits
+       * to start, so its copy fails after the save hands it the image. */
       if (!pass)
       {
+         held_start_fn = NULL;
+         retro_atomic_store_release_int(&thread_start_hold, 1);
          CHECK(     event_save_files(true, false, false, true, NULL)
                && !event_save_files_in_memory()
                && !event_save_files_held(),
                "type_nowhere: replied in memory before its job ran");
+         retro_atomic_store_release_int(&thread_start_hold, 0);
          jobs_done();
       }
       else
