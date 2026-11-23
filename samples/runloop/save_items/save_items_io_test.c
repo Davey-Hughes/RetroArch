@@ -23314,6 +23314,66 @@ static void test_job_later_copy_failed(void)
          "once");
 }
 
+/* Two state loads within a copy job's run: the image waiting in its
+ * later slot has no lent file. Pass 0: both images' copies fail; the
+ * first's lent file goes and the later image is recovered in a file of
+ * its own, named once. Pass 1: a third load while the later image is
+ * written waits for its turn, then is written; no file is left and
+ * nothing is told. */
+static void test_job_later_lent(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], pre[12], newer[12], newest[12];
+
+      start();
+      blanked_item(srm_path, file, sizeof(file));
+      memcpy(pre, image(), sizeof(pre));
+      copy_rename(true);
+      event_flush_save_items(true, false, bsl);
+      CHECK(one_job(), "job_later_lent: no job");
+      wait_copy_held();
+      wram[0] = 0x72;
+      memcpy(newer, image(), sizeof(newer));
+      event_flush_save_items(true, false, bsl);
+      /* Only the job's own image's lent file */
+      CHECK(     one_job() && autosave_state.retired[0]->later
+            && recovered() == 1 && holding("cfg/recovery", pre, 12) == 1,
+            "job_later_lent: the second load's image not waiting, or lent");
+      if (!pass)
+      {
+         copies_fail(true);
+         copy_rename(false);
+         jobs_done();
+         copies_fail(false);
+         CHECK(     !autosave_state.num_retired && holds(srm_path, file, 12)
+               && recovered() == 1
+               && holding("cfg/recovery", newer, 12) == 1
+               && notices(MSG_SAVE_WRITE_RECOVERED) == 1
+               && notice_num == 1,
+               "job_later_lent: the first image's lent file left, or the "
+               "later one not recovered once");
+         continue;
+      }
+      worker_rename(srm_path, 3);
+      copy_rename(false);
+      wait_rename_held();
+      wram[0] = 0x73;
+      memcpy(newest, image(), sizeof(newest));
+      event_flush_save_items(true, false, bsl);
+      CHECK(     one_job() && holds(srm_path, pre, 12) && !recovered(),
+            "job_later_lent: the third load's image not waiting, or lent "
+            "with no copy owed");
+      worker_rename(NULL, 0);
+      jobs_done();
+      CHECK(     !autosave_state.num_retired && holds(srm_path, newest, 12)
+            && !recovered() && !notice_num,
+            "job_later_lent: a file left, or told, once the newest landed");
+   }
+}
+
 /* A state load while the game saves, a copy job's later slot holding
  * the last finished save: the put-back restores that image, the
  * newest, not the one the job writes before it; the unfinished image
@@ -25436,6 +25496,7 @@ int main(void)
    test_state_load_job_later();
    test_replay_job_later();
    test_job_later_copy_failed();
+   test_job_later_lent();
    test_job_later_put_back();
    test_type_change_job_later();
    test_refused_lent_to_job();
