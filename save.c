@@ -2841,7 +2841,9 @@ void autosave_restart(unsigned compression)
       return;
    autosave_state.restart             = true;
    autosave_state.restart_compression = compression;
-   autosave_restart_check();
+   /* Inside a lock scope memory is copied only once it ends */
+   if (!autosave_state.depth)
+      autosave_restart_check();
 }
 
 void autosave_lock(void)

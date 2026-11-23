@@ -24889,6 +24889,31 @@ static bool restarted(void)
          && autosave_state.compression == RETRO_SAVE_COMPRESSION_STANDARD;
 }
 
+/* A mode change inside a lock scope, with no writer busy: no worker
+ * starts or copies memory until the scope ends. */
+static void test_compression_restart_locked(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   autosave_lock();
+   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+   CHECK(     autosave_state.restart && !restarted()
+         && save_item_files.files[0].autosave == h,
+         "restart_locked: restarted inside the scope");
+   autosave_unlock();
+   CHECK(restarted() && save_item_files.files[0].autosave,
+         "restart_locked: not restarted once the scope ended");
+   autosave_deinit();
+   event_save_items_deinit();
+}
+
 /* A change of the compression mode while an item's worker is held in
  * its image's rename (pass 0), or a copy job in its copy with an image
  * handed to it (pass 1): nothing is joined while held, and autosave
@@ -26176,6 +26201,7 @@ int main(void)
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
    test_compression_restart();
+   test_compression_restart_locked();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
