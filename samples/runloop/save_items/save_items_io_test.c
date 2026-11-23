@@ -21847,8 +21847,45 @@ static void test_copy_made_after_held(void)
    }
 }
 
+/* With nowhere to hold it, a save handed to a copy job after a failed
+ * copy is said only in memory, as the failed save was. */
+static void test_copy_failed_memory_said(void)
+{
+   unsigned char file[12], other[16];
+   struct retro_save_item items[1];
+
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0xb0);
+   put(blk_srm, file, sizeof(file));
+   items[0] = buffer_item("srm", blk_srm);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(other, sizeof(other), 0xd0);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   wram[0] = 1;
+   CHECK(     !save_files_now()
+         && event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: the failed save not said only in memory");
+   wram[0] = 2;
+   CHECK(!save_files_now() && one_job(),
+         "copy_failed_memory_said: the next save not handed to a job");
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: the next save not said only in memory");
+   jobs_done();
+   CHECK(holds(blk_srm, other, sizeof(other)) && !recovered(),
+         "copy_failed_memory_said: written or held");
+   save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   block_copies(false);
+   wram[0] = 3;
+   CHECK(save_files() && holds(blk_srm, image(), 12),
+         "copy_failed_memory_said: not written once copies work");
+}
+
 /* A save whose cut end goes to the worker making the file's cut copy
- * fails while the file's last copy failed. */
+ * fails while the file's last copy failed; that copy held nothing. */
 static void test_cut_hand_failing(void)
 {
    unsigned char file[16];
@@ -21883,9 +21920,9 @@ static void test_cut_hand_failing(void)
    CHECK(!save_files_now(),
          "cut_hand_failing: a save handed to the worker's cut copy after "
          "a failed copy not failed");
-   CHECK(event_save_files_held(),
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
          "cut_hand_failing: a save handed to the worker's cut copy not "
-         "said held");
+         "said only in memory");
    copy_rename(false);
    wait_worker_done(h);
    CHECK(holds(sav_path, image(), 8), "cut_hand_failing: not written");
@@ -25131,6 +25168,7 @@ int main(void)
    test_copy_job_done();
    test_copy_job_held();
    test_copy_made_after_held();
+   test_copy_failed_memory_said();
    test_copy_failed_hands_writer();
    test_cut_hand_failing();
    test_copy_jobs_held_one_notice();
