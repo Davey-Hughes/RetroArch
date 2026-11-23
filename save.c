@@ -1295,6 +1295,7 @@ static void autosave_items_start(bool fresh);
 static void autosave_items_free(bool carry);
 static void autosave_item_retire(unsigned i);
 static bool save_item_slot_held(unsigned i);
+static autosave_t *save_file_writer(const char *path);
 
 static bool autosave_quitting(autosave_t *save)
 {
@@ -3911,6 +3912,9 @@ static void save_item_orphans_free(void)
 /* The notice item @i's aside held */
 static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
 {
+#ifdef HAVE_THREADS
+   autosave_t *w;
+#endif
    struct save_item_file *r = &save_item_files.files[i];
    if (!r->aside_owed)
       return;
@@ -3929,6 +3933,12 @@ static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
          return;
       }
    }
+   /* Nor while a copy job or retired writer may: its end drops it once
+    * written */
+   else if (     r->aside_handed
+         && (w = save_file_writer(set->items[i].path))
+         && !retro_atomic_load_acquire_int(&w->failed))
+      return;
 #endif
    r->aside_owed = false;
    r->aside_told = true;

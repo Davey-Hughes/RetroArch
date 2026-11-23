@@ -23991,11 +23991,13 @@ static void test_close_join_copies(void)
  * written it, no recovery notice for it, as for a live worker. The
  * close kept through the final write: the memory unchanged (pass 0),
  * or changed since and told for its own aside (1). Pass 2: the job
- * freed while a write since can be undone, then a frame. */
+ * freed while a write since can be undone, then a frame. A frame while
+ * the job writes it: not told before it ends (3), then told only if its
+ * write failed (4). */
 static void test_close_job_aside_told(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 3; pass++)
+   for (pass = 0; pass < 5; pass++)
    {
       unsigned char file[12];
       unsigned char put_by_job[12];
@@ -24024,6 +24026,24 @@ static void test_close_job_aside_told(void)
          CHECK(     !autosave_state.num_retired
                && !notices(MSG_SAVE_RECOVERY_NEWER),
                "job_aside_told: told once the job wrote it");
+         event_save_items_deinit();
+         continue;
+      }
+      if (pass >= 3)
+      {
+         if (pass == 4)
+            fail_writes_of("\x51");
+         ran(60.0);
+         CHECK(!notices(MSG_SAVE_RECOVERY_NEWER),
+               "job_aside_told: told while the job may write it");
+         copy_rename(false);
+         jobs_done();
+         fail_writes_of(NULL);
+         ran(60.0);
+         CHECK(     notices(MSG_SAVE_RECOVERY_NEWER) == (pass == 4)
+               && recovered() == (pass == 4),
+               "job_aside_told: told though written, or not though its "
+               "write failed");
          event_save_items_deinit();
          continue;
       }
