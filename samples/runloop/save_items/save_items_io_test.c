@@ -24912,6 +24912,8 @@ static void test_compression_restart_locked(void)
    autosave_unlock();
    CHECK(restarted() && save_item_files.files[0].autosave,
          "restart_locked: not restarted once the scope ended");
+   /* Not into later lanes, when that check failed */
+   autosave_state.restart = false;
    autosave_deinit();
    event_save_items_deinit();
 }
