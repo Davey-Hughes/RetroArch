@@ -2902,7 +2902,9 @@ void save_items_frontend_event(unsigned event, uint64_t value)
       save_items_st.event_pending = true;
       return;
    }
-   save_items_st.callback = "frontend_event";
+   /* Newer than one still waiting */
+   save_items_st.event_pending = false;
+   save_items_st.callback      = "frontend_event";
    set->iface.frontend_event(event, value);
    save_items_st.callback = NULL;
 }

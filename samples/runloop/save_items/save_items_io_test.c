@@ -521,6 +521,7 @@ static void register_items(const struct retro_save_item *items,
  * blob_save() or on the secondary instance */
 static bool use_frontend_event;
 static bool event_inside;
+static bool event_inside_twice;
 static bool event_reregister;
 static bool in_blob_save;
 static unsigned events_heard;
@@ -587,6 +588,10 @@ static bool RETRO_CALLCONV blob_save(unsigned item, void *buf, size_t len)
       save_items_frontend_event(
             RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
             RETRO_SAVE_COMPRESSION_OFF);
+      if (event_inside_twice)
+         save_items_frontend_event(
+               RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+               RETRO_SAVE_COMPRESSION_CORE);
    }
    in_blob_save = false;
    if (blob_fail_save)
@@ -800,6 +805,7 @@ static void relaunch(void)
    snapshot_ready      = true;
    use_frontend_event  = false;
    event_inside        = false;
+   event_inside_twice  = false;
    event_reregister    = false;
    events_heard        = 0;
    events_inside       = 0;
@@ -21773,6 +21779,44 @@ static void test_compression_changed_called(void)
    event_save_items_deinit();
 }
 
+/* Of two events raised inside blob_save(), the newest is told once
+ * after the frame; one told directly drops the one still waiting, so
+ * the core never hears an older one after it. */
+static void test_frontend_event_newest(void)
+{
+   struct retro_save_item items[1];
+   const unsigned changed = RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED;
+
+   start();
+   use_frontend_event = true;
+   blob_len           = 16;
+   items[0]           = blob_item("blob", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+
+   event_inside       = true;
+   event_inside_twice = true;
+   blob_state[0]     ^= 0xff;
+   CHECK(save_files() && !event_inside && !events_heard,
+         "event_newest: told inside blob_save");
+   event_save_items_ran();
+   CHECK(     events_heard == 1
+         && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
+         "event_newest: not the newest told once");
+
+   event_inside       = true;
+   event_inside_twice = false;
+   blob_state[0]     ^= 0xff;
+   CHECK(save_files() && !event_inside && events_heard == 1,
+         "event_newest: no blob_save");
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   event_save_items_ran();
+   CHECK(     events_heard == 2
+         && event_value_heard == RETRO_SAVE_COMPRESSION_STANDARD,
+         "event_newest: a held event told after a newer one");
+   event_save_items_deinit();
+}
+
 /* Each mode and item kind: the file holds the image raw, rzip, or as
  * blob_save gave it (a CORE_ENCODES blob under _CORE, also once it has
  * left its item), and reads back under any mode. CORE_ENCODES is
@@ -25654,6 +25698,7 @@ int main(void)
    test_untouched_buffer_no_file();
    test_raw_by_default();
    test_compression_changed_called();
+   test_frontend_event_newest();
    test_compression_matrix();
    test_core_encodes_rzip_magic();
    test_compression_setting_on();

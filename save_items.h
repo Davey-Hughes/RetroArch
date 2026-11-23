@@ -292,8 +292,8 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
 
 /* Reports @event, an enum retro_save_frontend_event, with @value to the
  * primary instance's core; on the main thread between retro_run()
- * calls. Raised inside another of its save callbacks, it waits for
- * save_items_ran(). */
+ * calls. Raised inside its blob_size, blob_save, get_generation,
+ * can_snapshot or frontend_event, it waits for save_items_ran(). */
 void save_items_frontend_event(unsigned event, uint64_t value);
 
 /* After retro_run(): reports an event that waited. */
