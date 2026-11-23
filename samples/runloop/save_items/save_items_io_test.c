@@ -21848,7 +21848,8 @@ static void test_copy_made_after_held(void)
 }
 
 /* With nowhere to hold it, a save handed to a copy job after a failed
- * copy is said only in memory, as the failed save was. */
+ * copy, started or handed to it before it starts, is said only in
+ * memory, as the failed save was. */
 static void test_copy_failed_memory_said(void)
 {
    unsigned char file[12], other[16];
@@ -21869,17 +21870,26 @@ static void test_copy_failed_memory_said(void)
    CHECK(     !save_files_now()
          && event_save_files_in_memory() && !event_save_files_held(),
          "copy_failed_memory_said: the failed save not said only in memory");
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
    wram[0] = 2;
    CHECK(!save_files_now() && one_job(),
          "copy_failed_memory_said: the next save not handed to a job");
    CHECK(event_save_files_in_memory() && !event_save_files_held(),
          "copy_failed_memory_said: the next save not said only in memory");
+   wram[0] = 3;
+   CHECK(!save_files_now() && one_job(),
+         "copy_failed_memory_said: a save handed to the job not failed");
+   CHECK(event_save_files_in_memory() && !event_save_files_held(),
+         "copy_failed_memory_said: a save handed to the job not said only "
+         "in memory");
+   retro_atomic_store_release_int(&thread_start_hold, 0);
    jobs_done();
    CHECK(holds(blk_srm, other, sizeof(other)) && !recovered(),
          "copy_failed_memory_said: written or held");
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    block_copies(false);
-   wram[0] = 3;
+   wram[0] = 4;
    CHECK(save_files() && holds(blk_srm, image(), 12),
          "copy_failed_memory_said: not written once copies work");
 }
