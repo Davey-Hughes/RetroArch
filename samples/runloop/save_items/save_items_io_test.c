@@ -24831,6 +24831,46 @@ static sthread_t *close_at_join(void)
 static retro_atomic_int_t restart_lane_done =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 
+/* Under _CORE, a blob that takes CORE_ENCODES at the same path is
+ * stored another way: its worker is replaced, and the new one stores
+ * what blob_save gives. */
+static void test_core_encodes_new_worker(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   blob_len = 16;
+   fill_bytes(blob_state, 16, 0x30);
+   items[0] = blob_item("blob", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1)
+         && (h = save_item_files.files[0].autosave),
+         "core_encodes_worker: no worker");
+   if (!autosave_state.list)
+      return;
+   items[0].flags = RETRO_SAVE_FLAG_CORE_ENCODES;
+   register_items(items, 1);
+   CHECK(autosave_state.num_retired == 1,
+         "core_encodes_worker: the worker kept");
+   retired_gone();
+   event_save_items_fill(false);
+   if (!(h = save_item_files.files[0].autosave))
+   {
+      CHECK(0, "core_encodes_worker: no new worker");
+      autosave_deinit();
+      return;
+   }
+   wait_requested(h);
+   h->interval    = 0;
+   blob_state[0] ^= 0xff;
+   capture(h);
+   CHECK(!is_rzip(srm_path) && holds(srm_path, blob_state, 16),
+         "core_encodes_worker: not stored as blob_save gave it");
+   autosave_deinit();
+}
+
 /* Lets the held worker or copy go once a join is reached, or once the
  * lane is done: a join while held would wait for it forever. */
 static void release_held_at_join(void *data)
@@ -26136,6 +26176,7 @@ int main(void)
    test_snapshot_close_refused_retired();
    test_state_load_refused_retired();
    test_compression_restart();
+   test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
    test_close_aside_stopped();

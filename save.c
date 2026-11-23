@@ -7168,7 +7168,10 @@ static bool save_item_same_file(const save_item_t *a,
          && a->item.storage == b->item.storage
          && string_is_equal(a->path, b->path)
          &&    (a->item.flags & RETRO_SAVE_FLAG_RAW_ONLY)
-            == (b->item.flags & RETRO_SAVE_FLAG_RAW_ONLY);
+            == (b->item.flags & RETRO_SAVE_FLAG_RAW_ONLY)
+         && (     a->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB
+               ||    (a->item.flags & RETRO_SAVE_FLAG_CORE_ENCODES)
+                  == (b->item.flags & RETRO_SAVE_FLAG_CORE_ENCODES));
 }
 
 /* Takes @image, @torn if taken while can_snapshot() said false; with
