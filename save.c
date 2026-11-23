@@ -562,12 +562,20 @@ static void save_file_lent_end(struct save_file *f, const char *rec)
          return;
 }
 
-/* save_backups_recover_new(), or lent file *@lent, which then is it */
+/* Lent file *@lent holds just the @len bytes it stands for: lent
+ * whole, it holds the end a cut image drops too */
+static bool save_file_lent_fits(char **lent, size_t len)
+{
+   return lent && *lent && path_get_size(*lent) == (int64_t)len;
+}
+
+/* save_backups_recover_new(), or lent file *@lent, which then is it,
+ * if it holds just these bytes */
 static size_t save_file_recover_new(struct save_file *f, char *s,
       size_t len, const char *path, const void *data, size_t data_len,
       bool sync, char **lent)
 {
-   if (!lent || !*lent)
+   if (!save_file_lent_fits(lent, data_len))
       return save_backups_recover_new(s, len, path, data, data_len, sync);
    strlcpy(s, *lent, len);
    free(*lent);
@@ -577,12 +585,12 @@ static size_t save_file_recover_new(struct save_file *f, char *s,
 }
 
 /* save_backups_recover_found() past live lent files; a new file is
- * lent file *@lent if any */
+ * lent file *@lent if it holds just these bytes */
 static size_t save_file_recover_found(struct save_file *f, char *s,
       size_t len, const char *path, const void *data, size_t data_len,
       bool sync, bool *existing, char **lent)
 {
-   if (!lent || !*lent)
+   if (!save_file_lent_fits(lent, data_len))
       return save_backups_recover_found(s, len, path, data, data_len,
             sync, existing, save_file_not_lent, f);
    if ((*existing = save_backups_recovered(s, len, path, data, data_len,
@@ -646,7 +654,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
  * recovery file while a copy @path owes fails: made once (with @make),
  * then replaced as the image changes. Never over another era's image.
  * False when no file holds it. @rec, when given, names the held file.
- * A made one is lent file *@lent, if any. */
+ * A made one is lent file *@lent if it holds just these bytes. */
 static bool save_file_hold_named(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool make, int era,
       char *rec, size_t rec_len, char **lent)
@@ -1592,17 +1600,18 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
 }
 
 /* A flush's image that could not be written: no later check has it; its
- * lent file *@lent, if any, is the recovery file unless an existing one
- * holds it. The main thread shows the flag; a worker neither logs nor
- * notifies. A failed copy is told only when the image is lost. False
- * when no recovery file holds it. */
+ * lent file *@lent, if it holds just this image, is the recovery file
+ * unless an existing one holds it; else the lent file goes. The main
+ * thread shows the flag; a worker neither logs nor notifies. A failed
+ * copy is told only when the image is lost. False when no recovery
+ * file holds it. */
 static bool autosave_recover(autosave_t *save, char **lent,
       const void *image, size_t len, bool copy_failed)
 {
    char *rec  = NULL;
    bool made  = false;
    bool named = false;
-   if (lent && *lent)
+   if (save_file_lent_fits(lent, len))
    {
       /* Named once: the held file, say, may hold it already */
       if (     (rec = (char*)malloc(PATH_MAX_LENGTH))
@@ -1628,6 +1637,7 @@ static bool autosave_recover(autosave_t *save, char **lent,
          && (rec = (char*)malloc(PATH_MAX_LENGTH)))
       made = save_file_recover_own(save->file, rec, PATH_MAX_LENGTH,
             save->path, image, len, true, false) != 0;
+   autosave_lent_drop(save->file, lent);
    if (made && save->file)
    {
       named =  save_file_unhold(save->file, rec)
@@ -1646,8 +1656,9 @@ static bool autosave_recover(autosave_t *save, char **lent,
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
- * file, which its lent file *@rec becomes when one is made; else the
- * lent file goes. False when that file does not hold it. */
+ * file, which its lent file *@rec becomes when one is made and it
+ * holds just @image; else the lent file goes. False when that file does
+ * not hold it. */
 static bool autosave_hold(autosave_t *h, char **rec, const void *image,
       size_t len, int era)
 {
@@ -3504,12 +3515,13 @@ static bool save_file_recover(struct save_file *f, const char *path,
 
 #ifdef HAVE_THREADS
 /* An image a worker did not take goes to a recovery file: its lent
- * file *@lent, if any, unless an existing one holds it. A save of the
- * files says it is only in memory. */
+ * file *@lent, if it holds just this image, unless an existing one
+ * holds it. A save of the files says it is only in memory. */
 static bool autosave_flush_refused(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, char **lent)
 {
-   char *rec = lent && *lent ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   char *rec = save_file_lent_fits(lent, len)
+      ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (rec)
    {
       if (save_backups_recovered(rec, PATH_MAX_LENGTH, path, data, len,
@@ -3529,8 +3541,8 @@ static bool autosave_flush_refused(struct save_file *f, const char *path,
    }
    else
    {
-      autosave_lent_drop(f, lent);
       save_file_recover(f, path, data, len, sync);
+      autosave_lent_drop(f, lent);
    }
    save_files_in_memory = true;
    return false;

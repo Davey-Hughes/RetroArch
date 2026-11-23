@@ -24883,8 +24883,10 @@ static void test_job_lent_file(void)
 /* A save of the files handed to an item's worker held in the cut copy
  * its write owes: the image, with the end it drops once copied, on
  * disk until written. Pass 0: deleted once written; pass 1: the write
- * fails and it is the recovery file, named once; pass 2: the close
- * joins the worker, which writes it, and it is deleted. */
+ * fails after the cut copy, so the image less its end goes to a
+ * recovery file of its own, named once, and the lent file is deleted;
+ * pass 2: the close joins the worker, which writes it, and it is
+ * deleted. */
 static void test_worker_lent_file(void)
 {
    unsigned pass;
@@ -24932,10 +24934,12 @@ static void test_worker_lent_file(void)
       }
       if (pass == 1)
       {
-         CHECK(     holds(sav_path, file, 16) && recovered() == 1
-               && holding("cfg/recovery", whole, 16) == 1
+         CHECK(     holds(sav_path, file, 16) && !recovered()
+               && holding(BACKUPS, image(), 12) == 1
+               && !holding(BACKUPS, whole, 16)
                && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
-               "worker_lent: the lent file not kept and named once");
+               "worker_lent: the image less its end not recovered and "
+               "named once, or its lent file left");
          continue;
       }
       CHECK(     holds(sav_path, image(), 12) && !recovered()
