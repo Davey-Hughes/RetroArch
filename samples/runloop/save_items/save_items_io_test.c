@@ -5539,11 +5539,12 @@ static void test_loaded_kept(void)
  * file, unless the file or the newest recovery file holds it. Pass 0:
  * it is the file's; 1: an UNLOAD_WRITES item's, after the unload; 2:
  * nowhere takes it; 3: a held file exists; 4: a synced save set it
- * aside first; 5: the file is dated ahead, then a load. */
+ * aside first; 5: the file is dated ahead, then a load; 6: as 0, the
+ * file stored rzip. */
 static void test_close_aside(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 6; pass++)
+   for (pass = 0; pass < 7; pass++)
    {
       unsigned char settled[12], file[12], other[16], held_img[12];
       char held[PATH_MAX_LENGTH];
@@ -5580,11 +5581,16 @@ static void test_close_aside(void)
       }
       wram[0] = 2;
       memcpy(settled, image(), sizeof(settled));
-      CHECK(save_files() && holds(path, settled, 12),
-            "close_aside: the settled save");
+      if (pass == 6)
+         CHECK(     event_save_files(true, true, true, true, NULL)
+               && is_rzip(path) && reads_as(path, settled, 12),
+               "close_aside: the settled save");
+      else
+         CHECK(save_files() && holds(path, settled, 12),
+               "close_aside: the settled save");
       snapshot_ready = false;
       notice_num     = 0;
-      if (pass)
+      if (pass && pass != 6)
          wram[1] = 3;
       if (pass == 2)
       {
@@ -5610,12 +5616,15 @@ static void test_close_aside(void)
       event_save_items_unloading(true, false);
       if (pass == 1)
          wram[2] = 4;
-      event_save_items_final(true, false, false);
-      CHECK(holds(path, settled, 12) && logged('I', KEPT) == 1,
+      event_save_items_final(true, pass == 6, false);
+      CHECK(     (pass == 6 ? reads_as(path, settled, 12)
+                            : holds(path, settled, 12))
+            && logged('I', KEPT) == 1,
             "close_aside: the finished save not kept");
       switch (pass)
       {
          case 0:
+         case 6:
             CHECK(!recovered() && !notice_num,
                   "close_aside: the file's image set aside");
             break;
