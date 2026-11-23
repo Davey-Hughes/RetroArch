@@ -4158,10 +4158,7 @@ static bool save_file_type_unpaid(struct save_file *f)
    autosave_t *w = save_file_writer(f->path);
    int state     = w ? retro_atomic_load_acquire_int(&w->final_state) : 0;
    if (     ((state & AUTOSAVE_FLUSH_FULL) && (state & type))
-         || ((state & AUTOSAVE_FLUSH_LATER) && (w->later_owed & type))
-         || (   (state & AUTOSAVE_FLUSH_COPY_ONLY)
-             && (   w->copy_reason == SAVE_BACKUP_CORE_CHANGED
-                 || (w->copy_owed & type))))
+         || ((state & AUTOSAVE_FLUSH_LATER) && (w->later_owed & type)))
       return true;
 #endif
    for (i = 0; i < save_item_files.num_orphans; i++)
