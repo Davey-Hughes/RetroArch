@@ -22592,6 +22592,73 @@ static void test_copy_job_closed_writer(void)
    }
 }
 
+/* A type change's old image of an item that named save RAM, left out:
+ * its copy job, freed after an earlier job at one fill (pass 0) or at
+ * autosave_deinit() (1), gives save RAM back, and save RAM's first
+ * write copies the file first. */
+static void test_type_job_gives_back(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], want[12], cfile[6];
+      struct retro_save_item items[3];
+
+      start();
+      path_init_savefile_rtc(srm_path);
+      memcpy(file, image(), sizeof(file));
+      put(srm_path, file, sizeof(file));
+      fill_bytes(cfile, sizeof(cfile), 0x50);
+      put(card_path, cfile, sizeof(cfile));
+      items[0]               = buffer_item("a", srm_path);
+      items[0].format        = "core:a";
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      items[1]               = card_item("c", card_path);
+      register_items(items, 2);
+      event_load_save_files(false);
+      /* An earlier job: the card's blanked write */
+      memset(card, 0, sizeof(card));
+      copy_rename(true);
+      save_files_now();
+      CHECK(one_job(), "gives_back_job: no card job");
+      wait_copy_held();
+      wram[1] = 0x44;
+      memcpy(want, image(), sizeof(want));
+      items[0].path = NULL;
+      items[2]      = blob_item("b", srm_path);
+      register_items(items, 3);
+      event_save_items_fill(false);
+      blob_len = 0;
+      register_items(items, 2);
+      CHECK(     save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].copy_only
+            && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "gives_back_job: no type change's image keeping save RAM");
+      save_files_now();
+      CHECK(     autosave_state.num_retired == 2
+            &&    save_item_files.orphans[0].job
+               == autosave_state.retired[1],
+            "gives_back_job: no copy job after the card's");
+      copy_rename(false);
+      jobs_joined();
+      if (pass)
+         autosave_deinit();
+      else
+         event_save_items_fill(false);
+      CHECK(     !autosave_state.num_retired && !save_item_files.num_orphans
+            && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BACKUPS, want, sizeof(want)) == 1
+            && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            "gives_back_job: not copied, or save RAM not given back");
+      memset(legacy_ram, 0x3c, sizeof(legacy_ram));
+      save_files();
+      CHECK(     holds(srm_path, legacy_ram, sizeof(legacy_ram))
+            && copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
+            && holding(BACKUPS, file, sizeof(file)) == 1,
+            "gives_back_job: save RAM wrote over the file uncopied");
+   }
+}
+
 #endif
 
 int main(void)
@@ -23046,6 +23113,7 @@ int main(void)
    test_handed_aside();
    test_state_load_job_recovered();
    test_copy_job_closed_writer();
+   test_type_job_gives_back();
 #endif
 
    save_items_clear();

@@ -6129,9 +6129,9 @@ static void autosave_retired_aside(const autosave_t *h)
  * @jobs, only the copy jobs. */
 static void autosave_retired_reap(bool jobs)
 {
-   unsigned i, k;
+   unsigned i = 0;
    save_files_rec_begin();
-   for (i = k = 0; i < autosave_state.num_retired; i++)
+   while (i < autosave_state.num_retired)
    {
       autosave_t *h = autosave_state.retired[i];
       if (     (h->job || !jobs)
@@ -6139,12 +6139,15 @@ static void autosave_retired_reap(bool jobs)
       {
          save_item_show_type(h->file, h->path, false);
          autosave_retired_aside(h);
+         /* Off the list first: its free may look the list up */
+         memmove(&autosave_state.retired[i],
+               &autosave_state.retired[i + 1],
+               (--autosave_state.num_retired - i) * sizeof(h));
          autosave_writer_free(h, false);
       }
       else
-         autosave_state.retired[k++] = h;
+         i++;
    }
-   autosave_state.num_retired = k;
    save_files_rec_end();
 }
 
@@ -6398,8 +6401,14 @@ static void autosave_items_free(bool carry)
       }
       save_item_files.files[i].autosave = NULL;
    }
-   for (i = 0; i < autosave_state.num_retired; i++)
-      autosave_item_free(autosave_state.retired[i]);
+   /* Each off the list first: its free may look the list up */
+   while (autosave_state.num_retired)
+   {
+      autosave_t *h = autosave_state.retired[0];
+      memmove(&autosave_state.retired[0], &autosave_state.retired[1],
+            --autosave_state.num_retired * sizeof(h));
+      autosave_item_free(h);
+   }
    free(autosave_state.retired);
    autosave_state.retired     = NULL;
    autosave_state.num_retired = 0;
