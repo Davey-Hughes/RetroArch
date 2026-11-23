@@ -2828,6 +2828,7 @@ void save_items_clear(void)
    save_items_st.retired       = NULL;
    save_items_st.num_retired   = 0;
    save_items_st.features      = 0;
+   save_items_st.event_pending = false;
    save_items_st.refused       = false;
    save_items_st.dropped       = false;
    save_items_st.refusal_shown = false;
@@ -2887,6 +2888,32 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i)
    ready                  = set->iface.can_snapshot(i);
    save_items_st.callback = was;
    return ready;
+}
+
+void save_items_frontend_event(unsigned event, uint64_t value)
+{
+   const save_items_set_t *set = save_items_st.current;
+   if (!set || !set->iface.frontend_event)
+      return;
+   if (save_items_st.callback)
+   {
+      save_items_st.event         = event;
+      save_items_st.event_value   = value;
+      save_items_st.event_pending = true;
+      return;
+   }
+   save_items_st.callback = "frontend_event";
+   set->iface.frontend_event(event, value);
+   save_items_st.callback = NULL;
+}
+
+void save_items_ran(void)
+{
+   if (!save_items_st.event_pending || save_items_st.callback)
+      return;
+   save_items_st.event_pending = false;
+   save_items_frontend_event(save_items_st.event,
+         save_items_st.event_value);
 }
 
 size_t save_items_size(const save_items_set_t *set, unsigned i)

@@ -1581,6 +1581,16 @@ static void test_rules(void)
          "only to FRONTEND_BLOB items. See libretro.h, "
          "RETRO_SAVE_FLAG_CORE_ENCODES. Ignored.");
    items[0] = clean_item("x");
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments     = NULL;
+   items[0].write_timing = RETRO_SAVE_WRITE_THROUGH;
+   items[0].flags       |= RETRO_SAVE_FLAG_RAW_ONLY;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_FLAGS,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "flags = RAW_ONLY: it applies "
+         "only to frontend-owned items. See libretro.h, "
+         "RETRO_SAVE_FLAG_RAW_ONLY. Ignored.");
+   items[0] = clean_item("x");
    items[0].base_hash = NULL;
    iface_of(&iface, items, 1);
    expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_BASE_HASH,

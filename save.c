@@ -5225,6 +5225,7 @@ void event_save_items_ran(void)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
+   save_items_ran();
    /* Told and set aside again after a frame */
    for (i = 0; i < save_item_files.num; i++)
    {

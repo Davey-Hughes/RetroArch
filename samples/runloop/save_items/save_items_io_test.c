@@ -517,6 +517,43 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
 static void register_items(const struct retro_save_item *items,
       unsigned n);
 
+/* The core's frontend_event(): what it heard, and whether inside its
+ * blob_save() or on the secondary instance */
+static bool use_frontend_event;
+static bool event_inside;
+static bool event_reregister;
+static bool in_blob_save;
+static unsigned events_heard;
+static unsigned events_inside;
+static unsigned events_secondary;
+static unsigned event_reregistered;
+static unsigned event_heard;
+static uint64_t event_value_heard;
+
+static void RETRO_CALLCONV core_frontend_event(unsigned event,
+      uint64_t value)
+{
+   events_heard++;
+   if (in_blob_save)
+      events_inside++;
+   event_heard       = event;
+   event_value_heard = value;
+   if (event_reregister)
+   {
+      event_reregister = false;
+      if (save_items_can_register())
+         event_reregistered++;
+   }
+}
+
+static void RETRO_CALLCONV secondary_frontend_event(unsigned event,
+      uint64_t value)
+{
+   (void)event;
+   (void)value;
+   events_secondary++;
+}
+
 static void reregister_inside(unsigned which)
 {
    if (rereg_inside != which)
@@ -543,6 +580,15 @@ static bool RETRO_CALLCONV blob_save(unsigned item, void *buf, size_t len)
       core_calls_in_set++;
    blob_saves++;
    reregister_inside(REREG_SAVE);
+   in_blob_save = true;
+   if (event_inside)
+   {
+      event_inside = false;
+      save_items_frontend_event(
+            RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+            RETRO_SAVE_COMPRESSION_OFF);
+   }
+   in_blob_save = false;
    if (blob_fail_save)
    {
       if (blob_partial)
@@ -696,6 +742,7 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    iface.legacy_load       = use_legacy_load ? item_legacy_load : NULL;
    iface.get_generation    = use_generation ? item_generation : NULL;
    iface.can_snapshot      = use_can_snapshot ? item_can_snapshot : NULL;
+   iface.frontend_event    = use_frontend_event ? core_frontend_event : NULL;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
@@ -751,6 +798,13 @@ static void relaunch(void)
    use_generation      = false;
    use_can_snapshot    = false;
    snapshot_ready      = true;
+   use_frontend_event  = false;
+   event_inside        = false;
+   event_reregister    = false;
+   events_heard        = 0;
+   events_inside       = 0;
+   events_secondary    = 0;
+   event_reregistered  = 0;
    snapshot_calls      = 0;
    notice_num     = 0;
    retro_atomic_store_release_int(&log_num, 0);
@@ -21633,6 +21687,79 @@ static void test_close_aside_saved_worker(void)
 }
 #endif
 
+/* A change of the compression is told to the core once per call: never
+ * inside one of its save callbacks, where it waits for the frame's end,
+ * and never to the secondary instance, whose set is not kept. */
+static void test_compression_changed_called(void)
+{
+   struct retro_save_item items[1];
+   struct retro_save_interface second;
+   const unsigned changed = RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED;
+
+   start();
+   use_frontend_event = true;
+   blob_len           = 16;
+   items[0]           = blob_item("blob", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   CHECK(     events_heard == 1 && event_heard == changed
+         && event_value_heard == RETRO_SAVE_COMPRESSION_STANDARD,
+         "compression_changed: not told once");
+
+   memset(&second, 0, sizeof(second));
+   second.interface_version = 1;
+   second.item_size         = sizeof(struct retro_save_item);
+   second.frontend_event    = secondary_frontend_event;
+   CHECK(save_items_check(&second, "core"),
+         "compression_changed: the secondary refused");
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(     events_heard == 2 && !events_secondary
+         && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
+         "compression_changed: the secondary told, or the primary not");
+
+   event_inside  = true;
+   blob_state[0] ^= 0xff;
+   CHECK(save_files() && !event_inside,
+         "compression_changed: no blob_save");
+   CHECK(events_heard == 2 && !events_inside,
+         "compression_changed: told inside blob_save");
+   event_save_items_ran();
+   CHECK(     events_heard == 3
+         && event_value_heard == RETRO_SAVE_COMPRESSION_OFF,
+         "compression_changed: a held event not told after the frame");
+   event_save_items_ran();
+   CHECK(events_heard == 3, "compression_changed: a held event told twice");
+
+   event_reregister = true;
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   CHECK(events_heard == 4 && !event_reregistered,
+         "compression_changed: registered from inside frontend_event");
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(events_heard == 5,
+         "compression_changed: not told after frontend_event returned");
+
+   /* A held event goes with the content */
+   event_inside  = true;
+   blob_state[0] ^= 0xff;
+   save_files();
+   start();
+   use_frontend_event = true;
+   blob_len           = 16;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_ran();
+   CHECK(!events_heard,
+         "compression_changed: the last content's event told");
+
+   use_frontend_event = false;
+   register_items(items, 1);
+   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_OFF);
+   event_save_items_ran();
+   CHECK(!events_heard, "compression_changed: told with no frontend_event");
+   event_save_items_deinit();
+}
+
 /* An unsynced save of the files, as a network or web request makes */
 static bool save_files_now(void)
 {
@@ -25231,6 +25358,7 @@ int main(void)
    test_write_on_difference();
    test_untouched_buffer_no_file();
    test_raw_by_default();
+   test_compression_changed_called();
    test_legacy_retired();
    test_load_prefix_and_cut();
    test_blob();

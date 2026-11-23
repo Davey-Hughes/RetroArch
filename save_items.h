@@ -152,9 +152,14 @@ typedef struct save_items_state
    /* The save root, tidied: the folders the frontend keeps in it hold
     * no item's files. NULL when not known. */
    char *save_dir;
-   /* The blob_size, blob_save, get_generation or can_snapshot call in
-    * progress, by name; NULL when none. */
+   /* The blob_size, blob_save, get_generation, can_snapshot or
+    * frontend_event call in progress, by name; NULL when none. */
    const char *callback;
+   /* The newest event raised inside one of those calls, reported by
+    * save_items_ran() */
+   uint64_t event_value;
+   unsigned event;
+   bool event_pending;
 } save_items_state_t;
 
 /* What names an item's file, as runloop sees it when asked. */
@@ -284,6 +289,15 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i);
 
 /* The core's can_snapshot(); true without one. */
 bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
+
+/* Reports @event, an enum retro_save_frontend_event, with @value to the
+ * primary instance's core; on the main thread between retro_run()
+ * calls. Raised inside another of its save callbacks, it waits for
+ * save_items_ran(). */
+void save_items_frontend_event(unsigned event, uint64_t value);
+
+/* After retro_run(): reports an event that waited. */
+void save_items_ran(void);
 
 /* Copies item @i into @buf, which holds save_items_size() bytes: the
  * segments in order, then the tail, or blob_save(). */
