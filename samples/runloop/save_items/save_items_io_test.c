@@ -477,6 +477,7 @@ static bool blob_fail_save;
 static bool blob_partial;
 static unsigned blob_sizes;
 static unsigned blob_saves;
+static unsigned blob_loads;
 
 /* Registrations from inside the core's callbacks */
 #define REREG_SIZE     1
@@ -610,6 +611,7 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
    (void)item;
    if (in_set)
       core_calls_in_set++;
+   blob_loads++;
    if (blob_reregister)
    {
       blob_reregister = false;
@@ -824,6 +826,7 @@ static void relaunch(void)
    blob_fail_save = false;
    blob_sizes     = 0;
    blob_saves     = 0;
+   blob_loads     = 0;
    rereg_items    = NULL;
    rereg_n        = 0;
    rereg_inside   = 0;
@@ -21938,8 +21941,7 @@ static void test_core_encodes_rzip_magic(void)
    blob_len = sizeof(given);
    register_items(items, 1);
    CHECK(     !event_load_save_files(false)
-         && notices(MSG_SAVE_FILE_UNREADABLE) == 1
-         && memcmp(blob_state, given, sizeof(given)),
+         && notices(MSG_SAVE_FILE_UNREADABLE) == 1 && !blob_loads,
          "rzip_magic: read as the core's bytes");
    event_save_items_deinit();
 }
@@ -24987,6 +24989,8 @@ static void test_compression_restart(void)
          CHECK(     !autosave_state.restart
                && autosave_state.compression == RETRO_SAVE_COMPRESSION_OFF,
                "restart: a waiting restart outlived autosave");
+         /* Not into later lanes, when that check failed */
+         autosave_state.restart = false;
          autosave_deinit();
          event_save_items_deinit();
          continue;
