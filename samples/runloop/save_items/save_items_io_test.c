@@ -10300,13 +10300,14 @@ static void test_same_name_bounded(void)
       for (r = 0; r < ROUNDS; r++)
       {
          char n[8];
+         unsigned now;
          if (route == 1)
             event_flush_save_files(true, false,
                   1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
          else
             event_save_files(true, false, route != 2, true, NULL);
          /* Not the flushes' lent files, while they live */
-         unsigned now = recovered_unlent(NULL, 0);
+         now = recovered_unlent(NULL, 0);
          if (now > most)
             most = now;
          snprintf(n, sizeof(n), " %u", now);
