@@ -1676,8 +1676,9 @@ static bool autosave_hold(autosave_t *h, char **rec, const void *image,
 
 /* Copy job @h's last image whose copy failed, once the job has closed:
  * held while it is still in its item's memory (not a state load's
- * flush), as at the main thread's save. Else, unless @closing, it
- * stays only there; or it is recovered, as a flush's image is. */
+ * flush), as at the main thread's save. Else it is recovered, as a
+ * flush's image is; or, kept with no lent file and not @closing, it
+ * stays only there. */
 static void autosave_job_hold(autosave_t *h, bool closing)
 {
    void *image = h->held_later ? h->later : h->final;
@@ -1692,12 +1693,12 @@ static void autosave_job_hold(autosave_t *h, bool closing)
          && autosave_hold(h, rec, image, len,
             h->held_later ? h->later_era : h->final_era))
       return;
-   if (closing || !kept)
+   /* A lent file is on disk: kept, it beats only memory */
+   if (closing || !kept || (rec && *rec))
    {
       autosave_recover(h, rec, image, len, true);
       return;
    }
-   autosave_lent_drop(h->file, rec);
    retro_atomic_fetch_or_int(&h->file->flags, SAVE_FILE_BACKUP_FAILED);
 }
 

@@ -9925,14 +9925,20 @@ static void test_items_held_final_one_notice(void)
    event_save_items_deinit();
 }
 
-/* A held file that cannot take a newer image: that image is only in
- * memory, so its notice shows, though another item's held file was
- * named in that save. */
+/* A held file that cannot take a newer image: that image's copy job's
+ * lent file is its recovery file; without threads it is only in
+ * memory. Its notice shows, though another item's held file was named
+ * in that save. */
 static void test_item_held_unwritable(void)
 {
    unsigned char file[12], other[16], cfile[6], cother[8];
    char held[PATH_MAX_LENGTH];
    struct retro_save_item items[2];
+#ifdef HAVE_THREADS
+   unsigned lent = 1;
+#else
+   unsigned lent = 0;
+#endif
 
    start();
    path_mkdir(BLK);
@@ -9963,11 +9969,13 @@ static void test_item_held_unwritable(void)
    card[0] = 2;
    CHECK(     !save_unsynced()
          && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == lent
          && holds(blk_srm, other, sizeof(other))
          && holds(blk_flash, cother, sizeof(cother))
-         && notices(MSG_SAVE_WRITE_RECOVERED) == 2
-         && notices(MSG_SAVE_BACKUP_FAILED) == 1,
-         "item_held_unwritable: its image's notice not shown");
+         && notices(MSG_SAVE_WRITE_RECOVERED) == 2 + lent
+         && notices(MSG_SAVE_BACKUP_FAILED) == !lent && notice_num == 3,
+         "item_held_unwritable: its image not named once, or its lent "
+         "file not its recovery file");
    path_rmdir(held);
 }
 
