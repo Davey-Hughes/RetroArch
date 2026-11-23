@@ -22527,6 +22527,71 @@ static void test_state_load_job_recovered(void)
    }
 }
 
+/* Until every copy job has written its last, with no fill: closed,
+ * each stays listed */
+static void jobs_joined(void)
+{
+   unsigned i;
+   for (i = 0; i < autosave_state.num_retired; i++)
+      if (autosave_state.retired[i]->job)
+      {
+         sthread_join(autosave_state.retired[i]->thread);
+         autosave_state.retired[i]->thread = NULL;
+      }
+}
+
+/* A copy job closed but not yet freed is still its file's one writer:
+ * a state load's flush (pass 0) or an unsynced save (1) whose file owes
+ * a copy starts no second job beside it, the main thread writing it as
+ * at a closed retired writer. */
+static void test_copy_job_closed_writer(void)
+{
+   unsigned pass;
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12], first[12], pre[12];
+
+      start();
+      blanked_item(srm_path, file, sizeof(file));
+      memcpy(first, image(), sizeof(first));
+      event_save_items_back_begin(true);
+      event_flush_save_items(true, false, bsl);
+      event_save_items_back_take();
+      wram[0] = 0x71;
+      event_save_items_back_put(true);
+      CHECK(one_job(), "closed_writer: no job");
+      jobs_joined();
+      wram[0] = 0x72;
+      memcpy(pre, image(), sizeof(pre));
+      if (pass == 0)
+      {
+         event_save_items_back_begin(true);
+         event_flush_save_items(true, false, bsl);
+         event_save_items_back_take();
+         CHECK(autosave_state.num_retired == 1,
+               "closed_writer: a second writer beside the closed job");
+         /* retro_unserialize() */
+         wram[0] = 0x73;
+         event_save_items_back_put(true);
+         CHECK(!memcmp(image(), pre, sizeof(pre)),
+               "closed_writer: not the flush's image put back");
+      }
+      else
+         CHECK(     save_files_now() && autosave_state.num_retired == 1,
+               "closed_writer: a second writer beside the closed job");
+      jobs_done();
+      CHECK(     !autosave_state.num_retired
+            && holds(srm_path, pre, sizeof(pre))
+            && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+            && holding(BACKUPS, file, sizeof(file)) == 1
+            && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1
+            && holding(BACKUPS, first, sizeof(first)) == 1
+            && !recovered(),
+            "closed_writer: not written after its copy");
+   }
+}
+
 #endif
 
 int main(void)
@@ -22980,6 +23045,7 @@ int main(void)
    test_type_change_job_borrow();
    test_handed_aside();
    test_state_load_job_recovered();
+   test_copy_job_closed_writer();
 #endif
 
    save_items_clear();

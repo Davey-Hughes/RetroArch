@@ -5021,10 +5021,13 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
             free(data);
          return took && !failing;
       }
-      /* A lent image stays the put-back's too, not copied */
-      if (autosave_start_job(r->file, it->path, data, len, drop, owed,
-               0, 0, settled, i, save_item_stored_encoded(it, compress),
-               !flush || kept, lend))
+      /* A lent image stays the put-back's too, not copied. Never
+       * beside a closed writer not yet freed: one writer per file. */
+      if (     !writer
+            && autosave_start_job(r->file, it->path, data, len, drop,
+               owed, 0, 0, settled, i,
+               save_item_stored_encoded(it, compress), !flush || kept,
+               lend))
       {
          r->settled = false;
          content_save_written();
