@@ -2589,7 +2589,11 @@ static void autosave_free(autosave_t *handle, bool log, bool *carry)
       retro_ctx_memory_info_t mem_info;
       mem_info.id = handle->type;
       core_get_memory(&mem_info);
+      /* The main thread wrote the file since: buffer is not what it
+       * holds. */
       *carry =  handle->unwritten
+             ||    handle->put_gen
+                != retro_atomic_load_acquire_int(&handle->main_gen)
              || !mem_info.data || mem_info.size != handle->bufsize
              || memcmp(handle->buffer, mem_info.data, handle->bufsize);
    }
@@ -2721,10 +2725,8 @@ static void autosave_start_slot(unsigned i, bool unwritten)
    autosave_state.list[i] = auto_st;
 }
 
-/* @unwritten: memories (1 << type) whose first copy is written,
- * changed or not, as a given back slot's is. */
 static bool autosave_start(unsigned compression,
-      unsigned autosave_interval, unsigned unwritten)
+      unsigned autosave_interval)
 {
    unsigned i;
    autosave_t **list          = NULL;
@@ -2755,15 +2757,13 @@ static bool autosave_start(unsigned compression,
    for (i = 0; i < task_save_files->size; i++)
    {
       struct save_file *f = save_file_get(i);
-      unsigned type       = task_save_files->elems[i].attr.i;
       if (save_item_slot_held(i))
          autosave_state.waits[i] = true;
       else
          autosave_start_slot(i,
                   autosave_state.every
                || (i < autosave_state.carry_num && autosave_state.carry[i])
-               || (f && f->given_back)
-               || (type < 32 && (unwritten & (1u << type))));
+               || (f && f->given_back));
    }
 
    autosave_items_start(true);
@@ -2773,12 +2773,10 @@ static bool autosave_start(unsigned compression,
 
 bool autosave_init(unsigned compression, unsigned autosave_interval)
 {
-   return autosave_start(compression, autosave_interval, 0);
+   return autosave_start(compression, autosave_interval);
 }
 
-/* @carry_items: each item writer's last write is kept for the next
- * (autosave_items_free()). */
-static void autosave_deinit_slots(bool *carry, bool carry_items)
+static void autosave_deinit_slots(bool *carry)
 {
    unsigned i;
 
@@ -2798,12 +2796,12 @@ static void autosave_deinit_slots(bool *carry, bool carry_items)
    autosave_state.num      = 0;
    autosave_state.interval = 0;
    autosave_state.restart  = false;
-   autosave_items_free(carry_items);
+   autosave_items_free(carry != NULL);
 }
 
 void autosave_deinit(void)
 {
-   autosave_deinit_slots(NULL, false);
+   autosave_deinit_slots(NULL);
    autosave_carry_drop();
 }
 
@@ -2816,7 +2814,7 @@ void autosave_deinit_carry(void)
    if (!off)
       carry = (bool*)calloc(autosave_state.num, sizeof(*carry));
    autosave_state.carry_num    = carry ? autosave_state.num : 0;
-   autosave_deinit_slots(carry, carry != NULL);
+   autosave_deinit_slots(carry);
    autosave_state.carry        = carry;
    autosave_state.every        = after && !carry;
    autosave_state.load_started = true;
@@ -2828,7 +2826,6 @@ static void autosave_restart_check(void)
    unsigned i;
    unsigned interval    = autosave_state.restart_interval;
    unsigned compression = autosave_state.restart_compression;
-   unsigned unwritten   = 0;
    if (!autosave_state.restart || autosave_items_writing())
       return;
    for (i = 0; i < autosave_state.num; i++)
@@ -2836,22 +2833,8 @@ static void autosave_restart_check(void)
          return;
    /* Each waits for a copy, so its last write can be read: where that
     * is not memory, its successor writes its first copy. */
-   for (i = 0; i < autosave_state.num; i++)
-   {
-      retro_ctx_memory_info_t mem_info;
-      autosave_t *old = autosave_state.list[i];
-      if (!old || old->type >= 32)
-         continue;
-      mem_info.id = old->type;
-      core_get_memory(&mem_info);
-      if (     old->unwritten || !mem_info.data
-            || old->bufsize != mem_info.size
-            || memcmp(old->buffer, mem_info.data, old->bufsize))
-         unwritten |= 1u << old->type;
-   }
-   autosave_deinit_slots(NULL, true);
-   autosave_carry_drop();
-   autosave_start(compression, interval, unwritten);
+   autosave_deinit_carry();
+   autosave_start(compression, interval);
 }
 
 /* Autosave again in @compression, an enum retro_save_compression,
@@ -2879,7 +2862,7 @@ bool autosave_apply(unsigned compression, unsigned autosave_interval)
       /* From off after the load's own start: what changed while off
        * is written at the first check. */
       autosave_state.every = autosave_state.load_started;
-      autosave_start(compression, autosave_interval, 0);
+      autosave_start(compression, autosave_interval);
    }
    autosave_state.load_started = true;
    return autosave_state.interval != 0;

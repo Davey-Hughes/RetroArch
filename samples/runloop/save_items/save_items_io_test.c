@@ -25064,7 +25064,7 @@ static void test_core_encodes_new_worker(void)
    items[0] = blob_item("blob", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
-   CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1, 0)
+   CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1)
          && (h = save_item_files.files[0].autosave),
          "core_encodes_worker: no worker");
    if (!autosave_state.list)
@@ -25419,13 +25419,15 @@ static void test_compression_carried(void)
  * new workers write it at their first check, as the old ones would
  * have (pass 2, no restart), and the close finds it written. Save RAM
  * and an item alike. Passes 4 and 5 are 0 and 1 through an interval
- * change (autosave_apply()). */
+ * change (autosave_apply()); 6 and 7 are 0 and 4 with save RAM a
+ * subsystem's memory, id 32 or more (E33). */
 static void test_restart_unwritten(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 6; pass++)
+   for (pass = 0; pass < 8; pass++)
    {
-      unsigned kind = pass > 3 ? pass - 4 : pass;
+      unsigned kind = pass == 5 ? 1 : pass > 3 ? 0 : pass;
+      bool apply    = pass == 4 || pass == 5 || pass == 7;
       unsigned char file[12];
       unsigned char ram[4];
       unsigned char want[12];
@@ -25442,7 +25444,14 @@ static void test_restart_unwritten(void)
       fill_bytes(ram, sizeof(ram), 0x70);
       put(sav_path, ram, sizeof(ram));
       legacy_size = sizeof(ram);
-      path_init_savefile_rtc(sav_path);
+      if (pass > 5)
+      {
+         union string_list_elem_attr attr;
+         attr.i = SUB_MEMORY;
+         string_list_append(task_save_files, sav_path, attr);
+      }
+      else
+         path_init_savefile_rtc(sav_path);
       items[0] = buffer_item("srm", srm_path);
       register_items(items, 1);
       event_load_save_files(false);
@@ -25512,7 +25521,7 @@ static void test_restart_unwritten(void)
          retro_atomic_store_release_int(&restart_lane_done, 1);
          sthread_join(t);
       }
-      else if (pass > 3)
+      else if (apply)
          autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 2);
       else if (kind != 2)
          autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
@@ -25739,6 +25748,75 @@ static void test_restart_snapshot_slot(void)
          && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
          "restart_snapshot: the copy before the load lost X");
    event_save_items_deinit();
+}
+
+/* The main thread saved after save RAM's worker last wrote, and memory
+ * then went back to that write: the old worker would write it again,
+ * and so does its successor after a restart (pass 0) or Part A's
+ * carried start (pass 1). */
+static void test_restart_main_wrote(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char ram[4];
+      unsigned char want[4];
+      autosave_t *c;
+      unsigned i;
+
+      start();
+      fill_bytes(ram, sizeof(ram), 0x70);
+      put(sav_path, ram, sizeof(ram));
+      legacy_size = sizeof(ram);
+      path_init_savefile_rtc(sav_path);
+      event_load_save_files(false);
+      CHECK(autosave_init(false, 1), "main_wrote: autosave_init");
+      if (!(c = autosave_state.list[0]))
+      {
+         CHECK(0, "main_wrote: no save RAM worker");
+         autosave_deinit();
+         event_save_items_deinit();
+         return;
+      }
+      wait_requested(c);
+      c->interval   = 0;
+      legacy_ram[0] = 1;
+      core_frames(1, 60.0);
+      wait_requested(c);
+      CHECK(holds(sav_path, legacy_ram, sizeof(ram)),
+            "main_wrote: the first change not written");
+      memcpy(want, legacy_ram, sizeof(want));
+      legacy_ram[0] = 9;
+      save_files();
+      CHECK(holds(sav_path, legacy_ram, sizeof(ram)),
+            "main_wrote: the main thread's save not written");
+      memcpy(legacy_ram, want, sizeof(want));
+      if (pass)
+      {
+         autosave_deinit_carry();
+         CHECK(autosave_init(false, 1), "main_wrote: no carried start");
+      }
+      else
+         autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
+      if (autosave_state.restart || !(c = autosave_state.list[0]))
+      {
+         CHECK(0, "main_wrote: not started again");
+         autosave_deinit();
+         event_save_items_deinit();
+         return;
+      }
+      wait_requested(c);
+      c->interval = 0;
+      for (i = 0; i < 3; i++)
+      {
+         core_frames(1, 60.0);
+         wait_requested(c);
+      }
+      CHECK(holds(sav_path, want, sizeof(want)),
+            "main_wrote: save RAM not on disk at a kill point");
+      autosave_deinit();
+      event_save_items_deinit();
+   }
 }
 
 /* Files in @dir, folders left out */
@@ -27154,6 +27232,7 @@ int main(void)
    test_restart_taken_up();
    test_restart_replaced();
    test_restart_snapshot_slot();
+   test_restart_main_wrote();
    test_interval_restart();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
