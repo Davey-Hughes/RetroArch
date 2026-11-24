@@ -25096,6 +25096,7 @@ static void test_compression_carried(void)
    unsigned pass;
    for (pass = 0; pass < 2; pass++)
    {
+      unsigned char file[12];
       unsigned char newer[12];
       struct retro_save_item items[1];
       sthread_t *t;
@@ -25105,6 +25106,11 @@ static void test_compression_carried(void)
       if (!pass)
       {
          unsigned n;
+         autosave_t *h;
+         /* A file, not memory taken up at the load: the successor
+          * starts written */
+         fill_bytes(file, sizeof(file), 0x60);
+         put(srm_path, file, sizeof(file));
          items[0] = buffer_item("srm", srm_path);
          register_items(items, 1);
          event_load_save_files(false);
@@ -25133,6 +25139,13 @@ static void test_compression_carried(void)
             autosave_check();
          }
          CHECK(restarted(), "carried: not restarted once the flush landed");
+         /* Its successor's first check, so a rewrite is counted */
+         if (restarted() && (h = save_item_files.files[0].autosave))
+         {
+            wait_requested(h);
+            h->interval = 0;
+            capture(h);
+         }
          CHECK(retro_atomic_load_acquire_int(&srm_renames) == (int)n + 1,
                "carried: the flush not landed once");
          retro_atomic_store_release_int(&restart_lane_done, 1);
@@ -25142,7 +25155,6 @@ static void test_compression_carried(void)
       }
       else
       {
-         unsigned char file[12];
          unsigned k;
          blanked_item(srm_path, file, sizeof(file));
          copy_rename(true);
