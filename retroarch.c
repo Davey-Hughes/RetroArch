@@ -3992,7 +3992,7 @@ bool command_event(enum event_command cmd, void *data)
             return event_save_files(
                   runloop_st->flags & RUNLOOP_FLAG_USE_SRAM,
 #if defined(HAVE_COMPRESSION)
-                  settings->bools.save_file_compression,
+                  settings->uints.save_file_compression,
 #else
                   false,
 #endif
@@ -4967,6 +4967,11 @@ bool command_event(enum event_command cmd, void *data)
                ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
 #endif
          break;
+      case CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY:
+#ifdef HAVE_COMPRESSION
+         event_save_files_compression(settings->uints.save_file_compression);
+#endif
+         break;
       case CMD_EVENT_REWIND_DEINIT:
 #ifdef HAVE_REWIND
          {
@@ -5060,7 +5065,7 @@ bool command_event(enum event_command cmd, void *data)
             {
                if (autosave_init(
 #if defined(HAVE_COMPRESSION)
-                        settings->bools.save_file_compression,
+                        settings->uints.save_file_compression,
 #else
                         false,
 #endif

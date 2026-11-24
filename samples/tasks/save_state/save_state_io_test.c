@@ -349,20 +349,20 @@ void *savefile_ptr_get(void) { return NULL; }
 /* The flushes asked for before state loads, and what they owed */
 static unsigned flushes;
 static int flushes_owed;
-void event_flush_save_files(bool sram_used, bool compress_files, int owed)
+void event_flush_save_files(bool sram_used, unsigned compression, int owed)
 {
    (void)sram_used;
-   (void)compress_files;
+   (void)compression;
    flushes++;
    flushes_owed |= owed;
 }
 /* The flushes of the save items alone, and what they owed */
 static unsigned item_flushes;
 static int item_flushes_owed;
-void event_flush_save_items(bool sram_used, bool compress_files, int owed)
+void event_flush_save_items(bool sram_used, unsigned compression, int owed)
 {
    (void)sram_used;
-   (void)compress_files;
+   (void)compression;
    item_flushes++;
    item_flushes_owed |= owed;
 }

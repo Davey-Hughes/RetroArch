@@ -88,7 +88,7 @@ class Run:
             'sort_savefiles_by_content_enable': 'false',
             'content_runtime_log': 'false',
             'content_runtime_log_aggregate': 'false',
-            'autosave_interval': '1', 'save_file_compression': 'false',
+            'autosave_interval': '1', 'save_file_compression': '0',
         }
         values.update(extra)
         cfg = d / 'retroarch.cfg'
@@ -328,7 +328,7 @@ def lane_no_rewrite_at_launch(args, n):
     r = Run(args.run_dir, 'no_rewrite_at_launch-%d' % n)
     old = pattern(31)
     r.srm.write_bytes(old)
-    cfg = r.config(save_file_compression='true')
+    cfg = r.config(save_file_compression='1')
     env = r.env(SAVE_E2E_FRAME_MS=10)
     trace = r.dir / 'strace.log'
     prefix = ['strace', '-f', '-qq', '-o', str(trace),

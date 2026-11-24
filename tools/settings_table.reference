@@ -105,7 +105,6 @@ bool	replay_auto_index	1	1
 bool	replay_checkpoint_deserialize	1	1
 bool	content_runtime_log	1	1
 bool	content_runtime_log_aggregate	1	0
-bool	save_file_compression	1	0
 bool	savestate_file_compression	1	1
 bool	video_msg_bgcolor_enable	1	0
 bool	materialui_icons_enable	1	1
@@ -505,6 +504,7 @@ uint	savestate_automatic_interval	1	0
 uint	savestate_max_keep	1	0
 uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
+uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0
@@ -842,7 +842,6 @@ bool	replay_auto_index	1	1
 bool	replay_checkpoint_deserialize	1	1
 bool	content_runtime_log	1	1
 bool	content_runtime_log_aggregate	1	0
-bool	save_file_compression	1	0
 bool	savestate_file_compression	1	1
 bool	video_msg_bgcolor_enable	1	0
 bool	materialui_icons_enable	1	1
@@ -1236,6 +1235,7 @@ uint	savestate_automatic_interval	1	0
 uint	savestate_max_keep	1	0
 uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
+uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0
@@ -1568,7 +1568,6 @@ bool	replay_auto_index	1	1
 bool	replay_checkpoint_deserialize	1	1
 bool	content_runtime_log	1	1
 bool	content_runtime_log_aggregate	1	0
-bool	save_file_compression	1	0
 bool	savestate_file_compression	1	1
 bool	video_msg_bgcolor_enable	1	0
 bool	materialui_icons_enable	1	1
@@ -1976,6 +1975,7 @@ uint	savestate_automatic_interval	1	0
 uint	savestate_max_keep	1	0
 uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
+uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0

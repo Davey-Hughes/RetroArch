@@ -5041,6 +5041,58 @@ static bool save_dirs_are(const char *dir)
       && string_is_equal(dir_get_ptr(RARCH_DIR_SAVESTATE), dir);
 }
 
+/* save_file_compression's three modes, under the key it had as a bool:
+ * "true" reads as Standard and "false" as Off (an override's too), and
+ * the next save writes the mode; the menu row names each mode. */
+static void test_save_file_compression_config(void)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *setting;
+   config_file_t *conf;
+   char text[16];
+
+   load_fixture("save_file_compression = \"true\"\n");
+   CHECK(settings->uints.save_file_compression
+         == SAVE_FILE_COMPRESSION_STANDARD);
+   settings->bools.config_save_minimal = true;
+   CHECK(config_save_file(saved_path));
+   settings->bools.config_save_minimal = false;
+   text[0] = '\0';
+   conf    = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_array(conf, "save_file_compression", text,
+               sizeof(text)) && !strcmp(text, "1"));
+      config_file_free(conf);
+   }
+   load_fixture("save_file_compression = \"false\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   load_fixture("save_file_compression = \"2\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   load_fixture("save_file_compression = \"1\"\n");
+   write_config(override_path, "save_file_compression = \"false\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   CHECK(config_unload_override());
+   load_fixture("");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   setting = menu_setting_find("save_file_compression");
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   CHECK(setting->type == ST_UINT);
+   CHECK(setting->max == SAVE_FILE_COMPRESSION_LAST - 1);
+   CHECK(setting->cmd_trigger_idx == CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY);
+   menu_value("save_file_compression", "Off");
+   menu_action("save_file_compression", MENU_ACTION_RIGHT);
+   CHECK(settings->uints.save_file_compression
+         == SAVE_FILE_COMPRESSION_STANDARD);
+   menu_value("save_file_compression", "Standard");
+   menu_action("save_file_compression", MENU_ACTION_RIGHT);
+   menu_value("save_file_compression", "Core-specific");
+}
+
 /* Save As names a file without loading it: an override's re-read
  * keeps the relative folders where they are, a load moves them. */
 static void test_save_dir_base_save_as(void)
@@ -5174,6 +5226,7 @@ int main(int argc, char **argv)
       test_override_flags_reset();
       test_save_dir_base();
       test_save_dir_base_save_as();
+      test_save_file_compression_config();
 #ifdef HAVE_CLOUDSYNC
       test_save_base_pause();
 #endif

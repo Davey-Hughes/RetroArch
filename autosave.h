@@ -31,7 +31,8 @@ void autosave_unlock(void);
 /* Service requests on the main thread even when no core frames run. */
 void autosave_check(void);
 
-bool autosave_init(bool compress_files, unsigned autosave_interval);
+/* @compression, an enum retro_save_compression */
+bool autosave_init(unsigned compression, unsigned autosave_interval);
 
 /* A change of the compression mode (enum retro_save_compression):
  * autosave starts again in it once no writer is busy. */

@@ -21912,6 +21912,137 @@ static void test_compression_matrix(void)
       }
 }
 
+/* The user's mode reaches each entry: under _CORE a CORE_ENCODES blob
+ * is stored as blob_save gave it and save RAM as rzip, at a save, a
+ * flush, a kept flush, the last write (no save RAM there) and by
+ * autosave. */
+static void test_compression_entries(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 5; pass++)
+   {
+      struct retro_save_item items[1];
+
+      start();
+      legacy_size = 4;
+      path_init_savefile_rtc(sav_path);
+      blob_len       = 16;
+      items[0]       = blob_item("blob", srm_path);
+      items[0].flags = RETRO_SAVE_FLAG_CORE_ENCODES
+         | RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (pass < 4)
+      {
+         fill_bytes(blob_state, 16, (unsigned char)(0x70 + pass));
+         memset(legacy_ram, 0x31 + pass, sizeof(legacy_ram));
+      }
+      switch (pass)
+      {
+         case 0:
+            /* False: the RTC slot has no memory here */
+            event_save_files(true, RETRO_SAVE_COMPRESSION_CORE, true, true,
+                  NULL);
+            break;
+         case 1:
+            event_flush_save_files(true, RETRO_SAVE_COMPRESSION_CORE, 0);
+            break;
+         case 2:
+            event_flush_kept_save_files(true, RETRO_SAVE_COMPRESSION_CORE);
+            break;
+         case 3:
+            event_save_items_final(true, RETRO_SAVE_COMPRESSION_CORE, false);
+            break;
+         default:
+#ifdef HAVE_THREADS
+         {
+            autosave_t *h;
+            autosave_t *r;
+            CHECK(autosave_init(RETRO_SAVE_COMPRESSION_CORE, 1),
+                  "entries: autosave_init");
+            if (     !(h = save_item_files.files[0].autosave)
+                  || !(r = autosave_state.list[0]))
+            {
+               CHECK(0, "entries: no workers");
+               autosave_deinit();
+               event_save_items_deinit();
+               continue;
+            }
+            wait_requested(h);
+            wait_requested(r);
+            h->interval = 0;
+            r->interval = 0;
+            fill_bytes(blob_state, 16, 0x74);
+            memset(legacy_ram, 0x35, sizeof(legacy_ram));
+            capture(h);
+            wait_requested(r);
+            autosave_deinit();
+         }
+#endif
+            break;
+      }
+#ifndef HAVE_THREADS
+      if (pass == 4)
+      {
+         event_save_items_deinit();
+         continue;
+      }
+#endif
+      CHECK(     !is_rzip(srm_path) && holds(srm_path, blob_state, 16),
+            "entries: the blob not stored as given");
+      CHECK(     pass == 3
+            || (is_rzip(sav_path) && reads_as(sav_path, legacy_ram, 4)),
+            "entries: save RAM not rzip");
+      event_save_items_deinit();
+   }
+}
+
+/* A change of the setting (CMD_EVENT_SAVE_FILE_COMPRESSION_APPLY): the
+ * core is told once with the new mode, and autosave, when on, starts
+ * again in it. */
+static void test_compression_apply(void)
+{
+   const unsigned changed = RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED;
+   struct retro_save_item items[1];
+
+   start();
+   use_frontend_event = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(     events_heard == 1 && event_heard == changed
+         && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
+         "apply: the core not told once");
+#ifdef HAVE_THREADS
+   {
+      unsigned i;
+      CHECK(!autosave_state.restart, "apply: a restart with autosave off");
+      CHECK(autosave_init(RETRO_SAVE_COMPRESSION_OFF, 1),
+            "apply: autosave_init");
+      event_save_files_compression(RETRO_SAVE_COMPRESSION_STANDARD);
+      for (i = 0; i < 5000 && (autosave_state.restart
+               || autosave_state.compression
+                  != RETRO_SAVE_COMPRESSION_STANDARD); i++)
+      {
+         retro_sleep(1);
+         autosave_check();
+      }
+      CHECK(     events_heard == 2
+            && event_value_heard == RETRO_SAVE_COMPRESSION_STANDARD
+            && !autosave_state.restart
+            && autosave_state.compression
+               == RETRO_SAVE_COMPRESSION_STANDARD
+            && save_item_files.files[0].autosave,
+            "apply: autosave not started again in the new mode, or the "
+            "core not told");
+      autosave_deinit();
+   }
+#endif
+   use_frontend_event = false;
+   event_save_items_deinit();
+}
+
 /* Risk 13: a CORE_ENCODES blob beginning "#RZIPv", which the header
  * forbids, is stored as given under _CORE, then read as the rzip file
  * it is not: unreadable, never handed to blob_load. */
@@ -25995,6 +26126,8 @@ int main(void)
    test_frontend_event_newest();
    test_compression_matrix();
    test_core_encodes_rzip_magic();
+   test_compression_entries();
+   test_compression_apply();
    test_compression_setting_on();
    test_legacy_retired();
    test_load_prefix_and_cut();

@@ -1014,8 +1014,12 @@ static bool runloop_environment_secondary_core_hook(
       return save_items_get_frontend_interface(
             (struct retro_save_frontend_interface*)data,
             RETRO_SAVE_INSTANCE_SECONDARY,
-            config_get_ptr()->bools.save_file_compression
-            ? RETRO_SAVE_COMPRESSION_STANDARD : RETRO_SAVE_COMPRESSION_OFF);
+#if defined(HAVE_COMPRESSION)
+            config_get_ptr()->uints.save_file_compression
+#else
+            RETRO_SAVE_COMPRESSION_OFF
+#endif
+            );
 
    /* The running core keeps its keyboard callback; the copy's has a
     * slot of its own, emptied when the copy is closed */

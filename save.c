@@ -2766,11 +2766,9 @@ static bool autosave_start(unsigned compression,
    return true;
 }
 
-bool autosave_init(bool compress_files, unsigned autosave_interval)
+bool autosave_init(unsigned compression, unsigned autosave_interval)
 {
-   return autosave_start(compress_files
-         ? RETRO_SAVE_COMPRESSION_STANDARD : RETRO_SAVE_COMPRESSION_OFF,
-         autosave_interval);
+   return autosave_start(compression, autosave_interval);
 }
 
 static void autosave_deinit_slots(bool *carry)
@@ -7695,7 +7693,7 @@ static bool save_item_slot_waits(unsigned i)
    return core_get_memory(&mem) && mem.data && mem.size;
 }
 
-bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
+bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
       bool copy, const char *path_cheat_database)
 {
    unsigned i;
@@ -7713,9 +7711,8 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
    if (sync)
       save_files_unsynced = false;
    save_files_rec_begin();
-   if (!content_save_items(compress_files ? RETRO_SAVE_COMPRESSION_STANDARD
-            : RETRO_SAVE_COMPRESSION_OFF, sync, rewrite, copy, false,
-            false, 0))
+   if (!content_save_items(compression, sync, rewrite, copy, false, false,
+            0))
       ret = false;
    for (i = 0; i < task_save_files->size; i++)
    {
@@ -7727,7 +7724,8 @@ bool event_save_files(bool is_sram_used, bool compress_files, bool sync,
             save_files_in_memory = true;
          }
       }
-      else if (!content_save_ram_file(i, compress_files, sync, rewrite,
+      else if (!content_save_ram_file(i,
+               compression != RETRO_SAVE_COMPRESSION_OFF, sync, rewrite,
                copy, false, false))
          ret = false;
    }
@@ -7763,7 +7761,7 @@ static void save_file_recover_given_back(unsigned i, int bits)
 }
 #endif
 
-static void save_files_flush(bool is_sram_used, bool compress_files,
+static void save_files_flush(bool is_sram_used, unsigned compression,
       int owed, bool kept)
 {
    unsigned i;
@@ -7773,8 +7771,7 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
       return;
    save_files_rec_begin();
    /* Every item, departed ones first: never over a newer write */
-   content_save_items(compress_files ? RETRO_SAVE_COMPRESSION_STANDARD
-         : RETRO_SAVE_COMPRESSION_OFF, kept, false, true, !kept, kept, owed);
+   content_save_items(compression, kept, false, true, !kept, kept, owed);
    for (i = 0; i < task_save_files->size; i++)
    {
       int bits;
@@ -7814,31 +7811,39 @@ static void save_files_flush(bool is_sram_used, bool compress_files,
 #endif
       /* No worker: written here, owed copies made first; synced when
        * the game stops (menu, pause), not for a state load. */
-      content_save_ram_file(i, compress_files, kept, false, true, !kept,
-            kept);
+      content_save_ram_file(i, compression != RETRO_SAVE_COMPRESSION_OFF,
+            kept, false, true, !kept, kept);
       save_file_owe_bits(save_file_get(i), bits);
    }
    save_files_rec_end();
 }
 
-void event_flush_save_files(bool is_sram_used, bool compress_files,
+void event_flush_save_files(bool is_sram_used, unsigned compression,
       int owed)
 {
-   save_files_flush(is_sram_used, compress_files, owed, false);
+   save_files_flush(is_sram_used, compression, owed, false);
 }
 
-void event_flush_kept_save_files(bool is_sram_used, bool compress_files)
+void event_flush_kept_save_files(bool is_sram_used, unsigned compression)
 {
-   save_files_flush(is_sram_used, compress_files, 0, true);
+   save_files_flush(is_sram_used, compression, 0, true);
 }
 
-void event_flush_save_items(bool is_sram_used, bool compress_files,
+void event_save_files_compression(unsigned compression)
+{
+#ifdef HAVE_THREADS
+   autosave_restart(compression);
+#endif
+   save_items_frontend_event(RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+         compression);
+}
+
+void event_flush_save_items(bool is_sram_used, unsigned compression,
       int owed)
 {
    if (     task_save_files && is_sram_used
          && !runloop_state_get_ptr()->save_load_hold)
-      content_save_items(compress_files ? RETRO_SAVE_COMPRESSION_STANDARD
-            : RETRO_SAVE_COMPRESSION_OFF, false, false, true, true, false,
+      content_save_items(compression, false, false, true, true, false,
             owed);
 }
 
@@ -8247,7 +8252,7 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 /* After retro_unload_game(): the session's last write, synced, the
  * workers stopped first. Nothing while held; a recovery file for each
  * image while saves are off. */
-void event_save_items_final(bool is_sram_used, bool compress_files,
+void event_save_items_final(bool is_sram_used, unsigned compression,
       bool saves_off)
 {
    unsigned i;
@@ -8263,8 +8268,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
    if (is_sram_used)
    {
       save_files_unsynced = false;
-      content_save_orphans(compress_files ? RETRO_SAVE_COMPRESSION_STANDARD
-            : RETRO_SAVE_COMPRESSION_OFF, true, rewrite, true, false, false);
+      content_save_orphans(compression, true, rewrite, true, false, false);
    }
    else
       save_item_orphans_recover(true);
@@ -8313,9 +8317,7 @@ void event_save_items_final(bool is_sram_used, bool compress_files,
                            save_file_not_lent, r->file)
                         && save_file_held_name(rec) == r->aside_made
                         && filestream_matches_buf(rec, data, len);
-            if (     save_item_put(set, i, data, len, compress_files
-                        ? RETRO_SAVE_COMPRESSION_STANDARD
-                        : RETRO_SAVE_COMPRESSION_OFF, true,
+            if (     save_item_put(set, i, data, len, compression, true,
                         rewrite, true, false, false, 0, !torn, false)
                   && same
                   && filestream_delete(rec) == 0)

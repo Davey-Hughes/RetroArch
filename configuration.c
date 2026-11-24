@@ -7542,6 +7542,29 @@ static bool config_load_file(const char *path, settings_t *settings,
          cfg_uint_set(&uint_settings[i], (unsigned)tmp);
    }
 
+#if defined(HAVE_COMPRESSION)
+   /* save_file_compression was a bool, which the uint pass skips: the
+    * next save writes the mode. */
+   {
+      const struct config_entry_list *entry =
+            (const struct config_entry_list*)config_get_entry(conf,
+                  "save_file_compression");
+
+      if (entry && string_is_equal(entry->value, "true"))
+      {
+         configuration_set_uint(settings,
+               settings->uints.save_file_compression,
+               SAVE_FILE_COMPRESSION_STANDARD);
+      }
+      else if (entry && string_is_equal(entry->value, "false"))
+      {
+         configuration_set_uint(settings,
+               settings->uints.save_file_compression,
+               SAVE_FILE_COMPRESSION_OFF);
+      }
+   }
+#endif
+
    for (i = 0; i < (unsigned)size_settings_size; i++)
    {
       size_t tmp = 0;
