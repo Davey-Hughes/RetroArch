@@ -25602,6 +25602,56 @@ static void test_restart_taken_up(void)
    }
 }
 
+/* A restart asked while a save RAM writer a resize replaced is not yet
+ * freed waits for the check that frees it: the restart joins no
+ * writer but idle ones. */
+static void test_restart_replaced(void)
+{
+   unsigned char ram[4];
+   struct retro_save_item items[1];
+   autosave_t *c;
+   autosave_t *now;
+   unsigned i;
+
+   start();
+   fill_bytes(ram, sizeof(ram), 0x70);
+   put(sav_path, ram, sizeof(ram));
+   legacy_size = sizeof(ram);
+   path_init_savefile_rtc(sav_path);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   if ((c = autosave_state.list[0]))
+   {
+      wait_requested(c);
+      legacy_size = 8;
+      autosave_check();
+   }
+   if (!c || !(now = autosave_state.list[0]) || now->prev != c)
+   {
+      CHECK(0, "restart_replaced: no save RAM writer replaced");
+      autosave_deinit();
+      event_save_items_deinit();
+      return;
+   }
+   wait_requested(save_item_files.files[0].autosave);
+   wait_requested(now);
+   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+   CHECK(     autosave_state.restart && autosave_state.list[0] == now,
+         "restart_replaced: restarted before the old writer was freed");
+   for (i = 0; i < 5000 && autosave_state.restart; i++)
+   {
+      retro_sleep(1);
+      autosave_check();
+   }
+   CHECK(restarted(), "restart_replaced: not restarted once it was freed");
+   autosave_state.restart = false;
+   autosave_deinit();
+   event_save_items_deinit();
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -26783,6 +26833,7 @@ int main(void)
    test_compression_carried();
    test_restart_unwritten();
    test_restart_taken_up();
+   test_restart_replaced();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
