@@ -1180,6 +1180,7 @@ struct autosave_st
    unsigned compression;
    /* autosave_restart()'s, while it waits for the writers */
    unsigned restart_compression;
+   unsigned restart_interval;
    /* Slot i, given back later, starts then */
    bool *waits;
    bool restart;
@@ -2825,7 +2826,7 @@ void autosave_deinit_carry(void)
 static void autosave_restart_check(void)
 {
    unsigned i;
-   unsigned interval    = autosave_state.interval;
+   unsigned interval    = autosave_state.restart_interval;
    unsigned compression = autosave_state.restart_compression;
    unsigned unwritten   = 0;
    if (!autosave_state.restart || autosave_items_writing())
@@ -2853,18 +2854,29 @@ static void autosave_restart_check(void)
    autosave_start(compression, interval, unwritten);
 }
 
-/* Autosave again in @compression, an enum retro_save_compression, at
- * the first check no writer it joins is writing: the main thread never
- * waits for a copy or a write. The old mode applies until then. */
-void autosave_restart(unsigned compression)
+/* Autosave again in @compression, an enum retro_save_compression,
+ * every @autosave_interval seconds (0 ends it), at the first check no
+ * writer it joins is writing: the main thread never waits for a copy
+ * or a write. The old mode and interval apply until then. */
+void autosave_restart(unsigned compression, unsigned autosave_interval)
 {
    if (!autosave_state.interval)
       return;
    autosave_state.restart             = true;
    autosave_state.restart_compression = compression;
+   autosave_state.restart_interval    = autosave_interval;
    /* Inside a lock scope memory is copied only once it ends */
    if (!autosave_state.depth)
       autosave_restart_check();
+}
+
+bool autosave_apply(unsigned compression, unsigned autosave_interval)
+{
+   if (autosave_state.interval)
+      autosave_restart(compression, autosave_interval);
+   else
+      autosave_start(compression, autosave_interval, 0);
+   return autosave_state.interval != 0;
 }
 
 void autosave_lock(void)
@@ -7862,7 +7874,8 @@ void event_save_files_compression(unsigned compression)
    if (compression != (autosave_state.restart
          ? autosave_state.restart_compression
          : autosave_state.compression))
-      autosave_restart(compression);
+      autosave_restart(compression, autosave_state.restart
+            ? autosave_state.restart_interval : autosave_state.interval);
 #endif
    /* A held event is older: this one replaces it */
    if (     !items->asked || items->event_pending

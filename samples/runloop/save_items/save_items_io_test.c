@@ -25119,7 +25119,7 @@ static void test_compression_restart_locked(void)
    if (!(h = start_autosave(false)))
       return;
    autosave_lock();
-   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
    CHECK(     autosave_state.restart && !restarted()
          && save_item_files.files[0].autosave == h,
          "restart_locked: restarted inside the scope");
@@ -25230,7 +25230,8 @@ static void test_compression_restart(void)
       retro_atomic_store_release_int(&thread_joined, 0);
       retro_atomic_store_release_int(&restart_lane_done, 0);
       t = sthread_create(release_held_at_join, NULL);
-      autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+      autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD,
+            autosave_state.interval);
       for (i = 0; i < 3; i++)
          autosave_check();
       CHECK(     !retro_atomic_load_acquire_int(&thread_joined)
@@ -25339,7 +25340,8 @@ static void test_compression_carried(void)
          retro_atomic_store_release_int(&thread_joined, 0);
          retro_atomic_store_release_int(&restart_lane_done, 0);
          t = sthread_create(release_held_at_join, NULL);
-         autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+         autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD,
+               autosave_state.interval);
          for (i = 0; i < 3; i++)
             autosave_check();
          CHECK(     !retro_atomic_load_acquire_int(&thread_joined)
@@ -25413,12 +25415,14 @@ static void test_compression_carried(void)
  * restart waited for a held write (pass 3), and no change after: the
  * new workers write it at their first check, as the old ones would
  * have (pass 2, no restart), and the close finds it written. Save RAM
- * and an item alike. */
+ * and an item alike. Passes 4 and 5 are 0 and 1 through an interval
+ * change (autosave_apply()). */
 static void test_restart_unwritten(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 4; pass++)
+   for (pass = 0; pass < 6; pass++)
    {
+      unsigned kind = pass > 3 ? pass - 4 : pass;
       unsigned char file[12];
       unsigned char ram[4];
       unsigned char want[12];
@@ -25458,7 +25462,7 @@ static void test_restart_unwritten(void)
       CHECK(     holds(srm_path, image(), 12)
             && holds(sav_path, legacy_ram, sizeof(ram)),
             "restart_unwritten: the first change not written");
-      if (pass == 3)
+      if (kind == 3)
       {
          /* A quiet check, so the item's next change is written */
          core_frames(1, 60.0);
@@ -25472,15 +25476,15 @@ static void test_restart_unwritten(void)
          retro_atomic_store_release_int(&thread_joined, 0);
          retro_atomic_store_release_int(&restart_lane_done, 0);
          t = sthread_create(release_held_at_join, NULL);
-         autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+         autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
          CHECK(autosave_state.restart,
                "restart_unwritten: restarted while a write was held");
       }
-      wram[0]       = pass == 3 ? 3 : 2;
+      wram[0]       = kind == 3 ? 3 : 2;
       legacy_ram[0] = 2;
       memcpy(want, image(), sizeof(want));
       memcpy(want_ram, legacy_ram, sizeof(want_ram));
-      if (pass == 0 || pass == 2)
+      if (kind == 0 || kind == 2)
       {
          core_frames(1, 60.0);
          wait_requested(h);
@@ -25490,7 +25494,7 @@ static void test_restart_unwritten(void)
                && !holds(sav_path, want_ram, sizeof(ram)),
                "restart_unwritten: the copy not left pending");
       }
-      if (pass == 3)
+      if (kind == 3)
       {
          core_frames(2, 60.0);
          CHECK(     autosave_state.restart
@@ -25505,9 +25509,11 @@ static void test_restart_unwritten(void)
          retro_atomic_store_release_int(&restart_lane_done, 1);
          sthread_join(t);
       }
-      else if (pass != 2)
-         autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
-      if (pass != 2)
+      else if (pass > 3)
+         autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 2);
+      else if (kind != 2)
+         autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
+      if (kind != 2)
       {
          h = save_item_files.files[0].autosave;
          c = autosave_state.list[0];
@@ -25576,7 +25582,7 @@ static void test_restart_taken_up(void)
          wram[0] = 2;
       memcpy(want, image(), sizeof(want));
       n = retro_atomic_load_acquire_int(&srm_renames);
-      autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+      autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
       if (     autosave_state.restart
             || !(h = save_item_files.files[0].autosave))
       {
@@ -25638,7 +25644,7 @@ static void test_restart_replaced(void)
    }
    wait_requested(save_item_files.files[0].autosave);
    wait_requested(now);
-   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD);
+   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
    CHECK(     autosave_state.restart && autosave_state.list[0] == now,
          "restart_replaced: restarted before the old writer was freed");
    for (i = 0; i < 5000 && autosave_state.restart; i++)
@@ -25688,7 +25694,7 @@ static void test_restart_snapshot_slot(void)
    retro_atomic_store_release_int(&thread_joined, 0);
    retro_atomic_store_release_int(&restart_lane_done, 0);
    t = sthread_create(release_held_at_join, NULL);
-   autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+   autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
    CHECK(autosave_state.restart,
          "restart_snapshot: restarted while the marked copy was written");
    if (autosave_state.restart)
@@ -25730,6 +25736,78 @@ static void test_restart_snapshot_slot(void)
          && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
          "restart_snapshot: the copy before the load lost X");
    event_save_items_deinit();
+}
+
+/* E24 (b): an interval change (CMD_EVENT_AUTOSAVE_INIT's
+ * autosave_apply()) while an item's worker is held in its rename joins
+ * nothing and leaves the old interval until a later check restarts
+ * autosave at the new one (pass 0), or ends it (pass 1, 0). The held
+ * image lands once. */
+static void test_interval_restart(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      unsigned char held[12];
+      struct retro_save_item items[1];
+      unsigned want = pass ? 0 : 2;
+      sthread_t *t;
+      unsigned i, n;
+      autosave_t *h;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x60);
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      worker_rename(srm_path, 2);
+      wram[0] = 1;
+      memcpy(held, image(), sizeof(held));
+      autosave_lock();
+      autosave_unlock();
+      wait_rename_held();
+      n = (unsigned)retro_atomic_load_acquire_int(&srm_renames);
+      retro_atomic_store_release_int(&thread_joined, 0);
+      retro_atomic_store_release_int(&restart_lane_done, 0);
+      t = sthread_create(release_held_at_join, NULL);
+      CHECK(autosave_apply(RETRO_SAVE_COMPRESSION_OFF, want),
+            "interval: autosave ended while held");
+      for (i = 0; i < 3; i++)
+         autosave_check();
+      CHECK(     !retro_atomic_load_acquire_int(&thread_joined)
+            && autosave_state.restart && autosave_state.interval == 1,
+            "interval: joined or restarted while held");
+      worker_rename(NULL, 0);
+      for (i = 0; i < 5000 && autosave_state.restart; i++)
+      {
+         retro_sleep(1);
+         autosave_check();
+      }
+      h = save_item_files.files[0].autosave;
+      CHECK(     !autosave_state.restart && autosave_state.interval == want
+            && (pass ? !h : h && h->interval == want),
+            "interval: not restarted at the new interval");
+      CHECK(     holds(srm_path, held, sizeof(held))
+            && retro_atomic_load_acquire_int(&srm_renames) == (int)n + 1,
+            "interval: the held image not landed once");
+      if (h)
+      {
+         wait_requested(h);
+         h->interval = 0;
+         wram[1] = 0x52;
+         capture(h);
+         CHECK(holds(srm_path, image(), 12),
+               "interval: the newest not written after the restart");
+      }
+      retro_atomic_store_release_int(&restart_lane_done, 1);
+      sthread_join(t);
+      autosave_deinit();
+      event_save_items_deinit();
+   }
 }
 
 /* The close joins a job still making its copy before its own save,
@@ -26915,6 +26993,7 @@ int main(void)
    test_restart_taken_up();
    test_restart_replaced();
    test_restart_snapshot_slot();
+   test_interval_restart();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();

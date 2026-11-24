@@ -34,9 +34,14 @@ void autosave_check(void);
 /* @compression, an enum retro_save_compression */
 bool autosave_init(unsigned compression, unsigned autosave_interval);
 
-/* A change of the compression mode (enum retro_save_compression):
- * autosave starts again in it once no writer is busy. */
-void autosave_restart(unsigned compression);
+/* A change of the compression mode (enum retro_save_compression) or
+ * the interval (0 ends autosave): autosave starts again with them once
+ * no writer is busy. */
+void autosave_restart(unsigned compression, unsigned autosave_interval);
+
+/* CMD_EVENT_AUTOSAVE_INIT's: restarts a running autosave, else starts
+ * it. True while it runs. */
+bool autosave_apply(unsigned compression, unsigned autosave_interval);
 
 void autosave_deinit(void);
 
