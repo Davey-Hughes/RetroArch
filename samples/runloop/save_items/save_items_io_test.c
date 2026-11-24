@@ -25652,6 +25652,86 @@ static void test_restart_replaced(void)
    event_save_items_deinit();
 }
 
+/* A restart asked while a state load's mark has an item's worker
+ * writing its settled copy waits for the write: the worker still asks
+ * for a copy, and only its full slot says it writes. */
+static void test_restart_snapshot_slot(void)
+{
+   unsigned char x[12];
+   struct retro_save_item items[1];
+   sthread_t *t;
+   autosave_t *h;
+   unsigned i;
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   core_frames(1, 60.0);
+   wait_requested(h);
+   CHECK(holds(srm_path, image(), 12),
+         "restart_snapshot: the first change not written");
+   wram[0] = 2;
+   memcpy(x, image(), sizeof(x));
+   core_frames(1, 60.0);
+   wait_requested(h);
+   CHECK(h->pending && !holds(srm_path, x, 12),
+         "restart_snapshot: the copy not left pending");
+   worker_rename(srm_path, 2);
+   snapshot_ready = false;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   wait_rename_held();
+   retro_atomic_store_release_int(&thread_joined, 0);
+   retro_atomic_store_release_int(&restart_lane_done, 0);
+   t = sthread_create(release_held_at_join, NULL);
+   autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+   CHECK(autosave_state.restart,
+         "restart_snapshot: restarted while the marked copy was written");
+   if (autosave_state.restart)
+      CHECK(     retro_atomic_load_acquire_int(&h->snapshot_requested)
+            && (retro_atomic_load_acquire_int(&h->flush[!h->flush_fill])
+               & AUTOSAVE_FLUSH_SNAPSHOT),
+            "restart_snapshot: the worker not held in the marked write");
+   snapshot_ready = true;
+   worker_rename(NULL, 0);
+   for (i = 0; i < 5000 && autosave_state.restart; i++)
+   {
+      retro_sleep(1);
+      autosave_check();
+   }
+   retro_atomic_store_release_int(&restart_lane_done, 1);
+   sthread_join(t);
+   if (autosave_state.restart || !(h = save_item_files.files[0].autosave))
+   {
+      CHECK(0, "restart_snapshot: not started again");
+      autosave_state.restart = false;
+      autosave_deinit();
+      event_save_items_deinit();
+      return;
+   }
+   wait_requested(h);
+   h->interval = 0;
+   wram[0]     = 3;
+   for (i = 0; i < 3; i++)
+   {
+      core_frames(1, 60.0);
+      wait_requested(h);
+   }
+   CHECK(holds(srm_path, image(), 12),
+         "restart_snapshot: the change not on disk at a kill point");
+   autosave_deinit();
+   close_items();
+   CHECK(     holds(srm_path, image(), 12)
+         && holding(BACKUPS, x, 12) == 1
+         && copies(BACKUPS, SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0) == 1,
+         "restart_snapshot: the copy before the load lost X");
+   event_save_items_deinit();
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -26834,6 +26914,7 @@ int main(void)
    test_restart_unwritten();
    test_restart_taken_up();
    test_restart_replaced();
+   test_restart_snapshot_slot();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
