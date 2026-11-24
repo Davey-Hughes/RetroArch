@@ -25546,6 +25546,62 @@ static void test_restart_unwritten(void)
    }
 }
 
+/* An item taken up at a load with no file, written since, then a
+ * restart: unchanged (pass 0), its new worker writes nothing; changed
+ * after the last write and not yet copied (pass 1), it writes once. */
+static void test_restart_taken_up(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char want[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      unsigned i;
+      int n;
+
+      start();
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      worker_rename(srm_path, 0);
+      if (!(h = start_autosave(false)))
+         return;
+      wram[0] = 1;
+      core_frames(1, 60.0);
+      wait_requested(h);
+      CHECK(holds(srm_path, image(), 12),
+            "taken_up: the change not written");
+      if (pass)
+         wram[0] = 2;
+      memcpy(want, image(), sizeof(want));
+      n = retro_atomic_load_acquire_int(&srm_renames);
+      autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+      if (     autosave_state.restart
+            || !(h = save_item_files.files[0].autosave))
+      {
+         CHECK(0, "taken_up: not started again");
+         autosave_state.restart = false;
+         autosave_deinit();
+         event_save_items_deinit();
+         return;
+      }
+      wait_requested(h);
+      h->interval = 0;
+      for (i = 0; i < 3; i++)
+      {
+         core_frames(1, 60.0);
+         wait_requested(h);
+      }
+      CHECK(holds(srm_path, want, 12), "taken_up: the change not on disk");
+      CHECK(retro_atomic_load_acquire_int(&srm_renames) == n + (int)pass,
+            pass ? "taken_up: the change not written once"
+                 : "taken_up: written again with no change");
+      autosave_deinit();
+      event_save_items_deinit();
+   }
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -26726,6 +26782,7 @@ int main(void)
    test_compression_restart_locked();
    test_compression_carried();
    test_restart_unwritten();
+   test_restart_taken_up();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
