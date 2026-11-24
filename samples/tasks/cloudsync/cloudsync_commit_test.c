@@ -1029,6 +1029,61 @@ static void states_lane(bool threaded, int cut)
    filestream_delete(manifest);
 }
 
+/* The content load sweeps cloud_backups' temps older than the
+ * session, keeps a newer one, and touches none while a sync runs (its
+ * copy's temp); it walks a folder once, again after a load a sync was
+ * in flight at, and another folder too. */
+static void backup_temps_sweep_lane(void)
+{
+   char assets[256], dir[512], old_tmp[1024], new_tmp[1024];
+   int64_t now = (int64_t)time(NULL);
+   snprintf(assets, sizeof(assets), "%s/assets", directory);
+   snprintf(dir, sizeof(dir), "%s/cloud_backups/saves/Snes9x", assets);
+   CHECK(path_mkdir(dir));
+   snprintf(old_tmp, sizeof(old_tmp), "%s/save - old.srm.tmp", dir);
+   snprintf(new_tmp, sizeof(new_tmp), "%s/save - new.srm.tmp", dir);
+   CHECK(filestream_write_file(old_tmp, "", 0));
+   CHECK(filestream_write_file(new_tmp, "", 0));
+   CHECK(path_set_mtime(old_tmp, now - 60));
+   tcs_in_flight++;
+   task_cloud_sync_sweep_backup_temps(assets, now + 120);
+   CHECK(path_is_valid(old_tmp) && path_is_valid(new_tmp));
+   tcs_in_flight--;
+   task_cloud_sync_sweep_backup_temps(assets, now);
+   CHECK(!path_is_valid(old_tmp));
+   CHECK(path_is_valid(new_tmp));
+   /* An old temp seen by no walk: the second load walks nothing */
+   CHECK(filestream_write_file(old_tmp, "", 0));
+   CHECK(path_set_mtime(old_tmp, now - 60));
+   task_cloud_sync_sweep_backup_temps(assets, now);
+   CHECK(path_is_valid(old_tmp));
+   tcs_in_flight++;
+   task_cloud_sync_sweep_backup_temps(assets, now);
+   tcs_in_flight--;
+   CHECK(path_is_valid(old_tmp));
+   task_cloud_sync_sweep_backup_temps(assets, now);
+   CHECK(!path_is_valid(old_tmp));
+   filestream_delete(old_tmp);
+   filestream_delete(new_tmp);
+   path_rmdir(dir);
+   snprintf(dir, sizeof(dir), "%s/cloud_backups/saves", assets);
+   path_rmdir(dir);
+   snprintf(dir, sizeof(dir), "%s/cloud_backups", assets);
+   path_rmdir(dir);
+   path_rmdir(assets);
+   snprintf(assets, sizeof(assets), "%s/assets2", directory);
+   snprintf(dir, sizeof(dir), "%s/cloud_backups", assets);
+   CHECK(path_mkdir(dir));
+   snprintf(old_tmp, sizeof(old_tmp), "%s/save - old.srm.tmp", dir);
+   CHECK(filestream_write_file(old_tmp, "", 0));
+   CHECK(path_set_mtime(old_tmp, now - 60));
+   task_cloud_sync_sweep_backup_temps(assets, now);
+   CHECK(!path_is_valid(old_tmp));
+   filestream_delete(old_tmp);
+   path_rmdir(dir);
+   path_rmdir(assets);
+}
+
 /* Two backups of one key in one second are told apart by number; with
  * no synced save folder they go under the core assets' cloud_backups. */
 static void backup_location_lane(void)
@@ -1689,6 +1744,7 @@ int main(void)
    two_syncs_lane();
    sweep_lane();
    backup_location_lane();
+   backup_temps_sweep_lane();
    walk_lane();
    conflict_lane(0);
    conflict_lane(1);

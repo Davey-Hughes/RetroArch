@@ -4364,6 +4364,43 @@ bool task_cloud_sync_in_progress(void)
    return tcs_in_flight > 0;
 }
 
+void task_cloud_sync_sweep_backup_temps(const char *dir_core_assets,
+      int64_t before)
+{
+   /* Listed with no sync in flight: no temp older than the session
+    * appears there later */
+   static char swept[DIR_MAX_LENGTH];
+   size_t i;
+   struct string_list *list = NULL;
+   char *dir;
+
+   if (string_is_empty(dir_core_assets))
+      return;
+   if (task_cloud_sync_in_progress())
+   {
+      swept[0] = '\0';
+      return;
+   }
+   if (     string_is_equal(swept, dir_core_assets)
+         || !(dir = (char*)malloc(DIR_MAX_LENGTH)))
+      return;
+   fill_pathname_join_special(dir, dir_core_assets, "cloud_backups",
+         DIR_MAX_LENGTH);
+   list = dir_list_new(dir, "tmp", false, true, false, true);
+   free(dir);
+   for (i = 0; list && i < list->size; i++)
+   {
+      int64_t mtime = 0;
+      if (     string_ends_with(list->elems[i].data, CS_TEMP_SUFFIX)
+            && path_get_mtime(list->elems[i].data, &mtime)
+            && mtime < before)
+         filestream_delete(list->elems[i].data);
+   }
+   if (list)
+      strlcpy(swept, dir_core_assets, sizeof(swept));
+   string_list_free(list);
+}
+
 bool task_push_cloud_sync(retro_task_callback_t cb, void *cb_data)
 {
    return task_push_cloud_sync_with_mode(0, cb, cb_data);
