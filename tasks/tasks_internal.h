@@ -592,7 +592,8 @@ void event_flush_kept_save_files(bool sram_used, unsigned compression);
 
 /* A change of Save File Compression to @compression, an enum
  * retro_save_compression: autosave starts again in it, and the core is
- * told. Between frames, never inside a save callback. */
+ * told, each unless it has that mode already. Between frames, never
+ * inside a save callback. */
 void event_save_files_compression(unsigned compression);
 
 /* Saving is off for want of a folder: save RAM goes to recovery files

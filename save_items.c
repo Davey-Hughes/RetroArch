@@ -1949,8 +1949,9 @@ bool save_items_get_frontend_interface(
    fi->features         &= SAVE_ITEMS_FEATURES;
    if (instance == RETRO_SAVE_INSTANCE_PRIMARY)
    {
-      save_items_st.features = fi->features;
-      save_items_st.asked    = true;
+      save_items_st.features    = fi->features;
+      save_items_st.compression = compression;
+      save_items_st.asked       = true;
    }
    fi->get_path          = save_items_get_path;
    fi->notify            = save_items_notify;
@@ -2904,6 +2905,8 @@ void save_items_frontend_event(unsigned event, uint64_t value)
    }
    /* Newer than one still waiting */
    save_items_st.event_pending = false;
+   if (event == RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED)
+      save_items_st.compression = (unsigned)value;
    save_items_st.callback      = "frontend_event";
    set->iface.frontend_event(event, value);
    save_items_st.callback = NULL;

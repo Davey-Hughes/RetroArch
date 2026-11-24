@@ -133,6 +133,9 @@ typedef struct save_items_state
    bool dropped;
    /* A refusal was shown since the content loaded. */
    bool refusal_shown;
+   /* The mode the primary got at that GET, or in the last
+    * COMPRESSION_CHANGED told; read while asked. */
+   unsigned compression;
    /* The core called GET_SAVE_FRONTEND_INTERFACE as the primary. */
    bool asked;
    /* A SET without that GET, or off the core's thread, was logged. */

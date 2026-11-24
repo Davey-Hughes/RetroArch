@@ -22072,6 +22072,60 @@ static void test_compression_apply(void)
    event_save_items_deinit();
 }
 
+/* An APPLY of the mode autosave and the core already have restarts
+ * nothing and tells nothing. A change does both: made with autosave
+ * off, or back to the mode they have while a restart or a held event
+ * waits. */
+static void test_compression_apply_unchanged(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   use_frontend_event = true;
+   blob_len           = 16;
+   items[0]           = blob_item("blob", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_OFF);
+   CHECK(!events_heard, "apply_unchanged: told the mode its GET gave");
+   event_inside       = true;
+   event_inside_twice = true;
+   blob_state[0]     ^= 0xff;
+   CHECK(save_files() && !events_heard, "apply_unchanged: no held event");
+   event_inside_twice = false;
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_OFF);
+   event_save_items_ran();
+   CHECK(     events_heard == 1
+         && event_value_heard == RETRO_SAVE_COMPRESSION_OFF,
+         "apply_unchanged: a held event told after a newer change");
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(     events_heard == 2
+         && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
+         "apply_unchanged: a change with autosave off not told");
+#ifdef HAVE_THREADS
+   /* Autosave on after it, in the setting's mode */
+   CHECK(autosave_init(RETRO_SAVE_COMPRESSION_CORE, 1),
+         "apply_unchanged: autosave_init");
+   autosave_lock();
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(!autosave_state.restart && events_heard == 2,
+         "apply_unchanged: restarted or told in the running mode");
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_STANDARD);
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(     autosave_state.restart
+         &&    autosave_state.restart_compression
+            == RETRO_SAVE_COMPRESSION_CORE
+         && events_heard == 4
+         && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
+         "apply_unchanged: a change back while a restart waits not "
+         "applied");
+   autosave_unlock();
+   autosave_deinit();
+#endif
+   use_frontend_event = false;
+   event_save_items_deinit();
+}
+
 /* Risk 13: a CORE_ENCODES blob beginning "#RZIPv", which the header
  * forbids, is stored as given under _CORE, then read as the rzip file
  * it is not: unreadable, never handed to blob_load. */
@@ -26159,6 +26213,7 @@ int main(void)
    test_core_encodes_rzip_magic();
    test_compression_entries();
    test_compression_apply();
+   test_compression_apply_unchanged();
    test_compression_setting_on();
    test_legacy_retired();
    test_load_prefix_and_cut();

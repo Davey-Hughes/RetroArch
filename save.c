@@ -7831,11 +7831,19 @@ void event_flush_kept_save_files(bool is_sram_used, unsigned compression)
 
 void event_save_files_compression(unsigned compression)
 {
+   const save_items_state_t *items = save_items_state_get_ptr();
 #ifdef HAVE_THREADS
-   autosave_restart(compression);
+   /* The mode autosave runs in, or is to restart in */
+   if (compression != (autosave_state.restart
+         ? autosave_state.restart_compression
+         : autosave_state.compression))
+      autosave_restart(compression);
 #endif
-   save_items_frontend_event(RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
-         compression);
+   /* A held event is older: this one replaces it */
+   if (     !items->asked || items->event_pending
+         || compression != items->compression)
+      save_items_frontend_event(
+            RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED, compression);
 }
 
 void event_flush_save_items(bool is_sram_used, unsigned compression,
