@@ -7314,6 +7314,7 @@ static void lane_backup_logged(void)
 static void lane_load_sweeps_temps(void)
 {
    static char copy_tmp[PATH_MAX_LENGTH];
+   static char other_tmp[PATH_MAX_LENGTH];
    static char rec[PATH_MAX_LENGTH];
    static char dir[PATH_MAX_LENGTH];
    static unsigned char disk[BIG];
@@ -7349,10 +7350,20 @@ static void lane_load_sweeps_temps(void)
       }
       put(rec, disk, 16);
       save_backups_unclaim(claim);
+      if (save_backups_name_copy(other_tmp, sizeof(other_tmp), dir,
+               "other.srm", NULL, SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no other copy name");
+         return;
+      }
+      strlcat(other_tmp, ".tmp", sizeof(other_tmp));
+      put(other_tmp, disk, 16);
+      save_backups_unclaim(claim);
       put(CLOSE_TEMP, disk, 16);
       put(WORKER_TEMP, disk, 16);
       put("other.srm.tmp", disk, 16);
-      CHECK(path_set_mtime(rec, now - 60),
+      CHECK(     path_set_mtime(rec, now - 60)
+            && path_set_mtime(other_tmp, now - 60),
             "load_sweeps_temps: cannot age the recovery file");
       if (pass != 2)
          CHECK(     path_set_mtime(CLOSE_TEMP, now - 60)
@@ -7375,6 +7386,8 @@ static void lane_load_sweeps_temps(void)
       CHECK(path_is_valid("other.srm.tmp"),
             "load_sweeps_temps: another file's temp swept");
       CHECK(path_is_valid(rec), "load_sweeps_temps: a recovery file swept");
+      CHECK(path_is_valid(other_tmp),
+            "load_sweeps_temps: another file's copy temp swept");
       if (!pass)
       {
          put(CLOSE_TEMP, disk, 16);
