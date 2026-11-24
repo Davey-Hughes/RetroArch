@@ -25061,7 +25061,7 @@ static void test_core_encodes_new_worker(void)
    items[0] = blob_item("blob", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
-   CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1)
+   CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1, 0)
          && (h = save_item_files.files[0].autosave),
          "core_encodes_worker: no worker");
    if (!autosave_state.list)
@@ -25404,6 +25404,144 @@ static void test_compression_carried(void)
             pass ? "carried: the later slot not stored in its own encoding"
             : "carried: the flush slot not stored in its own encoding");
       autosave_deinit();
+      event_save_items_deinit();
+   }
+}
+
+/* E24: a change a worker took but had not written (pass 0, a copy
+ * still changing), had not been served (pass 1), or made while the
+ * restart waited for a held write (pass 3), and no change after: the
+ * new workers write it at their first check, as the old ones would
+ * have (pass 2, no restart), and the close finds it written. Save RAM
+ * and an item alike. */
+static void test_restart_unwritten(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char file[12];
+      unsigned char ram[4];
+      unsigned char want[12];
+      unsigned char want_ram[4];
+      struct retro_save_item items[1];
+      sthread_t *t;
+      autosave_t *h;
+      autosave_t *c;
+      unsigned i;
+
+      start();
+      fill_bytes(file, sizeof(file), 0x60);
+      put(srm_path, file, sizeof(file));
+      fill_bytes(ram, sizeof(ram), 0x70);
+      put(sav_path, ram, sizeof(ram));
+      legacy_size = sizeof(ram);
+      path_init_savefile_rtc(sav_path);
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (!(c = autosave_state.list[0]))
+      {
+         CHECK(0, "restart_unwritten: no save RAM worker");
+         autosave_deinit();
+         event_save_items_deinit();
+         return;
+      }
+      wait_requested(c);
+      c->interval = 0;
+      wram[0]       = 1;
+      legacy_ram[0] = 1;
+      core_frames(1, 60.0);
+      wait_requested(h);
+      wait_requested(c);
+      CHECK(     holds(srm_path, image(), 12)
+            && holds(sav_path, legacy_ram, sizeof(ram)),
+            "restart_unwritten: the first change not written");
+      if (pass == 3)
+      {
+         /* A quiet check, so the item's next change is written */
+         core_frames(1, 60.0);
+         wait_requested(h);
+         wait_requested(c);
+         worker_rename(srm_path, 2);
+         wram[0] = 2;
+         core_frames(1, 60.0);
+         wait_rename_held();
+         wait_requested(c);
+         retro_atomic_store_release_int(&thread_joined, 0);
+         retro_atomic_store_release_int(&restart_lane_done, 0);
+         t = sthread_create(release_held_at_join, NULL);
+         autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+         CHECK(autosave_state.restart,
+               "restart_unwritten: restarted while a write was held");
+      }
+      wram[0]       = pass == 3 ? 3 : 2;
+      legacy_ram[0] = 2;
+      memcpy(want, image(), sizeof(want));
+      memcpy(want_ram, legacy_ram, sizeof(want_ram));
+      if (pass == 0 || pass == 2)
+      {
+         core_frames(1, 60.0);
+         wait_requested(h);
+         wait_requested(c);
+         CHECK(     h->pending && c->pending
+               && !holds(srm_path, want, 12)
+               && !holds(sav_path, want_ram, sizeof(ram)),
+               "restart_unwritten: the copy not left pending");
+      }
+      if (pass == 3)
+      {
+         core_frames(2, 60.0);
+         CHECK(     autosave_state.restart
+               && retro_atomic_load_acquire_int(&c->snapshot_requested),
+               "restart_unwritten: a copy served while the restart waited");
+         worker_rename(NULL, 0);
+         for (i = 0; i < 5000 && autosave_state.restart; i++)
+         {
+            retro_sleep(1);
+            autosave_check();
+         }
+         retro_atomic_store_release_int(&restart_lane_done, 1);
+         sthread_join(t);
+      }
+      else if (pass != 2)
+         autosave_restart(RETRO_SAVE_COMPRESSION_OFF);
+      if (pass != 2)
+      {
+         h = save_item_files.files[0].autosave;
+         c = autosave_state.list[0];
+         if (autosave_state.restart || !h || !c)
+         {
+            CHECK(0, "restart_unwritten: not started again");
+            autosave_state.restart = false;
+            autosave_deinit();
+            event_save_items_deinit();
+            return;
+         }
+         wait_requested(h);
+         h->interval = 0;
+         wait_requested(c);
+         c->interval = 0;
+      }
+      for (i = 0; i < 3; i++)
+      {
+         core_frames(1, 60.0);
+         wait_requested(h);
+         wait_requested(c);
+      }
+      CHECK(holds(srm_path, want, 12), "restart_unwritten: the item's "
+            "change not on disk at a kill point");
+      CHECK(holds(sav_path, want_ram, sizeof(ram)), "restart_unwritten: "
+            "save RAM's change not on disk at a kill point");
+      autosave_deinit();
+      close_items();
+      CHECK(     holds(srm_path, want, 12)
+            && holds(sav_path, want_ram, sizeof(ram)),
+            "restart_unwritten: a change lost at the close");
+      CHECK(     !recovered() && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST,
+                  NULL, 0) && !notice_num,
+            "restart_unwritten: a copy, recovery file or notice");
       event_save_items_deinit();
    }
 }
@@ -26587,6 +26725,7 @@ int main(void)
    test_compression_restart();
    test_compression_restart_locked();
    test_compression_carried();
+   test_restart_unwritten();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();
