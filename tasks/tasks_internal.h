@@ -547,7 +547,13 @@ bool take_screenshot_notify(
 bool take_frame_notify(unsigned max_width, unsigned max_height,
       retro_task_callback_t cb, void *user_data);
 
+/* Once a content load, it first sweeps leftover temps of each save
+ * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);
+
+/* When this process first loaded content (seconds, as path_get_mtime());
+ * a temp older is no writer's of this session. */
+int64_t event_save_session_start(void);
 
 bool content_savefile_is_live(const char *path);
 
@@ -740,6 +746,11 @@ bool task_push_cloud_sync(retro_task_callback_t cb, void *user_data);
 void task_cloud_sync_set_paused(bool paused);
 /* A sync was pushed and has not called back yet. Main thread. */
 bool task_cloud_sync_in_progress(void);
+/* At the content load, the temps under <core assets>/cloud_backups
+ * last changed before @before; none while a sync runs, which may own
+ * one. */
+void task_cloud_sync_sweep_backup_temps(const char *dir_core_assets,
+      int64_t before);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
 void task_push_cloud_sync_upload_all(void);

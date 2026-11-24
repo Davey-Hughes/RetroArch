@@ -1119,6 +1119,45 @@ enum save_backup_result save_backups_name_copy(char *s, size_t len,
    return result;
 }
 
+void save_backups_sweep_temps(const char *path, int64_t before)
+{
+   size_t i;
+   struct save_backups_copies c;
+   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   if (!dir)
+      return;
+   if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
+   {
+      if (save_backups_list_copies(&c, dir, path, NULL))
+      {
+         for (i = 0; c.list && i < c.list->size; i++)
+         {
+            struct save_backup_name parsed;
+            char        name[256];
+            int64_t     mtime = 0;
+            const char *base  = path_basename_nocompression(
+                  c.list->elems[i].data);
+            size_t      _len  = strlen(base);
+            if (     _len <= SAVE_BACKUPS_TEMP_LEN
+                  || _len - SAVE_BACKUPS_TEMP_LEN >= sizeof(name)
+                  || !string_is_equal(base + _len - SAVE_BACKUPS_TEMP_LEN,
+                     ".tmp"))
+               continue;
+            _len -= SAVE_BACKUPS_TEMP_LEN;
+            memcpy(name, base, _len);
+            name[_len] = '\0';
+            if (     save_backups_of(name, &parsed, c.base, c.game_len,
+                        c.mark, c.ext)
+                  && path_get_mtime(c.list->elems[i].data, &mtime)
+                  && mtime < before)
+               filestream_delete(c.list->elems[i].data);
+         }
+      }
+      save_backups_free_copies(&c);
+   }
+   free(dir);
+}
+
 struct string_list *save_backups_delete_temps(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason)
 {

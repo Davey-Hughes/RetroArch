@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <string.h>
+#include <time.h>
 
 #include <lists/string_list.h>
 #include <streams/interface_stream.h>
@@ -1084,12 +1085,13 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
       save_file_notice(MSG_SAVE_BACKUP_FAILED, path, log);
 }
 
-#ifdef HAVE_THREADS
 /* The worker's own temporary: a SAVE_FILES on the main thread uses
  * "<path>.tmp" and may run while the worker writes. Where it can't be
  * opened (a name too long for it), the main thread writes the image,
  * or at a quit the worker writes it through "<path>.tmp". */
 #define AUTOSAVE_TMP_SUFFIX ".auto.tmp"
+
+#ifdef HAVE_THREADS
 
 /* autosave.handoff: an image waits for the main thread, then what
  * became of it. */
@@ -8402,6 +8404,46 @@ bool event_save_files_in_memory(void)
    return save_files_in_memory;
 }
 
+/* When this process first loaded content: no writer of this session
+ * made a temp older. The wall clock, as file times are. */
+static int64_t save_session_start;
+
+int64_t event_save_session_start(void)
+{
+   if (!save_session_start)
+      save_session_start = (int64_t)time(NULL);
+   return save_session_start;
+}
+
+/* @path's temps older than the session, its copies' among them; never
+ * while @path is missing (a temp may be all that is left) or a writer
+ * holds them. */
+static void save_file_sweep(const char *path)
+{
+   static const char *const temps[] = { ".tmp", AUTOSAVE_TMP_SUFFIX };
+   int64_t before = event_save_session_start();
+   size_t i, _len;
+   char *tmp;
+
+   if (     string_is_empty(path)
+         || !path_is_valid(path)
+         || save_file_writer(path)
+         || !(tmp = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   _len = strlcpy(tmp, path, PATH_MAX_LENGTH);
+   for (i = 0; i < ARRAY_SIZE(temps) && _len < PATH_MAX_LENGTH; i++)
+   {
+      int64_t mtime = 0;
+      if (     strlcpy(tmp + _len, temps[i], PATH_MAX_LENGTH - _len)
+                  < PATH_MAX_LENGTH - _len
+            && path_get_mtime(tmp, &mtime)
+            && mtime < before)
+         filestream_delete(tmp);
+   }
+   free(tmp);
+   save_backups_sweep_temps(path, before);
+}
+
 /* An item reads @f, its own file */
 static bool save_file_of_item(const struct save_file *f)
 {
@@ -8431,6 +8473,16 @@ bool event_load_save_files(bool is_sram_load_disabled)
    for (f = save_file_list; f; f = f->next)
       for (g = f->next; g; g = g->next)
          save_file_share_name(f, g);
+
+   /* At the content load, before anything reads a save */
+   if (!save_item_files.loaded)
+   {
+      const save_items_set_t *set = save_items_state_get_ptr()->current;
+      for (i = 0; i < task_save_files->size; i++)
+         save_file_sweep(task_save_files->elems[i].data);
+      for (i = 0; set && i < set->num_items; i++)
+         save_file_sweep(set->items[i].path);
+   }
 
    ret = content_load_items(is_sram_load_disabled);
 

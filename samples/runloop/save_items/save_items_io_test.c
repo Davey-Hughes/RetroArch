@@ -26073,6 +26073,89 @@ static void test_interval_restart(void)
    }
 }
 
+/* Files in @dir whose names end in ".tmp" */
+static unsigned temps_in(const char *dir)
+{
+   size_t i;
+   unsigned n = 0;
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false,
+         false);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->elems[i].data, ".tmp"))
+         n++;
+   string_list_free(l);
+   return n;
+}
+
+/* Files anywhere under @dir */
+static unsigned files_under(const char *dir)
+{
+   unsigned n;
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false,
+         true);
+   n = l ? (unsigned)l->size : 0;
+   string_list_free(l);
+   return n;
+}
+
+/* The content load sweeps an item file's temps older than the
+ * session; a copy job still making a copy of the file keeps its temp,
+ * the recovery folder is left alone, and the copy lands. */
+static void test_load_sweeps_item_temps(void)
+{
+   static char tmp[PATH_MAX_LENGTH];
+   static char auto_tmp[PATH_MAX_LENGTH];
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   int64_t now = (int64_t)time(NULL);
+   unsigned recs;
+   bool main   = false;
+
+   start();
+   fill_bytes(file, sizeof(file), 0x60);
+   put(srm_path, file, sizeof(file));
+   strlcpy(tmp, srm_path, sizeof(tmp));
+   strlcat(tmp, ".tmp", sizeof(tmp));
+   strlcpy(auto_tmp, srm_path, sizeof(auto_tmp));
+   strlcat(auto_tmp, AUTOSAVE_TMP_SUFFIX, sizeof(auto_tmp));
+   put(tmp, file, 4);
+   put(auto_tmp, file, 4);
+   CHECK(     path_set_mtime(tmp, now - 60)
+         && path_set_mtime(auto_tmp, now - 60),
+         "load_sweeps_item_temps: cannot age the temps");
+   save_session_start = now;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(!path_is_valid(tmp) && !path_is_valid(auto_tmp),
+         "load_sweeps_item_temps: an item's temp left");
+   event_save_items_deinit();
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   copy_rename(true);
+   CHECK(save_files_copy_held(&main) && !main && one_job(),
+         "load_sweeps_item_temps: no job");
+   wait_copy_held();
+   /* A later load's sweep, while the job holds its copy's temp */
+   save_session_start = (int64_t)time(NULL) + 120;
+   recs = files_under("cfg/recovery");
+   CHECK(temps_in(BACKUPS) == 1, "load_sweeps_item_temps: no copy temp");
+   save_file_sweep(srm_path);
+   CHECK(temps_in(BACKUPS) == 1,
+         "load_sweeps_item_temps: a held job's temp swept");
+   CHECK(files_under("cfg/recovery") == recs,
+         "load_sweeps_item_temps: a recovery or lent file swept");
+   copy_rename(false);
+   jobs_done();
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holds(srm_path, image(), 12),
+         "load_sweeps_item_temps: the job's copy or image lost");
+   save_session_start = now;
+   autosave_deinit();
+   event_save_items_deinit();
+}
+
 /* The close joins a job still making its copy before its own save,
  * which writes the newest image itself, copying nothing again. The
  * game still saving at the close (passes 1-4), the file keeps what the
@@ -27258,6 +27341,7 @@ int main(void)
    test_restart_snapshot_slot();
    test_restart_main_wrote();
    test_interval_restart();
+   test_load_sweeps_item_temps();
    test_core_encodes_new_worker();
    test_state_load_refused_retired_waiting();
    test_state_load_saving_retired();

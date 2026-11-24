@@ -7307,6 +7307,90 @@ static void lane_backup_logged(void)
    clean();
 }
 
+/* The content load sweeps the save's temps and its copies' older than
+ * the session (pass 0), and keeps them while the save is missing (1),
+ * when newer (2), at a later load of the same content, and another
+ * file's temp and a recovery file beside the save. */
+static void lane_load_sweeps_temps(void)
+{
+   static char copy_tmp[PATH_MAX_LENGTH];
+   static char rec[PATH_MAX_LENGTH];
+   static char dir[PATH_MAX_LENGTH];
+   static unsigned char disk[BIG];
+   int64_t now = (int64_t)time(NULL);
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      bool kept = pass != 0;
+      int claim = -1;
+      clean();
+      remove("other.srm.tmp");
+      event_save_items_deinit();
+      save_session_start = now;
+      fill(disk, BIG, 31);
+      if (pass != 1)
+         put(SAVE, disk, BIG);
+      if (     !save_backups_dir(dir, sizeof(dir), SAVE)
+            || !path_mkdir(dir)
+            || save_backups_name_copy(copy_tmp, sizeof(copy_tmp), dir, SAVE,
+                  NULL, SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no copy name");
+         return;
+      }
+      strlcat(copy_tmp, ".tmp", sizeof(copy_tmp));
+      put(copy_tmp, disk, 16);
+      save_backups_unclaim(claim);
+      if (save_backups_name_copy(rec, sizeof(rec), dir, SAVE, NULL,
+               SAVE_BACKUP_UNSAVED, &claim) != SAVE_BACKUP_MADE)
+      {
+         CHECK(0, "load_sweeps_temps: no recovery name");
+         return;
+      }
+      put(rec, disk, 16);
+      save_backups_unclaim(claim);
+      put(CLOSE_TEMP, disk, 16);
+      put(WORKER_TEMP, disk, 16);
+      put("other.srm.tmp", disk, 16);
+      CHECK(path_set_mtime(rec, now - 60),
+            "load_sweeps_temps: cannot age the recovery file");
+      if (pass != 2)
+         CHECK(     path_set_mtime(CLOSE_TEMP, now - 60)
+               && path_set_mtime(WORKER_TEMP, now - 60)
+               && path_set_mtime(copy_tmp, now - 60)
+               && path_set_mtime("other.srm.tmp", now - 60),
+               "load_sweeps_temps: cannot age the temps");
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      event_load_save_files(false);
+      CHECK(path_is_valid(CLOSE_TEMP) == kept,
+            kept ? "load_sweeps_temps: <save>.tmp swept"
+                 : "load_sweeps_temps: <save>.tmp left");
+      CHECK(path_is_valid(WORKER_TEMP) == kept,
+            kept ? "load_sweeps_temps: <save>.auto.tmp swept"
+                 : "load_sweeps_temps: <save>.auto.tmp left");
+      CHECK(path_is_valid(copy_tmp) == kept,
+            kept ? "load_sweeps_temps: a copy's temp swept"
+                 : "load_sweeps_temps: a copy's temp left");
+      CHECK(path_is_valid("other.srm.tmp"),
+            "load_sweeps_temps: another file's temp swept");
+      CHECK(path_is_valid(rec), "load_sweeps_temps: a recovery file swept");
+      if (!pass)
+      {
+         put(CLOSE_TEMP, disk, 16);
+         CHECK(path_set_mtime(CLOSE_TEMP, now - 60),
+               "load_sweeps_temps: cannot age the temp");
+         event_load_save_files(false);
+         CHECK(path_is_valid(CLOSE_TEMP),
+               "load_sweeps_temps: swept at a later load");
+      }
+      path_deinit_savefile();
+      event_save_items_deinit();
+   }
+   remove("other.srm.tmp");
+   clean();
+}
+
 int main(int argc, char **argv)
 {
 #if defined(_WIN32) && !defined(_XBOX)
@@ -7322,6 +7406,7 @@ int main(int argc, char **argv)
    if (!(vfs_lock = slock_new()) || !(log_lock = slock_new()))
       return 2;
 #endif
+   LANE(lane_load_sweeps_temps);
    LANE(lane_close_full_disk);
    LANE(lane_close_unchanged);
    LANE(lane_close_sync);

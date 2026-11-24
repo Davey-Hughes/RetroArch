@@ -169,6 +169,10 @@ enum save_backup_result save_backups_name_copy(char *s, size_t len,
 
 void save_backups_unclaim(int claim);
 
+/* Deletes the temporary files of @path's copies in its backups folder
+ * last changed before @before (seconds, as path_get_mtime()). */
+void save_backups_sweep_temps(const char *path, int64_t before);
+
 /* Deletes the temporary files of @path's @reason copies in @dir: copies
  * that never finished. Returns the copies themselves, newest first,
  * in a new list; NULL on failure. */

@@ -115,6 +115,11 @@ void content_flush_saves_before_replay_load(void);
  * content_wait_for_save_state_task() would block. */
 bool content_save_state_in_progress(void* data);
 
+/* At the content load, the temps of @state_path's states last
+ * changed before @before, while their state is there; none while a
+ * state task runs. */
+void content_sweep_state_temps(const char *state_path, int64_t before);
+
 /* Changes as each save or state file the frontend writes lands, so a
  * check made across a gap can tell one may have been written meanwhile.
  * Main thread only. */

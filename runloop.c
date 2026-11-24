@@ -6243,6 +6243,14 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 
    runloop_st->save_load_hold                   = 0;
 
+   content_sweep_state_temps(runloop_st->name.savestate,
+         event_save_session_start());
+#ifdef HAVE_CLOUDSYNC
+   task_cloud_sync_sweep_backup_temps(
+         settings->paths.directory_core_assets,
+         event_save_session_start());
+#endif
+
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
 
