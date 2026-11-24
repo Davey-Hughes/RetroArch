@@ -5093,6 +5093,27 @@ static void test_save_file_compression_config(void)
    menu_value("save_file_compression", "Core-specific");
 }
 
+/* A core's GET_SAVE_FRONTEND_INTERFACE reports the setting as its
+ * mode */
+static void test_save_file_compression_get(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned was         = settings->uints.save_file_compression;
+   unsigned mode;
+
+   for (mode = 0; mode < SAVE_FILE_COMPRESSION_LAST; mode++)
+   {
+      struct retro_save_frontend_interface fi;
+      memset(&fi, 0, sizeof(fi));
+      fi.interface_version                  = 1;
+      settings->uints.save_file_compression = mode;
+      CHECK(runloop_environment_cb(
+               RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
+      CHECK(fi.compression == mode);
+   }
+   settings->uints.save_file_compression = was;
+}
+
 /* Save As names a file without loading it: an override's re-read
  * keeps the relative folders where they are, a load moves them. */
 static void test_save_dir_base_save_as(void)
@@ -5278,6 +5299,7 @@ int main(int argc, char **argv)
    test_plays_as_override();
    test_plays_as_override_twin();
    test_plays_as_override_unplugged();
+   test_save_file_compression_get();
    menu_setting_free(menu_state_get_ptr()->entries.list_settings);
    free(menu_state_get_ptr()->entries.list_settings);
    menu_state_get_ptr()->entries.list_settings = NULL;

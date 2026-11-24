@@ -21855,6 +21855,35 @@ static void test_frontend_event_newest(void)
    event_save_items_deinit();
 }
 
+/* A held event is dropped when the core registers again without
+ * frontend_event before the frame ends: a later registration reads the
+ * mode from its own GET, never from this stale event. */
+static void test_frontend_event_dropped(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   use_frontend_event = true;
+   blob_len           = 16;
+   items[0]           = blob_item("blob", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_inside   = true;
+   blob_state[0] ^= 0xff;
+   CHECK(save_files() && !event_inside && !events_heard,
+         "event_dropped: told inside blob_save");
+   use_frontend_event = false;
+   register_items(items, 1);
+   event_save_items_ran();
+   use_frontend_event = true;
+   register_items(items, 1);
+   event_save_items_ran();
+   CHECK(!events_heard,
+         "event_dropped: told after a registration without frontend_event");
+   use_frontend_event = false;
+   event_save_items_deinit();
+}
+
 /* Each mode and item kind: the file holds the image raw, rzip, or as
  * blob_save gave it (a CORE_ENCODES blob under _CORE, also once it has
  * left its item), and reads back under any mode. CORE_ENCODES is
@@ -25318,7 +25347,8 @@ static void test_compression_carried(void)
       }
       CHECK(     is_rzip(srm_path)
             && reads_as(srm_path, newer, sizeof(newer)),
-            "carried: not stored in its own encoding");
+            pass ? "carried: the later slot not stored in its own encoding"
+            : "carried: the flush slot not stored in its own encoding");
       autosave_deinit();
       event_save_items_deinit();
    }
@@ -26124,6 +26154,7 @@ int main(void)
    test_raw_by_default();
    test_compression_changed_called();
    test_frontend_event_newest();
+   test_frontend_event_dropped();
    test_compression_matrix();
    test_core_encodes_rzip_magic();
    test_compression_entries();
