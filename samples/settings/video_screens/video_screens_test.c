@@ -5044,7 +5044,8 @@ static bool save_dirs_are(const char *dir)
 
 /* save_file_compression's three modes, under the key it had as a bool:
  * "true" reads as Standard and "false" as Off (an override's too), and
- * the next save writes the mode; the menu row names each mode. */
+ * the next save writes the mode; a number past the modes reads as the
+ * nearest one; the menu row names each mode. */
 static void test_save_file_compression_config(void)
 {
    settings_t *settings = config_get_ptr();
@@ -5071,10 +5072,18 @@ static void test_save_file_compression_config(void)
    CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
    load_fixture("save_file_compression = \"2\"\n");
    CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   load_fixture("save_file_compression = \"5\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
+   load_fixture("save_file_compression = \"-1\"\n");
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
    load_fixture("save_file_compression = \"1\"\n");
    write_config(override_path, "save_file_compression = \"false\"\n");
    CHECK(config_load_override_file(override_path));
    CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);
+   CHECK(config_unload_override());
+   write_config(override_path, "save_file_compression = \"9\"\n");
+   CHECK(config_load_override_file(override_path));
+   CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
    CHECK(config_unload_override());
    load_fixture("");
    CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_OFF);

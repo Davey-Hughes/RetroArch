@@ -7544,8 +7544,10 @@ static bool config_load_file(const char *path, settings_t *settings,
 
 #if defined(HAVE_COMPRESSION)
    /* save_file_compression was a bool, which the uint pass skips: the
-    * next save writes the mode. */
+    * next save writes the mode. A number past the modes (a later
+    * build's) reads as the nearest. */
    {
+      int mode                              = 0;
       const struct config_entry_list *entry =
             (const struct config_entry_list*)config_get_entry(conf,
                   "save_file_compression");
@@ -7561,6 +7563,14 @@ static bool config_load_file(const char *path, settings_t *settings,
          configuration_set_uint(settings,
                settings->uints.save_file_compression,
                SAVE_FILE_COMPRESSION_OFF);
+      }
+      else if (     config_get_int(conf, "save_file_compression", &mode)
+               && (mode < 0 || mode >= SAVE_FILE_COMPRESSION_LAST))
+      {
+         configuration_set_uint(settings,
+               settings->uints.save_file_compression,
+               mode < 0 ? SAVE_FILE_COMPRESSION_OFF
+                        : SAVE_FILE_COMPRESSION_LAST - 1);
       }
    }
 #endif
