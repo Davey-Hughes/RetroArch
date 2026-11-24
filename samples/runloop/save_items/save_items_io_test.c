@@ -8257,8 +8257,9 @@ static retro_atomic_int_t short_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* Every rename into the copies' folder fails while set */
 static retro_atomic_int_t copy_renames_fail =
    RETRO_ATOMIC_INT_INITIALIZER(0);
-/* Temporaries renamed over srm_path */
+/* Temporaries renamed over srm_path, and over sav_path */
 static retro_atomic_int_t srm_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t sav_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* An open of srm_path itself for writing (in place) held while set */
 static bool open_hooked;
 static retro_atomic_int_t open_hold_mode =
@@ -8400,6 +8401,8 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       return -1;
    if (string_is_equal(new_path, srm_path))
       retro_atomic_fetch_add_seq_cst_int(&srm_renames, 1);
+   if (string_is_equal(new_path, sav_path))
+      retro_atomic_fetch_add_seq_cst_int(&sav_renames, 1);
    ret = retro_vfs_file_rename_impl(old_path, new_path);
    if (!ret && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_puts, 1);
@@ -25738,6 +25741,164 @@ static void test_restart_snapshot_slot(void)
    event_save_items_deinit();
 }
 
+/* Files in @dir, folders left out */
+static unsigned files_in(const char *dir)
+{
+   unsigned n = 0;
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false,
+         false);
+   if (l)
+   {
+      n = (unsigned)l->size;
+      string_list_free(l);
+   }
+   return n;
+}
+
+/* E26: autosave started from off after the load's own start (pass 0,
+ * off at the load; 1, ended by an interval of 0; 2, ended as netplay's
+ * start ends it) writes each file once at its first check, so a change
+ * made while it was off is on disk at a kill point. Pass 3, no change:
+ * still one write each. Pass 4, the load's own start: nothing written
+ * until a change; pass 6 the same after a start refused while the
+ * load was held. Pass 5, an item with no file at the load and no
+ * change: not made. */
+static void test_enable_unwritten(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 7; pass++)
+   {
+      unsigned char file[12];
+      unsigned char ram[4];
+      struct retro_save_item items[1];
+      bool load_start = pass == 4 || pass == 6;
+      bool on_at_load = pass == 1 || pass == 2 || load_start;
+      bool change     = pass < 3;
+      autosave_t *h;
+      autosave_t *c;
+      unsigned i;
+      int n, w;
+
+      start();
+      /* The renames counted, none held */
+      worker_rename(srm_path, 0);
+      fill_bytes(file, sizeof(file), 0x60);
+      if (pass != 5)
+         put(srm_path, file, sizeof(file));
+      fill_bytes(ram, sizeof(ram), 0x70);
+      put(sav_path, ram, sizeof(ram));
+      legacy_size = sizeof(ram);
+      path_init_savefile_rtc(sav_path);
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      if (pass == 6)
+      {
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+         CHECK(!autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 1),
+               "enable: started while held");
+         runloop_st.save_load_hold = 0;
+      }
+      event_load_save_files(false);
+      /* CMD_EVENT_AUTOSAVE_INIT's at the load */
+      CHECK(     autosave_apply(RETRO_SAVE_COMPRESSION_OFF,
+                  on_at_load ? 1 : 0) == on_at_load,
+            "enable: the load's start");
+      if (on_at_load)
+      {
+         h = save_item_files.files[0].autosave;
+         c = autosave_state.list[0];
+         if (!h || !c)
+         {
+            CHECK(0, "enable: no worker at the load");
+            autosave_deinit();
+            event_save_items_deinit();
+            return;
+         }
+         wait_requested(h);
+         wait_requested(c);
+      }
+      /* Both wait for a copy: nothing writes, so it ends at once */
+      if (pass == 1)
+         CHECK(!autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 0),
+               "enable: not ended at an interval of 0");
+      else if (pass == 2)
+         autosave_deinit();
+      CHECK(!autosave_state.interval == !load_start,
+            "enable: autosave not off");
+      if (change)
+      {
+         wram[0]       = 2;
+         legacy_ram[0] = 2;
+      }
+      core_frames(1, 60.0);
+      n = retro_atomic_load_acquire_int(&srm_renames);
+      w = retro_atomic_load_acquire_int(&sav_renames);
+      if (!load_start)
+         CHECK(autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 1),
+               "enable: not started");
+      h = save_item_files.files[0].autosave;
+      c = autosave_state.list[0];
+      if (!h || !c)
+      {
+         CHECK(0, "enable: no worker");
+         autosave_deinit();
+         event_save_items_deinit();
+         return;
+      }
+      wait_requested(h);
+      h->interval = 0;
+      wait_requested(c);
+      c->interval = 0;
+      for (i = 0; i < 3; i++)
+      {
+         core_frames(1, 60.0);
+         wait_requested(h);
+         wait_requested(c);
+      }
+      if (load_start)
+      {
+         CHECK(     retro_atomic_load_acquire_int(&srm_renames) == n
+               && retro_atomic_load_acquire_int(&sav_renames) == w,
+               "enable: the load's start wrote");
+         wram[0]       = 2;
+         legacy_ram[0] = 2;
+         for (i = 0; i < 3; i++)
+         {
+            core_frames(1, 60.0);
+            wait_requested(h);
+            wait_requested(c);
+         }
+      }
+      CHECK(retro_atomic_load_acquire_int(&sav_renames) == w + 1,
+            "enable: save RAM not written once");
+      CHECK(holds(sav_path, legacy_ram, sizeof(ram)), "enable: save "
+            "RAM not on disk at a kill point");
+      if (pass == 5)
+         CHECK(     !exists(srm_path)
+               && retro_atomic_load_acquire_int(&srm_renames) == n,
+               "enable: an untouched item with no file made");
+      else
+      {
+         CHECK(retro_atomic_load_acquire_int(&srm_renames) == n + 1,
+               "enable: the item not written once");
+         CHECK(holds(srm_path, image(), 12), "enable: the item's "
+               "image not on disk at a kill point");
+      }
+      CHECK(files_in(DIR_S) == (pass == 5 ? 1u : 2u),
+            "enable: a file made at a kill point");
+      autosave_deinit();
+      close_items();
+      CHECK(     (pass == 5 ? !exists(srm_path) : holds(srm_path, image(), 12))
+            && holds(sav_path, legacy_ram, sizeof(ram)),
+            "enable: lost at the close");
+      CHECK(     files_in(DIR_S) == (pass == 5 ? 1u : 2u)
+            && !files_in(BACKUPS) && !recovered()
+            && !notice_num && !errors(),
+            "enable: a copy, temp, recovery file or notice");
+      event_save_items_deinit();
+   }
+}
+
 /* E24 (b): an interval change (CMD_EVENT_AUTOSAVE_INIT's
  * autosave_apply()) while an item's worker is held in its rename joins
  * nothing and leaves the old interval until a later check restarts
@@ -27077,6 +27238,7 @@ int main(void)
    test_worker_lent_file();
    test_worker_lent_held();
    test_job_file_owned();
+   test_enable_unwritten();
 #endif
 
    save_items_clear();

@@ -40,7 +40,8 @@ bool autosave_init(unsigned compression, unsigned autosave_interval);
 void autosave_restart(unsigned compression, unsigned autosave_interval);
 
 /* CMD_EVENT_AUTOSAVE_INIT's: restarts a running autosave, else starts
- * it. True while it runs. */
+ * it; a start from off after the load's own writes each file at its
+ * first check. True while it runs. */
 bool autosave_apply(unsigned compression, unsigned autosave_interval);
 
 void autosave_deinit(void);
