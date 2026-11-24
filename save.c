@@ -6991,14 +6991,16 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
       /* Written at its first check after a change its start missed,
        * a stopped worker's image it does not hold, or over an image
        * taken while the game saved. A carried write, not the image
-       * taken up at the load, is what the file holds. One with no
-       * file at the load is not made by a start from off. */
+       * taken up at the load, is what the file holds. An untouched
+       * one that still has no file is not made by a start from off. */
       h = autosave_new_writer(it->path, image, image, len,
             autosave_state.interval,
             save_item_stored_encoded(it, autosave_state.compression),
             SAVE_ITEMS_NONE, i,
                r->start_failed || r->took_image || r->stopped
-            || (autosave_state.every && !r->initial)
+            || (autosave_state.every
+               && !save_item_untouched(r->initial, r->initial_crc,
+                     r->initial_size, it->path, image, len))
             || save_file_holds_torn(r->file)
             || (r->carried
                ? len != r->carry_size || crc != r->carry_crc

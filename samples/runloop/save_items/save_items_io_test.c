@@ -25840,17 +25840,20 @@ static unsigned files_in(const char *dir)
  * still one write each. Pass 4, the load's own start: nothing written
  * until a change; pass 6 the same after a start refused while the
  * load was held. Pass 5, an item with no file at the load and no
- * change: not made. */
+ * change: not made. Pass 7, one with no file at the load, written,
+ * then back to its load image while off: that image written once.
+ * Pass 8 the same through a restart whose carry was not allocated. */
 static void test_enable_unwritten(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 7; pass++)
+   for (pass = 0; pass < 9; pass++)
    {
       unsigned char file[12];
       unsigned char ram[4];
+      unsigned char loaded[sizeof(wram)];
       struct retro_save_item items[1];
       bool load_start = pass == 4 || pass == 6;
-      bool on_at_load = pass == 1 || pass == 2 || load_start;
+      bool on_at_load = pass == 1 || pass == 2 || load_start || pass > 6;
       bool change     = pass < 3;
       autosave_t *h;
       autosave_t *c;
@@ -25861,7 +25864,7 @@ static void test_enable_unwritten(void)
       /* The renames counted, none held */
       worker_rename(srm_path, 0);
       fill_bytes(file, sizeof(file), 0x60);
-      if (pass != 5)
+      if (pass != 5 && pass < 7)
          put(srm_path, file, sizeof(file));
       fill_bytes(ram, sizeof(ram), 0x70);
       put(sav_path, ram, sizeof(ram));
@@ -25877,6 +25880,7 @@ static void test_enable_unwritten(void)
          runloop_st.save_load_hold = 0;
       }
       event_load_save_files(false);
+      memcpy(loaded, wram, sizeof(loaded));
       /* CMD_EVENT_AUTOSAVE_INIT's at the load */
       CHECK(     autosave_apply(RETRO_SAVE_COMPRESSION_OFF,
                   on_at_load ? 1 : 0) == on_at_load,
@@ -25894,14 +25898,23 @@ static void test_enable_unwritten(void)
          }
          wait_requested(h);
          wait_requested(c);
+         if (pass > 6)
+         {
+            h->interval = 0;
+            wram[0]     = 2;
+            core_frames(1, 60.0);
+            wait_requested(h);
+            CHECK(holds(srm_path, image(), 12),
+                  "enable: the item's change not written");
+         }
       }
       /* Both wait for a copy: nothing writes, so it ends at once */
       if (pass == 1)
          CHECK(!autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 0),
                "enable: not ended at an interval of 0");
-      else if (pass == 2)
+      else if (pass == 2 || pass == 7)
          autosave_deinit();
-      CHECK(!autosave_state.interval == !load_start,
+      CHECK(!autosave_state.interval == !(load_start || pass == 8),
             "enable: autosave not off");
       if (change)
       {
@@ -25911,7 +25924,18 @@ static void test_enable_unwritten(void)
       core_frames(1, 60.0);
       n = retro_atomic_load_acquire_int(&srm_renames);
       w = retro_atomic_load_acquire_int(&sav_renames);
-      if (!load_start)
+      if (pass > 6)
+         memcpy(wram, loaded, sizeof(wram));
+      if (pass == 8)
+      {
+         /* autosave_restart_check()'s */
+         fail_callocs = true;
+         autosave_deinit_carry();
+         fail_callocs = false;
+         CHECK(autosave_start(RETRO_SAVE_COMPRESSION_OFF, 1),
+               "enable: not restarted");
+      }
+      else if (!load_start)
          CHECK(autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 1),
                "enable: not started");
       h = save_item_files.files[0].autosave;
