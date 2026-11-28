@@ -9394,10 +9394,10 @@ static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 #define VV_FN(name)                     d3d12_vv_##name
 #define VV_DRV                          d3d12_video_t
 #define VV_CHAIN                        d3d12_filter_chain_t
-#define VV_CREATE_STOCK(drv)            ((void*)&(drv)->filter)
+#define VV_CREATE_STOCK(drv, n)         ((void*)&(drv)->filter)
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct d3d12_views_draw
-#define VV_DIRECT(p, d, v, r, c)        d3d12_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     d3d12_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       d3d12_views_draw_pass(p, d, f, r, c)
 #define VV_FILL(p, d, c, a)             d3d12_views_fill(p, d, c)
 #define VV_TARGET                       d3d12_texture_t
@@ -10650,7 +10650,8 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
 static bool d3d12_views_setup(d3d12_video_t *d3d12,
       const video_frame_info_t *video_info, const void *frame,
       bool *blend, bool *direct, bool *in_place,
-      d3d12_filter_chain_t **chains, video_views_rect_t *rects)
+      d3d12_filter_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    unsigned i;
    bool views;
@@ -10693,7 +10694,8 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
    views = views
       && d3d12_vv_pick_chains(d3d12, &d3d12->views.chains,
             &video_info->views, layout, stock, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend    = views && *blend;
    *direct   = views && stock;
    /* A preset keeping no history whose passes all read the frame where
@@ -10739,6 +10741,7 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d12_texture_t *canvas, d3d12_filter_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
       bool blend, const struct d3d12_views_src *src)
 {
@@ -10838,7 +10841,8 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
          d3d12->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_EDGE]);
    d3d12_vv_draw_placements(d3d12, &d, layout, chains,
          blend || !layout->offscreen,
-         blend ? layout->canvas_dims : dims, direct);
+         blend ? layout->canvas_dims : dims, picks,
+         direct ? picks->stocked : 0);
 
    if (blend)
    {
@@ -11294,6 +11298,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
    d3d12_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    bool blend                     = false;
    D3D12GraphicsCommandList cmd   = d3d12->queue.cmd;
    const video_windows_frame_t *f = video_info->windows;
@@ -11329,7 +11334,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    if (!d3d12_vv_pick_chains(d3d12, &d3d12->views.chains,
             &video_info->views, layout, src->direct,
             blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects))
+            blend ? layout->canvas_dims : dims, chains, rects, &picks))
       return false;
    if (!src->direct)
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -11342,7 +11347,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    /* A flipped buffer comes back undefined */
    cmd->lpVtbl->ClearRenderTargetView(cmd, rtv, black, 0, NULL);
    d3d12_views_render(d3d12, video_info, layout, dims, &win->canvas,
-         chains, rects, rtv, blend, src);
+         chains, &picks, rects, rtv, blend, src);
 #ifdef HAVE_OVERLAY
    /* The overlay across the whole window, as its touches are read */
    if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
@@ -11585,6 +11590,7 @@ static bool d3d12_gfx_frame_body(
    d3d12_filter_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
    struct d3d12_views_src views_src;
+   video_views_picks_t view_picks;
    bool views                     = false;
    bool views_blend               = false;
    bool views_direct              = false;
@@ -12198,8 +12204,10 @@ recording_resize_deferred:;
    }
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 
+   memset(&view_picks, 0, sizeof(view_picks));
    views = d3d12_views_setup(d3d12, video_info, frame, &views_blend,
-         &views_direct, &views_in_place, view_chains, view_rects);
+         &views_direct, &views_in_place, view_chains, view_rects,
+         &view_picks);
    if (sw_pending && views && !views_direct && !views_in_place)
    {
       if (!d3d12->views.written_seen)
@@ -12453,9 +12461,9 @@ recording_resize_deferred:;
          || runloop_is_slowmotion || runloop_is_paused
          || (d3d12->flags & D3D12_ST_FLAG_MENU_ENABLE);
       d3d12_views_render(d3d12, video_info, &video_info->views_layout,
-            video_info->dims, &d3d12->views.canvas, view_chains, view_rects,
-            d3d12->chain.desc_handles[d3d12->chain.frame_index], views_blend,
-            &views_src);
+            video_info->dims, &d3d12->views.canvas, view_chains, &view_picks,
+            view_rects, d3d12->chain.desc_handles[d3d12->chain.frame_index],
+            views_blend, &views_src);
    }
    else
       cmd->lpVtbl->DrawInstanced(cmd, 4, 1, 0, 0);
