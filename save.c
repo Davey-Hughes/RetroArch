@@ -8481,7 +8481,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
       for (i = 0; i < task_save_files->size; i++)
          save_file_sweep(task_save_files->elems[i].data);
       for (i = 0; set && i < set->num_items; i++)
-         save_file_sweep(set->items[i].path);
+         if (save_items_frontend_owned(&set->items[i]))
+            save_file_sweep(set->items[i].path);
    }
 
    ret = content_load_items(is_sram_load_disabled);

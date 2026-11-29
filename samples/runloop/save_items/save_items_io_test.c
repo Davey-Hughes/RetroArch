@@ -26099,14 +26099,16 @@ static unsigned files_under(const char *dir)
 }
 
 /* The content load sweeps an item file's temps older than the
- * session; a copy job still making a copy of the file keeps its temp,
- * the recovery folder is left alone, and the copy lands. */
+ * session, not a core-written file's; a copy job still making a copy
+ * of the file keeps its temp, the recovery folder is left alone, and
+ * the copy lands. */
 static void test_load_sweeps_item_temps(void)
 {
    static char tmp[PATH_MAX_LENGTH];
    static char auto_tmp[PATH_MAX_LENGTH];
+   static char core_tmp[PATH_MAX_LENGTH];
    unsigned char file[12];
-   struct retro_save_item items[1];
+   struct retro_save_item items[2];
    int64_t now = (int64_t)time(NULL);
    unsigned recs;
    bool main   = false;
@@ -26120,15 +26122,29 @@ static void test_load_sweeps_item_temps(void)
    strlcat(auto_tmp, AUTOSAVE_TMP_SUFFIX, sizeof(auto_tmp));
    put(tmp, file, 4);
    put(auto_tmp, file, 4);
+   /* The core's own complete temp, left before its rename */
+   put(core_path, file, sizeof(file));
+   strlcpy(core_tmp, core_path, sizeof(core_tmp));
+   strlcat(core_tmp, ".tmp", sizeof(core_tmp));
+   put(core_tmp, file, sizeof(file));
    CHECK(     path_set_mtime(tmp, now - 60)
-         && path_set_mtime(auto_tmp, now - 60),
+         && path_set_mtime(auto_tmp, now - 60)
+         && path_set_mtime(core_tmp, now - 60),
          "load_sweeps_item_temps: cannot age the temps");
    save_session_start = now;
    items[0] = buffer_item("srm", srm_path);
-   register_items(items, 1);
+   memset(&items[1], 0, sizeof(items[1]));
+   items[1].id            = "core";
+   items[1].path          = core_path;
+   items[1].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[1].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   register_items(items, 2);
    event_load_save_files(false);
    CHECK(!path_is_valid(tmp) && !path_is_valid(auto_tmp),
          "load_sweeps_item_temps: an item's temp left");
+   CHECK(holds(core_tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written file's temp swept");
    event_save_items_deinit();
 
    start();
