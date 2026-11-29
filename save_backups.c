@@ -1119,6 +1119,17 @@ enum save_backup_result save_backups_name_copy(char *s, size_t len,
    return result;
 }
 
+/* Whether a copy for @reason may be made from an image no file holds:
+ * its temp may then be all that is left of it. */
+static bool save_backups_only_copy(enum save_backup_reason reason)
+{
+   return reason == SAVE_BACKUP_BEFORE_STATE_LOAD
+      || reason == SAVE_BACKUP_UNREADABLE
+      || reason == SAVE_BACKUP_CORE_CHANGED
+      || reason == SAVE_BACKUP_OTHER_CONTENT
+      || reason == SAVE_BACKUP_UNSAVED;
+}
+
 void save_backups_sweep_temps(const char *path, int64_t before)
 {
    size_t i;
@@ -1148,6 +1159,7 @@ void save_backups_sweep_temps(const char *path, int64_t before)
             name[_len] = '\0';
             if (     save_backups_of(name, &parsed, c.base, c.game_len,
                         c.mark, c.ext)
+                  && !save_backups_only_copy(parsed.reason)
                   && path_get_mtime(c.list->elems[i].data, &mtime)
                   && mtime < before)
                filestream_delete(c.list->elems[i].data);

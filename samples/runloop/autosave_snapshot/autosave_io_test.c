@@ -7310,16 +7310,23 @@ static void lane_backup_logged(void)
 /* The content load sweeps the save's temps and its copies' older than
  * the session (pass 0), and keeps them while the save is missing (1),
  * when newer (2), at a later load of the same content, and another
- * file's temp and a recovery file beside the save. */
+ * file's temp, a recovery file beside the save and the temps of copies
+ * that may be an image's only one. */
 static void lane_load_sweeps_temps(void)
 {
+   static const enum save_backup_reason only[] = {
+      SAVE_BACKUP_BEFORE_STATE_LOAD, SAVE_BACKUP_UNREADABLE,
+      SAVE_BACKUP_CORE_CHANGED, SAVE_BACKUP_OTHER_CONTENT,
+      SAVE_BACKUP_UNSAVED };
+   static char only_tmp[ARRAY_SIZE(only)][PATH_MAX_LENGTH];
    static char copy_tmp[PATH_MAX_LENGTH];
    static char other_tmp[PATH_MAX_LENGTH];
    static char rec[PATH_MAX_LENGTH];
    static char dir[PATH_MAX_LENGTH];
+   static char msg[128];
    static unsigned char disk[BIG];
    int64_t now = (int64_t)time(NULL);
-   unsigned pass;
+   unsigned pass, i;
    for (pass = 0; pass < 3; pass++)
    {
       bool kept = pass != 0;
@@ -7359,6 +7366,21 @@ static void lane_load_sweeps_temps(void)
       strlcat(other_tmp, ".tmp", sizeof(other_tmp));
       put(other_tmp, disk, 16);
       save_backups_unclaim(claim);
+      /* As a crash between its sync and its rename leaves it */
+      for (i = 0; i < ARRAY_SIZE(only); i++)
+      {
+         if (save_backups_name_copy(only_tmp[i], sizeof(only_tmp[i]), dir,
+                  SAVE, NULL, only[i], &claim) != SAVE_BACKUP_MADE)
+         {
+            CHECK(0, "load_sweeps_temps: no only copy's name");
+            return;
+         }
+         strlcat(only_tmp[i], ".tmp", sizeof(only_tmp[i]));
+         put(only_tmp[i], disk, 16);
+         save_backups_unclaim(claim);
+         CHECK(path_set_mtime(only_tmp[i], now - 60),
+               "load_sweeps_temps: cannot age an only copy's temp");
+      }
       put(CLOSE_TEMP, disk, 16);
       put(WORKER_TEMP, disk, 16);
       put("other.srm.tmp", disk, 16);
@@ -7388,6 +7410,13 @@ static void lane_load_sweeps_temps(void)
       CHECK(path_is_valid(rec), "load_sweeps_temps: a recovery file swept");
       CHECK(path_is_valid(other_tmp),
             "load_sweeps_temps: another file's copy temp swept");
+      for (i = 0; i < ARRAY_SIZE(only); i++)
+      {
+         snprintf(msg, sizeof(msg),
+               "load_sweeps_temps: the %s copy's temp swept",
+               save_backups_reason_name(only[i]));
+         CHECK(path_is_valid(only_tmp[i]), msg);
+      }
       if (!pass)
       {
          put(CLOSE_TEMP, disk, 16);
