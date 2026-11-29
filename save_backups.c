@@ -1139,7 +1139,9 @@ void save_backups_sweep_temps(const char *path, int64_t before)
       return;
    if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
    {
-      if (save_backups_list_copies(&c, dir, path, NULL))
+      /* A cut name may be another file's too */
+      if (     save_backups_list_copies(&c, dir, path, NULL)
+            && c.game_len == c.base_len)
       {
          for (i = 0; c.list && i < c.list->size; i++)
          {

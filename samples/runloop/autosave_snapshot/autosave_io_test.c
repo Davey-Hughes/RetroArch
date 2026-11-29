@@ -7433,6 +7433,64 @@ static void lane_load_sweeps_temps(void)
    clean();
 }
 
+/* A cut copy name may be another file's: the content load sweeps the
+ * save's own temp, and no copy temp under such a name, here another
+ * save's while that save is missing. */
+static void lane_load_sweeps_cut_names(void)
+{
+   static char a[256];
+   static char b[256];
+   static char a_tmp[PATH_MAX_LENGTH];
+   static char b_tmp[PATH_MAX_LENGTH];
+   static char dir[PATH_MAX_LENGTH];
+   static unsigned char disk[BIG];
+   int64_t now = (int64_t)time(NULL);
+   int claim   = -1;
+   size_t n;
+   clean();
+   event_save_items_deinit();
+   save_session_start = now;
+   for (n = 0; n < 150; n++)
+      a[n] = b[n] = 'g';
+   strlcpy(a + n, " (Rev 1).srm", sizeof(a) - n);
+   strlcpy(b + n, " (Rev 2).srm", sizeof(b) - n);
+   strlcpy(a_tmp, a, sizeof(a_tmp));
+   strlcat(a_tmp, ".tmp", sizeof(a_tmp));
+   fill(disk, BIG, 31);
+   put(a, disk, BIG);
+   put(a_tmp, disk, 16);
+   if (     !save_backups_dir(dir, sizeof(dir), b)
+         || !path_mkdir(dir)
+         || save_backups_name_copy(b_tmp, sizeof(b_tmp), dir, b, NULL,
+               SAVE_BACKUP_CUT, &claim) != SAVE_BACKUP_MADE)
+   {
+      CHECK(0, "load_sweeps_cut_names: no copy name");
+      remove(a);
+      remove(a_tmp);
+      return;
+   }
+   strlcat(b_tmp, ".tmp", sizeof(b_tmp));
+   put(b_tmp, disk, 16);
+   save_backups_unclaim(claim);
+   CHECK(!strstr(path_basename(b_tmp), "Rev"),
+         "load_sweeps_cut_names: the copy's name is not cut");
+   CHECK(     path_set_mtime(a_tmp, now - 60)
+         && path_set_mtime(b_tmp, now - 60),
+         "load_sweeps_cut_names: cannot age the temps");
+   path_init_savefile_new();
+   path_init_savefile_rtc(a);
+   event_load_save_files(false);
+   CHECK(!path_is_valid(a_tmp),
+         "load_sweeps_cut_names: the save's temp left");
+   CHECK(path_is_valid(b_tmp),
+         "load_sweeps_cut_names: another save's copy temp swept");
+   path_deinit_savefile();
+   event_save_items_deinit();
+   remove(a);
+   remove(a_tmp);
+   clean();
+}
+
 int main(int argc, char **argv)
 {
 #if defined(_WIN32) && !defined(_XBOX)
@@ -7449,6 +7507,7 @@ int main(int argc, char **argv)
       return 2;
 #endif
    LANE(lane_load_sweeps_temps);
+   LANE(lane_load_sweeps_cut_names);
    LANE(lane_close_full_disk);
    LANE(lane_close_unchanged);
    LANE(lane_close_sync);
