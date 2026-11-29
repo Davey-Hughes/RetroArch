@@ -262,7 +262,9 @@ jobs:
           # for an unchanged save; memory a core moves or resizes
           # followed.  The close write, with and without HAVE_THREADS.
           # The cadence of a save that keeps changing, and config.def.h's
-          # default interval with and without threads.
+          # default interval with and without threads.  A content load
+          # sweeps the save's leftover temporaries and some copies',
+          # those older than the session, while the save is there.
           make -C samples/runloop/autosave_snapshot clean check
           UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/autosave_snapshot clean check SANITIZER=address,undefined
