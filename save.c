@@ -3150,6 +3150,9 @@ static int autosave_hand(autosave_t *h, const void *data, size_t len,
       void *grown = realloc(h->final, len);
       if (!grown)
       {
+         /* A put-back took the image: none is left to write */
+         if (!h->final)
+            w &= ~AUTOSAVE_FLUSH_FULL;
          retro_atomic_fetch_or_int(&h->final_state,
                w & (AUTOSAVE_FLUSH_FULL | ~AUTOSAVE_FLUSH_BITS));
          retro_atomic_fetch_and_int(&h->final_state,

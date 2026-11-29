@@ -23305,6 +23305,54 @@ static void test_state_load_job_borrow(void)
    }
 }
 
+/* No memory for a save handed to a state load's copy job, not yet
+ * run, whose image the put-back holds: the put-back keeps that image,
+ * the job writes none, and the next save writes the memory. */
+static void test_job_borrow_no_memory(void)
+{
+   unsigned char file[12];
+   autosave_t *h;
+
+   start();
+   blanked_item(srm_path, file, sizeof(file));
+   held_start_fn = NULL;
+   retro_atomic_store_release_int(&thread_start_hold, 1);
+   event_save_items_back_begin(true);
+   event_flush_save_items(true, false, 0);
+   event_save_items_back_take();
+   if (!one_job())
+   {
+      CHECK(0, "job_borrow_no_memory: no job");
+      retro_atomic_store_release_int(&thread_start_hold, 0);
+      event_save_items_back_put(true);
+      jobs_done();
+      return;
+   }
+   h       = autosave_state.retired[0];
+   wram[0] = 0x71;
+   fail_realloc_size = 12;
+   save_files_now();
+   fail_realloc_size = 0;
+   CHECK(!h->final, "job_borrow_no_memory: the image not let go");
+   CHECK(!(retro_atomic_load_acquire_int(&h->final_state)
+            & AUTOSAVE_FLUSH_FULL),
+         "job_borrow_no_memory: the job left to write an image it let go");
+   /* Else the job writes from NULL: fail here, not in the job */
+   if (!h->final)
+      retro_atomic_fetch_and_int(&h->final_state, ~AUTOSAVE_FLUSH_FULL);
+   event_save_items_back_put(true);
+   retro_atomic_store_release_int(&thread_start_hold, 0);
+   jobs_done();
+   CHECK(!autosave_state.num_retired && holds(srm_path, file, 12),
+         "job_borrow_no_memory: the job wrote");
+   CHECK(save_files_now(), "job_borrow_no_memory: the next save refused");
+   jobs_done();
+   CHECK(     holds(srm_path, image(), 12)
+         && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
+         && holding(BACKUPS, file, sizeof(file)) == 1 && !recovered(),
+         "job_borrow_no_memory: the memory not written after its copy");
+}
+
 /* A type change's old image, the new type gone: its copy job borrows
  * it, and it stays listed, no wait for a save, until the job ends:
  * then it goes once copied (pass 0) or recovered (2). Copied and
@@ -27401,6 +27449,7 @@ int main(void)
    test_worker_held();
    test_copy_job_then_worker();
    test_state_load_job_borrow();
+   test_job_borrow_no_memory();
    test_type_change_job_borrow();
    test_handed_aside();
    test_state_load_job_recovered();
