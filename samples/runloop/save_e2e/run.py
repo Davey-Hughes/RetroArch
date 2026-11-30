@@ -719,6 +719,8 @@ def lane_changed_elsewhere(args, n):
     up the second's save first; its own writes never do."""
     r = Run(args.run_dir, 'changed_elsewhere-%d' % n)
     other = Run(r.dir, 'other')
+    # The same content: at another path the save is another game's.
+    other.content = r.content
     cfg = r.config()
     cfg2 = other.config(savefile_directory=r.saves, autosave_interval='0')
     r.start(args, cfg, 1500, r.env(SAVE_E2E_TOUCHES='30:71,150:72,1000:74',
@@ -726,11 +728,16 @@ def lane_changed_elsewhere(args, n):
     failures = []
     mark = r.dir / 'touched'
     check(failures, r.wait_for(Path('%s-72' % mark)), 'no touch 72')
+    # The worker writes the save's record after the save: the other,
+    # loading the save without it, would owe a core-changed copy.
+    rec = r.saves / 'backups' / 'records' / 'game.srm.json'
     deadline = time.time() + 5
-    while not (r.srm.exists() and r.srm.read_bytes() == pattern(72)) \
-            and time.time() < deadline:
+    while not (r.srm.exists() and r.srm.read_bytes() == pattern(72)
+               and rec.exists()) and time.time() < deadline:
         time.sleep(0.05)
     worker = r.srm.exists() and r.srm.read_bytes() == pattern(72)
+    check(failures, not worker or rec.exists(),
+          'no record before the other started')
     other.start(args, cfg2, 100, other.env(SAVE_E2E_TOUCHES='30:73',
                                            SAVE_E2E_FRAME_MS=10))
     rc2 = other.wait(60)
@@ -748,7 +755,8 @@ def lane_changed_elsewhere(args, n):
           "the copy is not the other's save")
     backups = r.saves / 'backups'
     extra = sorted(p.name for p in backups.iterdir()
-                   if p not in copies) if backups.is_dir() else []
+                   if p not in copies and p.name != 'records') \
+        if backups.is_dir() else []
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
     told = 'changed outside RetroArch; that version is in %s.' % (

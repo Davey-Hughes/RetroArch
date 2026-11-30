@@ -66,6 +66,7 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <dynamic/dylib.h>
+#include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -76,6 +77,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
 
 #include "../../../runloop.h"
@@ -127,6 +129,7 @@ typedef unsigned (*core_count_t)(void);
 typedef void (*core_again_t)(void);
 typedef void (*core_busy_t)(int on);
 typedef void (*core_fps_t)(double rate);
+typedef void (*core_version_t)(const char *version);
 
 static core_log_t   core_log;
 static core_wram_t  core_wram;
@@ -141,6 +144,8 @@ static core_count_t core_eep_ready;
 static core_again_t core_snap_arm;
 static core_fps_t   core_fps;
 static core_busy_t  core_state_pad;
+static core_version_t core_version;
+static core_busy_t  core_boot_type;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -262,6 +267,21 @@ static void file_holds_wait(const char *path, const unsigned char *data,
       retro_sleep(1);
 }
 
+/* SAVE_FILES until @path holds @data, 10 s at most: a save refused
+ * while the file's copy job still writes is handed again by the next. */
+static void save_files_wait(const char *path, const unsigned char *data,
+      size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 10000; i++)
+   {
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      if (file_holds(path, data, len))
+         break;
+      retro_sleep(1);
+   }
+}
+
 /* Copies of @path in @folder for @reason, or with
  * SAVE_BACKUP_REASON_LAST for any reason but "unsaved", holding @data
  * when it is not NULL. */
@@ -321,6 +341,20 @@ static void folder_clear(const char *folder)
    path_rmdir(folder);
 }
 
+/* folder_clear() of @folder and of every folder under it: the records
+ * folder too. */
+static void tree_clear(const char *folder)
+{
+   size_t i;
+   struct string_list *list = dir_list_new(folder, NULL, true, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (path_is_directory(list->elems[i].data))
+         tree_clear(list->elems[i].data);
+   string_list_free(list);
+   folder_clear(folder);
+}
+
 /* @path's copies for @reason in its copy folder (saves/backups/<rel>),
  * and its recovery files in the three places they go: beside the
  * copies, <config>/recovery and <app data>/recovery. */
@@ -361,6 +395,18 @@ static void switch_to(const char *bin)
    path_set(RARCH_PATH_CORE, core_path);
    CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
             NULL, NULL), "%s did not start", bin);
+   run_until(mode_ran);
+}
+
+/* As switch_to(), from the companion UI with the entry's @crc */
+static void switch_to_ui(const char *bin, const char *crc)
+{
+   content_ctx_info_t info;
+   memset(&info, 0, sizeof(info));
+   log_mark = strlen(core_log());
+   CHECK(task_push_load_content_with_new_core_from_companion_ui(core_path,
+            bin, NULL, NULL, crc, &info, NULL, NULL),
+         "%s did not start", bin);
    run_until(mode_ran);
 }
 
@@ -406,6 +452,30 @@ static void mode_start(const char *name, char *bin)
    switch_to(bin);
    lane_mark = log_mark;
    CHECK(mode_ran(), "%s did not run", name);
+}
+
+/* @srm's record as save_core at @version wrote it, in @rec */
+static bool record_plant(const char *srm, const char *version, char *rec)
+{
+   struct save_record r;
+   memset(&r, 0, sizeof(r));
+   r.save          = (char*)srm;
+   r.core_name     = (char*)"save_core";
+   r.core_version  = (char*)version;
+   r.content_size  = -1;
+   r.type_size     = -1;
+   r.type_cut_size = -1;
+   return    save_backups_record_path(rec, PATH_MAX_LENGTH, srm)
+          && save_backups_record_write(rec, &r, NULL, false);
+}
+
+/* A save this core version wrote: with its record, so its first write
+ * owes no core-changed copy. */
+static void save_plant(const char *path, const void *data, size_t len)
+{
+   char rec[PATH_MAX_LENGTH];
+   filestream_write_file(path, data, len);
+   CHECK(record_plant(path, "1", rec), "%s: no record", path);
 }
 
 /* <name>.bin in its mode, run, then closed by switching to idle. */
@@ -722,7 +792,7 @@ static void lane_layout(void)
    /* The bytes past the item survive a game write and the close. */
    before = failures;
    lane_file(b, "tail", "srm");
-   filestream_write_file(b, longer, sizeof(longer));
+   save_plant(b, longer, sizeof(longer));
    mode_lane("tail");
    after_close(want, pattern);
    memset(want + SRM_SIZE, 0xab, 16);
@@ -908,7 +978,7 @@ static void lane_layout2(void)
     * file. */
    before = failures;
    lane_file(b, "typewait", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    mode_lane_after("typewait", "run\nloaded 0 ");
@@ -926,7 +996,7 @@ static void lane_layout2(void)
     * made just before the move is kept; silent. */
    before = failures;
    lane_file(b, "tpakmove", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_lane_after("tpakmove", "run again\n");
    CHECK(strstr(core_log() + lane_mark, "run\nrun again\n"),
          "tpakmove: filled again:\n%s", core_log() + lane_mark);
@@ -945,7 +1015,7 @@ static void lane_layout2(void)
     * and written again. */
    before = failures;
    lane_file(b, "dropset", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_start("dropset", bin);
    CHECK(strstr(core_log() + lane_mark, "run\nregistration refused\n"),
          "dropset:\n%s", core_log() + lane_mark);
@@ -984,7 +1054,7 @@ static void lane_layout2(void)
     * once. */
    before = failures;
    lane_file(b, "dropnow", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    for (i = 0, sum = 0; i < SRM_SIZE; i++)
@@ -1063,7 +1133,7 @@ static void backups_block(bool on)
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
    if (on)
    {
-      folder_clear(p);
+      tree_clear(p);
       filestream_write_file(p, pattern, SRM_SIZE);
    }
    else
@@ -1259,14 +1329,15 @@ static void lane_typeretire(void)
    size_t at;
 
    lane_file(b, "typeretire", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
-   backups_block(true);
+   save_plant(b, pattern, SRM_SIZE);
    settings->uints.autosave_interval = 1;
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    memcpy(last, conv, SRM_SIZE);
    last[2] = 0x66;
    mode_start("typeretire", bin);
+   /* After the load read its record: no copy can be made */
+   backups_block(true);
    /* The old item's retired worker writes its last image and exits; the
     * frame's end reaps it and the next frame start starts the new
     * item's worker. Then the core ends the set. */
@@ -1932,9 +2003,8 @@ static void lane_replay_seek(void)
    file_holds_wait(eepf, pre, EEP_SIZE);
    replay_play_once(bak, eepf, pre, "replay_seek");
    mem[0] = 0x60;
-   command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(again, mem, sizeof(again));
-   file_holds_wait(eepf, again, EEP_SIZE);
+   save_files_wait(eepf, again, EEP_SIZE);
    CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, pre,
             EEP_SIZE) == 1,
          "replay_seek: no copy of the save from before the replay");
@@ -2254,7 +2324,7 @@ static void lane_roots(void)
    /* Save RAM, which no item replaces here. */
    lane_file(p, "roots", "srm");
    filestream_delete(p);
-   path_rmdir(sub);
+   tree_clear(sub);
    printf("[%s] roots\n", failures == before ? "ok" : "FAIL");
 }
 
@@ -2295,7 +2365,7 @@ static void lane_initname(void)
    filestream_delete(p);
    lane_file(p, "initname", "srm");
    filestream_delete(p);
-   path_rmdir(sub);
+   tree_clear(sub);
    printf("[%s] initname\n", failures == before ? "ok" : "FAIL");
 }
 #endif
@@ -2361,7 +2431,7 @@ static void lane_depart(void)
    unsigned before = failures;
 
    lane_file(b, "depart", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_start("depart", bin);
    memcpy(last, pattern, SRM_SIZE);
    last[1]        = 0x44;
@@ -2425,6 +2495,715 @@ static void lane_quit(void)
    printf("[%s] quit\n", failures == before ? "ok" : "FAIL");
 }
 
+/* Thirty SAVE_FILES of a changed save, each on the main thread: its
+ * record is written at the close. The next session's, at version "2",
+ * once more, with the first write kept. */
+static void lane_record_once(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   unsigned i;
+   unsigned before = failures;
+
+   lane_file(srm, "recordonce", "srm");
+   mode_start("recordonce", bin);
+   CHECK(save_backups_record_path(rec, sizeof(rec), srm),
+         "record_once: no record path");
+   for (i = 0; i < 30; i++)
+   {
+      core_wram()[5] = (unsigned char)(i + 1);
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+   }
+   CHECK(path_is_valid(srm) && !path_is_valid(rec),
+         "record_once: not saved, or the record written before the close");
+   switch_to(idle_bin);
+   if (save_backups_record_read(rec, &r))
+   {
+      CHECK(     string_is_equal(r.save, srm)
+              && string_is_equal(r.core_name, "save_core")
+              && string_is_equal(r.core_version, "1")
+              && *r.first_written
+              && string_is_equal(r.first_written, r.last_written),
+            "record_once: save %s, core %s %s, written %s %s",
+            r.save ? r.save : "-", r.core_name ? r.core_name : "-",
+            r.core_version ? r.core_version : "-", r.first_written,
+            r.last_written);
+      /* Backdated: a first write carried over tells from a new one */
+      strlcpy(r.first_written, "2000-01-02T03:04:05",
+            sizeof(r.first_written));
+      CHECK(save_backups_record_write(rec, &r, NULL, false),
+            "record_once: not backdated");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "record_once: no record at the close");
+
+   core_version("2");
+   switch_to(bin);
+   core_wram()[5] = 0x55;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   switch_to(idle_bin);
+   core_version("1");
+   if (save_backups_record_read(rec, &r))
+   {
+      CHECK(     string_is_equal(r.core_version, "2")
+              && string_is_equal(r.first_written, "2000-01-02T03:04:05"),
+            "record_once: version %s, first written %s",
+            r.core_version ? r.core_version : "-", r.first_written);
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "record_once: no record after the second session");
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] record_once\n", failures == before ? "ok" : "FAIL");
+}
+
+
+/* One changed SAVE_FILES of the running content's save RAM */
+static void save_changed(unsigned at)
+{
+   core_wram()[at] ^= 0xff;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+}
+
+/* A save an older core version wrote, or one with no record: one
+ * core-changed copy at the first write, none at the second; a record
+ * of this version: none. Never the type's notice. */
+static void lane_core_changed_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   lane_file(srm, "ccopy", "srm");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(record_plant(srm, "0", rec), "core_changed_copy: no record");
+   CHECK(save_backups_dir(bak, sizeof(bak), srm),
+         "core_changed_copy: no copy folder");
+   mode_start("ccopy", bin);
+   save_changed(5);
+   CHECK(copies_holding_wait(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1,
+         "core_changed_copy: older version, first write");
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0),
+         "core_changed_copy: older version, second write");
+
+   /* No record, the save there */
+   filestream_delete(rec);
+   folder_clear(bak);
+   switch_to(bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0),
+         "core_changed_copy: no record");
+
+   /* The record the last session wrote: this version */
+   CHECK(path_is_valid(rec), "core_changed_copy: no record written");
+   folder_clear(bak);
+   switch_to(bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "core_changed_copy: this version");
+   CHECK(log_count("The save type of") == 0,
+         "core_changed_copy: a type notice");
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] core_changed_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Two games of one name in two folders, one save: the second's first
+ * write copies the first's save, told once; the second again, no
+ * more. */
+static void lane_other_content_copy(void)
+{
+   static char md[PATH_MAX_LENGTH];
+   static char gg[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(p, dir, "oc", sizeof(p));
+   fill_pathname_join(md, p, "md", sizeof(md));
+   fill_pathname_join(gg, p, "gg", sizeof(gg));
+   path_mkdir(md);
+   path_mkdir(gg);
+   fill_pathname_join(md, md, "Dynamite Headdy.bin", sizeof(md));
+   fill_pathname_join(gg, gg, "Dynamite Headdy.bin", sizeof(gg));
+   filestream_write_file(md, "mode:ocopy", 10);
+   filestream_write_file(gg, "mode:ocopy", 10);
+   fill_pathname_join(srm, dir, "Dynamite Headdy.srm", sizeof(srm));
+   filestream_delete(srm);
+   ra_log_start();
+   switch_to(md);
+   save_changed(5);
+   switch_to(gg);
+   CHECK(     save_backups_dir(bak, sizeof(bak), srm)
+           && save_backups_record_path(rec, sizeof(rec), srm)
+           && path_is_valid(rec),
+         "other_content_copy: no record of the first game");
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: second game, %u notices",
+         log_count("was written by another game"));
+   switch_to(gg);
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: second game again, %u notices",
+         log_count("was written by another game"));
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "other_content_copy: a core-changed copy");
+
+   /* One path, two CRCs */
+   folder_clear(bak);
+   ra_log_start();
+   switch_to_ui(gg, "1a2b3c4d|crc");
+   save_changed(5);
+   switch_to_ui(gg, "0badf00d|crc");
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: one path, two CRCs, %u notices",
+         log_count("was written by another game"));
+   folder_clear(bak);
+   filestream_delete(md);
+   filestream_delete(gg);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   path_basedir(md);
+   path_rmdir(md);
+   path_basedir(gg);
+   path_rmdir(gg);
+   path_rmdir(p);
+   printf("[%s] other_content_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A session recording a replay keeps no record: the one there is
+ * neither read nor written, and no core-changed copy is made. */
+static void lane_record_off_bsv(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bsv[PATH_MAX_LENGTH];
+   input_driver_state_t *input_st = input_state_get_ptr();
+   void *was       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   lane_file(srm, "recoff", "srm");
+   lane_file(bsv, "off", "bsv");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(     record_plant(srm, "0", rec)
+           && filestream_read_file(rec, &was, &len),
+         "record_off_bsv: no record");
+   strlcpy(input_st->bsv_movie_state.movie_start_path, bsv,
+         sizeof(input_st->bsv_movie_state.movie_start_path));
+   input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_START_RECORDING;
+   mode_start("recoff", bin);
+   input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_START_RECORDING;
+   save_changed(5);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0)
+           && was && file_holds(rec, (const unsigned char*)was,
+              (size_t)len),
+         "record_off_bsv: a copy, or the record read or written");
+   free(was);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   filestream_delete(bsv);
+   printf("[%s] record_off_bsv\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A save another core version wrote, a game write, then a type change
+ * that takes the waiting image: the image is copied for the type, the
+ * file for the record at the next write, and nothing at later ones. */
+static void lane_record_type_image(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   unsigned before = failures;
+
+   lane_file(srm, "rectype", "srm");
+   lane_file(bin, "rectype", "bin");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(     record_plant(srm, "0", rec)
+           && save_backups_dir(bak, sizeof(bak), srm),
+         "record_type_image: no record");
+   memcpy(conv, pattern, SRM_SIZE);
+   conv[1] = 0x44;
+   filestream_write_file(bin, "mode:typewait", 13);
+   ra_log_start();
+   switch_to(bin);
+   settle_word = "run\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "record_type_image: no type change");
+   save_changed(2);
+   save_changed(3);
+   switch_to(idle_bin);
+   CHECK(     copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED) == 2
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, conv,
+              SRM_SIZE) == 1
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+              SRM_SIZE) == 1,
+         "record_type_image: %u copies, %u of the image, %u of the file",
+         copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, conv, SRM_SIZE),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE));
+   CHECK(log_count("The save type of") == 1,
+         "record_type_image: not shown once");
+   CHECK(lane_files(srm, SAVE_BACKUP_REASON_LAST, 2, 0),
+         "record_type_image: files");
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] record_type_image\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A save item written and closed as one type, then the content again
+ * with another type at its file: copied once before the first write and
+ * shown once; nothing more when that type comes again. */
+static void lane_type_relaunch_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char first[SRM_SIZE];
+   void *buf       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   lane_file(srm, "typeboot", "srm");
+   CHECK(     save_backups_record_path(rec, sizeof(rec), srm)
+           && save_backups_dir(bak, sizeof(bak), srm),
+         "type_relaunch_copy: no record path");
+   mode_start("typeboot", bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   memset(first, 0, sizeof(first));
+   if (filestream_read_file(srm, &buf, &len) && len == SRM_SIZE)
+      memcpy(first, buf, SRM_SIZE);
+   free(buf);
+   CHECK(     len == SRM_SIZE
+           && lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "type_relaunch_copy: the first session");
+
+   core_boot_type(1);
+   switch_to(bin);
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0)
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, first,
+              SRM_SIZE) == 1,
+         "type_relaunch_copy: %u copies, %u of the first type's save",
+         copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, first,
+            SRM_SIZE));
+   CHECK(log_count("The save type of") == 1,
+         "type_relaunch_copy: shown %u times",
+         log_count("The save type of"));
+
+   switch_to(bin);
+   save_changed(7);
+   switch_to(idle_bin);
+   core_boot_type(0);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0)
+           && log_count("The save type of") == 1,
+         "type_relaunch_copy: the new type again, %u copies, shown %u "
+         "times", copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         log_count("The save type of"));
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] type_relaunch_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Any task, finished or not */
+static bool task_any(retro_task_t *task, void *data)
+{
+   (void)task;
+   (void)data;
+   return true;
+}
+
+static bool queue_empty(void)
+{
+   task_finder_data_t find;
+   find.func     = task_any;
+   find.userdata = NULL;
+   return !task_queue_find(&find);
+}
+
+/* The task queue empty, 10 s at most: its worker runs when it is
+ * scheduled, not within a count of passes */
+static void queue_wait(void)
+{
+   unsigned i;
+   run_until(queue_empty);
+   for (i = 0; i < 10000 && !queue_empty(); i++)
+   {
+      retro_sleep(1);
+      task_queue_check();
+   }
+}
+
+/* The task queue threaded or not from here, through the setting each
+ * load applies; what the setting was */
+static bool tasks_threaded(bool on)
+{
+   settings_t *settings = config_get_ptr();
+   bool was             = settings->bools.threaded_data_runloop_enable;
+   queue_wait();
+   settings->bools.threaded_data_runloop_enable = on;
+   retroarch_task_queue_configure();
+   task_queue_check();
+   return was;
+}
+
+/* @bin loaded (from the companion UI with @ui_crc when not NULL), its
+ * save changed and written, the task queue empty, closed: its save's
+ * record in @r */
+static bool crc_session(const char *bin, const char *ui_crc,
+      struct save_record *r)
+{
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   bool got;
+   memset(r, 0, sizeof(*r));
+   if (ui_crc)
+      switch_to_ui(bin, ui_crc);
+   else
+      switch_to(bin);
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   queue_wait();
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, r);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   return got;
+}
+
+static void put_le(unsigned char *p, uint32_t v, unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+      p[i] = (unsigned char)(v >> (8 * i));
+}
+
+/* @path: a zip holding @member, stored */
+static bool zip_stored(const char *path, const char *member,
+      const void *data, size_t len)
+{
+   unsigned char *z;
+   size_t name_len = strlen(member);
+   size_t at       = 30 + name_len + len;
+   size_t size     = at + 46 + name_len + 22;
+   uint32_t crc    = encoding_crc32(0, (const uint8_t*)data, len);
+   bool ok;
+   if (!(z = (unsigned char*)calloc(1, size)))
+      return false;
+   put_le(z, 0x04034b50, 4);
+   put_le(z + 4, 10, 2);
+   put_le(z + 14, crc, 4);
+   put_le(z + 18, (uint32_t)len, 4);
+   put_le(z + 22, (uint32_t)len, 4);
+   put_le(z + 26, (uint32_t)name_len, 2);
+   memcpy(z + 30, member, name_len);
+   memcpy(z + 30 + name_len, data, len);
+   put_le(z + at, 0x02014b50, 4);
+   put_le(z + at + 4, 20, 2);
+   put_le(z + at + 6, 10, 2);
+   put_le(z + at + 16, crc, 4);
+   put_le(z + at + 20, (uint32_t)len, 4);
+   put_le(z + at + 24, (uint32_t)len, 4);
+   put_le(z + at + 28, (uint32_t)name_len, 2);
+   memcpy(z + at + 46, member, name_len);
+   put_le(z + at + 46 + name_len, 0x06054b50, 4);
+   put_le(z + at + 46 + name_len + 8, 1, 2);
+   put_le(z + at + 46 + name_len + 10, 1, 2);
+   put_le(z + at + 46 + name_len + 12, (uint32_t)(46 + name_len), 4);
+   put_le(z + at + 46 + name_len + 16, (uint32_t)at, 4);
+   ok = filestream_write_file(path, z, (int64_t)size);
+   free(z);
+   return ok;
+}
+
+static struct retro_vfs_interface opens_iface;
+static char opens_path[PATH_MAX_LENGTH];
+static unsigned opens_seen;
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV counting_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (*opens_path && string_is_equal(path, opens_path))
+      opens_seen++;
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+/* Counts filestream opens of @path from now; NULL: stops */
+static void opens_watch(const char *path)
+{
+   struct retro_vfs_interface_info info;
+   memset(&opens_iface, 0, sizeof(opens_iface));
+   opens_iface.get_path     = retro_vfs_file_get_path_impl;
+   opens_iface.open         = counting_open;
+   opens_iface.close        = retro_vfs_file_close_impl;
+   opens_iface.size         = retro_vfs_file_size_impl;
+   opens_iface.tell         = retro_vfs_file_tell_impl;
+   opens_iface.seek         = retro_vfs_file_seek_impl;
+   opens_iface.read         = retro_vfs_file_read_impl;
+   opens_iface.write        = retro_vfs_file_write_impl;
+   opens_iface.flush        = retro_vfs_file_flush_impl;
+   opens_iface.remove       = retro_vfs_file_remove_impl;
+   opens_iface.rename       = retro_vfs_file_rename_impl;
+   opens_iface.truncate     = retro_vfs_file_truncate_impl;
+   opens_iface.stat         = retro_vfs_stat_impl;
+   opens_iface.mkdir        = retro_vfs_mkdir_impl;
+   opens_iface.stat_64      = retro_vfs_stat_64_impl;
+   opens_iface.set_readonly = retro_vfs_set_readonly_impl;
+   opens_iface.get_mtime    = retro_vfs_get_mtime_impl;
+   opens_iface.set_mtime    = retro_vfs_set_mtime_impl;
+   opens_seen    = 0;
+   opens_path[0] = '\0';
+   if (path)
+      strlcpy(opens_path, path, sizeof(opens_path));
+   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.iface = path ? &opens_iface : NULL;
+   filestream_vfs_init(&info);
+}
+
+/* @len bytes of a pattern at @path; the bytes' CRC */
+static uint32_t rom_write(const char *path, size_t len)
+{
+   size_t i;
+   uint32_t crc;
+   unsigned char *rom = (unsigned char*)malloc(len);
+   if (!rom)
+      return 0;
+   for (i = 0; i < len; i++)
+      rom[i] = (unsigned char)(i * 31 + (i >> 11));
+   crc = encoding_crc32(0, rom, len);
+   CHECK(filestream_write_file(path, rom, (int64_t)len), "%s: not written",
+         path);
+   free(rom);
+   return crc;
+}
+
+#ifndef _WIN32
+/* The content CRC each source gives the record, and none where there
+ * is none */
+static void lane_record_crc_sources(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char zip[PATH_MAX_LENGTH];
+   struct save_record r;
+   static const char member[] = "zip member bytes";
+   static const unsigned char crc_none[] = { 0x9d, 0x0a, 0xd9, 0x6d };
+   uint32_t crc;
+   bool got;
+   unsigned before = failures;
+
+   lane_file(bin, "crcui", "bin");
+   filestream_write_file(bin, "mode:crcui", 10);
+   got = crc_session(bin, "1a2b3c4d|crc", &r);
+   CHECK(got && r.has_crc && r.crc == 0x1a2b3c4d,
+         "record_crc_sources: companion UI, %s %08x", got ? "record" : "none",
+         (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   got = crc_session(bin, "00000000|crc", &r);
+   CHECK(got && !r.has_crc,
+         "record_crc_sources: companion UI placeholder, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   lane_file(bin, "disc", "bin");
+   filestream_write_file(bin, "mode:disc", 9);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && !r.has_crc, "record_crc_sources: fullpath, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   lane_file(zip, "crczip", "zip");
+   CHECK(zip_stored(zip, "m.bin", member, sizeof(member)),
+         "record_crc_sources: no zip");
+   crc = encoding_crc32(0, (const uint8_t*)member, sizeof(member));
+   strlcpy(bin, zip, sizeof(bin));
+   strlcat(bin, "#m.bin", sizeof(bin));
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "record_crc_sources: zip member, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(zip);
+
+   /* The archive's directory has no CRC to give (0): the bytes in
+    * hand are hashed, and theirs is 0 too */
+   lane_file(zip, "crczip0", "zip");
+   CHECK(zip_stored(zip, "m.bin", crc_none, sizeof(crc_none)),
+         "record_crc_sources: no zip");
+   strlcpy(bin, zip, sizeof(bin));
+   strlcat(bin, "#m.bin", sizeof(bin));
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && !r.crc && r.content_size == 4,
+         "record_crc_sources: zip member with CRC 0, %s %08x",
+         got ? (r.has_crc ? "record" : "no CRC") : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(zip);
+
+   lane_file(bin, "crcui", "bin");
+   rom_write(bin, 1 << 20);
+   got = crc_session(bin, "1a2b3c4d|crc", &r);
+   CHECK(got && r.has_crc && r.crc == 0x1a2b3c4d,
+         "record_crc_sources: companion UI in memory, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   lane_file(bin, "crc1m", "bin");
+   crc = rom_write(bin, 1 << 20);
+   opens_watch(bin);
+   got = crc_session(bin, NULL, &r);
+   CHECK(     got && r.has_crc && r.crc == crc && opens_seen == 1,
+         "record_crc_sources: 1 MiB in memory, %s %08x, wanted %08x, "
+         "%u opens", got ? "record" : "none", (unsigned)r.crc,
+         (unsigned)crc, opens_seen);
+   if (got)
+      save_backups_record_free(&r);
+   opens_watch(NULL);
+   filestream_delete(bin);
+
+   lane_file(bin, "crc65m", "bin");
+   rom_write(bin, (size_t)65 << 20);
+   opens_watch(bin);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && !r.has_crc && opens_seen == 1,
+         "record_crc_sources: 65 MiB in memory, %s %08x, %u opens",
+         got ? "record" : "none", (unsigned)r.crc, opens_seen);
+   if (got)
+      save_backups_record_free(&r);
+   opens_watch(NULL);
+   filestream_delete(bin);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   printf("[%s] record_crc_sources\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Soft-patched content gives no CRC: the bytes are not the file's */
+static void lane_crc_patched_none(void)
+{
+   static const unsigned char ips[] = { 'P', 'A', 'T', 'C', 'H',
+      0, 0, 1, 0, 1, 0x42, 'E', 'O', 'F' };
+   static char bin[PATH_MAX_LENGTH];
+   char patch[PATH_MAX_LENGTH];
+   struct save_record r;
+   bool got;
+   unsigned before = failures;
+
+   lane_file(bin, "crcpatch", "bin");
+   lane_file(patch, "crcpatch", "ips");
+   filestream_write_file(bin, "mode:crcpatch", 13);
+   filestream_write_file(patch, ips, sizeof(ips));
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   ra_log_start();
+   got = crc_session(bin, NULL, &r);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   CHECK(log_count("[Patch] Found") == 1, "crc_patched_none: not patched");
+   CHECK(got && !r.has_crc, "crc_patched_none: %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+   filestream_delete(patch);
+   printf("[%s] crc_patched_none\n", failures == before ? "ok" : "FAIL");
+}
+
+/* 64 MiB in memory, hashed a step a pass on an unthreaded task queue.
+ * Left to finish, it gives its CRC. Closed the frame after its load,
+ * the bytes stay until the hash is through, and its CRC is not the
+ * next content's */
+static void lane_crc_close_while_hashing(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   uint32_t crc;
+   bool got;
+   bool threaded   = tasks_threaded(false);
+   unsigned before = failures;
+
+   lane_file(bin, "crcclose", "bin");
+   crc = rom_write(bin, (size_t)64 << 20);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   memset(&r, 0, sizeof(r));
+   queue_wait();
+   switch_to(bin);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   CHECK(!queue_empty(), "crc_close_while_hashing: hashed before the close");
+   switch_to(idle_bin);
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   queue_wait();
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+   filestream_delete(bin);
+   tasks_threaded(threaded);
+   printf("[%s] crc_close_while_hashing\n",
+         failures == before ? "ok" : "FAIL");
+}
+#endif
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -2439,7 +3218,7 @@ static void lanes_cleanup(void)
       filestream_delete(p);
    }
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
-   folder_clear(p);
+   tree_clear(p);
    fill_pathname_join(p, dir, SAVE_BACKUPS_RECOVERY_DIR, sizeof(p));
    path_rmdir(p);
 }
@@ -2498,7 +3277,11 @@ int main(int argc, char *argv[])
                "save_core_snap_arm"))
          || !(core_fps = (core_fps_t)dylib_proc(lib, "save_core_set_fps"))
          || !(core_state_pad = (core_busy_t)dylib_proc(lib,
-               "save_core_set_state_pad")))
+               "save_core_set_state_pad"))
+         || !(core_boot_type = (core_busy_t)dylib_proc(lib,
+               "save_core_set_boot_type"))
+         || !(core_version = (core_version_t)dylib_proc(lib,
+               "save_core_set_version")))
    {
       fprintf(stderr, "FAIL: cannot load %s\n", core_path);
       return 1;
@@ -2526,7 +3309,7 @@ int main(int argc, char *argv[])
       fill_pathname_join(cards[i], dir, text, sizeof(cards[i]));
       for (k = 0; k < CARD_SIZE; k++)
          card_bytes[i][k] = (unsigned char)(0x40 + i * 16 + k);
-      filestream_write_file(cards[i], card_bytes[i], CARD_SIZE);
+      save_plant(cards[i], card_bytes[i], CARD_SIZE);
    }
 
    if (!(f = fopen(cfg_path, "wb")))
@@ -2612,6 +3395,17 @@ int main(int argc, char *argv[])
    lane_depart();
 #ifdef HAVE_CLOUDSYNC
    lane_held();
+#endif
+   lane_record_once();
+   lane_core_changed_copy();
+   lane_other_content_copy();
+   lane_record_off_bsv();
+   lane_record_type_image();
+   lane_type_relaunch_copy();
+#ifndef _WIN32
+   lane_record_crc_sources();
+   lane_crc_patched_none();
+   lane_crc_close_while_hashing();
 #endif
    /* Last: it quits. */
    lane_quit();
