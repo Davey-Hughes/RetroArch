@@ -545,6 +545,9 @@ struct runloop
    /* enum save_load_hold_flags. While set, the core does not run and
     * nothing loads or writes its saves. Main-thread only. */
    uint8_t save_load_hold;
+   /* Bumped at each event_init_content(): the load a task's result is
+    * for. Main-thread only. */
+   unsigned save_load_gen;
    /* The remembered state slot, read while the saves were held and
     * checked against the state folder once they load; -1 for none.
     * Main thread only. */
