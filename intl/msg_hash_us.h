@@ -34316,6 +34316,10 @@ MSG_HASH(
    "Details are in the log."
    )
 MSG_HASH(
+   MSG_SAVE_OTHER_CONTENT,
+   "%s was written by another game; a copy is in %s."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

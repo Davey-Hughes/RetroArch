@@ -7543,22 +7543,6 @@ static void test_type_record_storage(void)
    trec_check("buffer to blob", 1, want, sizeof(want));
 }
 
-/* The record lasts one content session. */
-static void test_type_record_relaunch(void)
-{
-   struct retro_save_item items[1];
-   trec_load(items, "core:a", 0);
-   wram[1] = 0x44;
-   save_files();
-   relaunch();
-   items[0] = trec_item("b", "core:b", 0);
-   register_items(items, 1);
-   event_load_save_files(false);
-   wram[1] = 9;
-   save_files();
-   trec_check("relaunch", 0, NULL, 0);
-}
-
 /* B, taken up unread beside A's waiting image, owes the file a copy
  * behind that image; the file's own type coming back cancels it. */
 static void test_type_record_debt_behind_image(void)
@@ -8276,6 +8260,11 @@ static int remove_syncs;
 static unsigned removed;
 static unsigned removed_early;
 static struct retro_vfs_interface rename_iface;
+/* The renames onto a record (*.json) that landed; while record_refuse
+ * is set, the next one is refused */
+static bool record_hooked;
+static retro_atomic_int_t record_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t record_refuse  = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
@@ -8361,6 +8350,14 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
 {
    int ret;
+   if (record_hooked && string_ends_with(new_path, ".json"))
+   {
+      if (retro_atomic_cas_int(&record_refuse, 1, 0))
+         return -1;
+      if (!(ret = retro_vfs_file_rename_impl(old_path, new_path)))
+         retro_atomic_fetch_add_int(&record_renames, 1);
+      return ret;
+   }
    if (     retro_atomic_load_acquire_int(&renames_counted)
          && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_renames, 1);
@@ -8445,6 +8442,7 @@ static void rename_vfs(void)
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
       || write_hooked || stat_hooked || failing_bytes || remove_watch
+      || record_hooked
       ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
@@ -8457,6 +8455,7 @@ static void unhook_vfs(void)
    open_hooked     = false;
    write_hooked    = false;
    stat_hooked     = false;
+   record_hooked   = false;
    failing_bytes   = NULL;
    remove_watch    = NULL;
    removed         = 0;
@@ -27012,6 +27011,704 @@ static void test_job_file_owned(void)
 
 #endif
 
+static int record_writes(void)
+{
+   return retro_atomic_load_acquire_int(&record_renames);
+}
+
+/* Counts the record writes from here on */
+static void record_hook(bool on)
+{
+   record_hooked = on;
+   retro_atomic_store_release_int(&record_renames, 0);
+   retro_atomic_store_release_int(&record_refuse, 0);
+   rename_vfs();
+}
+
+/* This load's session: core "IOCore" at @version */
+static void record_session(const char *version)
+{
+   struct save_records_session s;
+   memset(&s, 0, sizeof(s));
+   s.core_name    = "IOCore";
+   s.core_version = version;
+   s.content_path = "/content/game.bin";
+   s.content_size = -1;
+   event_save_records_session(&s);
+}
+
+static bool rec_read(const char *path, struct save_record *r)
+{
+   char rec[PATH_MAX_LENGTH];
+   return    save_backups_record_path(rec, sizeof(rec), path)
+          && save_backups_record_read(rec, r);
+}
+
+/* @path's record names it, and core "IOCore" at @version */
+static bool rec_core_is(const char *path, const char *version)
+{
+   struct save_record r;
+   bool ok;
+   if (!rec_read(path, &r))
+      return false;
+   ok =    string_is_equal(r.save, path)
+        && string_is_equal(r.core_name, "IOCore")
+        && string_is_equal(r.core_version, version);
+   save_backups_record_free(&r);
+   return ok;
+}
+
+static bool rec_first_is(const char *path, const char *first)
+{
+   struct save_record r;
+   bool ok;
+   if (!rec_read(path, &r))
+      return false;
+   ok = string_is_equal(r.first_written, first);
+   save_backups_record_free(&r);
+   return ok;
+}
+
+/* @path's record, first written at @first; not counted */
+static void rec_backdate(const char *path, const char *first)
+{
+   struct save_record r;
+   char rec[PATH_MAX_LENGTH];
+   bool hooked   = record_hooked;
+   record_hooked = false;
+   if (     save_backups_record_path(rec, sizeof(rec), path)
+         && save_backups_record_read(rec, &r))
+   {
+      strlcpy(r.first_written, first, sizeof(r.first_written));
+      CHECK(save_backups_record_write(rec, &r, NULL, false),
+            "record: not backdated");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "record: none to backdate");
+   record_hooked = hooked;
+}
+
+/* Removes @path's records folder; stops counting */
+static void rec_clear(const char *path)
+{
+   char rec[PATH_MAX_LENGTH];
+   char *slash;
+   if (     save_backups_record_path(rec, sizeof(rec), path)
+         && (slash = find_last_slash(rec)))
+   {
+      *slash = '\0';
+      clear_dir(rec);
+      path_rmdir(rec);
+   }
+   record_hook(false);
+}
+
+/* A session's record is written once: by the thread of its first write,
+ * or at the close. The next session's, at another core version, once
+ * more, with the first write carried over. */
+static void test_record_written_once(void)
+{
+   struct retro_save_item items[1];
+   unsigned i;
+   int n;
+#ifdef HAVE_THREADS
+   autosave_t *h;
+#endif
+   start();
+   record_hook(true);
+   record_session("1");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   n = retro_atomic_load_acquire_int(&srm_renames);
+#ifdef HAVE_THREADS
+   if (!(h = start_autosave(false)))
+      return;
+   for (i = 0; i < 30; i++)
+   {
+      wram[0] = (unsigned char)(i + 1);
+      capture(h);
+      /* Quiet between: each change is written at once */
+      capture(h);
+   }
+#else
+   for (i = 0; i < 30; i++)
+   {
+      wram[0] = (unsigned char)(i + 1);
+      save_files();
+   }
+#endif
+   CHECK(     holds(srm_path, image(), 12)
+           && retro_atomic_load_acquire_int(&srm_renames) == n + 30,
+         "record_once: not written 30 times");
+   CHECK(record_writes() == 1 && rec_core_is(srm_path, "1"),
+         "record_once: not one record write, or not of version 1");
+   relaunch();
+   rec_backdate(srm_path, "2000-01-02T03:04:05");
+   record_session("2");
+   register_items(items, 1);
+   event_load_save_files(false);
+#ifdef HAVE_THREADS
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 0x55;
+   capture(h);
+   autosave_deinit();
+#else
+   wram[0] = 0x55;
+   save_files();
+#endif
+   CHECK(     record_writes() == 2 && rec_core_is(srm_path, "2")
+           && rec_first_is(srm_path, "2000-01-02T03:04:05"),
+         "record_once: the next session's not written once, or its "
+         "first write not carried");
+   rec_clear(srm_path);
+}
+
+/* Writes only the main thread made: the record waits for the close */
+static void test_record_at_close(void)
+{
+   char rec[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned i;
+   start();
+   record_hook(true);
+   record_session("1");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(save_backups_record_path(rec, sizeof(rec), srm_path),
+         "record_at_close: no record path");
+   for (i = 0; i < 3; i++)
+   {
+      wram[0] = (unsigned char)(i + 1);
+      event_save_files(true, 0, false, true, NULL, NULL);
+   }
+   CHECK(holds(srm_path, image(), 12) && !path_is_valid(rec),
+         "record_at_close: not saved, or the record written before the "
+         "close");
+   event_save_files(true, 0, true, true, NULL, NULL);
+   CHECK(     path_is_valid(rec) && record_writes() == 1
+           && rec_core_is(srm_path, "1"),
+         "record_at_close: not written once at the close");
+   rec_clear(srm_path);
+}
+
+/* A save the session never wrote gets no record */
+static void test_record_not_written_unchanged(void)
+{
+   char rec[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+#ifdef HAVE_THREADS
+   autosave_t *h;
+#endif
+   start();
+   record_hook(true);
+   wram[0] = 7;
+   put(srm_path, image(), 12);
+   record_session("1");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+#ifdef HAVE_THREADS
+   if (!(h = start_autosave(false)))
+      return;
+   capture(h);
+   autosave_deinit();
+#endif
+   save_files();
+   CHECK(     save_backups_record_path(rec, sizeof(rec), srm_path)
+           && !path_is_valid(rec) && record_writes() == 0,
+         "record_unchanged: a record written");
+   rec_clear(srm_path);
+}
+
+#ifdef HAVE_THREADS
+/* A record write that fails is logged, and made at the next write; the
+ * save's own write lands either way. */
+static void test_record_write_fails_retried(void)
+{
+   unsigned char image1[12];
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   record_hook(true);
+   retro_atomic_store_release_int(&record_refuse, 1);
+   record_session("1");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[0] = 1;
+   capture(h);
+   memcpy(image1, image(), sizeof(image1));
+   CHECK(holds(srm_path, image1, sizeof(image1)) && record_writes() == 0,
+         "record_retried: the save not written, or the record written");
+   CHECK(logged('W', "record") == 1,
+         "record_retried: the failure not logged once");
+   /* Quiet first: the next change is written at once */
+   capture(h);
+   wram[0] = 2;
+   capture(h);
+   CHECK(record_writes() == 1 && rec_core_is(srm_path, "1"),
+         "record_retried: not written at the next write");
+   autosave_deinit();
+   rec_clear(srm_path);
+}
+#endif
+
+/* Copies for core-changed in the run folder's copy folder */
+static unsigned core_changed_copies(void)
+{
+   return copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0);
+}
+
+static unsigned type_notices(void)
+{
+   return notices(MSG_SAVE_ITEM_TYPE_CHANGED);
+}
+
+/* @path's record, as core "IOCore" at @version wrote it, in @rec when
+ * given; not counted */
+static void rec_plant(const char *path, const char *version, char *rec)
+{
+   struct save_record r;
+   char p[PATH_MAX_LENGTH];
+   bool hooked     = record_hooked;
+   memset(&r, 0, sizeof(r));
+   r.save          = (char*)path;
+   r.core_name     = (char*)"IOCore";
+   r.core_version  = (char*)version;
+   r.content_path  = (char*)"/content/game.bin";
+   r.content_size  = -1;
+   r.type_size     = -1;
+   r.type_cut_size = -1;
+   record_hooked   = false;
+   CHECK(     save_backups_record_path(p, sizeof(p), path)
+           && save_backups_record_write(p, &r, NULL, false),
+         "record: not planted");
+   record_hooked   = hooked;
+   if (rec)
+      strlcpy(rec, p, PATH_MAX_LENGTH);
+}
+
+/* A save another version of the core wrote: copied once at the first
+ * write, with no type notice */
+static void test_record_core_update_no_type_notice(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   rec_plant(srm_path, "1", NULL);
+   record_session("2");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] ^= 0xff;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_update: not written");
+   wram[1] ^= 0xff;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_update: not written again");
+   CHECK(     core_changed_copies() == 1 && type_notices() == 0
+           && holding(BACKUPS, file, sizeof(file)) == 1,
+         "record_update: not one copy, or a type notice");
+   rec_clear(srm_path);
+}
+
+/* With a type change too: one copy, and the type's notice */
+static void test_record_core_update_and_type_change(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   rec_plant(srm_path, "1", NULL);
+   record_session("2");
+   items[0]        = buffer_item("a", srm_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_type: not written");
+   CHECK(     core_changed_copies() == 1 && type_notices() == 1
+           && holding(BACKUPS, file, sizeof(file)) == 1,
+         "record_type: not one copy and one type notice");
+   rec_clear(srm_path);
+}
+
+/* A type change undone before the write leaves the record's copy owed */
+static void test_record_debt_survives_type_cancel(void)
+{
+   unsigned char file[12];
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   rec_plant(srm_path, "1", NULL);
+   record_session("2");
+   items[0]        = buffer_item("a", srm_path);
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   items[0].id     = "a";
+   items[0].format = "core:a";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[2] = 9;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_cancel: not written");
+   CHECK(     core_changed_copies() == 1 && type_notices() == 0
+           && holding(BACKUPS, file, sizeof(file)) == 1,
+         "record_cancel: not one copy, or a type notice");
+   rec_clear(srm_path);
+}
+
+/* A record that does not read is none: one copy, then a record that
+ * reads */
+static void test_record_unreadable_baseline(void)
+{
+   static const char bad[] = "{\"version\": 1, \"core\": {";
+   unsigned char file[12];
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   rec_plant(srm_path, "2", rec);
+   put(rec, bad, sizeof(bad) - 1);
+   record_session("2");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] ^= 0xff;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_unreadable: not written");
+   relaunch();
+   CHECK(     core_changed_copies() == 1
+           && save_backups_record_read(rec, &r),
+         "record_unreadable: not one copy, or no record read after the "
+         "close");
+   save_backups_record_free(&r);
+   rec_clear(srm_path);
+}
+
+/* A save whose record name does not fit owes no record's copy */
+static void test_record_name_too_long_no_debt(void)
+{
+   unsigned char file[12];
+   char name[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   size_t n;
+   start();
+   /* The shortest such name */
+   for (n = 1; n < 250; n++)
+   {
+      memset(name, 'l', n);
+      strlcpy(name + n, ".srm", sizeof(name) - n);
+      fill_pathname_join(path, dir_s, name, sizeof(path));
+      if (!save_backups_record_path(rec, sizeof(rec), path))
+         break;
+   }
+   CHECK(n < 250, "record_long: every name fits");
+   fill_bytes(file, sizeof(file), 0x70);
+   put(path, file, sizeof(file));
+   CHECK(holds(path, file, sizeof(file)), "record_long: no save");
+   record_hook(true);
+   record_session("2");
+   items[0] = buffer_item("srm", path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] ^= 0xff;
+   CHECK(save_files() && holds(path, image(), 12),
+         "record_long: not written");
+   relaunch();
+   CHECK(!core_changed_copies() && !record_writes(),
+         "record_long: a copy, or a record written");
+   filestream_delete(path);
+   record_hook(false);
+}
+
+/* A session with records off neither reads nor writes one */
+static void test_record_off(void)
+{
+   unsigned char file[12];
+   char rec[PATH_MAX_LENGTH];
+   void *before    = NULL;
+   int64_t len     = 0;
+   struct save_records_session s;
+   struct retro_save_item items[1];
+   start();
+   fill_bytes(file, sizeof(file), 0x70);
+   put(srm_path, file, sizeof(file));
+   rec_plant(srm_path, "1", rec);
+   CHECK(filestream_read_file(rec, &before, &len), "record_off: no record");
+   memset(&s, 0, sizeof(s));
+   s.core_name    = "IOCore";
+   s.core_version = "2";
+   s.content_path = "/content/game.bin";
+   s.content_size = -1;
+   s.off          = true;
+   event_save_records_session(&s);
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] ^= 0xff;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "record_off: not written");
+   relaunch();
+   CHECK(     !core_changed_copies()
+           && before && holds(rec, before, (size_t)len),
+         "record_off: a copy, or the record changed");
+   free(before);
+   rec_clear(srm_path);
+}
+
+/* An item registered after the load: its file's record is read then,
+ * its copy made at its first write */
+static void test_record_late_item(void)
+{
+   unsigned char file[sizeof(card)];
+   struct retro_save_item items[2];
+   start();
+   fill_bytes(file, sizeof(file), 0x30);
+   put(card_path, file, sizeof(file));
+   rec_plant(card_path, "1", NULL);
+   record_session("2");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[1] = card_item("card", card_path);
+   register_items(items, 2);
+   event_save_items_fill(false);
+   CHECK(!memcmp(card, file, sizeof(file)), "record_late: not filled");
+   card[0] ^= 0xff;
+   CHECK(save_files() && holds(card_path, card, sizeof(card)),
+         "record_late: not written");
+   CHECK(     core_changed_copies() == 1 && type_notices() == 0
+           && holding(BACKUPS, file, sizeof(file)) == 1,
+         "record_late: not one copy, or a type notice");
+   rec_clear(card_path);
+}
+
+/* A content session of item @id of type @format at sav_path, under
+ * core version @version: loaded (@late: registered after the load),
+ * byte 1 set to @byte, written */
+static void trel_session(const char *version, const char *id,
+      const char *format, unsigned char byte, bool late)
+{
+   struct retro_save_item items[1];
+   record_session(version);
+   items[0] = trec_item(id, format, 0);
+   if (!late)
+      register_items(items, 1);
+   event_load_save_files(false);
+   if (late)
+   {
+      register_items(items, 1);
+      event_save_items_fill(false);
+   }
+   wram[1] = byte;
+   CHECK(save_files() && holds(sav_path, image(), 12),
+         "type_relaunch: not written");
+}
+
+/* The record carries the file's type to the next session: another
+ * type there is copied and shown once, and is the file's from then. */
+static void test_type_record_relaunch(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 9, false);
+   trec_check("relaunch", 1, want, sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 0x21, false);
+   CHECK(core_changed_copies() == 1 && type_notices() == 0,
+         "type_record: relaunch: the new type copied again");
+   rec_clear(sav_path);
+}
+
+static void test_type_relaunch_same(void)
+{
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   trel_session("1", "a", "core:a", 9, false);
+   CHECK(core_changed_copies() == 0 && type_notices() == 0,
+         "type_relaunch_same: a copy or a notice");
+   rec_clear(sav_path);
+}
+
+static void test_type_record_carries_type(void)
+{
+   struct save_record r;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   if (rec_read(sav_path, &r))
+   {
+      CHECK(     r.type_id && !strcmp(r.type_id, "a")
+              && r.type_format && !strcmp(r.type_format, "core:a")
+              && r.type_size == 12
+              && r.type_storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+              && !r.type_cut_format && r.type_cut_size == -1,
+            "type_record_carries_type: not the item's type");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "type_record_carries_type: no record");
+   rec_clear(sav_path);
+}
+
+/* Another core version and another type: one copy covers both */
+static void test_type_relaunch_version(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("2", "b", "core:b", 9, false);
+   CHECK(     core_changed_copies() == 1 && type_notices() == 1
+           && holding(BACKUPS, want, sizeof(want)) == 1,
+         "type_relaunch_version: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
+/* The other type registered after the load */
+static void test_type_relaunch_late(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 9, true);
+   CHECK(     core_changed_copies() == 1 && type_notices() == 1
+           && holding(BACKUPS, want, sizeof(want)) == 1,
+         "type_relaunch_late: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
+#ifdef HAVE_THREADS
+/* A claim that changes the type reaches the record its writer writes */
+static void test_type_record_claim_republished(void)
+{
+   struct save_record r;
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   record_session("1");
+   items[0] = trec_item("a", "core:a+card", 1);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[1] = 9;
+   capture(h);
+   if (rec_read(sav_path, &r))
+   {
+      CHECK(     r.type_format && !strcmp(r.type_format, "core:a+card")
+              && r.type_size == 18,
+            "type_record_claim_republished: not the appended type");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "type_record_claim_republished: no record");
+   autosave_deinit();
+   CHECK(core_changed_copies() == 0 && type_notices() == 0,
+         "type_record_claim_republished: a copy or a notice");
+   rec_clear(sav_path);
+}
+#endif
+
+#ifdef HAVE_THREADS
+static bool rec_type_id_is(const char *path, const char *id)
+{
+   struct save_record r;
+   bool ok;
+   if (!rec_read(path, &r))
+      return false;
+   ok = r.type_id && !strcmp(r.type_id, id);
+   save_backups_record_free(&r);
+   return ok;
+}
+
+/* A type change's copy made, then its writer retired and still inside
+ * a write at a synced save: the record keeps the old type until no
+ * writer of the file is left */
+static void test_type_record_waits_for_writer(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   record_session("1");
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[1] = 9;
+   capture(h);
+   CHECK(core_changed_copies() == 1 && rec_type_id_is(sav_path, "a"),
+         "type_record_waits_for_writer: no copy at the first write");
+   /* Quiet first: the next change is written at once */
+   capture(h);
+   worker_rename(sav_path, 2);
+   wram[1] = 0x45;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   register_items(NULL, 0);
+   save_files();
+   CHECK(rec_type_id_is(sav_path, "a"),
+         "type_record_waits_for_writer: the record moved on under a "
+         "writer");
+   retired_release();
+   autosave_deinit();
+   save_files();
+   CHECK(rec_type_id_is(sav_path, "b"),
+         "type_record_waits_for_writer: not the new type at the close");
+   rec_clear(sav_path);
+}
+#endif
+
+/* A core-owned item named the file since: the core wrote it, whatever
+ * the record says, and the recorded type coming back is another */
+static void test_type_relaunch_core_wrote(void)
+{
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   trec_register("a", NULL, TREC_CORE_FILE);
+   trel_session("1", "a", "core:a", 9, true);
+   CHECK(core_changed_copies() == 1 && type_notices() == 1,
+         "type_relaunch_core_wrote: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -27194,7 +27891,6 @@ int main(void)
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
-   test_type_record_relaunch();
    test_type_record_debt_behind_image();
    test_type_record_unread();
    test_type_record_other_file();
@@ -27528,6 +28224,29 @@ int main(void)
    test_worker_lent_held();
    test_job_file_owned();
    test_enable_unwritten();
+#endif
+   test_record_written_once();
+   test_record_at_close();
+   test_record_not_written_unchanged();
+#ifdef HAVE_THREADS
+   test_record_write_fails_retried();
+#endif
+   test_record_core_update_no_type_notice();
+   test_record_core_update_and_type_change();
+   test_record_debt_survives_type_cancel();
+   test_record_unreadable_baseline();
+   test_record_name_too_long_no_debt();
+   test_record_off();
+   test_record_late_item();
+   test_type_record_relaunch();
+   test_type_relaunch_same();
+   test_type_record_carries_type();
+   test_type_relaunch_version();
+   test_type_relaunch_late();
+   test_type_relaunch_core_wrote();
+#ifdef HAVE_THREADS
+   test_type_record_claim_republished();
+   test_type_record_waits_for_writer();
 #endif
 
    save_items_clear();
