@@ -6207,9 +6207,10 @@ void runloop_event_deinit_core(void)
    video_driver_clear_views();
 #ifdef HAVE_CONFIGFILE
    config_save_video_screen_prefs(video_st->screen_prefs.library_name,
-         &video_st->screen_prefs);
+         &video_st->screen_prefs, &video_st->screen_shaders);
 #endif
    memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   video_screen_shaders_unload(&video_st->screen_shaders);
    /* The next content gets its own headset notice. */
    video_st->headset_notice_hz = 0;
 
@@ -7195,7 +7196,7 @@ bool runloop_event_init_core(
             sizeof(video_st->screen_prefs.library_name));
 #ifdef HAVE_CONFIGFILE
       config_load_video_screen_prefs(video_st->screen_prefs.library_name,
-            &video_st->screen_prefs);
+            &video_st->screen_prefs, &video_st->screen_shaders);
 #endif
    }
 
@@ -7294,6 +7295,7 @@ bool runloop_event_init_core(
    {
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
       memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -7305,6 +7307,7 @@ bool runloop_event_init_core(
    {
       runloop_reset_auto_state_load(runloop_st);
       memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
