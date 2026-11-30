@@ -26155,6 +26155,8 @@ static void test_load_sweeps_item_temps(void)
    static char tmp[PATH_MAX_LENGTH];
    static char auto_tmp[PATH_MAX_LENGTH];
    static char core_tmp[PATH_MAX_LENGTH];
+   static char rtc[PATH_MAX_LENGTH];
+   static char rtc_tmp[PATH_MAX_LENGTH];
    unsigned char file[12];
    struct retro_save_item items[2];
    int64_t now = (int64_t)time(NULL);
@@ -26193,6 +26195,41 @@ static void test_load_sweeps_item_temps(void)
          "load_sweeps_item_temps: an item's temp left");
    CHECK(holds(core_tmp, file, sizeof(file)),
          "load_sweeps_item_temps: a core-written file's temp swept");
+   event_save_items_deinit();
+
+   /* A core's own files at the .srm and .rtc names, which it retires */
+   start();
+   path_init_savefile_rtc(srm_path);
+   fill_pathname(rtc, srm_path, ".rtc", sizeof(rtc));
+   strlcpy(rtc_tmp, rtc, sizeof(rtc_tmp));
+   strlcat(rtc_tmp, ".tmp", sizeof(rtc_tmp));
+   put(srm_path, file, sizeof(file));
+   put(rtc, file, sizeof(file));
+   put(tmp, file, sizeof(file));
+   put(rtc_tmp, file, sizeof(file));
+   CHECK(     path_set_mtime(tmp, now - 60)
+         && path_set_mtime(rtc_tmp, now - 60),
+         "load_sweeps_item_temps: cannot age the core's temps");
+   save_session_start = now;
+   memset(items, 0, sizeof(items));
+   items[0].id            = "core_srm";
+   items[0].path          = srm_path;
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[1]               = items[0];
+   items[1].id            = "core_rtc";
+   items[1].path          = rtc;
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   register_items(items, 2);
+   CHECK(     save_items_core_written_live(srm_path)
+         && save_items_core_written_live(rtc),
+         "load_sweeps_item_temps: a core's .srm or .rtc item left out");
+   event_load_save_files(false);
+   CHECK(holds(tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written .srm's temp swept");
+   CHECK(holds(rtc_tmp, file, sizeof(file)),
+         "load_sweeps_item_temps: a core-written .rtc's temp swept");
    event_save_items_deinit();
 
    start();

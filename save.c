@@ -8481,8 +8481,10 @@ bool event_load_save_files(bool is_sram_load_disabled)
    if (!save_item_files.loaded)
    {
       const save_items_set_t *set = save_items_state_get_ptr()->current;
+      /* The .srm or .rtc may be a core item's file, its temps the core's */
       for (i = 0; i < task_save_files->size; i++)
-         save_file_sweep(task_save_files->elems[i].data);
+         if (!save_items_core_written_live(task_save_files->elems[i].data))
+            save_file_sweep(task_save_files->elems[i].data);
       for (i = 0; set && i < set->num_items; i++)
          if (save_items_frontend_owned(&set->items[i]))
             save_file_sweep(set->items[i].path);
