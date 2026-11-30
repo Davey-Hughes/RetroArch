@@ -127,6 +127,7 @@ typedef unsigned (*core_count_t)(void);
 typedef void (*core_again_t)(void);
 typedef void (*core_busy_t)(int on);
 typedef void (*core_fps_t)(double rate);
+typedef void (*core_version_t)(const char *version);
 
 static core_log_t   core_log;
 static core_wram_t  core_wram;
@@ -141,6 +142,7 @@ static core_count_t core_eep_ready;
 static core_again_t core_snap_arm;
 static core_fps_t   core_fps;
 static core_busy_t  core_state_pad;
+static core_version_t core_version;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -319,6 +321,20 @@ static void folder_clear(const char *folder)
       filestream_delete(list->elems[i].data);
    string_list_free(list);
    path_rmdir(folder);
+}
+
+/* folder_clear() of @folder and of every folder under it: the records
+ * folder too. */
+static void tree_clear(const char *folder)
+{
+   size_t i;
+   struct string_list *list = dir_list_new(folder, NULL, true, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+      if (path_is_directory(list->elems[i].data))
+         tree_clear(list->elems[i].data);
+   string_list_free(list);
+   folder_clear(folder);
 }
 
 /* @path's copies for @reason in its copy folder (saves/backups/<rel>),
@@ -1063,7 +1079,7 @@ static void backups_block(bool on)
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
    if (on)
    {
-      folder_clear(p);
+      tree_clear(p);
       filestream_write_file(p, pattern, SRM_SIZE);
    }
    else
@@ -2254,7 +2270,7 @@ static void lane_roots(void)
    /* Save RAM, which no item replaces here. */
    lane_file(p, "roots", "srm");
    filestream_delete(p);
-   path_rmdir(sub);
+   tree_clear(sub);
    printf("[%s] roots\n", failures == before ? "ok" : "FAIL");
 }
 
@@ -2295,7 +2311,7 @@ static void lane_initname(void)
    filestream_delete(p);
    lane_file(p, "initname", "srm");
    filestream_delete(p);
-   path_rmdir(sub);
+   tree_clear(sub);
    printf("[%s] initname\n", failures == before ? "ok" : "FAIL");
 }
 #endif
@@ -2425,6 +2441,73 @@ static void lane_quit(void)
    printf("[%s] quit\n", failures == before ? "ok" : "FAIL");
 }
 
+/* Thirty SAVE_FILES of a changed save, each on the main thread: its
+ * record is written at the close. The next session's, at version "2",
+ * once more, with the first write kept. */
+static void lane_record_once(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   unsigned i;
+   unsigned before = failures;
+
+   lane_file(srm, "recordonce", "srm");
+   mode_start("recordonce", bin);
+   CHECK(save_backups_record_path(rec, sizeof(rec), srm),
+         "record_once: no record path");
+   for (i = 0; i < 30; i++)
+   {
+      core_wram()[5] = (unsigned char)(i + 1);
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+   }
+   CHECK(path_is_valid(srm) && !path_is_valid(rec),
+         "record_once: not saved, or the record written before the close");
+   switch_to(idle_bin);
+   if (save_backups_record_read(rec, &r))
+   {
+      CHECK(     string_is_equal(r.save, srm)
+              && string_is_equal(r.core_name, "save_core")
+              && string_is_equal(r.core_version, "1")
+              && *r.first_written
+              && string_is_equal(r.first_written, r.last_written),
+            "record_once: save %s, core %s %s, written %s %s",
+            r.save ? r.save : "-", r.core_name ? r.core_name : "-",
+            r.core_version ? r.core_version : "-", r.first_written,
+            r.last_written);
+      /* Backdated: a first write carried over tells from a new one */
+      strlcpy(r.first_written, "2000-01-02T03:04:05",
+            sizeof(r.first_written));
+      CHECK(save_backups_record_write(rec, &r, NULL, false),
+            "record_once: not backdated");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "record_once: no record at the close");
+
+   core_version("2");
+   switch_to(bin);
+   core_wram()[5] = 0x55;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   switch_to(idle_bin);
+   core_version("1");
+   if (save_backups_record_read(rec, &r))
+   {
+      CHECK(     string_is_equal(r.core_version, "2")
+              && string_is_equal(r.first_written, "2000-01-02T03:04:05"),
+            "record_once: version %s, first written %s",
+            r.core_version ? r.core_version : "-", r.first_written);
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "record_once: no record after the second session");
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] record_once\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -2439,7 +2522,7 @@ static void lanes_cleanup(void)
       filestream_delete(p);
    }
    fill_pathname_join(p, dir, SAVE_BACKUPS_DIR, sizeof(p));
-   folder_clear(p);
+   tree_clear(p);
    fill_pathname_join(p, dir, SAVE_BACKUPS_RECOVERY_DIR, sizeof(p));
    path_rmdir(p);
 }
@@ -2498,7 +2581,9 @@ int main(int argc, char *argv[])
                "save_core_snap_arm"))
          || !(core_fps = (core_fps_t)dylib_proc(lib, "save_core_set_fps"))
          || !(core_state_pad = (core_busy_t)dylib_proc(lib,
-               "save_core_set_state_pad")))
+               "save_core_set_state_pad"))
+         || !(core_version = (core_version_t)dylib_proc(lib,
+               "save_core_set_version")))
    {
       fprintf(stderr, "FAIL: cannot load %s\n", core_path);
       return 1;
@@ -2613,6 +2698,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_CLOUDSYNC
    lane_held();
 #endif
+   lane_record_once();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

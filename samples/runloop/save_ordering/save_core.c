@@ -85,6 +85,7 @@ static int srm_left;
 /* snapshot: can_snapshot() said true for item 1 since the load. */
 static unsigned eep_ready;
 static double fps = 60.0;
+static const char *library_version = "1";
 static unsigned runs;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
@@ -102,6 +103,8 @@ unsigned save_core_eep_ready(void) { return eep_ready; }
 void save_core_snap_arm(void) { snap_armed = 1; }
 /* The rate the next load reports. */
 void save_core_set_fps(double rate) { fps = rate; }
+/* The version the next retro_get_system_info() reports. */
+void save_core_set_version(const char *v) { library_version = v; }
 void save_core_set_state_pad(int on) { state_pad = on; }
 
 /* After @frames more retro_run() calls, register "card" at @path.
@@ -381,7 +384,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
    memset(info, 0, sizeof(*info));
    info->library_name     = "save_core";
-   info->library_version  = "1";
+   info->library_version  = library_version;
    info->valid_extensions = "bin";
    info->need_fullpath    = true;
 }

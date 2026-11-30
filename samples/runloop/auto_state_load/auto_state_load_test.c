@@ -300,6 +300,10 @@ void save_backups_set_roots(const char *savefile_dir,
 bool save_backups_note_folders(const char *configured, const char *used,
       bool sync)
 { (void)configured; (void)used; (void)sync; return true; }
+void event_save_records_session(const struct save_records_session *s)
+{ (void)s; }
+bool core_info_get_current_core(core_info_t **core)
+{ *core = NULL; return false; }
 
 static void reset(unsigned frames, bool quirk)
 {

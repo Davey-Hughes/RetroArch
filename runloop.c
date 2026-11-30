@@ -6393,6 +6393,18 @@ static bool event_init_content(
    runloop_path_init_savefile(runloop_st);
    runloop_set_save_backup_roots(runloop_st, settings);
    {
+      struct save_records_session s;
+      core_info_t *core_info = NULL;
+      memset(&s, 0, sizeof(s));
+      s.core_name    = runloop_st->system.info.library_name;
+      s.core_version = runloop_st->system.info.library_version;
+      if (core_info_get_current_core(&core_info) && core_info)
+         s.system    = core_info->systemname;
+      s.content_path = path_get(RARCH_PATH_CONTENT);
+      s.content_size = -1;
+      event_save_records_session(&s);
+   }
+   {
       /* A not-loaded .auto an earlier session left held */
       char *auto_path = (char*)malloc(PATH_MAX_LENGTH);
       if (auto_path && runloop_get_savestate_path(auto_path,

@@ -109,7 +109,9 @@ enum save_file_flags
    SAVE_FILE_NAME_SHARED        = (1 << 19),
    /* Its last write was of an image taken while can_snapshot() said
     * false, and no true answer since was for that image */
-   SAVE_FILE_HOLDS_TORN         = (1 << 20)
+   SAVE_FILE_HOLDS_TORN         = (1 << 20),
+   /* A failed write of its record was logged */
+   SAVE_FILE_RECORD_WARNED      = (1 << 21)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -136,6 +138,23 @@ enum save_file_held
 #define SAVE_FILE_LENT_MAX 4
 /* save_file.lent while the main thread makes a lent file */
 #define SAVE_FILE_LENT_MAKING -1
+
+/* save_file.record_due */
+enum save_record_due
+{
+   SAVE_RECORD_DUE     = (1 << 0), /* the main thread wrote the file since */
+   SAVE_RECORD_WRITING = (1 << 1), /* claimed by the thread writing it */
+   SAVE_RECORD_WRITTEN = (1 << 2), /* written this session */
+   SAVE_RECORD_AGAIN   = (1 << 3)  /* rewrite once more */
+};
+
+/* A record a file's next record write writes; once replaced, kept on
+ * its file's record_old until every writer has stopped */
+struct save_file_record
+{
+   struct save_record record;
+   struct save_file_record *old;
+};
 
 /* One per save file, found by path, for the session. Workers read and
  * raise these; the main thread makes them, frees them and turns the
@@ -198,6 +217,14 @@ struct save_file
    /* An item that left gave up the bytes past given_up_from; its format */
    char *given_up_tag;
    size_t given_up_from;
+   /* Its record file, NULL when none is kept; set at the load before
+    * any writer starts */
+   char *record_path;
+   /* The struct save_record the next record write writes; only the
+    * main thread replaces it */
+   retro_atomic_ptr_t record;
+   retro_atomic_int_t record_due; /* enum save_record_due */
+   struct save_file_record *record_old; /* main thread */
 };
 
 typedef struct autosave autosave_t;
@@ -279,6 +306,8 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->held_told, 0);
    retro_atomic_int_init(&f->aside_name, 0);
    retro_atomic_int_init(&f->rec_name, 0);
+   retro_atomic_int_init(&f->record_due, 0);
+   retro_atomic_ptr_init(&f->record, NULL);
    for (i = 0; i < SAVE_FILE_LENT_MAX; i++)
       retro_atomic_int_init(&f->lent[i], 0);
    f->held_path   = NULL;
@@ -292,6 +321,8 @@ static struct save_file *save_file_at(const char *path)
    f->given_back  = false;
    f->given_up_tag  = NULL;
    f->given_up_from = 0;
+   f->record_path   = NULL;
+   f->record_old    = NULL;
    for (g = save_file_list; g; g = g->next)
       save_file_share_name(f, g);
    f->next        = save_file_list;
@@ -316,6 +347,60 @@ static struct save_file *save_file_get(unsigned slot)
       save_file_slots[slot] = save_file_at(
             task_save_files->elems[slot].data);
    return save_file_slots[slot];
+}
+
+/* Writes @f's record, synced, when it is owed and no other thread is
+ * writing it: at the close (@at_close) what the main thread's writes
+ * owe, else what any write owes. A failed write stays owed. */
+static void save_file_record_write(struct save_file *f, bool at_close)
+{
+   int due;
+   const struct save_record *r;
+   do
+   {
+      due = retro_atomic_load_acquire_int(&f->record_due);
+      if (     (due & SAVE_RECORD_WRITING)
+            || !(   (due & SAVE_RECORD_AGAIN)
+                 || (   !(due & SAVE_RECORD_WRITTEN)
+                     && (!at_close || (due & SAVE_RECORD_DUE)))))
+         return;
+   } while (!retro_atomic_cas_int(&f->record_due, due,
+            (due | SAVE_RECORD_WRITING) & ~SAVE_RECORD_AGAIN));
+   r = (const struct save_record*)retro_atomic_load_acquire_ptr(
+         &f->record);
+   if (r && save_backups_record_write(f->record_path, r, NULL, true))
+      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_WRITTEN);
+   else
+   {
+      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);
+      if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECORD_WARNED)
+            & SAVE_FILE_RECORD_WARNED))
+         RARCH_WARN("[SRAM] Could not write the save record \"%s\".\n",
+               f->record_path);
+   }
+   retro_atomic_fetch_and_int(&f->record_due, ~SAVE_RECORD_WRITING);
+}
+
+/* After a write of @f's file landed. A writer thread (@worker) writes
+ * the record this session owes; the main thread's writes leave theirs
+ * to the close. */
+static void save_file_record_landed(struct save_file *f, bool worker)
+{
+   if (!f || !f->record_path)
+      return;
+   if (worker)
+      save_file_record_write(f, false);
+   else
+      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_DUE);
+}
+
+/* Main thread, at the close: the records only its own writes owe */
+static void save_file_records_close(void)
+{
+   struct save_file *f;
+   for (f = save_file_list; f; f = f->next)
+      if (f->record_path)
+         save_file_record_write(f, true);
 }
 
 /* owed: 1 << reason while owed. The claim before its copy moves it to
@@ -1869,6 +1954,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
          retro_atomic_store_release_int(&save->failed, 0);
          save->put_gen    = gen;
          save->last_write = cpu_features_get_time_usec();
+         save_file_record_landed(save->file, true);
          /* A job's next image, if any, is newer */
          if (save->job)
             return;
@@ -3945,6 +4031,7 @@ static bool content_save_image(struct save_file *f, const char *path,
 
    save_file_keep_stat(f, path);
    save_file_set_torn(f, torn);
+   save_file_record_landed(f, false);
    content_save_written();
 #ifdef HAVE_THREADS
    autosave_main_written(live, data, len, compress);
@@ -7766,8 +7853,11 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    }
    save_files_rec_end();
    if (sync)
+   {
       for (i = 0; i < task_save_files->size; i++)
          save_file_keep_recovery(i);
+      save_file_records_close();
+   }
    return ret;
 }
 
@@ -8386,6 +8476,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
       }
    }
    save_files_rec_end();
+   save_file_records_close();
 }
 
 bool event_save_files_recovered(void)
@@ -8447,6 +8538,80 @@ static void save_file_sweep(const char *path)
    save_backups_sweep_temps(path, before);
 }
 
+/* This session's record facts, until path_deinit_savefile(); without
+ * them no records are kept */
+static struct save_record save_records_facts;
+static bool save_records_facts_set = false;
+
+void event_save_records_session(const struct save_records_session *s)
+{
+   struct save_record r;
+   save_backups_record_free(&save_records_facts);
+   memset(&r, 0, sizeof(r));
+   r.core_name     = (char*)s->core_name;
+   r.core_version  = (char*)s->core_version;
+   r.system        = (char*)s->system;
+   r.content_path  = (char*)s->content_path;
+   r.content_size  = s->content_size;
+   r.type_size     = -1;
+   r.type_cut_size = -1;
+   r.crc           = s->crc;
+   r.has_crc       = s->has_crc;
+   save_records_facts_set = save_backups_record_copy(&save_records_facts,
+         &r);
+}
+
+/* Main thread: @r is what @f's next record write writes */
+static void save_file_record_set(struct save_file *f,
+      struct save_file_record *r)
+{
+   struct save_file_record *prev = (struct save_file_record*)
+      retro_atomic_load_acquire_ptr(&f->record);
+   retro_atomic_store_release_ptr(&f->record, &r->record);
+   if (prev)
+   {
+      prev->old     = f->record_old;
+      f->record_old = prev;
+   }
+}
+
+/* At the load, before any writer starts: @f's record path and the
+ * record this session writes, with the old one's first write and
+ * declined candidates */
+static void save_file_record_init(struct save_file *f)
+{
+   struct save_record old;
+   struct save_file_record *r = NULL;
+   char *path;
+   if (     !f || f->record_path || !save_records_facts_set
+         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   if (     save_backups_record_path(path, PATH_MAX_LENGTH, f->path)
+         && (r = (struct save_file_record*)calloc(1, sizeof(*r)))
+         && save_backups_record_copy(&r->record, &save_records_facts)
+         && (r->record.save = strdup(f->path))
+         && (f->record_path = strdup(path)))
+   {
+      if (save_backups_record_read(path, &old))
+      {
+         strlcpy(r->record.first_written, old.first_written,
+               sizeof(r->record.first_written));
+         r->record.declined     = old.declined;
+         r->record.num_declined = old.num_declined;
+         old.declined           = NULL;
+         old.num_declined       = 0;
+         save_backups_record_free(&old);
+      }
+      save_file_record_set(f, r);
+   }
+   else if (r)
+   {
+      save_backups_record_free(&r->record);
+      free(r);
+   }
+   free(path);
+}
+
 /* An item reads @f, its own file */
 static bool save_file_of_item(const struct save_file *f)
 {
@@ -8481,6 +8646,11 @@ bool event_load_save_files(bool is_sram_load_disabled)
    if (!save_item_files.loaded)
    {
       const save_items_set_t *set = save_items_state_get_ptr()->current;
+      for (i = 0; i < task_save_files->size; i++)
+         save_file_record_init(save_file_get(i));
+      for (i = 0; set && i < set->num_items; i++)
+         if (save_items_frontend_owned(&set->items[i]))
+            save_file_record_init(save_file_at(set->items[i].path));
       /* The .srm or .rtc may be a core item's file, its temps the core's */
       for (i = 0; i < task_save_files->size; i++)
          if (!save_items_core_written_live(task_save_files->elems[i].data))
@@ -8618,6 +8788,21 @@ void path_deinit_savefile(void)
    while (save_file_list)
    {
       struct save_file *next = save_file_list->next;
+      struct save_file_record *r = (struct save_file_record*)
+         retro_atomic_load_acquire_ptr(&save_file_list->record);
+      /* Every writer has stopped */
+      if (r)
+      {
+         r->old                     = save_file_list->record_old;
+         save_file_list->record_old = r;
+      }
+      while ((r = save_file_list->record_old))
+      {
+         save_file_list->record_old = r->old;
+         save_backups_record_free(&r->record);
+         free(r);
+      }
+      free(save_file_list->record_path);
       save_items_held_free(&save_file_list->type_held);
       save_items_held_free(&save_file_list->type_claim);
       free(save_file_list->given_up_tag);
@@ -8629,6 +8814,8 @@ void path_deinit_savefile(void)
    free(save_file_slots);
    save_file_slots     = NULL;
    save_file_slots_num = 0;
+   save_backups_record_free(&save_records_facts);
+   save_records_facts_set = false;
    content_savefile_lifetimes++;
 }
 
