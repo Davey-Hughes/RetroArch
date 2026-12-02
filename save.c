@@ -8915,13 +8915,15 @@ bool event_save_find_files(struct save_find_input *in)
       mem.data = NULL;
       mem.size = 0;
       core_get_memory(&mem);
-      /* A memory the core has none of is neither loaded nor written */
-      if (     !mem.size
+      /* A memory the core reports none of is not read at load; save
+       * RAM is looked for anyway, as a core may size it later */
+      if (     (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
             || !save_files_find_set(f, task_save_files->elems[i].data, rec))
          continue;
-      f->mem_size = (int64_t)mem.size;
-      f->rtc      = type == RETRO_MEMORY_RTC;
-      if (mem.data)
+      f->rtc = type == RETRO_MEMORY_RTC;
+      if (mem.size)
+         f->mem_size = (int64_t)mem.size;
+      if (mem.size && mem.data)
       {
          f->fresh_crc = encoding_crc32(0, (const uint8_t*)mem.data,
                mem.size);

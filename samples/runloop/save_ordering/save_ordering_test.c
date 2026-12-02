@@ -75,6 +75,9 @@
 #include <queues/message_queue.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
+#if defined(HAVE_COMPRESSION)
+#include <streams/rzip_stream.h>
+#endif
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <vfs/vfs_implementation.h>
@@ -3381,7 +3384,8 @@ static void c2_done(void)
    tree_clear(c2_root);
 }
 
-/* <c2>/roms/<name>.bin holding @text pushed, as @bin; its eep present */
+/* <c2>/roms/<name>.bin holding @text pushed, as @bin; its eep made
+ * present when missing */
 static void c2_push(const char *name, const char *text, char *bin)
 {
    content_ctx_info_t info;
@@ -3391,7 +3395,8 @@ static void c2_push(const char *name, const char *text, char *bin)
    c2_file(eep, c2_saves, name, "eep");
    filestream_write_file(bin, text, strlen(text));
    memset(e, 0x11, sizeof(e));
-   save_plant(eep, e, sizeof(e));
+   if (!path_is_valid(eep))
+      save_plant(eep, e, sizeof(e));
    memset(&info, 0, sizeof(info));
    ra_log_start();
    log_mark = strlen(core_log());
@@ -3415,6 +3420,13 @@ static unsigned found_num(void)
    return l ? (unsigned)l->num : 0;
 }
 
+static bool discovery_held(void)
+{
+   return    content_running() && !runloop_state_get_ptr()->content_switching
+          && (runloop_state_get_ptr()->save_load_hold
+             & SAVE_LOAD_HOLD_DISCOVERY);
+}
+
 /* Candidate stats delayed: the frame loop runs on, the save loads
  * after them, and the candidate is offered, never copied */
 static void lane_find_hold_main_loop(void)
@@ -3425,7 +3437,15 @@ static void lane_find_hold_main_loop(void)
    const struct save_found_list *l;
    const char *loaded;
    const char *run;
+   retro_time_t t0;
+   unsigned span;
+   bool held;
    unsigned before = failures;
+#ifdef HAVE_THREADS
+   unsigned stalled = 1900;
+#else
+   unsigned stalled = 10;
+#endif
 
    c2_setup();
    c2_file(exp, c2_saves, "hold", "srm");
@@ -3436,7 +3456,17 @@ static void lane_find_hold_main_loop(void)
 #else
    stall(bait, 1);
 #endif
-   c2_start("hold", "game hold", bin);
+   c2_push("hold", "game hold", bin);
+   t0 = cpu_features_get_time_usec();
+   run_until_ms(discovery_held, 10000);
+   held = discovery_held();
+   run_until_ms(mode_ran, 10000);
+   span = (unsigned)((cpu_features_get_time_usec() - t0) / 1000);
+   CHECK(mode_ran(), "find_hold_main_loop: did not run");
+   CHECK(held && span >= stalled,
+         "find_hold_main_loop: held %d, %u ms: the stall missed", held, span);
+   CHECK(log_count("were found elsewhere") == 1,
+         "find_hold_main_loop: told %u times", log_count("were found elsewhere"));
    loaded = strstr(core_log() + log_mark, "loaded");
    run    = strstr(core_log() + log_mark, "\nrun");
    CHECK(max_iterate_gap_ms() < 50, "find_hold_main_loop: a %u ms gap",
@@ -3565,6 +3595,28 @@ static void lane_find_fresh_card(void)
    CHECK(!save_find_found() && stats_of(bait) == 0,
          "find_fresh_card: a save: %u found, %u stats", found_num(),
          stats_of(bait));
+#if defined(HAVE_COMPRESSION)
+   c2_close();
+   /* A compressed blank card of a tiny memory is larger than it */
+   {
+      char eep[PATH_MAX_LENGTH];
+      char rec[PATH_MAX_LENGTH];
+      const struct save_found_list *l;
+      unsigned char blank[EEP_SIZE];
+      memset(blank, 0, sizeof(blank));
+      save_plant(exp, pattern, SRM_SIZE);
+      c2_file(eep, c2_saves, "fresh", "eep");
+      rzipstream_write_file(eep, blank, sizeof(blank));
+      record_plant(eep, "1", rec);
+      c2_file(bait, c2_roms, "fresh", "eep");
+      filestream_write_file(bait, pattern, EEP_SIZE);
+      c2_start("fresh", "mode:fresh", bin);
+      l = save_find_found();
+      CHECK(     path_get_size(eep) > EEP_SIZE
+              && l && l->num == 1 && string_is_equal(l->found[0].path, bait),
+            "find_fresh_card: compressed blank: %u found", found_num());
+   }
+#endif
    c2_done();
    printf("[%s] find_fresh_card\n", failures == before ? "ok" : "FAIL");
 }
@@ -3587,11 +3639,23 @@ static void lane_find_empty_file(void)
    printf("[%s] find_empty_file\n", failures == before ? "ok" : "FAIL");
 }
 
-static bool discovery_held(void)
+/* No save RAM reported at the load: its file is looked for anyway */
+static void lane_find_no_memory(void)
 {
-   return    content_running() && !runloop_state_get_ptr()->content_switching
-          && (runloop_state_get_ptr()->save_load_hold
-             & SAVE_LOAD_HOLD_DISCOVERY);
+   char bin[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(bait, c2_roms, "nosram", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+   c2_start("nosram", "mode:nosram", bin);
+   l = save_find_found();
+   CHECK(l && l->num == 1 && string_is_equal(l->found[0].path, bait),
+         "find_no_memory: %u found", found_num());
+   c2_done();
+   printf("[%s] find_no_memory\n", failures == before ? "ok" : "FAIL");
 }
 
 static bool hold_done(void)
@@ -3607,6 +3671,8 @@ static void lane_find_unload_while_held(void)
    char bin[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    char bait[PATH_MAX_LENGTH];
+   bool threaded;
+   unsigned i;
    unsigned before = failures;
 
    c2_setup();
@@ -3635,6 +3701,32 @@ static void lane_find_unload_while_held(void)
          log_count("were found elsewhere"));
    CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
          "find_unload_while_held: the next content held");
+
+   /* Closed with one handler call of the task left, on the unthreaded
+    * queue: the task ends in the check that closes the content, before
+    * the next load (the dummy core's) starts. The list and notice stay
+    * out. */
+   threaded = tasks_threaded(false);
+   c2_push("ua", "game ua", bin);
+   c2_file(p, c2_saves, "ua", "eep");
+   run_until_ms(discovery_held, 10000);
+   /* The load's own stats of the eep are done; the task's is next */
+   stats_watch(p);
+   for (i = 0; i < 10 && discovery_held() && !stats_of(p); i++)
+      task_queue_check();
+   task_queue_check();
+   task_queue_check();
+   CHECK(discovery_held() && stats_of(p),
+         "find_unload_while_held: held %d before the close, %u stats",
+         discovery_held(), stats_of(p));
+   ra_log_start();
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   tasks_threaded(threaded);
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: closed: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
    c2_done();
    printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
 }
@@ -3937,6 +4029,7 @@ int main(int argc, char *argv[])
 #endif
    lane_find_fresh_card();
    lane_find_empty_file();
+   lane_find_no_memory();
    lane_find_unload_while_held();
 #ifdef HAVE_CLOUDSYNC
    lane_find_after_cloud_sync();

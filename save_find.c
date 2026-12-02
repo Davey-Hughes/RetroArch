@@ -104,6 +104,20 @@ void save_find_input_free(struct save_find_input *in)
    free(in);
 }
 
+#if defined(HAVE_COMPRESSION)
+static bool save_find_compressed(const char *path)
+{
+   bool rzip       = false;
+   rzipstream_t *s = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   if (s)
+   {
+      rzip = rzipstream_is_compressed(s);
+      rzipstream_close(s);
+   }
+   return rzip;
+}
+#endif
+
 /* Nothing usable at @f's path: no file, an empty one, or the core's
  * fresh card (its bytes at the push, or all 0x00 or 0xFF) */
 static bool save_find_file_missing(const struct save_find_file *f)
@@ -114,13 +128,15 @@ static bool save_find_file_missing(const struct save_find_file *f)
    bool fresh;
    if (size <= 0)
       return true;
-   /* Compressed, a fresh card is never larger */
-   if (f->mem_size <= 0 || size > f->mem_size)
+   if (f->mem_size <= 0)
       return false;
 #if defined(HAVE_COMPRESSION)
+   /* Raw, a fresh card is the core's size; compressed, any size */
+   if (size != f->mem_size && !save_find_compressed(f->path))
+      return false;
    if (!rzipstream_read_file(f->path, &buf, &len))
 #else
-   if (!filestream_read_file(f->path, &buf, &len))
+   if (size != f->mem_size || !filestream_read_file(f->path, &buf, &len))
 #endif
       return false;
    fresh =    len == f->mem_size

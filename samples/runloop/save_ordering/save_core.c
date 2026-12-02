@@ -600,7 +600,8 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD;
    memset(&front, 0, sizeof(front));
-   if (!strcmp(mode, "oldcore"))
+   /* nosram: no save RAM reported either */
+   if (!strcmp(mode, "oldcore") || !strcmp(mode, "nosram"))
       log_line("old core");
    /* noget: a SET with no GET before it. */
    else if (!strcmp(mode, "noget"))
@@ -662,9 +663,10 @@ unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 /* Save RAM keeps answering for the frontend's other users. */
 void *retro_get_memory_data(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM ? wram : NULL;
+   return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram") ? wram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
-   return id == RETRO_MEMORY_SAVE_RAM ? WRAM_SIZE : 0;
+   return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram")
+      ? WRAM_SIZE : 0;
 }
