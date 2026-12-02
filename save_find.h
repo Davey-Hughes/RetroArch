@@ -73,6 +73,8 @@ struct save_find_file
    uint32_t fresh_crc;  /* CRC32 of the core's memory at the push */
    bool fresh;
    bool rtc;            /* RETRO_MEMORY_RTC */
+   bool subsystem;      /* a subsystem rom's memory, named after its rom:
+                         * looked for in subsystem_dir only (row 8) */
 };
 
 struct save_find_dir
@@ -104,6 +106,9 @@ struct save_find_input
                          * <save_root>/<corename> to row 1 */
    size_t num_info;
    char *save_root;     /* row 1's root */
+   char *state_root;    /* and the states', else NULL */
+   char *subsystem_dir; /* a subsystem session: the running core's folder
+                         * under the save root */
    /* Folders the task lists, once each, for copies of the files */
    char **listings;
    unsigned *listing_rows;
@@ -166,11 +171,12 @@ bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
 /* Adds @stem to @in's names, once; false when it could not */
 bool save_find_name_add(struct save_find_input *in, const char *stem,
       bool base, bool offer_only);
-/* @d: @dir under @root as row @row (name variants and the case stat in
- * rows 1-3 only); false when @in lists @dir already, or it could not */
+/* @d: @dir under @root as row @row, for saves or @states (name variants
+ * and the case stat in rows 1-3 of saves only); false when @in lists
+ * @dir already for the same, or it could not */
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
-      unsigned row);
+      unsigned row, bool states);
 /* @e: @content, as spelled, run by a core other than @core */
 bool save_find_history_entry(const struct playlist_entry *e,
       const char *content, const char *core);

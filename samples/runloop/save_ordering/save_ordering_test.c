@@ -5364,6 +5364,7 @@ static void lane_find_backups_never_auto(void)
    const struct save_found_list *l;
    const char *base = dir_get_ptr(RARCH_DIR_SAVEFILE_BASE);
    unsigned i;
+   bool keyed;
    unsigned listed = 0;
    unsigned before = failures;
 
@@ -5408,15 +5409,19 @@ static void lane_find_backups_never_auto(void)
    filestream_delete(src[1]);
 
    /* Keyed under the main config's save root, not this session's */
-   CHECK(string_starts_with(exp, base) && PATH_CHAR_IS_SLASH(exp[strlen(base)]),
-         "find_backups_never_auto: %s not under %s", exp, base);
-   fill_pathname_join(d, cloud, "saves", sizeof(d));
-   fill_pathname_join(src[1], d, exp + strlen(base) + 1, sizeof(src[1]));
-   strlcat(src[1], "-261103-120000", sizeof(src[1]));
-   fill_pathname_basedir(d, src[1], sizeof(d));
-   path_mkdir(d);
-   filestream_write_file(src[1], pattern, SRM_SIZE);
-   c2_backup_found("find_backups_never_auto: base key", src[1]);
+   keyed = string_starts_with(exp, base)
+      && PATH_CHAR_IS_SLASH(exp[strlen(base)]);
+   CHECK(keyed, "find_backups_never_auto: %s not under %s", exp, base);
+   if (keyed)
+   {
+      fill_pathname_join(d, cloud, "saves", sizeof(d));
+      fill_pathname_join(src[1], d, exp + strlen(base) + 1, sizeof(src[1]));
+      strlcat(src[1], "-261103-120000", sizeof(src[1]));
+      fill_pathname_basedir(d, src[1], sizeof(d));
+      path_mkdir(d);
+      filestream_write_file(src[1], pattern, SRM_SIZE);
+      c2_backup_found("find_backups_never_auto: base key", src[1]);
+   }
 
    tree_clear(cloud);
    c2_siblings_done();
@@ -5424,8 +5429,8 @@ static void lane_find_backups_never_auto(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* A copy of another long stem, cut to a's name and the cut mark: not
- * a's copy */
+/* A copy of another long stem, cut to a's name and the cut mark, and
+ * player 2's netplay save: not a's */
 static void lane_find_cut_name_not_offered(void)
 {
    char bin[PATH_MAX_LENGTH];
@@ -5443,6 +5448,10 @@ static void lane_find_cut_name_not_offered(void)
          "a~ - 2026-11-03 12-00-00 - 1-kqmz - Other Core - core-changed.srm",
          sizeof(src));
    filestream_write_file(src, pattern, SRM_SIZE);
+   fill_pathname_join(d, c2_dir, ".netplay", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a (P2)", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
    c2_start("a", "game a", bin);
    l = save_find_found();
    CHECK(!l && !path_is_valid(exp),
@@ -5452,6 +5461,125 @@ static void lane_find_cut_name_not_offered(void)
    c2_siblings_done();
    printf("[%s] find_cut_name_not_offered\n",
          failures == before ? "ok" : "FAIL");
+}
+
+/* @src the one row, row @row with @flag, for @exp, still missing;
+ * nothing copied */
+static void c2_offered_once(const char *lane, const char *src,
+      const char *exp, unsigned row, unsigned flag)
+{
+   const struct save_found_list *l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].row == row
+         && (l->found[0].flags & flag)
+         && string_is_equal(l->found[0].path, src)
+         && string_is_equal(l->found[0].expected, exp)
+         && !path_is_valid(exp) && log_count("(copied)") == 0,
+         "%s: %u found (%s, row %u, flags %u), expected %s, %u copied",
+         lane, found_num(), l ? l->found[0].path : "",
+         l ? l->found[0].row : 0, l ? l->found[0].flags : 0,
+         path_is_valid(exp) ? "written" : "missing", log_count("(copied)"));
+}
+
+/* A save netplay left in a layout's .netplay folder, and a subsystem
+ * rom's memory in the running core's folder: offered only */
+static void lane_find_netplay_subsystem_listed(void)
+{
+   content_ctx_info_t info;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   unsigned char e[EEP_SIZE];
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "a", "srm");
+   fill_pathname_join(p, c2_dir, ".netplay", sizeof(p));
+   path_mkdir(p);
+   c2_file(src, p, "a", "srm");
+   save_plant(src, pattern, SRM_SIZE);
+   c2_start("a", "game a", bin);
+   c2_offered_once("find_netplay_subsystem_listed: netplay", src, exp, 8,
+         SAVE_FOUND_LISTED);   c2_close();
+
+   /* Not sorted by core, the session's memory is elsewhere */
+   c2_sorted                                     = false;
+   config_get_ptr()->bools.sort_savefiles_enable = false;
+   c2_file(exp, c2_saves, "b", "sav");
+   c2_file(src, c2_dir, "b", "sav");
+   save_plant(src, pattern, SRM_SIZE);
+   c2_file(p, c2_saves, "b", "eep");
+   memset(e, 0x11, sizeof(e));
+   save_plant(p, e, sizeof(e));
+   c2_file(bin, c2_roms, "b", "bin");
+   filestream_write_file(bin, "game b", 6);
+   /* As the menu: Close Content, Load Core, then the subsystem load */
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_new_core(core_path, NULL, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "find_netplay_subsystem_listed: no core");
+   ra_log_start();
+   log_mark = strlen(core_log());
+   CHECK(content_set_subsystem_by_name("pair"),
+         "find_netplay_subsystem_listed: no subsystem");
+   content_add_subsystem(bin);
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_subsystem_with_core(NULL, NULL, &info,
+            CORE_TYPE_PLAIN, NULL, NULL),
+         "find_netplay_subsystem_listed: %s did not start", bin);
+   run_until_ms(mode_ran, 10000);
+   CHECK(mode_ran(), "find_netplay_subsystem_listed: b did not run");
+   c2_offered_once("find_netplay_subsystem_listed: subsystem", src, exp, 8,
+         SAVE_FOUND_LISTED);
+   c2_siblings_done();
+   printf("[%s] find_netplay_subsystem_listed\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A state in another core's state folder: listed, never adopted */
+static void lane_find_states_listed(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   char own[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   c2_siblings();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, c2_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   fill_pathname_join(p, p, "Other Core", sizeof(p));
+   path_mkdir(p);
+   c2_file(src, p, "a", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   /* This session's own, not elsewhere */
+   fill_pathname_join(own, c2_root, "states/save_core", sizeof(own));
+   path_mkdir(own);
+   c2_file(own, own, "a", "state");
+   filestream_write_file(own, pattern, SRM_SIZE);
+   c2_file(exp, c2_dir, "a", "srm");
+   c2_start("a", "game a", bin);
+   c2_offered_once("find_states_listed", src, exp, 1, SAVE_FOUND_STATE);
+   c2_close();
+
+   /* An auto state alone */
+   filestream_delete(src);
+   strlcat(src, ".auto", sizeof(src));
+   filestream_write_file(src, pattern, SRM_SIZE);
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+   c2_start("a", "game a", bin);
+   c2_offered_once("find_states_listed: auto", src, exp, 1,
+         SAVE_FOUND_STATE);
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   c2_siblings_done();
+   printf("[%s] find_states_listed\n", failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -5693,6 +5821,8 @@ int main(int argc, char *argv[])
    lane_find_history_file();
    lane_find_backups_never_auto();
    lane_find_cut_name_not_offered();
+   lane_find_netplay_subsystem_listed();
+   lane_find_states_listed();
 #endif
    /* Last: it quits. */
    lane_quit();

@@ -6452,27 +6452,110 @@ static void runloop_save_find_names(struct save_find_input *in,
       in->m3u = strdup(content);
 }
 
-/* A folder discovery looks in, once; none past @room */
+/* A folder discovery looks in, once; none past @room, nor this
+ * session's own states folder */
 static void runloop_save_find_dir(struct save_find_input *in, size_t room,
-      const char *dir, const char *root, unsigned row)
+      const char *dir, const char *root, unsigned row, bool states)
 {
    if (     in->num_dirs < room
+         && !(states && string_is_equal(dir,
+               dir_get_ptr(RARCH_DIR_CURRENT_SAVESTATE)))
          && save_find_dir_init(in, &in->dirs[in->num_dirs], dir, root,
-            row))
+            row, states))
       in->num_dirs++;
 }
 
 /* Row @row: the layouts under @root; @s is scratch */
 static void runloop_save_find_layouts(struct save_find_input *in,
       size_t room, char *s, const char *root, const char *content_dir_name,
-      const char *core, bool plain, unsigned row)
+      const char *core, bool plain, unsigned row, bool states)
 {
    unsigned i;
    for (i = plain ? 0 : 1; i < 4; i++)
    {
       runloop_save_layout_dir(s, PATH_MAX_LENGTH, root, content_dir_name,
             core, (i & 2) != 0, (i & 1) != 0);
-      runloop_save_find_dir(in, room, s, root, row);
+      runloop_save_find_dir(in, room, s, root, row, states);
+   }
+}
+
+/* Rows 1-3 under @root, the content's folder when @beside, as saves or
+ * @states: this system's other cores' folders and history's, @root's
+ * layouts and those of its configured folder @conf when that is
+ * relative, the content's folder; @p and @rel are scratch */
+static void runloop_save_find_rows(struct save_find_input *in, size_t room,
+      char *p, char *rel, const char *root, bool beside, const char *conf,
+      const char *name, bool states)
+{
+   size_t i;
+   core_info_list_t *cores = NULL;
+   playlist_t *history     = g_defaults.content_history;
+   size_t num_history      = history ? playlist_size(history) : 0;
+   const char *content     = path_get(RARCH_PATH_CONTENT);
+   const char *core        = runloop_state.system.info.library_name;
+   const char *info_dir    = config_get_ptr()->paths.path_libretro_info;
+   core_info_get_list(&cores);
+   /* Row 1: this system's other cores' folders */
+   for (i = 0; in->system && *root && cores && i < cores->count; i++)
+   {
+      const core_info_t *c = &cores->list[i];
+      if (     string_is_equal(c->systemname, in->system)
+            && !string_is_empty(c->core_name)
+            && !core_info_core_file_id_is_equal(c->path,
+               path_get(RARCH_PATH_CORE)))
+      {
+         fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
+         runloop_save_find_dir(in, room, p, root, 1, states);
+      }
+   }
+   /* Row 1: the cores history ran this content with; an uninstalled
+    * one's folder is its info file's corename, which the task reads */
+   for (i = 0; *root && !string_is_empty(content) && i < num_history; i++)
+   {
+      core_info_t *c                     = NULL;
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(history, i, &entry);
+      if (!save_find_history_entry(entry, content,
+               path_get(RARCH_PATH_CORE)))
+         continue;
+      if (!core_info_find(entry->core_path, &c))
+         save_find_info_add(in, info_dir, entry->core_path);
+      else if (!string_is_empty(c->core_name))
+      {
+         fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
+         runloop_save_find_dir(in, room, p, root, 1, states);
+      }
+   }
+   /* Row 2, without the plain one beside the content: that is row 3 */
+   if (*root)
+   {
+      runloop_save_find_layouts(in, room, p, root, name, core, !beside, 2,
+            states);
+      /* The folders an archive member's folders once named */
+      for (i = 1; i < 4; i++)
+         if (runloop_save_name_old(p, PATH_MAX_LENGTH, root, beside,
+                  (i & 2) != 0, (i & 1) ? core : NULL))
+            runloop_save_find_dir(in, room, p, root, 2, states);
+   }
+   /* A relative configured folder, as the working directory placed it; a
+    * root still relative is that folder already */
+   if (     runloop_save_dir_relative(conf)
+         && path_is_absolute(root)
+         && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+         && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
+         && !string_is_equal(rel, root))
+      runloop_save_find_layouts(in, room, p, rel, name, core, true, 2,
+            states);
+   /* Row 3: the content's folder; an archive member's is the
+    * archive's */
+   if (!string_is_empty(content))
+   {
+      strlcpy(p, content, PATH_MAX_LENGTH);
+      path_basedir_wrapper(p);
+      runloop_save_find_dir(in, room, p, p, 3, states);
+      if (runloop_save_name_old(rel, PATH_MAX_LENGTH, p, true, false,
+               NULL))
+         runloop_save_find_dir(in, room, rel, p, 3, states);
    }
 }
 
@@ -6555,7 +6638,7 @@ static void runloop_save_find_defaults(struct save_find_input *in,
    for (i = 0; runloop_save_find_default(p, i, root); i++)
       if (*root)
          runloop_save_find_layouts(in, room, s, root, content_dir_name,
-               core, true, 4);
+               core, true, 4, false);
 }
 
 /* Row 7: an old cloud sync's backups of @path in @assets, when it is
@@ -6618,6 +6701,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    core_info_t *core_info       = NULL;
    core_info_list_t *cores      = NULL;
    size_t room                  = 0;
+   size_t rows                  = 0;
    const char *content          = path_get(RARCH_PATH_CONTENT);
    const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
    struct content_lend *lend    = runloop_st->save_find_lend;
@@ -6675,7 +6759,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    old = save_backups_old_roots(false);
    /* Row 6: the common locations, but this install's save folders and
     * the older ones */
-   if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
+   if (     (p = (char*)malloc(4 * PATH_MAX_LENGTH))
          && plat
          && (in->skip = string_list_new())
          && (common = string_list_new()))
@@ -6692,68 +6776,47 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          string_list_append(in->skip, old->elems[k].data, attr);
       save_find_common_roots(plat, false, in->skip, common);
    }
-   /* Row 1, this system's cores and history's; row 2's four layouts and
-    * the old folders' three; A30's four layouts; row 3 and its old
-    * folder; row 4's four defaults' four layouts; rows 5 and 6's four
-    * layouts each */
-   room = (cores ? cores->count : 0) + num_history + 4 + 3 + 4 + 1 + 1
-        + 4 * 4 + (old ? 4 * old->size : 0)
+   /* Rows 1-3, for saves and states: this system's cores and history's,
+    * row 2's four layouts, the old folders' three and A30's four, row 3
+    * and its old folder. Row 8, one per row 1-2 folder; row 4's four
+    * defaults' four layouts; rows 5 and 6's four layouts each. */
+   rows = (cores ? cores->count : 0) + num_history + 4 + 3 + 4 + 1 + 1;
+   room = 3 * rows + 4 * 4 + (old ? 4 * old->size : 0)
         + (common ? 4 * common->size : 0);
    if (     p
          && (in->dirs = (struct save_find_dir*)calloc(room,
                sizeof(*in->dirs))))
    {
-      size_t i;
+      size_t i, n;
       char name[NAME_MAX_LENGTH];
       char *save_root   = p + PATH_MAX_LENGTH;
       char *rel         = p + 2 * PATH_MAX_LENGTH;
+      char *state_root  = p + 3 * PATH_MAX_LENGTH;
       const char *core  = runloop_st->system.info.library_name;
-      const char *conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+      const char *states = dir_get_ptr(RARCH_DIR_SAVESTATE);
       settings_t *settings = config_get_ptr();
       const char *info_dir = settings->paths.path_libretro_info;
+      bool states_beside   = settings->bools.savestates_in_content_dir
+         || string_is_empty(states);
       name[0]           = '\0';
       if (beside)
          fill_pathname_basedir(save_root,
                runloop_st->runtime_content_path_basename, PATH_MAX_LENGTH);
       else
          strlcpy(save_root, root, PATH_MAX_LENGTH);
+      if (states_beside)
+         fill_pathname_basedir(state_root,
+               runloop_st->runtime_content_path_basename, PATH_MAX_LENGTH);
+      else
+         strlcpy(state_root, states, PATH_MAX_LENGTH);
+      if (runloop_save_roots[1] == RUNLOOP_SAVE_ROOT_NONE)
+         *state_root    = '\0';
       /* Even a name the root keeps: saves were once put there */
       if (*runloop_st->runtime_content_path_basename)
          fill_pathname_parent_dir_name(name,
                runloop_st->runtime_content_path_basename, sizeof(name));
-      /* Row 1: this system's other cores' folders */
-      for (i = 0; in->system && *save_root && cores
-            && i < cores->count; i++)
-      {
-         const core_info_t *c = &cores->list[i];
-         if (     string_is_equal(c->systemname, in->system)
-               && !string_is_empty(c->core_name)
-               && !core_info_core_file_id_is_equal(c->path,
-                  path_get(RARCH_PATH_CORE)))
-         {
-            fill_pathname_join(p, save_root, c->core_name, PATH_MAX_LENGTH);
-            runloop_save_find_dir(in, room, p, save_root, 1);
-         }
-      }
-      /* Row 1: the cores history ran this content with; an uninstalled
-       * one's folder is its info file's corename, which the task reads */
-      for (i = 0; *save_root && !string_is_empty(content)
-            && i < num_history; i++)
-      {
-         core_info_t *c                     = NULL;
-         const struct playlist_entry *entry = NULL;
-         playlist_get_index(history, i, &entry);
-         if (!save_find_history_entry(entry, content,
-                  path_get(RARCH_PATH_CORE)))
-            continue;
-         if (!core_info_find(entry->core_path, &c))
-            save_find_info_add(in, info_dir, entry->core_path);
-         else if (!string_is_empty(c->core_name))
-         {
-            fill_pathname_join(p, save_root, c->core_name, PATH_MAX_LENGTH);
-            runloop_save_find_dir(in, room, p, save_root, 1);
-         }
-      }
+      runloop_save_find_rows(in, room, p, rel, save_root, beside,
+            dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false);
       /* None loaded (a launch with content, a build without a menu):
        * the task reads its file as CMD_EVENT_HISTORY_INIT would */
       if (     !history && *save_root && !string_is_empty(content)
@@ -6769,46 +6832,40 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          in->core         = strdup(path_get(RARCH_PATH_CORE));
          in->info_dir     = strdup(info_dir);
       }
-      if (in->num_info || in->history)
-         in->save_root = strdup(save_root);
-      /* Row 2, without the plain one beside the content: that is row 3 */
-      if (*save_root)
-      {
-         runloop_save_find_layouts(in, room, p, save_root, name, core,
-               !beside, 2);
-         /* The folders an archive member's folders once named */
-         for (i = 1; i < 4; i++)
-            if (runloop_save_name_old(p, PATH_MAX_LENGTH, save_root, beside,
-                     (i & 2) != 0, (i & 1) ? core : NULL))
-               runloop_save_find_dir(in, room, p, save_root, 2);
-      }
-      /* A relative save folder, as the working directory placed it; a
-       * root still relative is that folder already */
-      if (     runloop_save_dir_relative(conf)
-            && path_is_absolute(save_root)
-            && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
-            && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
-            && !string_is_equal(rel, save_root))
-         runloop_save_find_layouts(in, room, p, rel, name, core, true, 2);
-      /* Row 3: the content's folder; an archive member's is the
-       * archive's */
-      if (!string_is_empty(content))
-      {
-         strlcpy(p, content, PATH_MAX_LENGTH);
-         path_basedir_wrapper(p);
-         runloop_save_find_dir(in, room, p, p, 3);
-         if (runloop_save_name_old(rel, PATH_MAX_LENGTH, p, true, false,
-                  NULL))
-            runloop_save_find_dir(in, room, rel, p, 3);
-      }
       if (plat)
          runloop_save_find_defaults(in, room, p, rel, plat, name, core);
       for (i = 0; old && i < old->size; i++)
          runloop_save_find_layouts(in, room, p, old->elems[i].data, name,
-               core, true, 5);
+               core, true, 5, false);
       for (i = 0; common && i < common->size; i++)
          runloop_save_find_layouts(in, room, p, common->elems[i].data, name,
-               core, true, 6);
+               core, true, 6, false);
+      /* Row 8: what netplay left in each row 1-2 folder (a row 2 layout
+       * may be listed as row 1), and a subsystem's memories under the
+       * running core's folder */
+      for (i = 0, n = in->num_dirs; i < n; i++)
+         if (in->dirs[i].row <= 2)
+         {
+            fill_pathname_join(p, in->dirs[i].dir, ".netplay",
+                  PATH_MAX_LENGTH);
+            runloop_save_find_dir(in, room, p, in->dirs[i].root, 8, false);
+         }
+      if (     *save_root && !string_is_empty(core)
+            && !path_is_empty(RARCH_PATH_SUBSYSTEM))
+      {
+         fill_pathname_join(p, save_root, core, PATH_MAX_LENGTH);
+         in->subsystem_dir = strdup(p);
+      }
+      if (*state_root)
+         runloop_save_find_rows(in, room, p, rel, state_root,
+               states_beside,
+               dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED), name, true);
+      if (in->num_info || in->history)
+      {
+         in->save_root  = strdup(save_root);
+         if (*state_root)
+            in->state_root = strdup(state_root);
+      }
    }
    free(p);
    free(strings);

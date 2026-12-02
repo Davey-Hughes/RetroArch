@@ -91,6 +91,8 @@ static const char *library_version = "1";
 /* typeboot: item 0's type at the next load. */
 static int boot_type;
 static unsigned runs;
+/* Loaded through the "pair" subsystem */
+static int special;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
 static void register_items(unsigned n);
@@ -358,11 +360,21 @@ static void register_items(unsigned n)
 }
 
 
+#define PAIR_SAV 0x101
+static const struct retro_subsystem_memory_info pair_memory[] = {
+   { "sav", PAIR_SAV } };
+static const struct retro_subsystem_rom_info pair_roms[] = {
+   { "B", "bin", true, false, true, pair_memory, 1 } };
+static const struct retro_subsystem_info pair[] = {
+   { "Pair", "pair", pair_roms, 1, 1 },
+   { NULL, NULL, NULL, 0, 0 } };
+
 void retro_set_environment(retro_environment_t cb)
 {
    bool no_game = false;
    environ_cb   = cb;
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+   cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)pair);
 }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
 void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
@@ -579,6 +591,7 @@ bool retro_load_game(const struct retro_game_info *game)
    char line[600];
 
    ran         = 0;
+   special     = 0;
    unloading   = 0;
    runs        = 0;
    busy        = 0;
@@ -645,8 +658,14 @@ bool retro_load_game(const struct retro_game_info *game)
    return environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 }
 
+/* "pair": its one rom as a game, its memory save RAM's */
 bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n)
-{ (void)t; (void)g; (void)n; return false; }
+{
+   if (t != pair[0].id || n != 1 || !retro_load_game(g))
+      return false;
+   special = 1;
+   return true;
+}
 
 /* An emulated power-off that writes the save, and a change to the eep
  * item, whose image is taken before. */
@@ -680,12 +699,16 @@ unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 /* Save RAM keeps answering for the frontend's other users. */
 void *retro_get_memory_data(unsigned id)
 {
+   if (id == PAIR_SAV)
+      return special ? wram : NULL;
    if (id == RETRO_MEMORY_RTC)
       return strcmp(mode, "rtc") ? NULL : rtc;
    return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram") ? wram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
+   if (id == PAIR_SAV)
+      return special ? WRAM_SIZE : 0;
    if (id == RETRO_MEMORY_RTC)
       return strcmp(mode, "rtc") ? 0 : sizeof(rtc);
    return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram")

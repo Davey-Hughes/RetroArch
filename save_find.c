@@ -119,6 +119,8 @@ struct save_find_state
    size_t skip_next;
    /* Uninstalled cores' info files read */
    size_t info;
+   /* Subsystem memories, then each states folder's two names */
+   size_t exact;
    /* The folder listed, its next entry; the next listing */
    struct string_list *listed;
    size_t entry;
@@ -289,6 +291,8 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   free(in->state_root);
+   free(in->subsystem_dir);
    for (i = 0; i < in->num_listings; i++)
       free(in->listings[i]);
    free(in->listings);
@@ -352,11 +356,12 @@ static void save_find_m3u(struct save_find_input *in)
 
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
-      unsigned row)
+      unsigned row, bool states)
 {
    size_t i;
    for (i = 0; i < in->num_dirs; i++)
-      if (string_is_equal(in->dirs[i].dir, dir))
+      if (     in->dirs[i].states == states
+            && string_is_equal(in->dirs[i].dir, dir))
          return false;
    memset(d, 0, sizeof(*d));
    if (!(d->dir = strdup(dir)) || !(d->root = strdup(root)))
@@ -366,7 +371,8 @@ bool save_find_dir_init(const struct save_find_input *in,
       return false;
    }
    d->row       = row;
-   d->all_names = row <= 3;
+   d->states    = states;
+   d->all_names = row <= 3 && !states;
    return true;
 }
 
@@ -466,15 +472,40 @@ static void save_find_history(struct save_find_state *st)
    in->history = NULL;
 }
 
+/* @d into @st's dirs at @at, own moving with them; @d freed when it
+ * could not */
+static void save_find_dir_insert(struct save_find_state *st,
+      struct save_find_dir *d, size_t at)
+{
+   struct save_find_dir *dirs;
+   unsigned char *own;
+   struct save_find_input *in = st->in;
+   /* own has a slot past the last dir */
+   if ((own = (unsigned char*)realloc(st->own, in->num_dirs + 2)))
+      st->own = own;
+   if (     !own
+         || !(dirs = (struct save_find_dir*)realloc(in->dirs,
+               (in->num_dirs + 1) * sizeof(*dirs))))
+   {
+      free(d->dir);
+      free(d->root);
+      return;
+   }
+   in->dirs = dirs;
+   memmove(&dirs[at + 1], &dirs[at], (in->num_dirs - at) * sizeof(*dirs));
+   memmove(&own[at + 1], &own[at], in->num_dirs + 1 - at);
+   dirs[at] = *d;
+   own[at]  = 0;
+   in->num_dirs++;
+}
+
 /* An info file's corename's folder joins row 1, ahead of the later
- * rows; before the search starts */
+ * rows, and the states' folders; before the search starts */
 static void save_find_info(struct save_find_state *st)
 {
    size_t at;
    char name[NAME_MAX_LENGTH];
    struct save_find_dir d;
-   struct save_find_dir *dirs;
-   unsigned char *own;
    void *buf                  = NULL;
    int64_t len                = 0;
    config_file_t *conf        = NULL;
@@ -490,31 +521,25 @@ static void save_find_info(struct save_find_state *st)
          name[0] = '\0';
       config_file_free(conf);
    }
-   if (!*name || string_is_empty(in->save_root))
+   if (!*name)
       return;
-   fill_pathname_join(st->path, in->save_root, name, PATH_MAX_LENGTH);
-   if (!save_find_dir_init(in, &d, st->path, in->save_root, 1))
-      return;
-   /* own has a slot past the last dir */
-   if ((own = (unsigned char*)realloc(st->own, in->num_dirs + 2)))
-      st->own = own;
-   if (     !own
-         || !(dirs = (struct save_find_dir*)realloc(in->dirs,
-               (in->num_dirs + 1) * sizeof(*dirs))))
+   if (!string_is_empty(in->save_root))
    {
-      free(d.dir);
-      free(d.root);
-      return;
+      fill_pathname_join(st->path, in->save_root, name, PATH_MAX_LENGTH);
+      if (save_find_dir_init(in, &d, st->path, in->save_root, 1, false))
+      {
+         at = 0;
+         while (at < in->num_dirs && in->dirs[at].row <= 1)
+            at++;
+         save_find_dir_insert(st, &d, at);
+      }
    }
-   in->dirs = dirs;
-   at       = 0;
-   while (at < in->num_dirs && dirs[at].row <= 1)
-      at++;
-   memmove(&dirs[at + 1], &dirs[at], (in->num_dirs - at) * sizeof(*dirs));
-   memmove(&own[at + 1], &own[at], in->num_dirs + 1 - at);
-   dirs[at] = d;
-   own[at]  = 0;
-   in->num_dirs++;
+   if (!string_is_empty(in->state_root))
+   {
+      fill_pathname_join(st->path, in->state_root, name, PATH_MAX_LENGTH);
+      if (save_find_dir_init(in, &d, st->path, in->state_root, 1, true))
+         save_find_dir_insert(st, &d, in->num_dirs);
+   }
 }
 
 #if defined(HAVE_COMPRESSION)
@@ -694,7 +719,8 @@ static void save_find_add(struct save_find_state *st, size_t file,
    }
    if (!row->core && d->row <= 2 && *path_basename(d->dir))
       row->core     = strdup(path_basename(d->dir));
-   if (at->size == in->files[file].mem_size && same_system)
+   if (     !(flags & SAVE_FOUND_STATE)
+         && at->size == in->files[file].mem_size && same_system)
       row->flags   |= SAVE_FOUND_LIKELY;
    st->list.num++;
 }
@@ -740,6 +766,68 @@ static bool save_find_cloud_backup(const char *name, const char *base)
       if (i == 6 ? name[i] != '-' : (name[i] < '0' || name[i] > '9'))
          return false;
    return !name[13];
+}
+
+/* The file at st->path, a row for @file in @d, unless it is listed */
+static void save_find_stat_add(struct save_find_state *st, size_t file,
+      const struct save_find_dir *d, unsigned flags)
+{
+   struct save_find_stat at;
+   if (save_find_listed(st, st->path, &at))
+      return;
+   at.mtime = 0;
+   if ((at.size = path_get_size(st->path)) > 0)
+   {
+      path_get_mtime(st->path, &at.mtime);
+      save_find_add(st, file, d, flags, &at);
+   }
+}
+
+/* Row 8's subsystem memories, then N.state and N.state.auto in each
+ * states folder, for the first missing file: one stat a call; false
+ * once none is left */
+static bool save_find_exact(struct save_find_state *st)
+{
+   struct save_find_dir d;
+   const struct save_find_input *in = st->in;
+   size_t first                     = 0;
+   while (first < in->num_files && !st->missing[first])
+      first++;
+   if (first == in->num_files)
+      return false;
+   for (; st->exact < in->num_files; st->exact++)
+   {
+      const struct save_find_file *f = &in->files[st->exact];
+      if (!f->subsystem || !st->missing[st->exact] || !in->subsystem_dir)
+         continue;
+      fill_pathname_join(st->path, in->subsystem_dir, path_basename(f->path),
+            PATH_MAX_LENGTH);
+      memset(&d, 0, sizeof(d));
+      d.dir = in->subsystem_dir;
+      d.row = 8;
+      save_find_stat_add(st, st->exact++, &d, SAVE_FOUND_LISTED);
+      return true;
+   }
+   for (; st->exact < in->num_files + 2 * in->num_dirs; st->exact++)
+   {
+      size_t k = st->exact - in->num_files;
+      if (!in->dirs[k / 2].states)
+         continue;
+      fill_pathname_join(st->path, in->dirs[k / 2].dir, in->names[0].stem,
+            PATH_MAX_LENGTH);
+      strlcat(st->path, in->player_tag, PATH_MAX_LENGTH);
+      if (strlcat(st->path, (k & 1) ? ".state.auto" : ".state",
+               PATH_MAX_LENGTH) < PATH_MAX_LENGTH)
+      {
+         /* Records are saves' only */
+         d      = in->dirs[k / 2];
+         d.root = NULL;
+         save_find_stat_add(st, first, &d, SAVE_FOUND_STATE);
+      }
+      st->exact++;
+      return true;
+   }
+   return false;
 }
 
 /* Row 7: one folder listed, or the stat of one name there that is a
@@ -893,6 +981,14 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
+/* Rows 7-8 and other discs' names: offered only */
+static unsigned save_find_flags(const struct save_find_input *in,
+      size_t dir, size_t name)
+{
+   return in->dirs[dir].row >= 7 || in->names[name].offer_only
+      ? SAVE_FOUND_LISTED : 0;
+}
+
 /* One stat, one path resolved, one folder listed, one expected, history
  * or info file read, one CRC slice or one copy (an .srm with its .rtc);
  * true once there is nothing left to do */
@@ -909,7 +1005,7 @@ static bool save_find_step(struct save_find_state *st)
       if (st->file >= in->num_files)
       {
          st->phase = SAVE_FIND_SEARCH;
-         return !per_file && !in->num_listings;
+         return !per_file && !in->num_listings && !in->subsystem_dir;
       }
       f = &in->files[st->file];
       if (!st->legacy)
@@ -958,8 +1054,8 @@ static bool save_find_step(struct save_find_state *st)
             return false;
          if (st->own[dir] != SAVE_FIND_OWN)
             save_find_add(st, st->next / per_file, &in->dirs[dir],
-                  in->names[(st->next / per_name) % in->num_names].offer_only
-                  ? SAVE_FOUND_LISTED : 0, &st->held);
+                  save_find_flags(in, dir,
+                     (st->next / per_name) % in->num_names), &st->held);
          st->held.size = 0;
          st->next++;
          return false;
@@ -971,7 +1067,7 @@ static bool save_find_step(struct save_find_state *st)
          size_t dir  = (st->next / per_dir) % in->num_dirs;
          size_t name = (st->next / per_name) % in->num_names;
          bool upper  = (st->next % per_name) != 0;
-         if (!st->missing[file])
+         if (!st->missing[file] || in->files[file].subsystem)
          {
             st->next = (file + 1) * per_file - 1;
             continue;
@@ -981,6 +1077,7 @@ static bool save_find_step(struct save_find_state *st)
          /* Past rows 1-3: N and the archive form, as written */
          if (     (   !in->dirs[dir].all_names
                    && (upper || (name && !in->names[name].base)))
+               || in->dirs[dir].states
                || st->own[dir] == SAVE_FIND_OWN
                || !save_find_candidate(st, file, dir, name, upper))
             continue;
@@ -1006,13 +1103,13 @@ static bool save_find_step(struct save_find_state *st)
                   return false;
                }
                save_find_add(st, file, &in->dirs[dir],
-                     in->names[name].offer_only ? SAVE_FOUND_LISTED : 0, &at);
+                     save_find_flags(in, dir, name), &at);
             }
          }
          st->next++;
          return false;
       }
-      if (save_find_listing(st))
+      if (save_find_exact(st) || save_find_listing(st))
          return false;
       st->phase = SAVE_FIND_MATCH;
       st->file  = 0;

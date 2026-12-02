@@ -337,6 +337,8 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   free(in->state_root);
+   free(in->subsystem_dir);
    for (i = 0; i < in->num_listings; i++)
       free(in->listings[i]);
    free(in->listings);
@@ -379,8 +381,11 @@ bool core_info_find(const char *core_path, core_info_t **core_info)
 uint32_t retroarch_get_flags(void) { return 0; }
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
-      unsigned row)
-{ (void)in; (void)d; (void)dir; (void)root; (void)row; return false; }
+      unsigned row, bool states)
+{
+   (void)in; (void)d; (void)dir; (void)root; (void)row; (void)states;
+   return false;
+}
 bool save_find_history_entry(const struct playlist_entry *e,
       const char *content, const char *core)
 { (void)e; (void)content; (void)core; return false; }

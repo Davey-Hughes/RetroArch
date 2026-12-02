@@ -8901,6 +8901,7 @@ bool event_save_find_files(struct save_find_input *in)
 {
    unsigned i;
    char *name;
+   char *stem;
    size_t k, n                 = 0;
    char *rec                   = NULL;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
@@ -8908,7 +8909,7 @@ bool event_save_find_files(struct save_find_input *in)
       + (set ? set->num_items : 0);
 
    if (     !room || !in->num_names
-         || !(rec = (char*)malloc(2 * PATH_MAX_LENGTH))
+         || !(rec = (char*)malloc(3 * PATH_MAX_LENGTH))
          || !(in->files = (struct save_find_file*)calloc(room,
                sizeof(*in->files))))
    {
@@ -8917,6 +8918,7 @@ bool event_save_find_files(struct save_find_input *in)
    }
    /* N with its player's tag */
    name = rec + PATH_MAX_LENGTH;
+   stem = rec + 2 * PATH_MAX_LENGTH;
    strlcpy(name, in->names[0].stem, PATH_MAX_LENGTH);
    strlcat(name, in->player_tag ? in->player_tag : "", PATH_MAX_LENGTH);
    for (i = 0; task_save_files && i < task_save_files->size; i++)
@@ -8930,13 +8932,21 @@ bool event_save_find_files(struct save_find_input *in)
       mem.data = NULL;
       mem.size = 0;
       core_get_memory(&mem);
+      /* A subsystem session's are named after their roms */
+      if (in->subsystem_dir)
+      {
+         strlcpy(stem, path_basename(task_save_files->elems[i].data),
+               PATH_MAX_LENGTH);
+         path_remove_extension(stem);
+      }
       /* A memory the core reports none of is not read at load; save
        * RAM is looked for anyway, as a core may size it later */
       if (     (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
             || !save_files_find_set(f, task_save_files->elems[i].data,
-               name, rec))
+               in->subsystem_dir ? stem : name, rec))
          continue;
-      f->rtc = type == RETRO_MEMORY_RTC;
+      f->rtc       = type == RETRO_MEMORY_RTC;
+      f->subsystem = in->subsystem_dir != NULL;
       if (mem.size)
          f->mem_size = (int64_t)mem.size;
       if (mem.size && mem.data)
