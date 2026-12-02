@@ -6381,6 +6381,20 @@ static void runloop_save_find_dir(struct save_find_input *in,
    in->num_dirs++;
 }
 
+/* Row 2: the layouts under @root; @s is scratch */
+static void runloop_save_find_layouts(struct save_find_input *in, char *s,
+      const char *root, const char *content_dir_name, const char *core,
+      bool plain)
+{
+   unsigned i;
+   for (i = plain ? 0 : 1; i < 4; i++)
+   {
+      runloop_save_layout_dir(s, PATH_MAX_LENGTH, root, content_dir_name,
+            core, (i & 2) != 0, (i & 1) != 0);
+      runloop_save_find_dir(in, s, root, 2);
+   }
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
  * movie starting, a disabled save load or no save root. It takes the
  * content's lend; else the CRC task does.
@@ -6417,28 +6431,51 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    in->lend       = lend;
    in->crc        = runloop_st->save_find_crc;
    in->has_crc    = runloop_st->save_find_has_crc;
-   in->player_tag = strdup("");
    if (     core_info_get_current_core(&core_info) && core_info
          && core_info->systemname)
       in->system  = strdup(core_info->systemname);
-   if (     (stem = strdup(path_basename(runloop_st->name.savefile)))
-         && (in->names = (struct save_find_name*)calloc(1,
-               sizeof(*in->names))))
+   /* N without its player's tag, which the task puts back on each name */
+   if ((stem = strdup(path_basename(runloop_st->name.savefile))))
    {
       path_remove_extension(stem);
-      in->names[0].stem = stem;
-      in->num_names     = 1;
-   }
-   else
+      if (     (in->names = (struct save_find_name*)calloc(1,
+                  sizeof(*in->names)))
+            && (in->names[0].stem = (char*)malloc(strlen(stem) + 1)))
+      {
+         save_find_player_tag(stem, in->names[0].stem, strlen(stem) + 1);
+         in->player_tag = strdup(stem + strlen(in->names[0].stem));
+         in->num_names  = 1;
+      }
       free(stem);
+   }
    core_info_get_list(&cores);
-   if (     (p = (char*)malloc(PATH_MAX_LENGTH))
+   /* Rows 1 and 3, and row 2's four layouts under two roots */
+   if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
          && (in->dirs = (struct save_find_dir*)calloc(
-               (cores ? cores->count : 0) + 1, sizeof(*in->dirs))))
+               (cores ? cores->count : 0) + 1 + 2 * 4, sizeof(*in->dirs))))
    {
       size_t i;
+      char name[NAME_MAX_LENGTH];
+      char *save_root   = p + PATH_MAX_LENGTH;
+      char *rel         = p + 2 * PATH_MAX_LENGTH;
+      const char *core  = runloop_st->system.info.library_name;
+      const char *conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+      /* As the save redirect has it: the content's folder when saves
+       * are kept beside it */
+      bool beside       =    config_get_ptr()->bools.savefiles_in_content_dir
+                          || string_is_empty(root);
+      name[0]           = '\0';
+      if (beside)
+         fill_pathname_basedir(save_root,
+               runloop_st->runtime_content_path_basename, PATH_MAX_LENGTH);
+      else
+         strlcpy(save_root, root, PATH_MAX_LENGTH);
+      /* Even a name the root keeps: saves were once put there */
+      if (*runloop_st->runtime_content_path_basename)
+         fill_pathname_parent_dir_name(name,
+               runloop_st->runtime_content_path_basename, sizeof(name));
       /* Row 1: this system's other cores' folders */
-      for (i = 0; in->system && !string_is_empty(root) && cores
+      for (i = 0; in->system && *save_root && cores
             && i < cores->count; i++)
       {
          const core_info_t *c = &cores->list[i];
@@ -6447,10 +6484,21 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
                && !core_info_core_file_id_is_equal(c->path,
                   path_get(RARCH_PATH_CORE)))
          {
-            fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
-            runloop_save_find_dir(in, p, root, 1);
+            fill_pathname_join(p, save_root, c->core_name, PATH_MAX_LENGTH);
+            runloop_save_find_dir(in, p, save_root, 1);
          }
       }
+      /* Row 2, without the plain one beside the content: that is row 3 */
+      if (*save_root)
+         runloop_save_find_layouts(in, p, save_root, name, core, !beside);
+      /* A relative save folder, as the working directory placed it */
+      if (     !string_is_empty(conf) && !path_is_absolute(conf)
+            && !PATH_CHAR_IS_SLASH(*conf) && !strchr(conf, ':')
+            && !string_is_equal(conf, "default")
+            && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+            && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
+            && !string_is_equal(rel, save_root))
+         runloop_save_find_layouts(in, p, rel, name, core, true);
       if (!string_is_empty(content))
       {
          fill_pathname_basedir(p, content, PATH_MAX_LENGTH);
@@ -12302,6 +12350,20 @@ bool runloop_save_dir_name_reserved(const char *name)
        || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core)
+{
+   size_t _len;
+   if (by_content && !string_is_empty(content_dir_name))
+      _len = fill_pathname_join_special(s, root, content_dir_name, len);
+   else
+      _len = strlcpy(s, root, len);
+   if (by_core && !string_is_empty(core))
+      _len = fill_pathname_join(s, s, core, len);
+   return _len;
+}
+
 #ifdef HAVE_COMPRESSION
 /* Named after a game, never its save: cue sheets, soft patches, text,
  * checksums, images and what RetroArch itself writes there */
@@ -12634,21 +12696,10 @@ void runloop_path_set_redirect(settings_t *settings,
                && *new_savefile_dir
                && runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE)
          {
-            /* Append content directory name to save location */
-            if (sort_savefiles_by_content && *content_dir_name)
-               fill_pathname_join_special(
-                     new_savefile_dir,
-                     intermediate_savefile_dir,
-                     content_dir_name,
-                     sizeof(new_savefile_dir));
-
-            /* Append library_name to the save location */
-            if (saves_by_core)
-               fill_pathname_join(
-                     new_savefile_dir,
-                     new_savefile_dir,
-                     sysinfo->library_name,
-                     sizeof(new_savefile_dir));
+            runloop_save_layout_dir(new_savefile_dir,
+                  sizeof(new_savefile_dir), intermediate_savefile_dir,
+                  content_dir_name, sysinfo->library_name,
+                  sort_savefiles_by_content, saves_by_core);
 
             runloop_save_dir_old(new_savefile_dir,
                   sizeof(new_savefile_dir), intermediate_savefile_dir,
@@ -12678,21 +12729,10 @@ void runloop_path_set_redirect(settings_t *settings,
                && *new_savestate_dir
                && runloop_save_roots[1] != RUNLOOP_SAVE_ROOT_NONE)
          {
-            /* Append content directory name to savestate location */
-            if (sort_savestates_by_content && *content_dir_name)
-               fill_pathname_join_special(
-                     new_savestate_dir,
-                     intermediate_savestate_dir,
-                     content_dir_name,
-                     sizeof(new_savestate_dir));
-
-            /* Append library_name to the savestate location */
-            if (states_by_core)
-               fill_pathname_join(
-                     new_savestate_dir,
-                     new_savestate_dir,
-                     sysinfo->library_name,
-                     sizeof(new_savestate_dir));
+            runloop_save_layout_dir(new_savestate_dir,
+                  sizeof(new_savestate_dir), intermediate_savestate_dir,
+                  content_dir_name, sysinfo->library_name,
+                  sort_savestates_by_content, states_by_core);
 
             runloop_save_dir_old(new_savestate_dir,
                   sizeof(new_savestate_dir), intermediate_savestate_dir,

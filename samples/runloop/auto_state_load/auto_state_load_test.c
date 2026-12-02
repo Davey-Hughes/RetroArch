@@ -341,6 +341,8 @@ void save_find_input_free(struct save_find_input *in)
 bool task_push_save_find(struct save_find_input *in)
 { save_find_input_free(in); return false; }
 void save_find_clear(void) { }
+unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
+{ strlcpy(rest, stem, len); return 0; }
 
 static void reset(unsigned frames, bool quirk)
 {

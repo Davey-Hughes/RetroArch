@@ -35,6 +35,9 @@
 #include "verbosity.h"
 #include "tasks/tasks_internal.h"
 
+/* A later console's tag on its save names (local multiplayer) */
+#define SAVE_FIND_PLAYER_TAG " (P%u)"
+
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
 
@@ -435,6 +438,75 @@ static bool save_find_step(struct save_find_state *st)
       st->file  = 0;
    }
    return save_find_match(st);
+}
+
+unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
+{
+   char tag[32];
+   int tag_len;
+   unsigned n      = 0;
+   size_t _len     = strlen(stem);
+   const char *d   = stem + _len;
+   const char *e;
+   /* The last number in @stem, whose tag must end it */
+   while (d > stem && (d[-1] < '0' || d[-1] > '9'))
+      d--;
+   e = d;
+   while (d > stem && d[-1] >= '0' && d[-1] <= '9')
+      d--;
+   if (     e > d && e - d < 10
+         && (n = (unsigned)strtoul(d, NULL, 10))
+         && (tag_len = snprintf(tag, sizeof(tag), SAVE_FIND_PLAYER_TAG, n))
+            > 0
+         && (size_t)tag_len < _len
+         && string_is_equal(stem + _len - tag_len, tag))
+      _len -= (size_t)tag_len;
+   else
+      n     = 0;
+   if (len)
+      strlcpy(rest, stem, _len < len ? _len + 1 : len);
+   return n;
+}
+
+/* Digits at *@p, moved past; false when there are none */
+static bool save_find_number(const char **p, unsigned *n)
+{
+   const char *s = *p;
+   for (*n = 0; *s >= '0' && *s <= '9' && s - *p < 9; s++)
+      *n = *n * 10 + (unsigned)(*s - '0');
+   if (s == *p)
+      return false;
+   *p = s;
+   return true;
+}
+
+bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
+      unsigned *disc, unsigned *of)
+{
+   const char *s;
+   for (s = stem; (s = strstr(s, " (Dis")); s++)
+   {
+      unsigned n;
+      unsigned m    = 0;
+      const char *p = s + 6;
+      if (     (s[5] != 'c' && s[5] != 'k') || *p++ != ' '
+            || !save_find_number(&p, &n))
+         continue;
+      if (!strncmp(p, " of ", 4))
+      {
+         p += 4;
+         if (!save_find_number(&p, &m))
+            continue;
+      }
+      if (*p != ')')
+         continue;
+      *at   = (size_t)(s - stem);
+      *end  = (size_t)(p + 1 - stem);
+      *disc = n;
+      *of   = m;
+      return true;
+   }
+   return false;
 }
 
 /* With threads all at once; without, one step per call */

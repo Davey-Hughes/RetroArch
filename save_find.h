@@ -102,6 +102,14 @@ struct save_find_input
    bool hashed;
 };
 
+/* Splits a trailing " (P<n>)" off @stem: @rest gets the stem without
+ * it; returns n, 0 when there is none ("Game (P2) x" has none) */
+unsigned save_find_player_tag(const char *stem, char *rest, size_t len);
+/* Finds a " (Disc N)" or " (Disk N)" tag, with an optional " of M":
+ * its start and end in @stem, N and M (0 when absent) */
+bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
+      unsigned *disc, unsigned *of);
+
 /* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
  * callback. False: @in freed, nothing held. */
 bool task_push_save_find(struct save_find_input *in);

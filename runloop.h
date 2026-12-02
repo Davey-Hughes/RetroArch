@@ -1259,6 +1259,13 @@ void runloop_save_root_set_config(const char *path);
  * no content or core folder right under a root takes one */
 bool runloop_save_dir_name_reserved(const char *name);
 
+/* A save or state folder under @root, joined as the save redirect
+ * does: root[/content dir][/core]. The caller checks @content_dir_name
+ * with runloop_save_dir_name_reserved(). */
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core);
+
 #ifdef HAVE_CLOUDSYNC
 /* Cloud sync, which walks only the main config's save and state
  * folders, is paused while one is set but is not a directory. */

@@ -3732,15 +3732,13 @@ static void lane_find_unload_while_held(void)
    c2_push("ua", "game ua", bin);
    c2_file(p, c2_saves, "ua", "eep");
    run_until_ms(discovery_held, 10000);
-   /* The load's own stats of the eep are done; the task's is next */
-   stats_watch(p);
-   for (i = 0; i < 10 && discovery_held() && !stats_of(p); i++)
+   /* The bait's is the search's last stat; the match ends the task */
+   stats_watch(bait);
+   for (i = 0; i < 20 && discovery_held() && !stats_of(bait); i++)
       task_queue_check();
-   task_queue_check();
-   task_queue_check();
-   CHECK(discovery_held() && stats_of(p),
+   CHECK(discovery_held() && stats_of(bait),
          "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(p));
+         discovery_held(), stats_of(bait));
    ra_log_start();
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
@@ -4229,6 +4227,201 @@ static void lane_find_rtc_with_srm(void)
    c2_siblings_done();
    printf("[%s] find_rtc_with_srm\n", failures == before ? "ok" : "FAIL");
 }
+/* A player's tag stays on every name: one console's save never stands
+ * for another's */
+static void lane_find_player_tag(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char p1[PATH_MAX_LENGTH];
+   char p2[PATH_MAX_LENGTH];
+   char rest[64];
+   size_t at       = 0;
+   size_t end      = 0;
+   unsigned n      = 0;
+   unsigned m      = 0;
+   unsigned before = failures;
+
+   CHECK(   save_find_player_tag("Game (Disc 1) (P2)", rest, sizeof(rest))
+            == 2
+         && string_is_equal(rest, "Game (Disc 1)"),
+         "find_player_tag: (P2): \"%s\"", rest);
+   CHECK(   save_find_player_tag("Game (P10)", rest, sizeof(rest)) == 10
+         && string_is_equal(rest, "Game"),
+         "find_player_tag: (P10): \"%s\"", rest);
+   CHECK(   save_find_player_tag("Game (P2) x", rest, sizeof(rest)) == 0
+         && string_is_equal(rest, "Game (P2) x"),
+         "find_player_tag: not at the end: \"%s\"", rest);
+   CHECK(   save_find_disc_tag("Game (Disk 2 of 3) (USA)", &at, &end, &n,
+               &m)
+         && n == 2 && m == 3 && at == 4 && end == 18,
+         "find_player_tag: disc %u of %u at %u-%u", n, m, (unsigned)at,
+         (unsigned)end);
+
+   c2_siblings();
+   /* P1's game: only P2's save elsewhere, with this content's record */
+   c2_file(exp, c2_dir, "a", "srm");
+   c2_file(p2, c2_other, "a (P2)", "srm");
+   filestream_write_file(p2, pattern, SRM_SIZE);
+   c2_record(p2, c2_saves, "game a", NULL);
+   c2_start("a", "game a", bin);
+   CHECK(!save_find_found() && !path_is_valid(exp),
+         "find_player_tag: P1: %u found, expected %s", found_num(),
+         path_is_valid(exp) ? "written" : "missing");
+   c2_close();
+   filestream_delete(p2);
+   c2_record_delete(p2, c2_saves);
+
+   /* P2's game: only P1's save elsewhere, with this content's record */
+   c2_file(exp, c2_dir, "a (P2)", "srm");
+   c2_file(p1, c2_other, "a", "srm");
+   filestream_write_file(p1, pattern, SRM_SIZE);
+   c2_record(p1, c2_saves, "game a (P2)", NULL);
+   c2_start("a (P2)", "game a (P2)", bin);
+   CHECK(!save_find_found() && !path_is_valid(exp),
+         "find_player_tag: P2: %u found, expected %s", found_num(),
+         path_is_valid(exp) ? "written" : "missing");
+   c2_close();
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+
+   /* ... and then its own too: only that one is copied */
+   filestream_write_file(p2, pattern, SRM_SIZE);
+   c2_record(p2, c2_saves, "game a (P2)", NULL);
+   c2_start("a (P2)", "game a (P2)", bin);
+   CHECK(   log_count("(copied)") == 1 && found_num() == 1
+         && file_holds(exp, pattern, SRM_SIZE),
+         "find_player_tag: P2's own: %u told, %u found, expected %s",
+         log_count("(copied)"), found_num(),
+         path_is_valid(exp) ? "differs" : "missing");
+   c2_siblings_done();
+   printf("[%s] find_player_tag\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Row 2: a save in another layout under the save root is offered, never
+ * copied */
+static void lane_find_layouts(void)
+{
+   static const char *const dirs[] = { "", "roms", "roms/save_core",
+      "save_core" };
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   unsigned before      = failures;
+
+   c2_setup();
+   for (i = 0; i < 4; i++)
+   {
+      /* Sorted by core, but for the last: per-core is another layout */
+      c2_sorted                             = i < 3;
+      settings->bools.sort_savefiles_enable = c2_sorted;
+      if (c2_sorted)
+         fill_pathname_join(c2_dir, c2_saves, "save_core", sizeof(c2_dir));
+      else
+         strlcpy(c2_dir, c2_saves, sizeof(c2_dir));
+      fill_pathname_join(d, c2_saves, dirs[i], sizeof(d));
+      path_mkdir(d);
+      path_mkdir(c2_dir);
+      c2_file(exp, c2_dir, "lay", "srm");
+      c2_file(src, d, "lay", "srm");
+      filestream_write_file(src, pattern, SRM_SIZE);
+      c2_start("lay", "game lay", bin);
+      l = save_find_found();
+      CHECK(   l && l->num == 1 && l->found[0].row == 2
+            && string_is_equal(l->found[0].path, src)
+            && !path_is_valid(exp) && log_count("(copied)") == 0,
+            "find_layouts: %s: %u found (%s, row %u), expected %s", src,
+            found_num(), l ? l->found[0].path : "",
+            l ? l->found[0].row : 0,
+            path_is_valid(exp) ? "written" : "missing");
+      c2_close();
+      filestream_delete(src);
+      filestream_delete(exp);
+      c2_record_delete(exp, c2_saves);
+   }
+   c2_sorted = false;
+   c2_done();
+   printf("[%s] find_layouts\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A30: a relative save folder, once under the working directory: what
+ * is there is found */
+static void lane_cwd_relative_candidate(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char cwd[PATH_MAX_LENGTH];
+   char kept[PATH_MAX_LENGTH];
+   char old[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char live[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_setup();
+   fill_pathname_join(cwd, c2_root, "cwd", sizeof(cwd));
+   fill_pathname_join(old, cwd, "saves", sizeof(old));
+   path_mkdir(old);
+   c2_file(src, old, "rel", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   /* "saves" lives under the config's folder */
+   fill_pathname_join(live, dir, "saves", sizeof(live));
+   path_mkdir(live);
+   strlcpy(c2_dir, live, sizeof(c2_dir));
+   strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), "saves",
+         DIR_MAX_LENGTH);
+   CHECK(getcwd(kept, sizeof(kept)) && !chdir(cwd),
+         "cwd_relative_candidate: no chdir");
+   c2_start("rel", "game rel", bin);
+   CHECK(!chdir(kept), "cwd_relative_candidate: no chdir back");
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].row == 2
+         && string_is_equal(l->found[0].path, src),
+         "cwd_relative_candidate: %u found: %s", found_num(),
+         l ? l->found[0].path : "");
+   c2_done();
+   tree_clear(live);
+   printf("[%s] cwd_relative_candidate\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Spec 6: content in a folder named "backups", sorted by content: the
+ * save that folder's name once put under the root is found */
+static void lane_find_reserved_content_dir(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char old[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   bool *by_content =
+      &config_get_ptr()->bools.sort_savefiles_by_content_enable;
+   unsigned before  = failures;
+
+   c2_setup();
+   fill_pathname_join(c2_roms, c2_root, SAVE_BACKUPS_DIR, sizeof(c2_roms));
+   fill_pathname_join(old, c2_saves, SAVE_BACKUPS_DIR, sizeof(old));
+   path_mkdir(c2_roms);
+   path_mkdir(old);
+   c2_file(exp, c2_saves, "res", "srm");
+   c2_file(src, old, "res", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   *by_content = true;
+   c2_start("res", "game res", bin);
+   *by_content = false;
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].row == 2
+         && string_is_equal(l->found[0].path, src) && !path_is_valid(exp),
+         "find_reserved_content_dir: %u found: %s, expected %s",
+         found_num(), l ? l->found[0].path : "",
+         path_is_valid(exp) ? "written" : "missing");
+   c2_done();
+   printf("[%s] find_reserved_content_dir\n",
+         failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -4453,6 +4646,10 @@ int main(int argc, char *argv[])
    lane_find_declined();
    lane_find_expected_appeared();
    lane_find_rtc_with_srm();
+   lane_find_player_tag();
+   lane_find_layouts();
+   lane_cwd_relative_candidate();
+   lane_find_reserved_content_dir();
 #endif
    /* Last: it quits. */
    lane_quit();
