@@ -2612,6 +2612,7 @@ static void note_root_kind(void)
    CHECK(save_backups_note_folders("/card/states", ROOT "/default", false,
          false));
    CHECK(count_of(folders, "\"root\": \"saves\"") == 1);
+   CHECK(count_of(folders, ROOT "/other\"") == 2);
    CHECK(save_backups_note_folders("/card/states", ROOT "/default", true,
          false));
    CHECK(save_backups_note_folders("/card/states", ROOT "/default", true,

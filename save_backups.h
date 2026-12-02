@@ -383,7 +383,7 @@ struct save_folders_note
  * read, each once; valid until its next call */
 const struct save_folders_note *save_backups_fallback_notes(size_t *num);
 /* Main thread: the next save_backups_note_folders() drops the notes
- * whose used folder is @gone */
+ * whose used folder is @gone, as listed */
 void save_backups_drop_notes(const char *gone);
 /* Main thread: the saves (or @states) folder of each entry but the
  * current one, as this load's save_backups_note_folders() read them;

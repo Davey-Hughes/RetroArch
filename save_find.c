@@ -69,6 +69,7 @@ static const struct save_find_platform *save_find_platform_set;
 enum save_find_phase
 {
    SAVE_FIND_FILES = 0,
+   SAVE_FIND_FALLBACK,
    SAVE_FIND_SEARCH,
    SAVE_FIND_MATCH
 };
@@ -121,6 +122,8 @@ struct save_find_state
    size_t info;
    /* Subsystem memories, then each states folder's two names */
    size_t exact;
+   /* The stand-in folders, then row 9's files, file x dir */
+   size_t fallback;
    /* The folder listed, its next entry; the next listing */
    struct string_list *listed;
    size_t entry;
@@ -304,6 +307,13 @@ void save_find_input_free(struct save_find_input *in)
    free(in->player_tag);
    free(in->m3u);
    free(in->system);
+   for (i = 0; i < in->num_fallbacks; i++)
+      free(in->fallbacks[i]);
+   free(in->fallbacks);
+   free(in->fallback_name);
+   for (i = 0; i < in->num_gone; i++)
+      free(in->gone[i]);
+   free(in->gone);
    string_list_free(in->skip);
    content_lend_return(in->lend);
    free(in);
@@ -529,7 +539,8 @@ static void save_find_info(struct save_find_state *st)
       if (save_find_dir_init(in, &d, st->path, in->save_root, 1, false))
       {
          at = 0;
-         while (at < in->num_dirs && in->dirs[at].row <= 1)
+         while (     at < in->num_dirs
+               && (in->dirs[at].row <= 1 || in->dirs[at].row == 9))
             at++;
          save_find_dir_insert(st, &d, at);
       }
@@ -830,6 +841,81 @@ static bool save_find_exact(struct save_find_state *st)
    return false;
 }
 
+/* A stand-in folder the task found gone */
+static bool save_find_gone(const struct save_find_input *in,
+      const char *dir)
+{
+   size_t i;
+   for (i = 0; i < in->num_gone; i++)
+      if (string_is_equal(in->gone[i], dir))
+         return true;
+   return false;
+}
+
+/* The file at @path holds what @expected holds, either compressed */
+static bool save_find_same(const char *path, const char *expected)
+{
+   bool same;
+   void *buf   = NULL;
+   int64_t len = 0;
+#if defined(HAVE_COMPRESSION)
+   if (!rzipstream_read_file(expected, &buf, &len))
+#else
+   if (!filestream_read_file(expected, &buf, &len))
+#endif
+      return false;
+   same = save_file_matches(path, buf, (size_t)len);
+   free(buf);
+   return same;
+}
+
+/* Row 9 (C3): one stat of each stand-in folder, a gone one to
+ * in->gone; then each file under each row 9 folder still there,
+ * offered when the file in place is missing or differs. One a call;
+ * false once none is left */
+static bool save_find_fallback(struct save_find_state *st)
+{
+   struct save_find_input *in = st->in;
+   size_t num                 = in->num_files * in->num_dirs;
+   if (st->fallback < in->num_fallbacks)
+   {
+      char **gone;
+      const char *dir = in->fallbacks[st->fallback++];
+      if (     !path_is_directory(dir)
+            && (gone = (char**)realloc(in->gone,
+                  (in->num_gone + 1) * sizeof(*gone))))
+      {
+         in->gone = gone;
+         if ((gone[in->num_gone] = strdup(dir)))
+            in->num_gone++;
+      }
+      return true;
+   }
+   for (; st->fallback - in->num_fallbacks < num; st->fallback++)
+   {
+      struct save_find_stat at;
+      size_t k                      = st->fallback - in->num_fallbacks;
+      size_t file                   = k / in->num_dirs;
+      const struct save_find_dir *d = &in->dirs[k % in->num_dirs];
+      if (d->row != 9 || save_find_gone(in, d->root))
+         continue;
+      fill_pathname_join(st->path, d->dir,
+            path_basename(in->files[file].path), PATH_MAX_LENGTH);
+      st->fallback++;
+      at.mtime = 0;
+      if (     !save_find_listed(st, st->path, &at)
+            && (at.size = path_get_size(st->path)) > 0
+            && (   st->missing[file]
+                || !save_find_same(st->path, in->files[file].path)))
+      {
+         path_get_mtime(st->path, &at.mtime);
+         save_find_add(st, file, d, SAVE_FOUND_FALLBACK, &at);
+      }
+      return true;
+   }
+   return false;
+}
+
 /* Row 7: one folder listed, or the stat of one name there that is a
  * copy of a missing file, never a cut one (C-D20); false once none is
  * left */
@@ -1004,8 +1090,9 @@ static bool save_find_step(struct save_find_state *st)
       const struct save_find_file *f;
       if (st->file >= in->num_files)
       {
-         st->phase = SAVE_FIND_SEARCH;
-         return !per_file && !in->num_listings && !in->subsystem_dir;
+         st->phase = SAVE_FIND_FALLBACK;
+         return    !per_file && !in->num_listings && !in->subsystem_dir
+                && !in->num_fallbacks;
       }
       f = &in->files[st->file];
       if (!st->legacy)
@@ -1027,6 +1114,13 @@ static bool save_find_step(struct save_find_state *st)
       if (!st->missing[st->file] || st->legacy++ == f->num_legacy)
          save_find_file_next(st);
       return false;
+   }
+
+   if (st->phase == SAVE_FIND_FALLBACK)
+   {
+      if (save_find_fallback(st))
+         return false;
+      st->phase = SAVE_FIND_SEARCH;
    }
 
    if (st->phase == SAVE_FIND_SEARCH)
@@ -1078,6 +1172,7 @@ static bool save_find_step(struct save_find_state *st)
          if (     (   !in->dirs[dir].all_names
                    && (upper || (name && !in->names[name].base)))
                || in->dirs[dir].states
+               || in->dirs[dir].row == 9
                /* A subsystem memory's there is row 8's */
                || (   in->files[file].subsystem
                    && string_is_equal(in->dirs[dir].dir, in->subsystem_dir))
@@ -1214,17 +1309,16 @@ static void save_find_handler(retro_task_t *task)
    } while (all);
 }
 
-/* The source's folder on screen, its full path in the log */
-static void save_find_copied_notice(const char *path)
+/* @msg naming @name on screen, @path in the log */
+static void save_find_notice(enum msg_hash_enums msg, const char *name,
+      const char *path)
 {
-   char dir[NAME_MAX_LENGTH];
    char s[NAME_MAX_LENGTH + 64];
    int _len;
    char *full;
-   const char *fmt = msg_hash_to_str(MSG_SAVE_FOUND_COPIED);
+   const char *fmt = msg_hash_to_str(msg);
    size_t len      = strlen(fmt) + strlen(path) + 1;
-   fill_pathname_parent_dir_name(dir, path, sizeof(dir));
-   if ((_len = snprintf(s, sizeof(s), fmt, dir)) > 0)
+   if ((_len = snprintf(s, sizeof(s), fmt, name)) > 0)
    {
       if ((size_t)_len >= sizeof(s))
          _len = (int)sizeof(s) - 1;
@@ -1239,6 +1333,27 @@ static void save_find_copied_notice(const char *path)
    }
 }
 
+/* The source's folder */
+static void save_find_copied_notice(const char *path)
+{
+   char dir[NAME_MAX_LENGTH];
+   fill_pathname_parent_dir_name(dir, path, sizeof(dir));
+   save_find_notice(MSG_SAVE_FOUND_COPIED, dir, path);
+}
+
+/* The configured save folder @dir by its own name */
+static void save_find_fallback_notice(const char *dir)
+{
+   char *s     = strdup(dir ? dir : "");
+   size_t _len = s ? strlen(s) : 0;
+   if (!s)
+      return;
+   while (_len > 1 && PATH_CHAR_IS_SLASH(s[_len - 1]))
+      s[--_len] = '\0';
+   save_find_notice(MSG_SAVE_FALLBACK_OFFER, path_basename(s), s);
+   free(s);
+}
+
 /* Main thread. A load other than the one it was pushed for, or none,
  * gets nothing. */
 static void save_find_callback(retro_task_t *task, void *task_data,
@@ -1246,6 +1361,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
 {
    size_t i;
    bool offered                = false;
+   bool fallback               = false;
    bool told                   = false;
    struct save_find_state *st  = (struct save_find_state*)task->state;
    struct save_find_input *in  = st->in;
@@ -1255,6 +1371,8 @@ static void save_find_callback(retro_task_t *task, void *task_data,
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
       return;
    save_find_clear();
+   for (i = 0; i < in->num_gone; i++)
+      save_backups_drop_notes(in->gone[i]);
    /* Before the release: the save load compares records with it */
    if (in->hashed)
       event_save_records_crc(in->got_crc, in->gen);
@@ -1274,7 +1392,9 @@ static void save_find_callback(retro_task_t *task, void *task_data,
       const struct save_found *row = &save_find_list.found[i];
       RARCH_LOG("[SRAM] Found \"%s\" for \"%s\".\n", row->path,
             row->expected);
-      if (!(row->flags & SAVE_FOUND_COPIED))
+      if (row->flags & SAVE_FOUND_FALLBACK)
+         fallback = true;
+      else if (!(row->flags & SAVE_FOUND_COPIED))
          offered = true;
       /* Its .srm names a copy, not the .rtc that came with it */
       else if (!told && !in->files[st->cands[i].file].rtc)
@@ -1283,6 +1403,8 @@ static void save_find_callback(retro_task_t *task, void *task_data,
          told = true;
       }
    }
+   if (fallback)
+      save_find_fallback_notice(in->fallback_name);
    if (offered)
    {
       const char *_msg = msg_hash_to_str(MSG_SAVES_FOUND_ELSEWHERE);

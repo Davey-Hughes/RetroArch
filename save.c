@@ -3886,7 +3886,7 @@ static void save_file_keep_recovery(unsigned slot)
 }
 
 /* @path holds @data, compared in place */
-static bool save_file_matches(const char *path, const void *data,
+bool save_file_matches(const char *path, const void *data,
       size_t len)
 {
 #if defined(HAVE_COMPRESSION)

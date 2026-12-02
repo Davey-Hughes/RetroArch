@@ -6682,6 +6682,54 @@ static void runloop_save_find_listings(struct save_find_input *in,
    free(s);
 }
 
+/* Row 9 (C3): each folder that stood in for the configured save folder
+ * @conf (resolved) and is not it, with the current layout; @s is
+ * scratch */
+static void runloop_save_find_fallbacks(struct save_find_input *in,
+      size_t room, char *s, const char *conf, const char *name,
+      const char *core)
+{
+   size_t i, k;
+   size_t num                            = 0;
+   const struct save_folders_note *notes = save_backups_fallback_notes(&num);
+   settings_t *settings                  = config_get_ptr();
+   bool by_content = settings->bools.sort_savefiles_by_content_enable;
+   /* As the save redirect lays the configured folder out */
+   const char *dir_name = runloop_save_dir_name_reserved(name) ? "" : name;
+   bool by_core         = settings->bools.sort_savefiles_enable
+      && (   string_is_empty(core) || !runloop_save_dir_name_reserved(core)
+          || (by_content && *dir_name));
+   for (i = 0; i < num; i++)
+   {
+      char **fallbacks;
+      const char *used = notes[i].used;
+      if (     notes[i].states || string_is_empty(used)
+            || string_is_equal(used, conf))
+         continue;
+      strlcpy(s, notes[i].configured, PATH_MAX_LENGTH);
+      runloop_save_root_resolve(s, PATH_MAX_LENGTH);
+      if (!string_is_equal(s, conf))
+         continue;
+      for (k = 0; k < in->num_fallbacks; k++)
+         if (string_is_equal(in->fallbacks[k], used))
+            break;
+      if (     k < in->num_fallbacks
+            || !(fallbacks = (char**)realloc(in->fallbacks,
+                  (in->num_fallbacks + 1) * sizeof(*fallbacks))))
+         continue;
+      in->fallbacks = fallbacks;
+      /* As listed: the note is dropped by it */
+      if (!(fallbacks[in->num_fallbacks] = strdup(used)))
+         continue;
+      in->num_fallbacks++;
+      runloop_save_layout_dir(s, PATH_MAX_LENGTH, used, dir_name, core,
+            by_content, by_core);
+      runloop_save_find_dir(in, room, s, used, 9, false);
+   }
+   if (in->num_fallbacks)
+      in->fallback_name = strdup(conf);
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
  * movie starting, a disabled save load or no save root. It takes the
  * content's lend; else the CRC task does.
@@ -6702,6 +6750,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    core_info_list_t *cores      = NULL;
    size_t room                  = 0;
    size_t rows                  = 0;
+   size_t num_notes             = 0;
    const char *content          = path_get(RARCH_PATH_CONTENT);
    const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
    struct content_lend *lend    = runloop_st->save_find_lend;
@@ -6781,8 +6830,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
     * and its old folder. Row 8, one per row 1-3 folder; row 4's four
     * defaults' four layouts; rows 5 and 6's four layouts each. */
    rows = (cores ? cores->count : 0) + num_history + 4 + 3 + 4 + 1 + 1;
+   save_backups_fallback_notes(&num_notes);
    room = 3 * rows + 4 * 4 + (old ? 4 * old->size : 0)
-        + (common ? 4 * common->size : 0);
+        + (common ? 4 * common->size : 0) + num_notes;
    if (     p
          && (in->dirs = (struct save_find_dir*)calloc(room,
                sizeof(*in->dirs))))
@@ -6815,6 +6865,15 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       if (*runloop_st->runtime_content_path_basename)
          fill_pathname_parent_dir_name(name,
                runloop_st->runtime_content_path_basename, sizeof(name));
+      /* Row 9 first: the rows after it skip its folders */
+      if (runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_CONFIGURED)
+      {
+         strlcpy(rel, dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED),
+               PATH_MAX_LENGTH);
+         runloop_save_root_resolve(rel, PATH_MAX_LENGTH);
+         if (*rel)
+            runloop_save_find_fallbacks(in, room, p, rel, name, core);
+      }
       runloop_save_find_rows(in, room, p, rel, save_root, beside,
             dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), name, false);
       /* None loaded (a launch with content, a build without a menu):

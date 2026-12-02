@@ -128,6 +128,15 @@ struct save_find_input
    uint32_t got_crc;    /* the task's CRC of lend, when hashed */
    bool has_crc;
    bool hashed;
+   /* C3: the folders that stood in for the configured save folder, as
+    * save_backups_fallback_notes() lists them; each one's row 9 dir has
+    * the current layout */
+   char **fallbacks;
+   size_t num_fallbacks;
+   char *fallback_name; /* the configured save folder, for the notice */
+   /* The task's: the fallbacks that are gone */
+   char **gone;
+   size_t num_gone;
 };
 
 enum save_find_os
