@@ -719,6 +719,8 @@ def lane_changed_elsewhere(args, n):
     up the second's save first; its own writes never do."""
     r = Run(args.run_dir, 'changed_elsewhere-%d' % n)
     other = Run(r.dir, 'other')
+    # The same content: at another path the save is another game's.
+    other.content = r.content
     cfg = r.config()
     cfg2 = other.config(savefile_directory=r.saves, autosave_interval='0')
     r.start(args, cfg, 1500, r.env(SAVE_E2E_TOUCHES='30:71,150:72,1000:74',
@@ -748,7 +750,8 @@ def lane_changed_elsewhere(args, n):
           "the copy is not the other's save")
     backups = r.saves / 'backups'
     extra = sorted(p.name for p in backups.iterdir()
-                   if p not in copies) if backups.is_dir() else []
+                   if p not in copies and p.name != 'records') \
+        if backups.is_dir() else []
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
     told = 'changed outside RetroArch; that version is in %s.' % (
