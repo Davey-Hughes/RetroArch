@@ -3920,18 +3920,20 @@ static void c2_siblings_done(void)
    c2_done();
 }
 
-/* @path's record under @root: written by Other Core for content
- * @text (no CRC when NULL), declining @declined when not NULL */
-static void c2_record(const char *path, const char *root, const char *text,
+/* @path's record under @root: written by Other Core, as "other_core",
+ * for @system's content @text (no CRC when NULL), declining @declined
+ * when not NULL */
+static void c2_record_as(const char *path, const char *root,
+      const char *system, const char *text,
       const struct save_record_declined *declined)
 {
    char rec[PATH_MAX_LENGTH];
    struct save_record r;
    memset(&r, 0, sizeof(r));
    r.save          = (char*)path;
-   r.core_name     = (char*)"Other Core";
+   r.core_name     = (char*)"other_core";
    r.core_version  = (char*)"1";
-   r.system        = (char*)"Save Test";
+   r.system        = (char*)system;
    r.content_size  = -1;
    r.type_size     = -1;
    r.type_cut_size = -1;
@@ -3948,6 +3950,12 @@ static void c2_record(const char *path, const char *root, const char *text,
    CHECK(   save_backups_record_path_in(rec, sizeof(rec), root, path)
          && save_backups_record_write(rec, &r, NULL, false),
          "%s: no record", path);
+}
+
+static void c2_record(const char *path, const char *root, const char *text,
+      const struct save_record_declined *declined)
+{
+   c2_record_as(path, root, "Save Test", text, declined);
 }
 
 static void c2_record_delete(const char *path, const char *root)
@@ -3974,17 +3982,21 @@ static void loaded_line(char *s, size_t len, const unsigned char *data)
 }
 
 /* The only save, in Other Core's folder with a record of this content:
- * copied before the first frame, the source untouched */
+ * copied before the first frame, the source untouched; the CRC
+ * discovery hashed reaches the copy's record */
 static void lane_find_sibling_core(void)
 {
    char bin[PATH_MAX_LENGTH];
    char exp[PATH_MAX_LENGTH];
    char src[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
    char line[64];
+   struct save_record r;
    const struct save_found_list *l;
    const char *loaded;
    const char *run;
    int64_t src_mtime;
+   bool got;
    unsigned before = failures;
 
    c2_siblings();
@@ -4007,9 +4019,22 @@ static void lane_find_sibling_core(void)
          core_log() + log_mark);
    CHECK(   log_count("(copied)") == 1 && l
          && (l->found[0].flags & SAVE_FOUND_COPIED)
-         && string_is_equal(l->found[0].core, "Other Core"),
-         "find_sibling_core: %u told, %u found", log_count("(copied)"),
-         found_num());
+         && string_is_equal(l->found[0].core, "other_core"),
+         "find_sibling_core: %u told, %u found, core %s",
+         log_count("(copied)"), found_num(),
+         l && l->found[0].core ? l->found[0].core : "");
+   save_changed(5);
+   queue_wait();
+   c2_close();
+   memset(&r, 0, sizeof(r));
+   got =    save_backups_record_path_in(rec, sizeof(rec), c2_saves, exp)
+         && save_backups_record_read(rec, &r);
+   CHECK(   got && r.has_crc
+         && r.crc == encoding_crc32(0, (const uint8_t*)"game sib", 8),
+         "find_sibling_core: the copy's record %s %08x",
+         got ? "has" : "missing", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
    c2_siblings_done();
    printf("[%s] find_sibling_core\n", failures == before ? "ok" : "FAIL");
 }
@@ -4061,6 +4086,17 @@ static void lane_find_size_only(void)
          && string_is_equal(l->found[0].core, "Other Core")
          && !path_is_valid(exp),
          "find_size_only: %u found, likely %d", found_num(),
+         l && (l->found[0].flags & SAVE_FOUND_LIKELY));
+   c2_close();
+
+   /* A record naming another system: not likely */
+   filestream_delete(exp);
+   c2_record_as(src, c2_saves, "Other System", NULL, NULL);
+   c2_start("size", "game size", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && !(l->found[0].flags & SAVE_FOUND_LIKELY)
+         && !path_is_valid(exp),
+         "find_size_only: other system: %u found, likely %d", found_num(),
          l && (l->found[0].flags & SAVE_FOUND_LIKELY));
    c2_siblings_done();
    printf("[%s] find_size_only\n", failures == before ? "ok" : "FAIL");

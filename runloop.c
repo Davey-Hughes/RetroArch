@@ -6568,7 +6568,7 @@ static bool event_init_content(
             borrow         = lend != NULL;
       }
       event_save_records_session(&s);
-      /* For discovery, which hands it on to task_push_save_crc() */
+      /* For discovery, which hashes it or hands it to the CRC task */
       if (borrow)
          runloop_st->save_find_lend = lend;
       else

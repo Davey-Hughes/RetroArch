@@ -10,6 +10,7 @@ cores only: make CC=x86_64-w64-mingw32-gcc save_e2e_core.dll save_core.dll.
   run.py --retroarch ./retroarch --run-dir <dir> [--lane L] [--runs N]
 """
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -19,6 +20,7 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 try:
@@ -1970,6 +1972,56 @@ def lane_find_hold_main_loop(args, n):
     return r, failures
 
 
+def lane_find_sibling_core(args, n):
+    """The only save, in another core's folder of this system with a
+    record of this content: copied to the expected path before the
+    first frame, the source untouched."""
+    r = Run(args.run_dir, 'find_sibling_core-%d' % n)
+    content = pattern(121, 4096)
+    r.content.write_bytes(content)
+    cores, info = r.dir / 'cores', r.dir / 'info'
+    cores.mkdir()
+    info.mkdir()
+    # An info file is named by core file id: save_e2e_core is save_e2e.
+    shutil.copy(args.core, cores / args.core.name)
+    (cores / ('other_core_libretro' + args.core.suffix)).write_bytes(b'')
+    for name, core in (('save_e2e', 'save_e2e'),
+                       ('other_core_libretro', 'Other Core')):
+        (info / (name + '.info')).write_text(
+            'corename = "%s"\nsystemname = "Save Test"\n' % core)
+    src = r.saves / 'Other Core' / 'game.srm'
+    src.parent.mkdir()
+    src.write_bytes(pattern(122))
+    rec = r.saves / 'backups' / 'records' / 'Other Core' / 'game.srm.json'
+    rec.parent.mkdir(parents=True)
+    rec.write_text(json.dumps({
+        'version': 1, 'save': str(src),
+        'content': {'crc32': '%08x' % zlib.crc32(content),
+                    'path': str(r.content), 'size': len(content)},
+        'core': {'name': 'other_core', 'version': '1',
+                 'system': 'Save Test'}}))
+    mtime = src.stat().st_mtime_ns
+    expected, first = r.saves / 'save_e2e' / 'game.srm', r.dir / 'first-run'
+    cfg = r.config(libretro_directory=cores, libretro_info_path=info,
+                   sort_savefiles_enable='true')
+    r.start(args, cfg, 60, r.env(SAVE_E2E_IN_MEMORY=1,
+                                 SAVE_E2E_FIRST_RUN=first))
+    rc = r.wait(60)
+    log = log_text(r)
+    failures = []
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    check(failures, expected.exists()
+          and expected.read_bytes() == pattern(122),
+          'expected %s' % ('differs' if expected.exists() else 'missing'))
+    check(failures, src.read_bytes() == pattern(122)
+          and src.stat().st_mtime_ns == mtime, 'the source changed')
+    check(failures, first.exists() and first.read_bytes() == pattern(122),
+          'the first frame ran without the copy')
+    check(failures, log.count('(copied)') == 1,
+          '%d "(copied)" lines' % log.count('(copied)'))
+    return r, failures
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
@@ -2016,6 +2068,7 @@ LANES = {
     'unload_override_after_held': lane_unload_override_after_held,
     'unload_bypass_after_held': lane_unload_bypass_after_held,
     'find_hold_main_loop': lane_find_hold_main_loop,
+    'find_sibling_core': lane_find_sibling_core,
 }
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',

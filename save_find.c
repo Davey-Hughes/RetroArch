@@ -333,8 +333,8 @@ static void save_find_copy(struct save_find_state *st, size_t r)
    }
 }
 
-/* The sure matches: one CRC slice or one copy per call; true once
- * none is left */
+/* The sure matches: one CRC slice or one copy (an .srm with its
+ * .rtc) per call; true once none is left */
 static bool save_find_match(struct save_find_state *st)
 {
    struct save_find_input *in = st->in;
@@ -377,8 +377,8 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* One stat, one expected file read, one CRC slice or one copy; true
- * once there is nothing left to do */
+/* One stat, one expected file read, one CRC slice or one copy (an
+ * .srm with its .rtc); true once there is nothing left to do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;

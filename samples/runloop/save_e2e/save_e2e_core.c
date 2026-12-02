@@ -9,7 +9,8 @@
  * SAVE_E2E_RTC=n: an RTC of n bytes (seed SAVE_E2E_SEED + 1), reported
  *    with save RAM.
  * SAVE_E2E_IGNORE_LOAD=1: a state load reports success, changes nothing.
- * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there. */
+ * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there.
+ * SAVE_E2E_IN_MEMORY=1: the content comes in memory (need_fullpath off). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +69,7 @@ RETRO_API void retro_get_system_info(struct retro_system_info *info)
    info->library_name     = "save_e2e";
    info->library_version  = "1";
    info->valid_extensions = "bin";
-   info->need_fullpath    = true;
+   info->need_fullpath    = !env_long("SAVE_E2E_IN_MEMORY", 0);
 }
 
 RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
