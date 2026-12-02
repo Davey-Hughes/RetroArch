@@ -6345,6 +6345,17 @@ void runloop_save_load_release(uint8_t bit)
    runloop_state.save_load_hold &= (uint8_t)~bit;
 }
 
+#ifdef HAVE_NETWORKING
+/* A netplay client: its save RAM is the host's */
+static bool runloop_netplay_client(void)
+{
+   return     netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
+         && !netplay_driver_ctl(
+               RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL);
+}
+#endif
+
 static bool event_init_content(
       runloop_state_t *runloop_st,
       settings_t *settings,
@@ -6402,6 +6413,14 @@ static bool event_init_content(
          s.system    = core_info->systemname;
       s.content_path = path_get(RARCH_PATH_CONTENT);
       s.content_size = -1;
+#ifdef HAVE_NETWORKING
+      s.off          = runloop_netplay_client();
+#endif
+#ifdef HAVE_BSV_MOVIE
+      if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_START_RECORDING
+               | BSV_FLAG_MOVIE_START_PLAYBACK))
+         s.off       = true;
+#endif
       event_save_records_session(&s);
    }
    {
@@ -12535,10 +12554,7 @@ void runloop_path_set_redirect(settings_t *settings,
 
 #ifdef HAVE_NETWORKING
    /* A netplay client's save RAM is the host's: no recovery files */
-   if (      runloop_save_folder_off
-         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+   if (runloop_save_folder_off && runloop_netplay_client())
    {
       runloop_save_folder_off   = false;
       runloop_save_folder_seed  = false;
@@ -12546,10 +12562,8 @@ void runloop_path_set_redirect(settings_t *settings,
    }
 
    /* Special save directory for netplay clients. */
-   if (      runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
-         &&  netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-         && !netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+   if (     runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE
+         && runloop_netplay_client())
    {
       fill_pathname_join(new_savefile_dir,
             new_savefile_dir, ".netplay",

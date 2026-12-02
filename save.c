@@ -90,6 +90,8 @@ enum save_file_flags
    SAVE_FILE_BACKUP_FAILED      = (1 << 2),
    SAVE_FILE_BACKUP_NOTICED     = (1 << 3),
    SAVE_FILE_UNREADABLE_NOTICED = (1 << 4),
+   /* Its other-content copy is made */
+   SAVE_FILE_OTHER_COPIED       = (1 << 5),
    SAVE_FILE_WRITE_FAILED       = (1 << 6),
    SAVE_FILE_WRITE_NOTICED      = (1 << 7),
    SAVE_FILE_RECOVERY_NOTICED   = (1 << 8),
@@ -111,7 +113,12 @@ enum save_file_flags
     * false, and no true answer since was for that image */
    SAVE_FILE_HOLDS_TORN         = (1 << 20),
    /* A failed write of its record was logged */
-   SAVE_FILE_RECORD_WARNED      = (1 << 21)
+   SAVE_FILE_RECORD_WARNED      = (1 << 21),
+   SAVE_FILE_OTHER_NOTICED      = (1 << 22),
+   /* Unpaid core-changed copies: its record's, a type change's. One
+    * copy pays both. */
+   SAVE_FILE_RECORD_OWES        = (1 << 23),
+   SAVE_FILE_TYPE_OWES          = (1 << 24)
 };
 
 /* Saving off for want of a folder: main thread only */
@@ -176,6 +183,8 @@ struct save_file
    retro_atomic_int_t type_place;
    /* The place of the last cut copy (SAVE_FILE_CUT_COPIED) */
    retro_atomic_int_t cut_place;
+   /* The place of the last other-content copy (SAVE_FILE_OTHER_COPIED) */
+   retro_atomic_int_t other_place;
    /* enum save_file_held; held_path is the hold's own (BUSY), others
     * know its file by held_place and held_name, set before MADE */
    retro_atomic_int_t held;
@@ -297,6 +306,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_int_init(&f->copy_place, 0);
    retro_atomic_int_init(&f->type_place, 0);
    retro_atomic_int_init(&f->cut_place, 0);
+   retro_atomic_int_init(&f->other_place, 0);
    retro_atomic_int_init(&f->held, SAVE_FILE_HELD_NONE);
    retro_atomic_int_init(&f->copy_failed, 0);
    retro_atomic_int_init(&f->era, 0);
@@ -412,11 +422,15 @@ static void save_file_records_close(void)
 #define SAVE_FILE_OWED    (SAVE_FILE_REASONS \
       | (SAVE_FILE_REASONS << SAVE_FILE_PAYING))
 
-/* @bits: 1 << enum save_backup_reason each */
+/* @bits: 1 << enum save_backup_reason each. A core-changed one is a
+ * type change's: the record's is owed by save_file_record_compare(). */
 static void save_file_owe_bits(struct save_file *f, int bits)
 {
-   if (f && bits)
-      retro_atomic_fetch_or_int(&f->owed, bits);
+   if (!f || !bits)
+      return;
+   if (bits & (1 << SAVE_BACKUP_CORE_CHANGED))
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_TYPE_OWES);
+   retro_atomic_fetch_or_int(&f->owed, bits);
 }
 
 static void save_file_owe(struct save_file *f,
@@ -912,6 +926,7 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
    for (r = 0; r < SAVE_BACKUP_REASON_LAST; r++)
    {
       int now;
+      int took     = 0;
       unsigned seq = 0;
       int mark     = 1 << (r + SAVE_FILE_PAYING);
       enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
@@ -931,11 +946,18 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
          return false;
       if (!(now & (1 << r)))
          continue;
+      /* One core-changed copy pays the record's and a type change's */
+      if (r == SAVE_BACKUP_CORE_CHANGED)
+         took = retro_atomic_fetch_and_int(&f->flags,
+               ~(SAVE_FILE_RECORD_OWES | SAVE_FILE_TYPE_OWES))
+            & (SAVE_FILE_RECORD_OWES | SAVE_FILE_TYPE_OWES);
       res = save_backups_copy_file_at(path, (enum save_backup_reason)r,
             sync, save_file_seq(f, r, &seq), &place);
       save_file_copied(f, res);
       if (res == SAVE_BACKUP_FAILED)
       {
+         if (took)
+            retro_atomic_fetch_or_int(&f->flags, took);
          retro_atomic_fetch_or_int(&f->owed, 1 << r);
          retro_atomic_fetch_and_int(&f->owed, ~mark);
          if (unpaid)
@@ -975,8 +997,14 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
          else
             retro_atomic_store_release_int(&f->copy_place, (int)place);
       }
-      if (r == SAVE_BACKUP_CORE_CHANGED && res == SAVE_BACKUP_MADE)
+      if (     (took & SAVE_FILE_TYPE_OWES)
+            && res == SAVE_BACKUP_MADE)
          retro_atomic_store_release_int(&f->type_place, (int)place + 1);
+      if (r == SAVE_BACKUP_OTHER_CONTENT && res == SAVE_BACKUP_MADE)
+      {
+         retro_atomic_store_release_int(&f->other_place, (int)place);
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_OTHER_COPIED);
+      }
       if (r == SAVE_BACKUP_CUT && res == SAVE_BACKUP_MADE)
       {
          retro_atomic_store_release_int(&f->cut_place, (int)place);
@@ -1015,6 +1043,18 @@ static bool save_file_pay(struct save_file *f, const char *path,
    }
    return save_file_pay_owed(f, path, data, len, sync, hold, era, changed,
          unpaid, skip);
+}
+
+/* An image of @f's file copied for @why: @f owes that copy no more,
+ * but for the record's core-changed copy, which is of the file. */
+static void save_file_image_paid(struct save_file *f,
+      enum save_backup_reason why)
+{
+   if (     why == SAVE_BACKUP_CORE_CHANGED
+         && (retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_TYPE_OWES)
+            & SAVE_FILE_RECORD_OWES))
+      return;
+   retro_atomic_fetch_and_int(&f->owed, ~(1 << why));
 }
 
 /* On screen with the file's name, and @dir for a second %s; with
@@ -1071,6 +1111,16 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    save_file_notice_in(msg, path,
          save_file_place_dir(dir, path, place, own), log);
    free(dir);
+}
+
+/* Once a session, after its other-content copy */
+static void save_file_other_notice(struct save_file *f, const char *path,
+      bool log)
+{
+   if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_OTHER_NOTICED)
+            & SAVE_FILE_OTHER_NOTICED))
+      save_file_place_notice(MSG_SAVE_OTHER_CONTENT, path,
+            retro_atomic_load_acquire_int(&f->other_place), true, log);
 }
 
 /* While a save of the files writes: the recovery files it named, not
@@ -2058,7 +2108,7 @@ static void autosave_take_copy(autosave_t *save)
    }
    else
    {
-      retro_atomic_fetch_and_int(&save->file->owed, ~(1 << why));
+      save_file_image_paid(save->file, why);
       if (res == SAVE_BACKUP_MADE)
       {
          RARCH_LOG("[SRAM] Backed up \"%s\" (%s) before writing it.\n",
@@ -2616,7 +2666,8 @@ static void save_file_check_notices(struct save_file *f, const char *path,
    const int raised = SAVE_FILE_BACKUP_FAILED | SAVE_FILE_BACKUP_HELD
       | SAVE_FILE_WRITE_FAILED
       | SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_FLUSH_LOST
-      | SAVE_FILE_CHANGED_ELSEWHERE | SAVE_FILE_CUT_COPIED;
+      | SAVE_FILE_CHANGED_ELSEWHERE | SAVE_FILE_CUT_COPIED
+      | SAVE_FILE_OTHER_COPIED;
    if (     !f
          || !(retro_atomic_load_acquire_int(&f->flags) & raised))
       return;
@@ -2645,6 +2696,8 @@ static void save_file_check_notices(struct save_file *f, const char *path,
    if (flags & SAVE_FILE_CUT_COPIED)
       save_file_place_notice(MSG_SAVE_RAM_CUT_COPIED, path,
             retro_atomic_load_acquire_int(&f->cut_place), true, log);
+   if (flags & SAVE_FILE_OTHER_COPIED)
+      save_file_other_notice(f, path, log);
 }
 
 /**
@@ -3983,6 +4036,10 @@ static bool content_save_image(struct save_file *f, const char *path,
             & SAVE_FILE_CUT_COPIED))
       save_file_place_notice(MSG_SAVE_RAM_CUT_COPIED, path,
             retro_atomic_load_acquire_int(&f->cut_place), true, true);
+   if (     f
+         && (retro_atomic_fetch_and_int(&f->flags, ~SAVE_FILE_OTHER_COPIED)
+            & SAVE_FILE_OTHER_COPIED))
+      save_file_other_notice(f, path, true);
 
    if (!sync)
       save_files_unsynced = true;
@@ -4576,7 +4633,8 @@ static bool save_file_owes_type(struct save_file *f, const char *path)
                == SAVE_BACKUP_CORE_CHANGED)
             copying = true;
       }
-   return !copying && f && (retro_atomic_load_acquire_int(&f->owed) & type);
+   return !copying && f && (retro_atomic_load_acquire_int(&f->flags)
+         & SAVE_FILE_TYPE_OWES);
 }
 
 /* An item filled from the newest image waiting for @path: that image
@@ -4679,8 +4737,9 @@ static bool save_file_type_unpaid(struct save_file *f)
                    && o->copy_reason == SAVE_BACKUP_CORE_CHANGED)))
          return true;
    }
-   return (retro_atomic_load_acquire_int(&f->owed)
-         & (type | (type << SAVE_FILE_PAYING))) != 0;
+   return    (retro_atomic_load_acquire_int(&f->flags) & SAVE_FILE_TYPE_OWES)
+          || (retro_atomic_load_acquire_int(&f->owed)
+             & (type << SAVE_FILE_PAYING));
 }
 
 /* @f's type, once its copy is paid; true while a copy is still owed */
@@ -4749,8 +4808,15 @@ static void save_file_type_cancel(struct save_file *f)
       else
          o->owe_after &= ~type;
    }
+   /* An image of the other type is still copied, and shown; the
+    * record's copy stays owed */
    if (!copying)
-      retro_atomic_fetch_and_int(&f->owed, ~type);
+   {
+      int flags = retro_atomic_fetch_and_int(&f->flags,
+            ~SAVE_FILE_TYPE_OWES);
+      if (!(flags & SAVE_FILE_RECORD_OWES))
+         retro_atomic_fetch_and_int(&f->owed, ~type);
+   }
    save_items_held_free(&f->type_claim);
    f->type_owed = false;
 }
@@ -5291,6 +5357,7 @@ static void content_check_items_reported(bool at_load)
 }
 
 static void save_items_seed_late(void);
+static void save_file_record_init(struct save_file *f);
 
 /* Fills each frontend-owned item not filled yet from its file, or
  * takes it up as it is with loading off, then tells the core. */
@@ -6369,7 +6436,7 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
       return made;
    }
    if (o->file)
-      retro_atomic_fetch_and_int(&o->file->owed, ~(1 << why));
+      save_file_image_paid(o->file, why);
    if (res == SAVE_BACKUP_MADE)
    {
       RARCH_LOG("[SRAM] Backed up \"%s\" (%s) before writing it.\n",
@@ -7755,6 +7822,11 @@ void event_save_items_registered(void)
       else
          save_file_type_seed(&set->items[i]);
 
+   /* An item's file new since the load: its record, as at the load */
+   for (i = 0; save_item_files.loaded && i < save_item_files.num; i++)
+      if (save_items_frontend_owned(&set->items[i]))
+         save_file_record_init(save_file_at(set->items[i].path));
+
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */
    for (i = 0; save_item_files.loaded && i < save_item_files.num; i++)
@@ -8547,6 +8619,9 @@ void event_save_records_session(const struct save_records_session *s)
 {
    struct save_record r;
    save_backups_record_free(&save_records_facts);
+   save_records_facts_set = false;
+   if (s->off)
+      return;
    memset(&r, 0, sizeof(r));
    r.core_name     = (char*)s->core_name;
    r.core_version  = (char*)s->core_version;
@@ -8575,9 +8650,38 @@ static void save_file_record_set(struct save_file *f,
    }
 }
 
+/* Two record strings alike; absent reads as "" */
+static bool save_file_record_same(const char *a, const char *b)
+{
+   return string_is_equal(a ? a : "", b ? b : "");
+}
+
+/* At the load, before any writer starts: the copies @f owes for what
+ * its record @old (NULL: none reads) says last wrote it */
+static void save_file_record_compare(struct save_file *f,
+      const struct save_record *old)
+{
+   const struct save_record *s = &save_records_facts;
+   if (old
+         ? (   !save_file_record_same(old->core_name, s->core_name)
+            || !save_file_record_same(old->core_version, s->core_version))
+         : path_get_size(f->path) > 0)
+   {
+      retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECORD_OWES);
+      retro_atomic_fetch_or_int(&f->owed, 1 << SAVE_BACKUP_CORE_CHANGED);
+   }
+   if (     old
+         && (old->has_crc && s->has_crc
+            ? old->crc != s->crc
+            : (   !string_is_empty(old->content_path)
+               && !string_is_empty(s->content_path)
+               && !SAVE_PATH_EQUAL(old->content_path, s->content_path))))
+      save_file_owe(f, SAVE_BACKUP_OTHER_CONTENT);
+}
+
 /* At the load, before any writer starts: @f's record path and the
  * record this session writes, with the old one's first write and
- * declined candidates */
+ * declined candidates; and the copies the old one owes */
 static void save_file_record_init(struct save_file *f)
 {
    struct save_record old;
@@ -8592,7 +8696,9 @@ static void save_file_record_init(struct save_file *f)
          && (r->record.save = strdup(f->path))
          && (f->record_path = strdup(path)))
    {
-      if (save_backups_record_read(path, &old))
+      bool got = save_backups_record_read(path, &old);
+      save_file_record_compare(f, got ? &old : NULL);
+      if (got)
       {
          strlcpy(r->record.first_written, old.first_written,
                sizeof(r->record.first_written));

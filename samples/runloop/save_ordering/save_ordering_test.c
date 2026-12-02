@@ -424,6 +424,30 @@ static void mode_start(const char *name, char *bin)
    CHECK(mode_ran(), "%s did not run", name);
 }
 
+/* @srm's record as save_core at @version wrote it, in @rec */
+static bool record_plant(const char *srm, const char *version, char *rec)
+{
+   struct save_record r;
+   memset(&r, 0, sizeof(r));
+   r.save          = (char*)srm;
+   r.core_name     = (char*)"save_core";
+   r.core_version  = (char*)version;
+   r.content_size  = -1;
+   r.type_size     = -1;
+   r.type_cut_size = -1;
+   return    save_backups_record_path(rec, PATH_MAX_LENGTH, srm)
+          && save_backups_record_write(rec, &r, NULL, false);
+}
+
+/* A save this core version wrote: with its record, so its first write
+ * owes no core-changed copy. */
+static void save_plant(const char *path, const void *data, size_t len)
+{
+   char rec[PATH_MAX_LENGTH];
+   filestream_write_file(path, data, len);
+   CHECK(record_plant(path, "1", rec), "%s: no record", path);
+}
+
 /* <name>.bin in its mode, run, then closed by switching to idle. */
 static void mode_lane(const char *name)
 {
@@ -738,7 +762,7 @@ static void lane_layout(void)
    /* The bytes past the item survive a game write and the close. */
    before = failures;
    lane_file(b, "tail", "srm");
-   filestream_write_file(b, longer, sizeof(longer));
+   save_plant(b, longer, sizeof(longer));
    mode_lane("tail");
    after_close(want, pattern);
    memset(want + SRM_SIZE, 0xab, 16);
@@ -924,7 +948,7 @@ static void lane_layout2(void)
     * file. */
    before = failures;
    lane_file(b, "typewait", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    mode_lane_after("typewait", "run\nloaded 0 ");
@@ -942,7 +966,7 @@ static void lane_layout2(void)
     * made just before the move is kept; silent. */
    before = failures;
    lane_file(b, "tpakmove", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_lane_after("tpakmove", "run again\n");
    CHECK(strstr(core_log() + lane_mark, "run\nrun again\n"),
          "tpakmove: filled again:\n%s", core_log() + lane_mark);
@@ -961,7 +985,7 @@ static void lane_layout2(void)
     * and written again. */
    before = failures;
    lane_file(b, "dropset", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_start("dropset", bin);
    CHECK(strstr(core_log() + lane_mark, "run\nregistration refused\n"),
          "dropset:\n%s", core_log() + lane_mark);
@@ -1000,7 +1024,7 @@ static void lane_layout2(void)
     * once. */
    before = failures;
    lane_file(b, "dropnow", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    for (i = 0, sum = 0; i < SRM_SIZE; i++)
@@ -1275,14 +1299,15 @@ static void lane_typeretire(void)
    size_t at;
 
    lane_file(b, "typeretire", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
-   backups_block(true);
+   save_plant(b, pattern, SRM_SIZE);
    settings->uints.autosave_interval = 1;
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
    memcpy(last, conv, SRM_SIZE);
    last[2] = 0x66;
    mode_start("typeretire", bin);
+   /* After the load read its record: no copy can be made */
+   backups_block(true);
    /* The old item's retired worker writes its last image and exits; the
     * frame's end reaps it and the next frame start starts the new
     * item's worker. Then the core ends the set. */
@@ -2377,7 +2402,7 @@ static void lane_depart(void)
    unsigned before = failures;
 
    lane_file(b, "depart", "srm");
-   filestream_write_file(b, pattern, SRM_SIZE);
+   save_plant(b, pattern, SRM_SIZE);
    mode_start("depart", bin);
    memcpy(last, pattern, SRM_SIZE);
    last[1]        = 0x44;
@@ -2508,6 +2533,166 @@ static void lane_record_once(void)
    printf("[%s] record_once\n", failures == before ? "ok" : "FAIL");
 }
 
+
+/* One changed SAVE_FILES of the running content's save RAM */
+static void save_changed(unsigned at)
+{
+   core_wram()[at] ^= 0xff;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+}
+
+/* A save an older core version wrote, or one with no record: one
+ * core-changed copy at the first write, none at the second; a record
+ * of this version: none. Never the type's notice. */
+static void lane_core_changed_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   lane_file(srm, "ccopy", "srm");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(record_plant(srm, "0", rec), "core_changed_copy: no record");
+   CHECK(save_backups_dir(bak, sizeof(bak), srm),
+         "core_changed_copy: no copy folder");
+   mode_start("ccopy", bin);
+   save_changed(5);
+   CHECK(copies_holding_wait(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE, 1) == 1,
+         "core_changed_copy: older version, first write");
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0),
+         "core_changed_copy: older version, second write");
+
+   /* No record, the save there */
+   filestream_delete(rec);
+   folder_clear(bak);
+   switch_to(bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0),
+         "core_changed_copy: no record");
+
+   /* The record the last session wrote: this version */
+   CHECK(path_is_valid(rec), "core_changed_copy: no record written");
+   folder_clear(bak);
+   switch_to(bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "core_changed_copy: this version");
+   CHECK(log_count("The save type of") == 0,
+         "core_changed_copy: a type notice");
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] core_changed_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Two games of one name in two folders, one save: the second's first
+ * write copies the first's save, told once; the second again, no
+ * more. */
+static void lane_other_content_copy(void)
+{
+   static char md[PATH_MAX_LENGTH];
+   static char gg[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(p, dir, "oc", sizeof(p));
+   fill_pathname_join(md, p, "md", sizeof(md));
+   fill_pathname_join(gg, p, "gg", sizeof(gg));
+   path_mkdir(md);
+   path_mkdir(gg);
+   fill_pathname_join(md, md, "Dynamite Headdy.bin", sizeof(md));
+   fill_pathname_join(gg, gg, "Dynamite Headdy.bin", sizeof(gg));
+   filestream_write_file(md, "mode:ocopy", 10);
+   filestream_write_file(gg, "mode:ocopy", 10);
+   fill_pathname_join(srm, dir, "Dynamite Headdy.srm", sizeof(srm));
+   filestream_delete(srm);
+   ra_log_start();
+   switch_to(md);
+   save_changed(5);
+   switch_to(gg);
+   CHECK(     save_backups_dir(bak, sizeof(bak), srm)
+           && save_backups_record_path(rec, sizeof(rec), srm)
+           && path_is_valid(rec),
+         "other_content_copy: no record of the first game");
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: second game, %u notices",
+         log_count("was written by another game"));
+   switch_to(gg);
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: second game again, %u notices",
+         log_count("was written by another game"));
+   CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "other_content_copy: a core-changed copy");
+   folder_clear(bak);
+   filestream_delete(md);
+   filestream_delete(gg);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   path_basedir(md);
+   path_rmdir(md);
+   path_basedir(gg);
+   path_rmdir(gg);
+   path_rmdir(p);
+   printf("[%s] other_content_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A session recording a replay keeps no record: the one there is
+ * neither read nor written, and no core-changed copy is made. */
+static void lane_record_off_bsv(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bsv[PATH_MAX_LENGTH];
+   input_driver_state_t *input_st = input_state_get_ptr();
+   void *was       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   lane_file(srm, "recoff", "srm");
+   lane_file(bsv, "off", "bsv");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(     record_plant(srm, "0", rec)
+           && filestream_read_file(rec, &was, &len),
+         "record_off_bsv: no record");
+   strlcpy(input_st->bsv_movie_state.movie_start_path, bsv,
+         sizeof(input_st->bsv_movie_state.movie_start_path));
+   input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_START_RECORDING;
+   mode_start("recoff", bin);
+   input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_START_RECORDING;
+   save_changed(5);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0)
+           && was && file_holds(rec, (const unsigned char*)was,
+              (size_t)len),
+         "record_off_bsv: a copy, or the record read or written");
+   free(was);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   filestream_delete(bsv);
+   printf("[%s] record_off_bsv\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -2611,7 +2796,7 @@ int main(int argc, char *argv[])
       fill_pathname_join(cards[i], dir, text, sizeof(cards[i]));
       for (k = 0; k < CARD_SIZE; k++)
          card_bytes[i][k] = (unsigned char)(0x40 + i * 16 + k);
-      filestream_write_file(cards[i], card_bytes[i], CARD_SIZE);
+      save_plant(cards[i], card_bytes[i], CARD_SIZE);
    }
 
    if (!(f = fopen(cfg_path, "wb")))
@@ -2699,6 +2884,9 @@ int main(int argc, char *argv[])
    lane_held();
 #endif
    lane_record_once();
+   lane_core_changed_copy();
+   lane_other_content_copy();
+   lane_record_off_bsv();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();
