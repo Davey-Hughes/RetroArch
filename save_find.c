@@ -1067,7 +1067,7 @@ static bool save_find_step(struct save_find_state *st)
          size_t dir  = (st->next / per_dir) % in->num_dirs;
          size_t name = (st->next / per_name) % in->num_names;
          bool upper  = (st->next % per_name) != 0;
-         if (!st->missing[file] || in->files[file].subsystem)
+         if (!st->missing[file] || in->files[file].other_rom)
          {
             st->next = (file + 1) * per_file - 1;
             continue;
@@ -1078,6 +1078,9 @@ static bool save_find_step(struct save_find_state *st)
          if (     (   !in->dirs[dir].all_names
                    && (upper || (name && !in->names[name].base)))
                || in->dirs[dir].states
+               /* A subsystem memory's there is row 8's */
+               || (   in->files[file].subsystem
+                   && string_is_equal(in->dirs[dir].dir, in->subsystem_dir))
                || st->own[dir] == SAVE_FIND_OWN
                || !save_find_candidate(st, file, dir, name, upper))
             continue;

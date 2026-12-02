@@ -73,8 +73,9 @@ struct save_find_file
    uint32_t fresh_crc;  /* CRC32 of the core's memory at the push */
    bool fresh;
    bool rtc;            /* RETRO_MEMORY_RTC */
-   bool subsystem;      /* a subsystem rom's memory, named after its rom:
-                         * looked for in subsystem_dir only (row 8) */
+   bool subsystem;      /* a subsystem rom's memory: also looked for in
+                         * subsystem_dir, as row 8 */
+   bool other_rom;      /* named after another rom than N's: there only */
 };
 
 struct save_find_dir

@@ -6778,7 +6778,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    }
    /* Rows 1-3, for saves and states: this system's cores and history's,
     * row 2's four layouts, the old folders' three and A30's four, row 3
-    * and its old folder. Row 8, one per row 1-2 folder; row 4's four
+    * and its old folder. Row 8, one per row 1-3 folder; row 4's four
     * defaults' four layouts; rows 5 and 6's four layouts each. */
    rows = (cores ? cores->count : 0) + num_history + 4 + 3 + 4 + 1 + 1;
    room = 3 * rows + 4 * 4 + (old ? 4 * old->size : 0)
@@ -6840,11 +6840,11 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       for (i = 0; common && i < common->size; i++)
          runloop_save_find_layouts(in, room, p, common->elems[i].data, name,
                core, true, 6, false);
-      /* Row 8: what netplay left in each row 1-2 folder (a row 2 layout
-       * may be listed as row 1), and a subsystem's memories under the
-       * running core's folder */
+      /* Row 8: what netplay left in each row 1-3 folder (a row 2 layout
+       * may be listed as row 1, the content's folder is row 3), and a
+       * subsystem's memories under the running core's folder */
       for (i = 0, n = in->num_dirs; i < n; i++)
-         if (in->dirs[i].row <= 2)
+         if (in->dirs[i].row <= 3)
          {
             fill_pathname_join(p, in->dirs[i].dir, ".netplay",
                   PATH_MAX_LENGTH);

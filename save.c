@@ -8932,21 +8932,28 @@ bool event_save_find_files(struct save_find_input *in)
       mem.data = NULL;
       mem.size = 0;
       core_get_memory(&mem);
-      /* A subsystem session's are named after their roms */
-      if (in->subsystem_dir)
+      /* A memory the core reports none of is not read at load; save
+       * RAM is looked for anyway, as a core may size it later */
+      if (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
+         continue;
+      if (save_files_find_set(f, task_save_files->elems[i].data, name,
+               rec))
+         f->subsystem = in->subsystem_dir != NULL;
+      /* A subsystem session's other roms' are named after them */
+      else if (in->subsystem_dir)
       {
          strlcpy(stem, path_basename(task_save_files->elems[i].data),
                PATH_MAX_LENGTH);
          path_remove_extension(stem);
+         if (!save_files_find_set(f, task_save_files->elems[i].data, stem,
+                  rec))
+            continue;
+         f->subsystem = true;
+         f->other_rom = true;
       }
-      /* A memory the core reports none of is not read at load; save
-       * RAM is looked for anyway, as a core may size it later */
-      if (     (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
-            || !save_files_find_set(f, task_save_files->elems[i].data,
-               in->subsystem_dir ? stem : name, rec))
+      else
          continue;
       f->rtc       = type == RETRO_MEMORY_RTC;
-      f->subsystem = in->subsystem_dir != NULL;
       if (mem.size)
          f->mem_size = (int64_t)mem.size;
       if (mem.size && mem.data)

@@ -5463,14 +5463,15 @@ static void lane_find_cut_name_not_offered(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* @src the one row, row @row with @flag, for @exp, still missing;
- * nothing copied */
+/* @src the one row, row @row offered as @flag (SAVE_FOUND_LISTED,
+ * SAVE_FOUND_STATE or 0), for @exp, still missing; nothing copied */
 static void c2_offered_once(const char *lane, const char *src,
       const char *exp, unsigned row, unsigned flag)
 {
    const struct save_found_list *l = save_find_found();
    CHECK(   l && l->num == 1 && l->found[0].row == row
-         && (l->found[0].flags & flag)
+         && (l->found[0].flags & (SAVE_FOUND_LISTED | SAVE_FOUND_STATE))
+            == flag
          && string_is_equal(l->found[0].path, src)
          && string_is_equal(l->found[0].expected, exp)
          && !path_is_valid(exp) && log_count("(copied)") == 0,
@@ -5480,16 +5481,40 @@ static void c2_offered_once(const char *lane, const char *src,
          path_is_valid(exp) ? "written" : "missing", log_count("(copied)"));
 }
 
-/* A save netplay left in a layout's .netplay folder, and a subsystem
- * rom's memory in the running core's folder: offered only */
-static void lane_find_netplay_subsystem_listed(void)
+/* @bin through "pair" as the menu loads it: Close Content, Load Core,
+ * then the subsystem load; run */
+static void c2_pair_load(const char *bin)
 {
    content_ctx_info_t info;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_new_core(core_path, NULL, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "c2_pair_load: no core");
+   ra_log_start();
+   log_mark = strlen(core_log());
+   CHECK(content_set_subsystem_by_name("pair"), "c2_pair_load: no subsystem");
+   content_add_subsystem(bin);
+   memset(&info, 0, sizeof(info));
+   CHECK(task_push_load_subsystem_with_core(NULL, NULL, &info,
+            CORE_TYPE_PLAIN, NULL, NULL), "c2_pair_load: %s did not start",
+         bin);
+   run_until_ms(mode_ran, 10000);
+   CHECK(mode_ran(), "c2_pair_load: %s did not run", bin);
+}
+
+/* A save netplay left in a layout's .netplay folder or the content
+ * folder's, and a subsystem rom's memory in the running core's folder:
+ * offered only. The memory named N is looked for as any save. */
+static void lane_find_netplay_subsystem_listed(void)
+{
    char bin[PATH_MAX_LENGTH];
    char exp[PATH_MAX_LENGTH];
    char src[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    unsigned char e[EEP_SIZE];
+   bool *beside    = &config_get_ptr()->bools.savefiles_in_content_dir;
    unsigned before = failures;
 
    c2_siblings();
@@ -5500,37 +5525,57 @@ static void lane_find_netplay_subsystem_listed(void)
    save_plant(src, pattern, SRM_SIZE);
    c2_start("a", "game a", bin);
    c2_offered_once("find_netplay_subsystem_listed: netplay", src, exp, 8,
-         SAVE_FOUND_LISTED);   c2_close();
+         SAVE_FOUND_LISTED);
+   c2_close();
+   filestream_delete(src);
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
 
-   /* Not sorted by core, the session's memory is elsewhere */
+   /* Saves kept beside the content: its folder's .netplay (row 3's) */
+   fill_pathname_join(c2_dir, c2_roms, "save_core", sizeof(c2_dir));
+   path_mkdir(c2_dir);
+   c2_file(exp, c2_dir, "a", "srm");
+   fill_pathname_join(p, c2_roms, ".netplay", sizeof(p));
+   path_mkdir(p);
+   c2_file(src, p, "a", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   *beside = true;
+   c2_start("a", "game a", bin);
+   *beside = false;
+   c2_offered_once("find_netplay_subsystem_listed: beside", src, exp, 8,
+         SAVE_FOUND_LISTED);
+   c2_close();
+   filestream_delete(src);
+   fill_pathname_join(c2_dir, c2_saves, "save_core", sizeof(c2_dir));
+
+   /* A subsystem session sorted by core: its memory, in another core's
+    * folder */
+   c2_file(exp, c2_dir, "b", "sav");
+   c2_file(src, c2_other, "b", "sav");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(p, c2_dir, "b", "eep");
+   memset(e, 0x11, sizeof(e));
+   save_plant(p, e, sizeof(e));
+   c2_file(bin, c2_roms, "b", "bin");
+   filestream_write_file(bin, "game b", 6);
+   c2_pair_load(bin);
+   c2_offered_once("find_netplay_subsystem_listed: subsystem sorted", src,
+         exp, 1, 0);
+   c2_close();
+   filestream_delete(src);
+   c2_file(p, c2_dir, "b", "srm");
+   filestream_delete(p);
+   c2_record_delete(p, c2_saves);
+
+   /* Not sorted by core, the memory in the core's folder is row 8's */
    c2_sorted                                     = false;
    config_get_ptr()->bools.sort_savefiles_enable = false;
    c2_file(exp, c2_saves, "b", "sav");
    c2_file(src, c2_dir, "b", "sav");
    save_plant(src, pattern, SRM_SIZE);
    c2_file(p, c2_saves, "b", "eep");
-   memset(e, 0x11, sizeof(e));
    save_plant(p, e, sizeof(e));
-   c2_file(bin, c2_roms, "b", "bin");
-   filestream_write_file(bin, "game b", 6);
-   /* As the menu: Close Content, Load Core, then the subsystem load */
-   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
-   run_until(closed);
-   queue_wait();
-   memset(&info, 0, sizeof(info));
-   CHECK(task_push_load_new_core(core_path, NULL, &info, CORE_TYPE_PLAIN,
-            NULL, NULL), "find_netplay_subsystem_listed: no core");
-   ra_log_start();
-   log_mark = strlen(core_log());
-   CHECK(content_set_subsystem_by_name("pair"),
-         "find_netplay_subsystem_listed: no subsystem");
-   content_add_subsystem(bin);
-   memset(&info, 0, sizeof(info));
-   CHECK(task_push_load_subsystem_with_core(NULL, NULL, &info,
-            CORE_TYPE_PLAIN, NULL, NULL),
-         "find_netplay_subsystem_listed: %s did not start", bin);
-   run_until_ms(mode_ran, 10000);
-   CHECK(mode_ran(), "find_netplay_subsystem_listed: b did not run");
+   c2_pair_load(bin);
    c2_offered_once("find_netplay_subsystem_listed: subsystem", src, exp, 8,
          SAVE_FOUND_LISTED);
    c2_siblings_done();
@@ -5538,7 +5583,8 @@ static void lane_find_netplay_subsystem_listed(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* A state in another core's state folder: listed, never adopted */
+/* A state in another core's state folder: listed, never adopted; this
+ * session's own, not offered, also kept beside the content */
 static void lane_find_states_listed(void)
 {
    char bin[PATH_MAX_LENGTH];
@@ -5547,8 +5593,15 @@ static void lane_find_states_listed(void)
    char states[PATH_MAX_LENGTH];
    char own[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
-   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
-   unsigned before = failures;
+   char zip[PATH_MAX_LENGTH];
+   char content[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   unsigned i;
+   char *conf           = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   settings_t *settings = config_get_ptr();
+   bool in_content      = settings->bools.savestates_in_content_dir;
+   bool by_core         = settings->bools.sort_savestates_enable;
+   unsigned before      = failures;
 
    c2_siblings();
    strlcpy(states, conf, sizeof(states));
@@ -5577,7 +5630,42 @@ static void lane_find_states_listed(void)
    c2_start("a", "game a", bin);
    c2_offered_once("find_states_listed: auto", src, exp, 1,
          SAVE_FOUND_STATE);
+   c2_close();
    strlcpy(conf, states, DIR_MAX_LENGTH);
+
+   /* Kept beside the content, not sorted: the content's folder (row 3)
+    * is this session's own, for plain content and an archive member */
+   settings->bools.savestates_in_content_dir = true;
+   settings->bools.sort_savestates_enable    = false;
+   c2_file(zip, c2_roms, "x", "zip");
+   CHECK(zip_stored(zip, "m.bin", "game m", 6), "find_states_listed: no zip");
+   fill_pathname_join(p, c2_roms, "Other Core", sizeof(p));
+   path_mkdir(p);
+   for (i = 0; i < 2; i++)
+   {
+      const char *n = i ? "m" : "a";
+      c2_file(own, c2_roms, n, "state");
+      filestream_write_file(own, pattern, SRM_SIZE);
+      c2_file(src, p, n, "state");
+      filestream_write_file(src, pattern, SRM_SIZE);
+      c2_file(exp, c2_dir, n, "srm");
+      filestream_delete(exp);
+      c2_record_delete(exp, c2_saves);
+      if (i)
+      {
+         strlcpy(content, zip, sizeof(content));
+         strlcat(content, "#m.bin", sizeof(content));
+         c2_file(eep, c2_dir, "m", "eep");
+         c2_load(content, eep);
+      }
+      else
+         c2_start("a", "game a", bin);
+      c2_offered_once(i ? "find_states_listed: beside, member"
+            : "find_states_listed: beside", src, exp, 1, SAVE_FOUND_STATE);
+      c2_close();
+   }
+   settings->bools.savestates_in_content_dir = in_content;
+   settings->bools.sort_savestates_enable    = by_core;
    c2_siblings_done();
    printf("[%s] find_states_listed\n", failures == before ? "ok" : "FAIL");
 }
