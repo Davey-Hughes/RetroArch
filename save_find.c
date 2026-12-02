@@ -31,7 +31,10 @@
 #include <string/stdstring.h>
 
 #include "content.h"
+#include "core_info.h"
+#include "file_path_special.h"
 #include "msg_hash.h"
+#include "playlist.h"
 #include "runloop.h"
 #include "save_backups.h"
 #include "save_find.h"
@@ -281,6 +284,10 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   free(in->history);
+   free(in->content);
+   free(in->core);
+   free(in->info_dir);
    free(in->player_tag);
    free(in->m3u);
    free(in->system);
@@ -334,12 +341,100 @@ static void save_find_m3u(struct save_find_input *in)
    in->m3u = NULL;
 }
 
-/* An uninstalled core's info file: its corename's folder joins row 1,
- * ahead of the later rows; before the search starts */
+bool save_find_dir_init(const struct save_find_input *in,
+      struct save_find_dir *d, const char *dir, const char *root,
+      unsigned row)
+{
+   size_t i;
+   for (i = 0; i < in->num_dirs; i++)
+      if (string_is_equal(in->dirs[i].dir, dir))
+         return false;
+   memset(d, 0, sizeof(*d));
+   if (!(d->dir = strdup(dir)) || !(d->root = strdup(root)))
+   {
+      free(d->dir);
+      d->dir = NULL;
+      return false;
+   }
+   d->row       = row;
+   d->all_names = row <= 3;
+   return true;
+}
+
+bool save_find_history_entry(const struct playlist_entry *e,
+      const char *content, const char *core)
+{
+   return    e
+          && !string_is_empty(e->path)
+          && !string_is_empty(e->core_path)
+          && !string_is_equal(e->core_path, FILE_PATH_DETECT)
+          && save_files_path_equal(e->path, content)
+          && !core_info_core_file_id_is_equal(e->core_path, core);
+}
+
+void save_find_info_add(struct save_find_input *in, const char *info_dir,
+      const char *core_path)
+{
+   size_t i, _len;
+   char **info;
+   char id[NAME_MAX_LENGTH];
+   char *s = NULL;
+   if (     string_is_empty(info_dir)
+         || !(_len = core_info_get_file_id(
+               path_basename_nocompression(core_path), id, sizeof(id)))
+         || !(s = (char*)malloc(PATH_MAX_LENGTH)))
+      return;
+   strlcpy(id + _len, FILE_PATH_CORE_INFO_EXTENSION, sizeof(id) - _len);
+   fill_pathname_join_special(s, info_dir, id, PATH_MAX_LENGTH);
+   for (i = 0; i < in->num_info; i++)
+      if (string_is_equal(in->info[i], s))
+         break;
+   if (     i < in->num_info
+         || !(info = (char**)realloc(in->info,
+               (in->num_info + 1) * sizeof(*info))))
+   {
+      free(s);
+      return;
+   }
+   in->info                 = info;
+   in->info[in->num_info++] = s;
+}
+
+/* History's file, none being loaded: this content's cores join the
+ * info files, installed or not (the task cannot ask core_info) */
+static void save_find_history(struct save_find_state *st)
+{
+   size_t i;
+   playlist_t *history        = NULL;
+   struct save_find_input *in = st->in;
+   playlist_config_t *cfg     = (playlist_config_t*)calloc(1,
+         sizeof(*cfg));
+   if (cfg && in->content && in->core && in->info_dir)
+   {
+      cfg->capacity = in->history_size;
+      playlist_config_set_path(cfg, in->history);
+      history       = playlist_init(cfg);
+   }
+   for (i = 0; history && i < playlist_size(history); i++)
+   {
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(history, i, &entry);
+      if (save_find_history_entry(entry, in->content, in->core))
+         save_find_info_add(in, in->info_dir, entry->core_path);
+   }
+   playlist_free(history);
+   free(cfg);
+   free(in->history);
+   in->history = NULL;
+}
+
+/* An info file's corename's folder joins row 1, ahead of the later
+ * rows; before the search starts */
 static void save_find_info(struct save_find_state *st)
 {
    size_t at;
    char name[NAME_MAX_LENGTH];
+   struct save_find_dir d;
    struct save_find_dir *dirs;
    unsigned char *own;
    void *buf                  = NULL;
@@ -347,44 +442,38 @@ static void save_find_info(struct save_find_state *st)
    config_file_t *conf        = NULL;
    struct save_find_input *in = st->in;
    const char *path           = in->info[st->info++];
-   bool got                   = false;
+   name[0]                    = '\0';
    if (filestream_read_file(path, &buf, &len))
       conf = config_file_new_take_string((char*)buf, (size_t)len, path);
    if (conf)
    {
-      got = config_get_array(conf, "corename", name, sizeof(name))
-         && *name;
+      config_get_array(conf, "corename", name, sizeof(name));
       config_file_free(conf);
    }
-   if (!got || string_is_empty(in->save_root))
+   if (!*name || string_is_empty(in->save_root))
       return;
    fill_pathname_join(st->path, in->save_root, name, PATH_MAX_LENGTH);
-   for (at = 0; at < in->num_dirs; at++)
-      if (string_is_equal(in->dirs[at].dir, st->path))
-         return;
-   if (!(own = (unsigned char*)realloc(st->own, in->num_dirs + 2)))
+   if (!save_find_dir_init(in, &d, st->path, in->save_root, 1))
       return;
-   st->own               = own;
-   own[in->num_dirs + 1] = 0;
-   if (!(dirs = (struct save_find_dir*)realloc(in->dirs,
+   /* own has a slot past the last dir */
+   if ((own = (unsigned char*)realloc(st->own, in->num_dirs + 2)))
+      st->own = own;
+   if (     !own
+         || !(dirs = (struct save_find_dir*)realloc(in->dirs,
                (in->num_dirs + 1) * sizeof(*dirs))))
+   {
+      free(d.dir);
+      free(d.root);
       return;
+   }
    in->dirs = dirs;
    at       = 0;
    while (at < in->num_dirs && dirs[at].row <= 1)
       at++;
    memmove(&dirs[at + 1], &dirs[at], (in->num_dirs - at) * sizeof(*dirs));
-   memset(&dirs[at], 0, sizeof(*dirs));
-   if (     !(dirs[at].dir = strdup(st->path))
-         || !(dirs[at].root = strdup(in->save_root)))
-   {
-      free(dirs[at].dir);
-      memmove(&dirs[at], &dirs[at + 1],
-            (in->num_dirs - at) * sizeof(*dirs));
-      return;
-   }
-   dirs[at].row       = 1;
-   dirs[at].all_names = true;
+   memmove(&own[at + 1], &own[at], in->num_dirs + 1 - at);
+   dirs[at] = d;
+   own[at]  = 0;
    in->num_dirs++;
 }
 
@@ -696,9 +785,9 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* One stat, one path resolved, one expected or info file read, one CRC
- * slice or one copy (an .srm with its .rtc); true once there is nothing
- * left to do */
+/* One stat, one path resolved, one expected, history or info file read,
+ * one CRC slice or one copy (an .srm with its .rtc); true once there is
+ * nothing left to do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
@@ -739,15 +828,17 @@ static bool save_find_step(struct save_find_state *st)
    if (st->phase == SAVE_FIND_SEARCH)
    {
       size_t i  = 0;
-      bool read = in->m3u || st->info < in->num_info;
-      /* An .m3u's first disc and the info files, read only when a file
-       * is missing */
+      bool read = in->m3u || in->history || st->info < in->num_info;
+      /* An .m3u's first disc, the history file and the info files, read
+       * only when a file is missing */
       while (read && i < in->num_files && !st->missing[i])
          i++;
       if (read && i < in->num_files)
       {
          if (in->m3u)
             save_find_m3u(st->in);
+         else if (in->history)
+            save_find_history(st);
          else
             save_find_info(st);
          return false;

@@ -6452,28 +6452,14 @@ static void runloop_save_find_names(struct save_find_input *in,
       in->m3u = strdup(content);
 }
 
-/* A folder discovery looks in, once; none past @room. Name variants
- * and the case stat in rows 1-3 only. */
+/* A folder discovery looks in, once; none past @room */
 static void runloop_save_find_dir(struct save_find_input *in, size_t room,
       const char *dir, const char *root, unsigned row)
 {
-   size_t i;
-   struct save_find_dir *d;
-   if (in->num_dirs >= room)
-      return;
-   d = &in->dirs[in->num_dirs];
-   for (i = 0; i < in->num_dirs; i++)
-      if (string_is_equal(in->dirs[i].dir, dir))
-         return;
-   if (!(d->dir = strdup(dir)) || !(d->root = strdup(root)))
-   {
-      free(d->dir);
-      d->dir = NULL;
-      return;
-   }
-   d->row       = row;
-   d->all_names = row <= 3;
-   in->num_dirs++;
+   if (     in->num_dirs < room
+         && save_find_dir_init(in, &in->dirs[in->num_dirs], dir, root,
+            row))
+      in->num_dirs++;
 }
 
 /* Row @row: the layouts under @root; @s is scratch */
@@ -6570,28 +6556,6 @@ static void runloop_save_find_defaults(struct save_find_input *in,
       if (*root)
          runloop_save_find_layouts(in, room, s, root, content_dir_name,
                core, true, 4);
-}
-
-/* An uninstalled core's info file, once */
-static void runloop_save_find_info(struct save_find_input *in,
-      const char *path)
-{
-   size_t i;
-   char **info;
-   char *s;
-   for (i = 0; i < in->num_info; i++)
-      if (string_is_equal(in->info[i], path))
-         return;
-   if (!(s = strdup(path)))
-      return;
-   if (!(info = (char**)realloc(in->info,
-               (in->num_info + 1) * sizeof(*info))))
-   {
-      free(s);
-      return;
-   }
-   in->info                 = info;
-   in->info[in->num_info++] = s;
 }
 
 /* Discovery for this content's save files: off under netplay, a BSV
@@ -6699,7 +6663,8 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       char *rel         = p + 2 * PATH_MAX_LENGTH;
       const char *core  = runloop_st->system.info.library_name;
       const char *conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
-      const char *info_dir = config_get_ptr()->paths.path_libretro_info;
+      settings_t *settings = config_get_ptr();
+      const char *info_dir = settings->paths.path_libretro_info;
       /* As the save redirect has it: the content's folder when saves
        * are kept beside it */
       bool beside       =    config_get_ptr()->bools.savefiles_in_content_dir
@@ -6736,33 +6701,33 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          core_info_t *c                     = NULL;
          const struct playlist_entry *entry = NULL;
          playlist_get_index(history, i, &entry);
-         if (     !entry || string_is_empty(entry->path)
-               || string_is_empty(entry->core_path)
-               || string_is_equal(entry->core_path, FILE_PATH_DETECT)
-               || !save_files_path_equal(entry->path, content)
-               || core_info_core_file_id_is_equal(entry->core_path,
+         if (!save_find_history_entry(entry, content,
                   path_get(RARCH_PATH_CORE)))
             continue;
-         if (core_info_find(entry->core_path, &c))
+         if (!core_info_find(entry->core_path, &c))
+            save_find_info_add(in, info_dir, entry->core_path);
+         else if (!string_is_empty(c->core_name))
          {
-            if (!string_is_empty(c->core_name))
-            {
-               fill_pathname_join(p, save_root, c->core_name,
-                     PATH_MAX_LENGTH);
-               runloop_save_find_dir(in, room, p, save_root, 1);
-            }
-         }
-         else if (!string_is_empty(info_dir)
-               && core_info_get_file_id(
-                  path_basename_nocompression(entry->core_path), rel,
-                  PATH_MAX_LENGTH))
-         {
-            strlcat(rel, FILE_PATH_CORE_INFO_EXTENSION, PATH_MAX_LENGTH);
-            fill_pathname_join_special(p, info_dir, rel, PATH_MAX_LENGTH);
-            runloop_save_find_info(in, p);
+            fill_pathname_join(p, save_root, c->core_name, PATH_MAX_LENGTH);
+            runloop_save_find_dir(in, room, p, save_root, 1);
          }
       }
-      if (in->num_info)
+      /* None loaded (a launch with content, a build without a menu):
+       * the task reads its file as CMD_EVENT_HISTORY_INIT would */
+      if (     !history && *save_root && !string_is_empty(content)
+            && !string_is_empty(info_dir)
+            && settings->bools.history_list_enable
+            && settings->uints.content_history_size
+            && !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
+            && !string_is_empty(settings->paths.path_content_history))
+      {
+         in->history      = strdup(settings->paths.path_content_history);
+         in->history_size = settings->uints.content_history_size;
+         in->content      = strdup(content);
+         in->core         = strdup(path_get(RARCH_PATH_CORE));
+         in->info_dir     = strdup(info_dir);
+      }
+      if (in->num_info || in->history)
          in->save_root = strdup(save_root);
       /* Row 2, without the plain one beside the content: that is row 3 */
       if (*save_root)

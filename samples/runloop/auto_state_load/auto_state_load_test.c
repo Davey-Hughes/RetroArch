@@ -337,6 +337,10 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   free(in->history);
+   free(in->content);
+   free(in->core);
+   free(in->info_dir);
    free(in->player_tag);
    free(in->system);
    string_list_free(in->skip);
@@ -366,12 +370,19 @@ size_t playlist_size(playlist_t *playlist) { (void)playlist; return 0; }
 void playlist_get_index(playlist_t *playlist, size_t idx,
       const struct playlist_entry **entry)
 { (void)playlist; (void)idx; *entry = NULL; }
-bool save_files_path_equal(const char *a, const char *b)
-{ return string_is_equal(a, b); }
 bool core_info_find(const char *core_path, core_info_t **core_info)
 { (void)core_path; (void)core_info; return false; }
-size_t core_info_get_file_id(const char *core_filename, char *s, size_t len)
-{ (void)core_filename; (void)s; (void)len; return 0; }
+uint32_t retroarch_get_flags(void) { return 0; }
+bool save_find_dir_init(const struct save_find_input *in,
+      struct save_find_dir *d, const char *dir, const char *root,
+      unsigned row)
+{ (void)in; (void)d; (void)dir; (void)root; (void)row; return false; }
+bool save_find_history_entry(const struct playlist_entry *e,
+      const char *content, const char *core)
+{ (void)e; (void)content; (void)core; return false; }
+void save_find_info_add(struct save_find_input *in, const char *info_dir,
+      const char *core_path)
+{ (void)in; (void)info_dir; (void)core_path; }
 
 static void reset(unsigned frames, bool quirk)
 {

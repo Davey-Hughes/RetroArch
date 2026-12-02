@@ -25,6 +25,7 @@
 RETRO_BEGIN_DECLS
 
 struct content_lend;
+struct playlist_entry;
 struct string_list;
 
 enum save_found_flags
@@ -103,6 +104,13 @@ struct save_find_input
                          * <save_root>/<corename> to row 1 */
    size_t num_info;
    char *save_root;     /* row 1's root */
+   /* No history loaded: its file, which the task reads for this
+    * content's cores, each by its info file */
+   char *history;
+   size_t history_size;
+   char *content;       /* this content's path, as history spells it */
+   char *core;          /* the running core's path */
+   char *info_dir;
    struct string_list *skip; /* this install's save folders, as spelled */
    char *system;        /* this core's systemname, may be NULL */
    struct content_lend *lend; /* this content's bytes, or NULL */
@@ -154,6 +162,17 @@ bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
 /* Adds @stem to @in's names, once; false when it could not */
 bool save_find_name_add(struct save_find_input *in, const char *stem,
       bool base, bool offer_only);
+/* @d: @dir under @root as row @row (name variants and the case stat in
+ * rows 1-3 only); false when @in lists @dir already, or it could not */
+bool save_find_dir_init(const struct save_find_input *in,
+      struct save_find_dir *d, const char *dir, const char *root,
+      unsigned row);
+/* @e: @content, as spelled, run by a core other than @core */
+bool save_find_history_entry(const struct playlist_entry *e,
+      const char *content, const char *core);
+/* @core_path's info file under @info_dir to @in's, once */
+void save_find_info_add(struct save_find_input *in, const char *info_dir,
+      const char *core_path);
 
 /* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
  * callback. False: @in freed, nothing held. */

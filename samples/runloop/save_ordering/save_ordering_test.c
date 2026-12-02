@@ -5173,6 +5173,140 @@ static void lane_find_uninstalled_sibling(void)
    printf("[%s] find_uninstalled_sibling\n",
          failures == before ? "ok" : "FAIL");
 }
+
+/* <c2>/info/<id>_libretro.info holding @text */
+static void c2_info_write(const char *id, const char *text)
+{
+   char p[PATH_MAX_LENGTH];
+   char name[64];
+   snprintf(name, sizeof(name), "%s_libretro.info", id);
+   fill_pathname_join(p, c2_root, "info", sizeof(p));
+   fill_pathname_join(p, p, name, sizeof(p));
+   filestream_write_file(p, text, (int64_t)strlen(text));
+}
+
+/* @hist's entry: @bin run by <c2>/cores/<id>_libretro<ext> */
+static void c2_history_push(playlist_t *hist, const char *bin,
+      const char *id)
+{
+   struct playlist_entry e;
+   char core[PATH_MAX_LENGTH];
+   char name[64];
+   snprintf(name, sizeof(name), "%s_libretro%s", id,
+         strrchr(CORE_NAME, '.'));
+   fill_pathname_join(core, c2_root, "cores", sizeof(core));
+   fill_pathname_join(core, core, name, sizeof(core));
+   memset(&e, 0, sizeof(e));
+   e.path      = (char*)bin;
+   e.core_path = core;
+   e.core_name = (char*)id;
+   playlist_push(hist, &e);
+}
+
+/* No history loaded, as at a launch with content: the task reads its
+ * file. This content's gone core is row 1 by its info's corename;
+ * another content's core is not used; an info without corename adds
+ * nothing; with nothing missing no info file is read. */
+static void lane_find_history_file(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool enable_kept     = settings->bools.history_list_enable;
+   unsigned size_kept   = settings->uints.content_history_size;
+   static char hist_kept[PATH_MAX_LENGTH];
+   static char playlists_kept[PATH_MAX_LENGTH];
+   static char favorites_kept[PATH_MAX_LENGTH];
+   static playlist_config_t cfg;
+   playlist_t *hist;
+   char bin[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char wrong[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char gone_info[PATH_MAX_LENGTH];
+   unsigned opens;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_info_write("gone", "corename = \"Gone Core\"\n");
+   c2_info_write("wrong", "corename = \"Wrong Core\"\n");
+   c2_info_write("nameless", "systemname = \"Nowhere\"\n");
+   fill_pathname_join(gone_info, c2_root, "info/gone_libretro.info",
+         sizeof(gone_info));
+   c2_file(bin, c2_roms, "a", "bin");
+   c2_file(other, c2_roms, "b", "bin");
+   memset(&cfg, 0, sizeof(cfg));
+   fill_pathname_join(d, c2_root, "history.lpl", sizeof(d));
+   playlist_config_set_path(&cfg, d);
+   cfg.capacity = 16;
+   if ((hist = playlist_init(&cfg)))
+   {
+      c2_history_push(hist, bin, "gone");
+      c2_history_push(hist, other, "wrong");
+      c2_history_push(hist, bin, "nameless");
+      playlist_write_file(hist);
+      playlist_free(hist);
+   }
+   CHECK(path_is_valid(d), "find_history_file: no history file");
+
+   /* History on, its folder released, none loaded */
+   strlcpy(hist_kept, settings->paths.path_content_history,
+         sizeof(hist_kept));
+   strlcpy(playlists_kept, settings->paths.directory_playlist,
+         sizeof(playlists_kept));
+   strlcpy(favorites_kept, settings->paths.path_content_favorites,
+         sizeof(favorites_kept));
+   settings->bools.history_list_enable   = true;
+   settings->uints.content_history_size  = 16;
+   strlcpy(settings->paths.path_content_history, d,
+         sizeof(settings->paths.path_content_history));
+   fill_pathname_join(settings->paths.directory_playlist, c2_root,
+         "playlists", sizeof(settings->paths.directory_playlist));
+   settings->paths.path_content_favorites[0] = '\0';
+   retroarch_user_dirs_release();
+   command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
+
+   fill_pathname_join(d, c2_saves, "Wrong Core", sizeof(d));
+   path_mkdir(d);
+   c2_file(wrong, d, "a", "srm");
+   filestream_write_file(wrong, pattern, SRM_SIZE);
+   fill_pathname_join(d, c2_saves, "Gone Core", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_history_file", src, 1);
+   filestream_delete(wrong);
+
+   command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
+   c2_file(src, c2_saves, "a", "srm");
+   c2_found_once("find_history_file: no corename", src, 2);
+
+   command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
+   c2_file(exp, c2_dir, "a", "srm");
+   filestream_write_file(exp, pattern, SRM_SIZE);
+   opens_watch(gone_info);
+   c2_start("a", "game a", bin);
+   opens = opens_seen;
+   opens_watch(NULL);
+   CHECK(opens == 0 && found_num() == 0,
+         "find_history_file: nothing missing: %u info reads, %u found",
+         opens, found_num());
+   c2_close();
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+
+   command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
+   retroarch_user_dirs_hold();
+   settings->bools.history_list_enable  = enable_kept;
+   settings->uints.content_history_size = size_kept;
+   strlcpy(settings->paths.path_content_history, hist_kept,
+         sizeof(settings->paths.path_content_history));
+   strlcpy(settings->paths.directory_playlist, playlists_kept,
+         sizeof(settings->paths.directory_playlist));
+   strlcpy(settings->paths.path_content_favorites, favorites_kept,
+         sizeof(settings->paths.path_content_favorites));
+   c2_siblings_done();
+   printf("[%s] find_history_file\n", failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -5410,6 +5544,7 @@ int main(int argc, char *argv[])
    lane_find_common_location();
    lane_find_old_root();
    lane_find_uninstalled_sibling();
+   lane_find_history_file();
 #endif
    /* Last: it quits. */
    lane_quit();
