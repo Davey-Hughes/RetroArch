@@ -76,6 +76,8 @@ struct save_find_state
    size_t room;
    /* By file: nothing usable at its expected path */
    bool *missing;
+   /* By file: a file there all the same (empty or a fresh card) */
+   bool *there;
    /* By file: its record when missing, for what it declines */
    struct save_record *records;
    char *path;
@@ -87,6 +89,8 @@ struct save_find_state
    /* Candidates: file x dir x name, flattened */
    size_t next;
    unsigned phase;
+   /* This name's plain spelling found a file */
+   bool plain;
    bool all;
    bool done;
 };
@@ -205,13 +209,17 @@ static bool save_find_compressed(const char *path)
 #endif
 
 /* Nothing usable at @f's path: no file, an empty one, or the core's
- * fresh card (its bytes at the push, or all 0x00 or 0xFF) */
-static bool save_find_file_missing(const struct save_find_file *f)
+ * fresh card (its bytes at the push, or all 0x00 or 0xFF). *@there:
+ * a file is there. */
+static bool save_find_file_missing(const struct save_find_file *f,
+      bool *there)
 {
    void *buf    = NULL;
    int64_t len  = 0;
    int64_t size = path_get_size(f->path);
    bool fresh;
+   if (there)
+      *there = size >= 0;
    if (size <= 0)
       return true;
    if (f->mem_size <= 0)
@@ -233,16 +241,23 @@ static bool save_find_file_missing(const struct save_find_file *f)
    return fresh;
 }
 
+/* *@there: a file is at @path */
 static bool save_find_listed(const struct save_find_state *st,
-      const char *path)
+      const char *path, bool *there)
 {
    size_t i;
    for (i = 0; i < st->in->num_files; i++)
       if (save_files_path_equal(st->in->files[i].path, path))
+      {
+         *there = st->there[i];
          return true;
+      }
    for (i = 0; i < st->list.num; i++)
       if (save_files_path_equal(st->list.found[i].path, path))
+      {
+         *there = true;
          return true;
+      }
    return false;
 }
 
@@ -384,7 +399,7 @@ static void save_find_copy(struct save_find_state *st, size_t r)
    size_t i, j;
    const struct save_find_input *in = st->in;
    const struct save_find_file *f   = &in->files[st->cands[r].file];
-   if (     !save_find_file_missing(f)
+   if (     !save_find_file_missing(f, NULL)
          || !save_backups_copy_synced(st->list.found[r].path, f->path))
       return;
    st->list.found[r].flags |= SAVE_FOUND_COPIED;
@@ -399,7 +414,7 @@ static void save_find_copy(struct save_find_state *st, size_t r)
       for (i = 0; i < st->list.num; i++)
          if (     st->cands[i].file == j
                && save_files_path_equal(st->list.found[i].path, st->path)
-               && save_find_file_missing(&in->files[j])
+               && save_find_file_missing(&in->files[j], NULL)
                && save_backups_copy_synced(st->path, in->files[j].path))
             st->list.found[i].flags |= SAVE_FOUND_COPIED;
    }
@@ -458,12 +473,6 @@ static bool save_find_step(struct save_find_state *st)
    size_t per_dir                   = in->num_names * per_name;
    size_t per_file                  = in->num_dirs * per_dir;
 
-   if (in->m3u)
-   {
-      save_find_m3u(st->in);
-      return false;
-   }
-
    if (st->phase == SAVE_FIND_FILES)
    {
       const struct save_find_file *f;
@@ -475,7 +484,8 @@ static bool save_find_step(struct save_find_state *st)
       f = &in->files[st->file];
       if (!st->legacy)
       {
-         if (     (st->missing[st->file] = save_find_file_missing(f))
+         if (     (st->missing[st->file] = save_find_file_missing(f,
+                     &st->there[st->file]))
                && f->num_legacy)
             st->legacy = 1;
          else
@@ -492,6 +502,15 @@ static bool save_find_step(struct save_find_state *st)
 
    if (st->phase == SAVE_FIND_SEARCH)
    {
+      size_t i = 0;
+      /* An .m3u's first disc, read only when a file is missing */
+      while (in->m3u && i < in->num_files && !st->missing[i])
+         i++;
+      if (in->m3u && i < in->num_files)
+      {
+         save_find_m3u(st->in);
+         return false;
+      }
       for (; st->next < in->num_files * per_file; st->next++)
       {
          int64_t size;
@@ -499,19 +518,31 @@ static bool save_find_step(struct save_find_state *st)
          size_t dir  = (st->next / per_dir) % in->num_dirs;
          size_t name = (st->next / per_name) % in->num_names;
          bool upper  = (st->next % per_name) != 0;
+         bool there;
          if (!st->missing[file])
          {
             st->next = (file + 1) * per_file - 1;
             continue;
          }
+         /* Where case is ignored, the plain spelling's file again */
+         if (upper && st->plain)
+            continue;
+         st->plain = false;
          /* Past rows 1-3: N and the archive form, as written */
          if (     (   !in->dirs[dir].all_names
                    && (upper || (name && !in->names[name].base)))
-               || !save_find_candidate(st, file, dir, name, upper)
-               || save_find_listed(st, st->path))
+               || !save_find_candidate(st, file, dir, name, upper))
             continue;
+         if (save_find_listed(st, st->path, &there))
+         {
+            st->plain = !upper && there;
+            continue;
+         }
          if ((size = path_get_size(st->path)) > 0)
+         {
+            st->plain = !upper;
             save_find_add(st, file, dir, name, size);
+         }
          st->next++;
          return false;
       }
@@ -709,6 +740,7 @@ static void save_find_state_free(struct save_find_state *st)
    save_find_rows_free(&st->list);
    free(st->cands);
    free(st->missing);
+   free(st->there);
    free(st->path);
    free(st->rec);
    free(st);
@@ -731,6 +763,7 @@ bool task_push_save_find(struct save_find_input *in)
    }
    st->in = in;
    if (     !(st->missing = (bool*)calloc(in->num_files + 1, sizeof(bool)))
+         || !(st->there = (bool*)calloc(in->num_files + 1, sizeof(bool)))
          || !(st->records = (struct save_record*)calloc(in->num_files + 1,
                sizeof(*st->records)))
          || !(st->path = (char*)malloc(PATH_MAX_LENGTH))

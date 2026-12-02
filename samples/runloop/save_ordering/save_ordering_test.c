@@ -90,6 +90,10 @@
 #include <rthreads/rthreads.h>
 #endif
 
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
+
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
 #include "../../../save_backups.h"
@@ -3287,6 +3291,8 @@ static char stats_path[PATH_MAX_LENGTH];
 static retro_atomic_int_t stats_seen;
 static char stall_prefix[PATH_MAX_LENGTH];
 static unsigned stall_ms;
+/* Storage that ignores case: a stat of "x.SRM" answers for "x.srm" */
+static bool stats_fold;
 #ifdef HAVE_THREADS
 static uintptr_t main_thread;
 #endif
@@ -3315,8 +3321,26 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
       retro_sleep(10);
 #endif
    }
+   if (stats_fold)
+   {
+      char folded[PATH_MAX_LENGTH];
+      char *ext;
+      strlcpy(folded, path, sizeof(folded));
+      for (ext = (char*)path_get_extension(folded); *ext; ext++)
+         if (*ext >= 'A' && *ext <= 'Z')
+            *ext += 'a' - 'A';
+      return retro_vfs_stat_64_impl(folded, size);
+   }
    return retro_vfs_stat_64_impl(path, size);
 }
+
+/* As save_find.c: where case counts, a second stat with the extension
+ * upper-cased */
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+#define C2_CASE_STAT 0
+#else
+#define C2_CASE_STAT 1
+#endif
 
 static void stats_hook(bool on)
 {
@@ -3693,19 +3717,12 @@ static void lane_find_unload_while_held(void)
    char bin[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    char bait[PATH_MAX_LENGTH];
-   char last[PATH_MAX_LENGTH];
    bool threaded;
    unsigned i;
    unsigned before = failures;
 
    c2_setup();
    c2_file(bait, c2_roms, "ua", "srm");
-   /* The search's last stat: the bait's, upper-cased where case counts */
-#ifdef __APPLE__
-   strlcpy(last, bait, sizeof(last));
-#else
-   c2_file(last, c2_roms, "ua", "SRM");
-#endif
    filestream_write_file(bait, pattern, SRM_SIZE);
    c2_file(p, c2_saves, "ub", "srm");
    save_plant(p, pattern, SRM_SIZE);
@@ -3739,13 +3756,14 @@ static void lane_find_unload_while_held(void)
    c2_push("ua", "game ua", bin);
    c2_file(p, c2_saves, "ua", "eep");
    run_until_ms(discovery_held, 10000);
-   /* After the last stat, the match ends the task */
-   stats_watch(last);
-   for (i = 0; i < 20 && discovery_held() && !stats_of(last); i++)
+   /* The bait's is the search's last stat (found: no case stat
+    * follows); the match ends the task */
+   stats_watch(bait);
+   for (i = 0; i < 20 && discovery_held() && !stats_of(bait); i++)
       task_queue_check();
-   CHECK(discovery_held() && stats_of(last),
+   CHECK(discovery_held() && stats_of(bait),
          "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(last));
+         discovery_held(), stats_of(bait));
    ra_log_start();
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
@@ -4716,11 +4734,15 @@ static void lane_find_m3u_disc(void)
 }
 
 /* N.SRM, copied from a system that ignores case: found where case
- * counts (elsewhere the plain stat finds it) */
+ * counts (elsewhere the plain stat finds it). On storage that ignores
+ * case, N.SRM is the N.srm already found, and a fresh card is not its
+ * own candidate. */
 static void lane_find_case_variant(void)
 {
    char bin[PATH_MAX_LENGTH];
    char src[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   unsigned char card[SRM_SIZE];
    const struct save_found_list *l;
    unsigned before = failures;
 
@@ -4729,9 +4751,32 @@ static void lane_find_case_variant(void)
    filestream_write_file(src, pattern, SRM_SIZE);
    c2_start("a", "game a", bin);
    l = save_find_found();
-   CHECK(l && l->num == 1 && l->found[0].row == 3,
+   CHECK(   l && l->num == 1 && l->found[0].row == 3
+         && (!C2_CASE_STAT || string_is_equal(l->found[0].path, src)),
          "find_case_variant: %u found: %s", found_num(),
          l ? l->found[0].path : "");
+   c2_close();
+   filestream_delete(src);
+
+   stats_fold = true;
+   c2_file(src, c2_roms, "b", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("b", "game b", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src),
+         "find_case_variant: ignoring case: %u found: %s", found_num(),
+         l ? l->found[0].path : "");
+   c2_close();
+
+   c2_file(exp, c2_saves, "fresh", "srm");
+   memset(card, 0x5a, sizeof(card));
+   save_plant(exp, card, sizeof(card));
+   c2_start("fresh", "mode:fresh", bin);
+   CHECK(!save_find_found(),
+         "find_case_variant: ignoring case, a fresh card: %u found: %s",
+         found_num(), save_find_found() ? save_find_found()->found[0].path
+         : "");
+   stats_fold = false;
    c2_done();
    printf("[%s] find_case_variant\n", failures == before ? "ok" : "FAIL");
 }

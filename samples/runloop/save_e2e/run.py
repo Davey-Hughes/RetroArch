@@ -2002,13 +2002,20 @@ def lane_find_sibling_core(args, n):
                  'system': 'Save Test'}}))
     mtime = src.stat().st_mtime_ns
     expected, first = r.saves / 'save_e2e' / 'game.srm', r.dir / 'first-run'
+    port = free_port()
     cfg = r.config(libretro_directory=cores, libretro_info_path=info,
-                   sort_savefiles_enable='true')
-    r.start(args, cfg, 60, r.env(SAVE_E2E_IN_MEMORY=1,
-                                 SAVE_E2E_FIRST_RUN=first))
-    rc = r.wait(60)
-    log = log_text(r)
+                   sort_savefiles_enable='true', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    # Held frames count toward --max-frames, however long the copy takes:
+    # the run ends at the first frame instead
+    r.start(args, cfg, 1000000000, r.env(SAVE_E2E_IN_MEMORY=1,
+                                         SAVE_E2E_FIRST_RUN=first))
+    cmds = Commands(r, port)
     failures = []
+    check(failures, r.wait_for(first, 60), 'the core did not run within 60 s')
+    check(failures, cmds.ready(), 'commands never read')
+    rc = cmds.quit()
+    log = log_text(r)
     check(failures, rc == 0, 'retroarch exit %s' % rc)
     check(failures, expected.exists()
           and expected.read_bytes() == pattern(122),

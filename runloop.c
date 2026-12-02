@@ -6451,12 +6451,15 @@ static void runloop_save_find_names(struct save_find_input *in,
       in->m3u = strdup(content);
 }
 
-/* A folder discovery looks in, once */
-static void runloop_save_find_dir(struct save_find_input *in,
+/* A folder discovery looks in, once; none past @room */
+static void runloop_save_find_dir(struct save_find_input *in, size_t room,
       const char *dir, const char *root, unsigned row)
 {
    size_t i;
-   struct save_find_dir *d = &in->dirs[in->num_dirs];
+   struct save_find_dir *d;
+   if (in->num_dirs >= room)
+      return;
+   d = &in->dirs[in->num_dirs];
    for (i = 0; i < in->num_dirs; i++)
       if (string_is_equal(in->dirs[i].dir, dir))
          return;
@@ -6472,16 +6475,16 @@ static void runloop_save_find_dir(struct save_find_input *in,
 }
 
 /* Row 2: the layouts under @root; @s is scratch */
-static void runloop_save_find_layouts(struct save_find_input *in, char *s,
-      const char *root, const char *content_dir_name, const char *core,
-      bool plain)
+static void runloop_save_find_layouts(struct save_find_input *in,
+      size_t room, char *s, const char *root, const char *content_dir_name,
+      const char *core, bool plain)
 {
    unsigned i;
    for (i = plain ? 0 : 1; i < 4; i++)
    {
       runloop_save_layout_dir(s, PATH_MAX_LENGTH, root, content_dir_name,
             core, (i & 2) != 0, (i & 1) != 0);
-      runloop_save_find_dir(in, s, root, 2);
+      runloop_save_find_dir(in, room, s, root, 2);
    }
 }
 
@@ -6496,6 +6499,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    char *p;
    core_info_t *core_info       = NULL;
    core_info_list_t *cores      = NULL;
+   size_t room                  = 0;
    const char *content          = path_get(RARCH_PATH_CONTENT);
    const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
    struct content_lend *lend    = runloop_st->save_find_lend;
@@ -6539,11 +6543,12 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       free(stem);
    }
    core_info_get_list(&cores);
-   /* Row 1; row 2's four layouts under two roots, and the old folders
-    * under one; row 3 and its old folder */
+   /* Row 1; row 2's four layouts and the old folders' three; A30's four
+    * layouts; row 3 and its old folder */
+   room = (cores ? cores->count : 0) + 4 + 3 + 4 + 1 + 1;
    if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
-         && (in->dirs = (struct save_find_dir*)calloc(
-               (cores ? cores->count : 0) + 3 * 4 + 1, sizeof(*in->dirs))))
+         && (in->dirs = (struct save_find_dir*)calloc(room,
+               sizeof(*in->dirs))))
    {
       size_t i;
       char name[NAME_MAX_LENGTH];
@@ -6576,18 +6581,19 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
                   path_get(RARCH_PATH_CORE)))
          {
             fill_pathname_join(p, save_root, c->core_name, PATH_MAX_LENGTH);
-            runloop_save_find_dir(in, p, save_root, 1);
+            runloop_save_find_dir(in, room, p, save_root, 1);
          }
       }
       /* Row 2, without the plain one beside the content: that is row 3 */
       if (*save_root)
       {
-         runloop_save_find_layouts(in, p, save_root, name, core, !beside);
+         runloop_save_find_layouts(in, room, p, save_root, name, core,
+               !beside);
          /* The folders an archive member's folders once named */
          for (i = 1; i < 4; i++)
             if (runloop_save_name_old(p, PATH_MAX_LENGTH, save_root, beside,
                      (i & 2) != 0, (i & 1) ? core : NULL))
-               runloop_save_find_dir(in, p, save_root, 2);
+               runloop_save_find_dir(in, room, p, save_root, 2);
       }
       /* A relative save folder, as the working directory placed it; a
        * root still relative is that folder already */
@@ -6596,17 +6602,17 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
             && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
             && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
             && !string_is_equal(rel, save_root))
-         runloop_save_find_layouts(in, p, rel, name, core, true);
+         runloop_save_find_layouts(in, room, p, rel, name, core, true);
       /* Row 3: the content's folder; an archive member's is the
        * archive's */
       if (!string_is_empty(content))
       {
          strlcpy(p, content, PATH_MAX_LENGTH);
          path_basedir_wrapper(p);
-         runloop_save_find_dir(in, p, p, 3);
+         runloop_save_find_dir(in, room, p, p, 3);
          if (runloop_save_name_old(rel, PATH_MAX_LENGTH, p, true, false,
                   NULL))
-            runloop_save_find_dir(in, rel, p, 3);
+            runloop_save_find_dir(in, room, rel, p, 3);
       }
    }
    free(p);
