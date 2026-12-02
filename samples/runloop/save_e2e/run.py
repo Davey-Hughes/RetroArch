@@ -1915,7 +1915,8 @@ def lane_find_hold_main_loop(args, n):
     """A save missing at its expected path is looked for before it
     loads: with each stat of the candidate held 2 s, the frame loop
     still answers commands, the core runs only after the search, and
-    the candidate is offered once, not loaded."""
+    the candidate is offered once, not loaded.  Threads only: without
+    them the stats hold the frame loop."""
     r = Run(args.run_dir, 'find_hold_main_loop-%d' % n)
     port = free_port()
     bait = r.dir / 'game.srm'
@@ -1934,7 +1935,9 @@ def lane_find_hold_main_loop(args, n):
     # The command port opens after the search starts.
     check(failures, cmds.ready(), 'commands never read')
     answered, slowest = [], 0.0
-    while not first.exists() and r.proc.poll() is None:
+    deadline = time.time() + 30
+    while not first.exists() and r.proc.poll() is None \
+            and time.time() < deadline:
         start = time.time()
         reply = cmds.ask(b'GET_STATUS')
         took = time.time() - start
@@ -1944,8 +1947,8 @@ def lane_find_hold_main_loop(args, n):
         if reply:
             answered.append(start)
         time.sleep(0.02)
-    ran = r.wait_for(first)
-    check(failures, ran, 'the core never ran')
+    ran = first.exists()
+    check(failures, ran, 'the core did not run within 30 s')
     rc = cmds.quit()
     check(failures, rc == 0, 'retroarch exit %s' % rc)
     if ran and mark.exists():
@@ -2019,6 +2022,8 @@ HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'quit_during_unload', 'quit_during_unload_override',
               'unload_override_after_held', 'unload_bypass_after_held',
               'recovery_announced_after_write', 'find_hold_main_loop')
+# Lanes a build without threads cannot pass.
+THREAD_LANES = {'find_hold_main_loop'}
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
@@ -2028,6 +2033,17 @@ POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
                'folder_check_override', 'folder_off_recovers',
                'folder_off_unchanged', 'relative_default_config',
                'archive_member_same_name_7z'} | set(HELD_LANES)
+
+
+def has_threads(args):
+    """The binary's --features lists threads only when built with them."""
+    r = Run(args.run_dir, 'features')
+    out = subprocess.run([str(args.retroarch), '--features'], cwd=r.dir,
+                         env=r.env(), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         timeout=60).stdout.decode(errors='replace')
+    shutil.rmtree(r.dir)
+    return 'Threading support: yes' in out
 
 
 def main():
@@ -2061,6 +2077,10 @@ def main():
     for f in need:
         if not f.exists():
             p.error('%s not found' % f)
+    if THREAD_LANES & set(lanes) and not has_threads(args):
+        for lane in sorted(THREAD_LANES & set(lanes)):
+            print('SKIP %s: %s has no threads' % (lane, args.retroarch))
+        lanes = [l for l in lanes if l not in THREAD_LANES]
     bad = 0
     for lane in lanes:
         for n in range(args.runs):
