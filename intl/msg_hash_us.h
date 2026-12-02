@@ -33870,6 +33870,10 @@ MSG_HASH(
    "%s was written by another game; a copy is in %s."
    )
 MSG_HASH(
+   MSG_SAVES_FOUND_ELSEWHERE,
+   "Saves for this game were found elsewhere; see Save Backups."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

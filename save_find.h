@@ -1,0 +1,105 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef __RARCH_SAVE_FIND_H
+#define __RARCH_SAVE_FIND_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <boolean.h>
+#include <retro_common_api.h>
+
+RETRO_BEGIN_DECLS
+
+enum save_found_flags
+{
+   SAVE_FOUND_LIKELY   = (1 << 0), /* the core's size; its record, if any, names this system */
+   SAVE_FOUND_STATE    = (1 << 1), /* a state: listed, never adopted */
+   SAVE_FOUND_LISTED   = (1 << 2), /* rows 7-8 and other discs' names: offered only */
+   SAVE_FOUND_FALLBACK = (1 << 3), /* C3: made under a temporary save folder */
+   SAVE_FOUND_COPIED   = (1 << 4)  /* the auto-copy's source */
+};
+
+struct save_found
+{
+   char *path;      /* the candidate, absolute */
+   char *expected;  /* the session file it stands for */
+   char *core;      /* its record's core name, else its folder's; may be NULL */
+   int64_t size;
+   int64_t mtime;   /* what declined stores */
+   unsigned row;    /* 1-8 as spec 5.16; 9: C3 */
+   unsigned flags;  /* enum save_found_flags */
+};
+
+/* What discovery found for a content load. Main thread only; valid
+ * until save_find_clear(), at each content load and unload. */
+struct save_found_list
+{
+   struct save_found *found;
+   size_t num;
+   unsigned gen;    /* the content load it belongs to */
+};
+
+/* NULL when nothing was found */
+const struct save_found_list *save_find_found(void);
+void save_find_clear(void);
+
+struct save_find_file
+{
+   char *path;          /* expected, absolute */
+   char *record;        /* its record file, NULL when none fits */
+   char **legacy;       /* an item's earlier names */
+   size_t num_legacy;
+   int64_t mem_size;    /* the core's size for it, -1 unknown */
+   uint32_t fresh_crc;  /* CRC32 of the core's memory at the push */
+   bool fresh;
+   bool rtc;            /* RETRO_MEMORY_RTC */
+};
+
+struct save_find_dir
+{
+   char *dir;           /* absolute */
+   char *root;          /* the root its records are under */
+   unsigned row;
+   bool all_names;      /* every name variant and the case stat */
+   bool states;         /* N.state, N.state.auto only */
+};
+
+struct save_find_name
+{
+   char *stem;          /* without the player tag */
+   bool offer_only;     /* other discs, the .m3u name */
+};
+
+/* Built on the main thread; every string is its own. */
+struct save_find_input
+{
+   unsigned gen;
+   struct save_find_file *files; size_t num_files;
+   struct save_find_dir  *dirs;  size_t num_dirs;
+   struct save_find_name *names; size_t num_names; /* names[0]: N */
+   char *player_tag;    /* " (P2)", or "" */
+   char *system;        /* this core's systemname, may be NULL */
+};
+
+/* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
+ * callback. False: @in freed, nothing held. */
+bool task_push_save_find(struct save_find_input *in);
+void save_find_input_free(struct save_find_input *in);
+
+RETRO_END_DECLS
+
+#endif

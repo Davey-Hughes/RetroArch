@@ -311,6 +311,30 @@ size_t content_lend_size(const struct content_lend *lend)
 void content_lend_return(struct content_lend *lend) { (void)lend; }
 bool task_push_save_crc(struct content_lend *lend, unsigned gen)
 { (void)lend; (void)gen; return false; }
+bool event_save_find_files(struct save_find_input *in)
+{ (void)in; return false; }
+void save_find_input_free(struct save_find_input *in)
+{
+   size_t i;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_dirs; i++)
+   {
+      free(in->dirs[i].dir);
+      free(in->dirs[i].root);
+   }
+   for (i = 0; i < in->num_names; i++)
+      free(in->names[i].stem);
+   free(in->files);
+   free(in->dirs);
+   free(in->names);
+   free(in->player_tag);
+   free(in->system);
+   free(in);
+}
+bool task_push_save_find(struct save_find_input *in)
+{ save_find_input_free(in); return false; }
+void save_find_clear(void) { }
 
 static void reset(unsigned frames, bool quirk)
 {

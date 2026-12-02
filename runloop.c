@@ -220,6 +220,7 @@ bool android_get_vfs_authorized_locations(
 #include "save_items.h"
 #include "file_path_special.h"
 #include "save_backups.h"
+#include "save_find.h"
 #include "ui/ui_companion_driver.h"
 #include "verbosity.h"
 
@@ -6000,6 +6001,8 @@ void runloop_event_deinit_core(void)
    netplay_driver_ctl(RARCH_NETPLAY_CTL_SET_CORE_PACKET_INTERFACE, NULL);
 #endif
    runloop_st->save_load_hold = 0;
+   runloop_st->save_find_due  = false;
+   save_find_clear();
 }
 
 static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
@@ -6356,6 +6359,63 @@ static bool runloop_netplay_client(void)
 }
 #endif
 
+/* Discovery for this content's save files: off under netplay, a BSV
+ * movie starting, a disabled save load or no save root.
+ * True: it holds their load. */
+static bool runloop_save_find_start(runloop_state_t *runloop_st)
+{
+   struct save_find_input *in;
+   char *stem;
+   core_info_t *core_info = NULL;
+   const char *content    = path_get(RARCH_PATH_CONTENT);
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return false;
+#endif
+#ifdef HAVE_BSV_MOVIE
+   if (input_state_get_ptr()->bsv_movie_state.flags
+         & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK))
+      return false;
+#endif
+   if (     (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
+         || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE
+         || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
+      return false;
+   in->gen        = runloop_st->save_load_gen;
+   in->player_tag = strdup("");
+   if (     core_info_get_current_core(&core_info) && core_info
+         && core_info->systemname)
+      in->system  = strdup(core_info->systemname);
+   if (     (stem = strdup(path_basename(runloop_st->name.savefile)))
+         && (in->names = (struct save_find_name*)calloc(1,
+               sizeof(*in->names))))
+   {
+      path_remove_extension(stem);
+      in->names[0].stem = stem;
+      in->num_names     = 1;
+   }
+   else
+      free(stem);
+   if (     !string_is_empty(content)
+         && (in->dirs = (struct save_find_dir*)calloc(1, sizeof(*in->dirs)))
+         && (in->dirs[0].dir = strdup(content)))
+   {
+      path_basedir(in->dirs[0].dir);
+      in->dirs[0].root      = strdup(in->dirs[0].dir);
+      in->dirs[0].row       = 3;
+      in->dirs[0].all_names = true;
+      in->num_dirs          = 1;
+   }
+   if (     !in->player_tag || !in->num_names
+         || string_is_empty(in->names[0].stem)
+         || !event_save_find_files(in))
+   {
+      save_find_input_free(in);
+      return false;
+   }
+   return task_push_save_find(in);
+}
+
 static bool event_init_content(
       runloop_state_t *runloop_st,
       settings_t *settings,
@@ -6367,6 +6427,8 @@ static bool event_init_content(
    runloop_reset_auto_state_load(runloop_st);
    runloop_st->save_load_hold                   = 0;
    runloop_st->save_load_gen++;
+   runloop_st->save_find_due                    = false;
+   save_find_clear();
 
    if (current_core_type == CORE_TYPE_PLAIN)
       runloop_st->flags |=  RUNLOOP_FLAG_USE_SRAM;
@@ -6519,6 +6581,12 @@ static bool event_init_content(
       runloop_save_load_hold(SAVE_LOAD_HOLD_CLOUD_SYNC);
    }
 #endif
+
+   /* After the sync, which may bring the missing saves */
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
+      runloop_st->save_find_due = true;
+   else
+      runloop_save_find_start(runloop_st);
 
    if (!runloop_st->save_load_hold)
       runloop_content_saves_ready(runloop_st);
@@ -11871,7 +11939,16 @@ bool core_run(void)
    if (runloop_st->save_load_hold)
    {
       if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
-         runloop_content_saves_ready(runloop_st);
+      {
+         bool held = false;
+         if (runloop_st->save_find_due)
+         {
+            runloop_st->save_find_due = false;
+            held = runloop_save_find_start(runloop_st);
+         }
+         if (!held)
+            runloop_content_saves_ready(runloop_st);
+      }
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();
       return false;

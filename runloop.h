@@ -102,6 +102,7 @@ enum poll_type_override_t
 enum save_load_hold_flags
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
    /* Set with the first hold; cleared when the saves load or the content
     * unloads, so a close while held loads and writes none of them. */
    SAVE_LOAD_HOLD_PENDING    = (1 << 7)
@@ -441,6 +442,9 @@ struct runloop
    /* Bumped at each event_init_content(): the load a task's result is
     * for. Main-thread only. */
    unsigned save_load_gen;
+   /* Discovery waits for the cloud sync's hold (core_run()). Main
+    * thread only. */
+   bool save_find_due;
    /* quit_pending: a quit from the frame loop is waiting for a state
     * task to finish writing (retroarch_main_quit_staged()).  The loop
     * presents the last frame and runs nothing else until it is through.

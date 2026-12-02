@@ -582,6 +582,12 @@ bool retro_load_game(const struct retro_game_info *game)
    log_line(line);
    if (game && game->path)
       check_file(game->path);
+   /* fresh: save RAM holds this before the load */
+   if (!strcmp(mode, "fresh"))
+   {
+      memset(wram, 0x5a, sizeof(wram));
+      memset(iram, 0x5a, sizeof(iram));
+   }
    if (     !strcmp(mode, "free")
          && !(freed = (uint8_t*)calloc(1, WRAM_SIZE)))
       return false;

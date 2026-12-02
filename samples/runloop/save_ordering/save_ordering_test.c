@@ -79,10 +79,15 @@
 #include <time/rtime.h>
 #include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
+#include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 #include "../../../runloop.h"
 #include "../../../retroarch.h"
 #include "../../../save_backups.h"
+#include "../../../save_find.h"
 #include "../../../command.h"
 #include "../../../content.h"
 #include "../../../configuration.h"
@@ -93,6 +98,9 @@
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../verbosity.h"
+#ifdef HAVE_NETWORKING
+#include "../../../network/netplay/netplay.h"
+#endif
 
 #if defined(_WIN32)
 #define CORE_NAME "save_core.dll"
@@ -187,15 +195,66 @@ static bool closed(void)
    return !content_running() && !runloop_state_get_ptr()->content_switching;
 }
 
-/* Passes of the frontend's main loop, until @done or 600 of them. */
+/* The longest time between two runloop_iterate() returns since
+ * gaps_start(), in usec */
+static retro_time_t iterate_last;
+static retro_time_t iterate_gap;
+
+static void gaps_start(void)
+{
+   iterate_last = 0;
+   iterate_gap  = 0;
+}
+
+static unsigned max_iterate_gap_ms(void)
+{
+   return (unsigned)(iterate_gap / 1000);
+}
+
+static void iterate_once(void)
+{
+   retro_time_t now;
+   runloop_iterate();
+   now = cpu_features_get_time_usec();
+   if (iterate_last && now - iterate_last > iterate_gap)
+      iterate_gap = now - iterate_last;
+   iterate_last = now;
+   task_queue_check();
+}
+
+/* Discovery holds the content's saves, or they load at the next pass */
+static bool saves_pending(void)
+{
+   uint8_t hold = runloop_state_get_ptr()->save_load_hold;
+   return (hold & SAVE_LOAD_HOLD_DISCOVERY) || hold == SAVE_LOAD_HOLD_PENDING;
+}
+
+/* Passes of the frontend's main loop, until @done or 600 of them; and
+ * on while saves_pending(), 10 s at most: discovery's task runs when
+ * its thread is scheduled, not within a count of passes. */
 static void run_until(bool (*done)(void))
 {
-   unsigned i;
-   for (i = 0; i < 600 && !(done && done()); i++)
+   unsigned i       = 0;
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   for (;;)
    {
-      runloop_iterate();
-      task_queue_check();
+      if (saves_pending())
+      {
+         if (cpu_features_get_time_usec() >= end)
+            break;
+      }
+      else if ((done && done()) || i++ >= 600)
+         break;
+      iterate_once();
    }
+}
+
+/* As run_until(), for up to @ms */
+static void run_until_ms(bool (*done)(void), unsigned ms)
+{
+   retro_time_t end = cpu_features_get_time_usec() + (retro_time_t)ms * 1000;
+   while (!done() && cpu_features_get_time_usec() < end)
+      iterate_once();
 }
 
 static bool file_holds(const char *path, const unsigned char *data,
@@ -3204,6 +3263,470 @@ static void lane_crc_close_while_hashing(void)
 }
 #endif
 
+#ifndef _WIN32
+/* C2's lanes: saves in <dir>/c2/saves, content in <dir>/c2/roms */
+static char c2_root[PATH_MAX_LENGTH];
+static char c2_saves[PATH_MAX_LENGTH];
+static char c2_roms[PATH_MAX_LENGTH];
+static char c2_conf[DIR_MAX_LENGTH];
+
+/* Stats of one path, from any thread; stats under a prefix wait: on
+ * the task thread with threads, each one without. */
+static struct retro_vfs_interface stats_iface;
+static char stats_path[PATH_MAX_LENGTH];
+static retro_atomic_int_t stats_seen;
+static char stall_prefix[PATH_MAX_LENGTH];
+static unsigned stall_ms;
+#ifdef HAVE_THREADS
+static uintptr_t main_thread;
+#endif
+
+static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
+{
+   if (*stats_path && string_is_equal(path, stats_path))
+      retro_atomic_fetch_add_int(&stats_seen, 1);
+   if (stall_ms && *stall_prefix && string_starts_with(path, stall_prefix))
+   {
+#ifdef HAVE_THREADS
+      if (sthread_get_current_thread_id() != main_thread)
+         retro_sleep(stall_ms);
+#else
+      retro_sleep(10);
+#endif
+   }
+   return retro_vfs_stat_64_impl(path, size);
+}
+
+static void stats_hook(bool on)
+{
+   struct retro_vfs_interface_info info;
+   memset(&stats_iface, 0, sizeof(stats_iface));
+   stats_iface.stat         = retro_vfs_stat_impl;
+   stats_iface.mkdir        = retro_vfs_mkdir_impl;
+   stats_iface.stat_64      = stats_stat;
+   stats_iface.set_readonly = retro_vfs_set_readonly_impl;
+   stats_iface.get_mtime    = retro_vfs_get_mtime_impl;
+   stats_iface.set_mtime    = retro_vfs_set_mtime_impl;
+#ifdef HAVE_THREADS
+   main_thread = sthread_get_current_thread_id();
+#endif
+   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.iface = on ? &stats_iface : NULL;
+   path_vfs_init(&info);
+}
+
+/* Counts the stats of @path from now */
+static void stats_watch(const char *path)
+{
+   strlcpy(stats_path, path, sizeof(stats_path));
+   retro_atomic_store_release_int(&stats_seen, 0);
+}
+
+static unsigned stats_of(const char *path)
+{
+   if (!string_is_equal(path, stats_path))
+      return 0;
+   return (unsigned)retro_atomic_load_acquire_int(&stats_seen);
+}
+
+/* Stats of paths starting with @prefix wait @ms (threads); 0: none */
+static void stall(const char *prefix, unsigned ms)
+{
+   strlcpy(stall_prefix, prefix, sizeof(stall_prefix));
+   stall_ms = ms;
+}
+
+/* <folder>/<name>.<ext> */
+static void c2_file(char *s, const char *folder, const char *name,
+      const char *ext)
+{
+   char base[64];
+   snprintf(base, sizeof(base), "%s.%s", name, ext);
+   fill_pathname_join(s, folder, base, PATH_MAX_LENGTH);
+}
+
+static void c2_setup(void)
+{
+   char *conf = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   fill_pathname_join(c2_root, dir, "c2", sizeof(c2_root));
+   fill_pathname_join(c2_saves, c2_root, "saves", sizeof(c2_saves));
+   fill_pathname_join(c2_roms, c2_root, "roms", sizeof(c2_roms));
+   path_mkdir(c2_saves);
+   path_mkdir(c2_roms);
+   strlcpy(c2_conf, conf, sizeof(c2_conf));
+   strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
+   stats_hook(true);
+   stats_watch("");
+   stall("", 0);
+}
+
+/* The content closed by switching to idle, which keeps its saves in
+ * the run dir */
+static void c2_close(void)
+{
+   char *conf = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   stall("", 0);
+   strlcpy(conf, c2_conf, DIR_MAX_LENGTH);
+   switch_to(idle_bin);
+   queue_wait();
+   strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
+}
+
+static void c2_done(void)
+{
+   c2_close();
+   strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), c2_conf,
+         DIR_MAX_LENGTH);
+   stats_hook(false);
+   tree_clear(c2_root);
+}
+
+/* <c2>/roms/<name>.bin holding @text pushed, as @bin; its eep present */
+static void c2_push(const char *name, const char *text, char *bin)
+{
+   content_ctx_info_t info;
+   char eep[PATH_MAX_LENGTH];
+   unsigned char e[EEP_SIZE];
+   c2_file(bin, c2_roms, name, "bin");
+   c2_file(eep, c2_saves, name, "eep");
+   filestream_write_file(bin, text, strlen(text));
+   memset(e, 0x11, sizeof(e));
+   save_plant(eep, e, sizeof(e));
+   memset(&info, 0, sizeof(info));
+   ra_log_start();
+   log_mark = strlen(core_log());
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "%s did not start", bin);
+   gaps_start();
+}
+
+/* c2_push(), run */
+static void c2_start(const char *name, const char *text, char *bin)
+{
+   c2_push(name, text, bin);
+   run_until_ms(mode_ran, 10000);
+   CHECK(mode_ran(), "%s did not run", name);
+}
+
+static unsigned found_num(void)
+{
+   const struct save_found_list *l = save_find_found();
+   return l ? (unsigned)l->num : 0;
+}
+
+/* Candidate stats delayed: the frame loop runs on, the save loads
+ * after them, and the candidate is offered, never copied */
+static void lane_find_hold_main_loop(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   const char *loaded;
+   const char *run;
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(exp, c2_saves, "hold", "srm");
+   c2_file(bait, c2_roms, "hold", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+#ifdef HAVE_THREADS
+   stall(bait, 2000);
+#else
+   stall(bait, 1);
+#endif
+   c2_start("hold", "game hold", bin);
+   loaded = strstr(core_log() + log_mark, "loaded");
+   run    = strstr(core_log() + log_mark, "\nrun");
+   CHECK(max_iterate_gap_ms() < 50, "find_hold_main_loop: a %u ms gap",
+         max_iterate_gap_ms());
+   CHECK(loaded && run && loaded < run, "find_hold_main_loop: order:\n%s",
+         core_log() + log_mark);
+   l = save_find_found();
+   CHECK(l && l->num == 1 && l->found[0].row == 3,
+         "find_hold_main_loop: %u found", found_num());
+   CHECK(lane_files(exp, SAVE_BACKUP_REASON_LAST, 0, 0) && !path_is_valid(exp),
+         "find_hold_main_loop: copied, or written");
+   c2_done();
+   printf("[%s] find_hold_main_loop\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifdef HAVE_THREADS
+/* No discovery for a netplay client, a BSV recording or run-ahead's
+ * second instance */
+static void lane_find_off_netplay_bsv_secondary(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   char tmp[PATH_MAX_LENGTH];
+#ifdef HAVE_NETWORKING
+   char server[sizeof(config_get_ptr()->paths.netplay_server)];
+   unsigned port                  = config_get_ptr()->uints.netplay_port;
+#endif
+   settings_t *settings           = config_get_ptr();
+   input_driver_state_t *input_st = input_state_get_ptr();
+   unsigned before                = failures;
+
+   c2_setup();
+   c2_file(exp, c2_saves, "off", "srm");
+   c2_file(bait, c2_roms, "off", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+
+#ifdef HAVE_NETWORKING
+   /* A client of a port nothing listens on */
+   strlcpy(server, settings->paths.netplay_server, sizeof(server));
+   strlcpy(settings->paths.netplay_server, "127.0.0.1",
+         sizeof(settings->paths.netplay_server));
+   settings->uints.netplay_port = 1;
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   stats_watch(bait);
+   c2_push("off", "game off", bin);
+   queue_wait();
+   CHECK(stats_of(bait) == 0, "find_off: netplay: %u stats", stats_of(bait));
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   strlcpy(settings->paths.netplay_server, server,
+         sizeof(settings->paths.netplay_server));
+   settings->uints.netplay_port = port;
+   c2_close();
+#endif
+
+   filestream_delete(exp);
+   c2_file(tmp, c2_root, "off", "bsv");
+   strlcpy(input_st->bsv_movie_state.movie_start_path, tmp,
+         sizeof(input_st->bsv_movie_state.movie_start_path));
+   input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_START_RECORDING;
+   stats_watch(bait);
+   c2_start("off", "game off", bin);
+   input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_START_RECORDING;
+   queue_wait();
+   CHECK(stats_of(bait) == 0, "find_off: bsv: %u stats", stats_of(bait));
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   c2_close();
+
+   filestream_delete(exp);
+   fill_pathname_join(tmp, c2_root, "tmp", sizeof(tmp));
+   path_mkdir(tmp);
+   setenv("TMPDIR", tmp, 1);
+   settings->bools.run_ahead_enabled            = true;
+   settings->uints.run_ahead_frames             = 1;
+   settings->bools.run_ahead_secondary_instance = true;
+   stats_watch(bait);
+   c2_start("off", "game off", bin);
+   passes(5);
+   queue_wait();
+   CHECK(stats_of(bait) == 1, "find_off: run-ahead: %u stats",
+         stats_of(bait));
+   settings->bools.run_ahead_enabled            = false;
+   settings->bools.run_ahead_secondary_instance = false;
+   c2_close();
+   unsetenv("TMPDIR");
+
+   c2_done();
+   printf("[%s] find_off_netplay_bsv_secondary\n",
+         failures == before ? "ok" : "FAIL");
+}
+#endif
+
+/* The expected file as the core's fresh card: missing */
+static void lane_find_fresh_card(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   unsigned char card[SRM_SIZE];
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(exp, c2_saves, "fresh", "srm");
+   c2_file(bait, c2_roms, "fresh", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+
+   memset(card, 0x5a, sizeof(card));
+   save_plant(exp, card, sizeof(card));
+   c2_start("fresh", "mode:fresh", bin);
+   CHECK(found_num() == 1, "find_fresh_card: the core's bytes: %u found",
+         found_num());
+   c2_close();
+
+   memset(card, 0xff, sizeof(card));
+   save_plant(exp, card, sizeof(card));
+   c2_start("fresh", "mode:fresh", bin);
+   CHECK(found_num() == 1, "find_fresh_card: 0xff: %u found", found_num());
+   c2_close();
+
+   save_plant(exp, pattern, SRM_SIZE);
+   stats_watch(bait);
+   c2_start("fresh", "mode:fresh", bin);
+   queue_wait();
+   CHECK(!save_find_found() && stats_of(bait) == 0,
+         "find_fresh_card: a save: %u found, %u stats", found_num(),
+         stats_of(bait));
+   c2_done();
+   printf("[%s] find_fresh_card\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_find_empty_file(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(exp, c2_saves, "empty", "srm");
+   c2_file(bait, c2_roms, "empty", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+   save_plant(exp, "", 0);
+   c2_start("empty", "game empty", bin);
+   CHECK(found_num() == 1, "find_empty_file: %u found", found_num());
+   c2_done();
+   printf("[%s] find_empty_file\n", failures == before ? "ok" : "FAIL");
+}
+
+static bool discovery_held(void)
+{
+   return    content_running() && !runloop_state_get_ptr()->content_switching
+          && (runloop_state_get_ptr()->save_load_hold
+             & SAVE_LOAD_HOLD_DISCOVERY);
+}
+
+static bool hold_done(void)
+{
+   return    content_running() && !runloop_state_get_ptr()->content_switching
+          && !runloop_state_get_ptr()->save_load_hold;
+}
+
+/* Content switched while discovery holds it: the old task's result
+ * reaches neither the next content's list nor its hold */
+static void lane_find_unload_while_held(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(bait, c2_roms, "ua", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+   c2_file(p, c2_saves, "ub", "srm");
+   save_plant(p, pattern, SRM_SIZE);
+   c2_file(p, c2_saves, "ub", "eep");
+   save_plant(p, pattern, EEP_SIZE);
+   c2_file(p, c2_roms, "ub", "bin");
+   filestream_write_file(p, "game ub", 7);
+#ifdef HAVE_THREADS
+   stall(bait, 2000);
+#else
+   stall(bait, 1);
+#endif
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held(), "find_unload_while_held: not held");
+   ra_log_start();
+   switch_to(p);
+   queue_wait();
+   run_until_ms(hold_done, 10000);
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
+   CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
+         "find_unload_while_held: the next content held");
+   c2_done();
+   printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifdef HAVE_CLOUDSYNC
+static bool sync_held(void)
+{
+   return    content_running() && !runloop_state_get_ptr()->content_switching
+          && (runloop_state_get_ptr()->save_load_hold
+             & SAVE_LOAD_HOLD_CLOUD_SYNC);
+}
+
+/* Discovery waits for a sync at the load, then looks for what the
+ * sync left missing; the expected files are live meanwhile */
+static void lane_find_after_cloud_sync(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(exp, c2_saves, "cs", "srm");
+   c2_file(bait, c2_roms, "cs", "srm");
+   filestream_write_file(bait, pattern, SRM_SIZE);
+   stats_watch(bait);
+   sync_running = true;
+   c2_push("cs", "game cs", bin);
+   run_until_ms(sync_held, 10000);
+   sync_running = false;
+   queue_wait();
+   CHECK(sync_held() && stats_of(bait) == 0,
+         "find_after_cloud_sync: %u stats while the sync holds",
+         stats_of(bait));
+   save_plant(exp, pattern, SRM_SIZE);
+   runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   run_until_ms(mode_ran, 10000);
+   queue_wait();
+   CHECK(!save_find_found() && stats_of(bait) == 0,
+         "find_after_cloud_sync: synced: %u found, %u stats", found_num(),
+         stats_of(bait));
+   c2_close();
+
+   filestream_delete(exp);
+   if (save_backups_record_path(rec, sizeof(rec), exp))
+      filestream_delete(rec);
+#ifdef HAVE_THREADS
+   stall(bait, 2000);
+#else
+   stall(bait, 1);
+#endif
+   sync_running = true;
+   c2_push("cs", "game cs", bin);
+   run_until_ms(sync_held, 10000);
+   sync_running = false;
+   runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held() && content_savefile_is_live(exp),
+         "find_after_cloud_sync: the expected file not live while held");
+   run_until_ms(mode_ran, 10000);
+   CHECK(found_num() == 1, "find_after_cloud_sync: %u found", found_num());
+   c2_done();
+   printf("[%s] find_after_cloud_sync\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+/* An item whose legacy file is there is present: nothing looked for */
+static void lane_find_item_legacy_present(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char old[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(old, c2_saves, "lg", "old");
+   c2_file(bait, c2_roms, "lg", "srm");
+   filestream_write_file(old, pattern, SRM_SIZE);
+   filestream_write_file(bait, pattern, SRM_SIZE);
+   stats_watch(bait);
+   c2_start("lg", "mode:convert", bin);
+   queue_wait();
+   CHECK(!save_find_found() && stats_of(bait) == 0,
+         "find_item_legacy_present: %u found, %u stats", found_num(),
+         stats_of(bait));
+   c2_done();
+   printf("[%s] find_item_legacy_present\n",
+         failures == before ? "ok" : "FAIL");
+}
+#endif
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -3406,6 +3929,19 @@ int main(int argc, char *argv[])
    lane_record_crc_sources();
    lane_crc_patched_none();
    lane_crc_close_while_hashing();
+#endif
+#ifndef _WIN32
+   lane_find_hold_main_loop();
+#ifdef HAVE_THREADS
+   lane_find_off_netplay_bsv_secondary();
+#endif
+   lane_find_fresh_card();
+   lane_find_empty_file();
+   lane_find_unload_while_held();
+#ifdef HAVE_CLOUDSYNC
+   lane_find_after_cloud_sync();
+#endif
+   lane_find_item_legacy_present();
 #endif
    /* Last: it quits. */
    lane_quit();
