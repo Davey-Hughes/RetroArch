@@ -3226,54 +3226,6 @@ static void lane_crc_patched_none(void)
    filestream_delete(patch);
    printf("[%s] crc_patched_none\n", failures == before ? "ok" : "FAIL");
 }
-
-/* 64 MiB in memory, hashed a step a pass on an unthreaded task queue.
- * Left to finish, it gives its CRC. Closed the frame after its load,
- * the bytes stay until the hash is through, and its CRC is not the
- * next content's */
-static void lane_crc_close_while_hashing(void)
-{
-   static char bin[PATH_MAX_LENGTH];
-   char srm[PATH_MAX_LENGTH];
-   char rec[PATH_MAX_LENGTH];
-   struct save_record r;
-   uint32_t crc;
-   bool got;
-   bool threaded   = tasks_threaded(false);
-   unsigned before = failures;
-
-   lane_file(bin, "crcclose", "bin");
-   crc = rom_write(bin, (size_t)64 << 20);
-   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
-   got = crc_session(bin, NULL, &r);
-   CHECK(got && r.has_crc && r.crc == crc,
-         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
-         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
-   if (got)
-      save_backups_record_free(&r);
-
-   memset(&r, 0, sizeof(r));
-   queue_wait();
-   switch_to(bin);
-   unsetenv("SAVE_CORE_IN_MEMORY");
-   CHECK(!queue_empty(), "crc_close_while_hashing: hashed before the close");
-   switch_to(idle_bin);
-   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
-   save_changed(5);
-   queue_wait();
-   switch_to(idle_bin);
-   got =    save_backups_record_path(rec, sizeof(rec), srm)
-         && save_backups_record_read(rec, &r);
-   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
-         got ? "record" : "none", (unsigned)r.crc);
-   if (got)
-      save_backups_record_free(&r);
-   filestream_delete(rec);
-   filestream_delete(bin);
-   tasks_threaded(threaded);
-   printf("[%s] crc_close_while_hashing\n",
-         failures == before ? "ok" : "FAIL");
-}
 #endif
 
 #ifndef _WIN32
@@ -3793,73 +3745,164 @@ static bool hold_done(void)
           && !runloop_state_get_ptr()->save_load_hold;
 }
 
-/* Content switched while discovery holds it: the old task's result
- * reaches neither the next content's list nor its hold */
-static void lane_find_unload_while_held(void)
+/* 64 MiB in memory, hashed by discovery before the save load, a step a
+ * pass on an unthreaded task queue. Left to finish, it gives the
+ * record its CRC. Closed while discovery hashes, its CRC reaches
+ * neither it nor the next content */
+static void lane_crc_close_while_hashing(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
+   content_ctx_info_t info;
+   struct save_record r;
+   uint32_t crc;
+   bool got;
+   unsigned i;
+   bool threaded   = tasks_threaded(false);
+   unsigned before = failures;
+
+   lane_file(bin, "crcclose", "bin");
+   crc = rom_write(bin, (size_t)64 << 20);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   /* Past the search's last step, the old cloud sync's listing, each
+    * pass hashes a step */
+   c2_cloud_dir(last, sizeof(last));
+   fill_pathname_join(last, last, "saves", sizeof(last));
+   stats_hook(true);
+   memset(&info, 0, sizeof(info));
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "%s did not start", bin);
+   run_until_ms(discovery_held, 10000);
+   stats_watch(last);
+   for (i = 0; i < 1000 && discovery_held() && !stats_of(last); i++)
+      task_queue_check();
+   task_queue_check();
+   task_queue_check();
+   CHECK(discovery_held() && stats_of(last),
+         "crc_close_while_hashing: held %d at the close, %u stats",
+         discovery_held(), stats_of(last));
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   stats_watch("");
+   stats_hook(false);
+   switch_to(idle_bin);
+   memset(&r, 0, sizeof(r));
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(!got || !r.has_crc, "crc_close_while_hashing: closed, %08x",
+         (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+
+   memset(&r, 0, sizeof(r));
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   queue_wait();
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+   filestream_delete(bin);
+   tasks_threaded(threaded);
+   printf("[%s] crc_close_while_hashing\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A loose cartridge's save is compared by the CRC discovery hashes at
+ * the load: another game's bytes at the same path keep the first
+ * game's save as an other-content copy, with its notices */
+static void lane_replaced_loose_rom(void)
 {
    char bin[PATH_MAX_LENGTH];
-   char p[PATH_MAX_LENGTH];
-   char bait[PATH_MAX_LENGTH];
-   char last[PATH_MAX_LENGTH];
-   bool threaded;
-   unsigned i;
+   char exp[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char first[SRM_SIZE];
+   void *buf       = NULL;
+   int64_t len     = 0;
    unsigned before = failures;
 
    c2_setup();
-   /* The search's last step: the old cloud sync's listing (row 7) */
-   c2_cloud_dir(last, sizeof(last));
-   fill_pathname_join(last, last, "saves", sizeof(last));
-   c2_file(bait, c2_roms, "ua", "srm");
-   filestream_write_file(bait, pattern, SRM_SIZE);
-   c2_file(p, c2_saves, "ub", "srm");
-   save_plant(p, pattern, SRM_SIZE);
-   c2_file(p, c2_saves, "ub", "eep");
-   save_plant(p, pattern, EEP_SIZE);
-   c2_file(p, c2_roms, "ub", "bin");
-   filestream_write_file(p, "game ub", 7);
-#ifdef HAVE_THREADS
-   stall(bait, 2000);
-#else
-   stall(bait, 1);
-#endif
-   c2_push("ua", "game ua", bin);
-   run_until_ms(discovery_held, 10000);
-   CHECK(discovery_held(), "find_unload_while_held: not held");
-   ra_log_start();
-   switch_to(p);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c2_file(exp, c2_dir, "rp", "srm");
+   c2_start("rp", "game rp", bin);
+   save_changed(7);
    queue_wait();
-   run_until_ms(hold_done, 10000);
-   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
-         "find_unload_while_held: %u found, %u told", found_num(),
-         log_count("were found elsewhere"));
-   CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
-         "find_unload_while_held: the next content held");
-
-   /* Closed with one handler call of the task left, on the unthreaded
-    * queue: the task ends in the check that closes the content, before
-    * the next load (the dummy core's) starts. The list and notice stay
-    * out. */
-   threaded = tasks_threaded(false);
-   c2_push("ua", "game ua", bin);
-   c2_file(p, c2_saves, "ua", "eep");
-   run_until_ms(discovery_held, 10000);
-   /* After the last listing, the match ends the task */
-   stats_watch(last);
-   for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
-      task_queue_check();
-   CHECK(discovery_held() && stats_of(last),
-         "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(last));
-   ra_log_start();
-   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
-   run_until(closed);
+   c2_close();
+   memset(first, 0, sizeof(first));
+   CHECK(   filestream_read_file(exp, &buf, &len) && len == SRM_SIZE,
+         "replaced_loose_rom: first save %d bytes", (int)len);
+   if (buf && len == SRM_SIZE)
+      memcpy(first, buf, SRM_SIZE);
+   free(buf);
+   c2_start("rp", "other game, same name", bin);
+   save_changed(9);
    queue_wait();
-   tasks_threaded(threaded);
-   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
-         "find_unload_while_held: closed: %u found, %u told", found_num(),
-         log_count("were found elsewhere"));
+   c2_close();
+   fill_pathname_join(bak, c2_saves, "backups", sizeof(bak));
+   CHECK(   copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first,
+               SRM_SIZE) == 1
+         && log_count("was written by another game") == 2,
+         "replaced_loose_rom: %u copies of the first game's save, %u notices",
+         copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first, SRM_SIZE),
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
    c2_done();
-   printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
+   printf("[%s] replaced_loose_rom\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The same bytes moved to another folder: the same game, so no copy
+ * and no notice */
+static void lane_moved_loose_rom(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   char moved[PATH_MAX_LENGTH];
+   unsigned n;
+   unsigned before = failures;
+
+   c2_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c2_file(exp, c2_dir, "mv", "srm");
+   c2_start("mv", "game mv", bin);
+   save_changed(5);
+   queue_wait();
+   c2_close();
+   fill_pathname_join(moved, c2_root, "moved", sizeof(moved));
+   path_mkdir(moved);
+   c2_file(moved, moved, "mv", "bin");
+   filestream_rename(bin, moved);
+   ra_log_start();
+   switch_to(moved);
+   save_changed(5);
+   queue_wait();
+   c2_close();
+   c2_file(eep, c2_dir, "mv", "eep");
+   fill_pathname_join(bak, c2_saves, "backups", sizeof(bak));
+   n =   copies_in(bak, exp, SAVE_BACKUP_OTHER_CONTENT)
+       + copies_in(bak, eep, SAVE_BACKUP_OTHER_CONTENT);
+   CHECK(n == 0 && log_count("was written by another game") == 0,
+         "moved_loose_rom: %u other-content copies, %u notices", n,
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   c2_done();
+   printf("[%s] moved_loose_rom\n", failures == before ? "ok" : "FAIL");
 }
 
 #ifdef HAVE_CLOUDSYNC
@@ -4088,6 +4131,104 @@ static void loaded_line(char *s, size_t len, const unsigned char *data)
    for (i = 0; i < SRM_SIZE; i++)
       sum += data[i];
    snprintf(s, len, "loaded 0 %u\n", sum);
+}
+
+/* Content switched while discovery holds it: the old task's result
+ * reaches neither the next content's list nor its hold, and its sure
+ * candidate is not copied after the close; the next load copies it
+ * and tells */
+static void lane_find_unload_while_held(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   bool threaded;
+   unsigned i;
+   unsigned before = failures;
+
+   c2_siblings();
+   /* The search's last step: the old cloud sync's listing (row 7) */
+   c2_cloud_dir(last, sizeof(last));
+   fill_pathname_join(last, last, "saves/save_core", sizeof(last));
+   /* The one sure candidate: Other Core's, with this content's record */
+   c2_file(exp, c2_dir, "ua", "srm");
+   c2_file(src, c2_other, "ua", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c2_saves, "game ua", NULL);
+   /* Its stats wait; nothing there */
+   c2_file(bait, c2_roms, "ua", "srm");
+   c2_file(p, c2_dir, "ub", "srm");
+   save_plant(p, pattern, SRM_SIZE);
+   c2_file(p, c2_dir, "ub", "eep");
+   save_plant(p, pattern, EEP_SIZE);
+   c2_file(p, c2_roms, "ub", "bin");
+   filestream_write_file(p, "game ub", 7);
+#ifdef HAVE_THREADS
+   stall(bait, 2000);
+#else
+   stall(bait, 1);
+#endif
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held(), "find_unload_while_held: not held");
+   ra_log_start();
+   switch_to(p);
+   queue_wait();
+   run_until_ms(hold_done, 10000);
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
+   CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
+         "find_unload_while_held: the next content held");
+   CHECK(!path_is_valid(exp), "find_unload_while_held: copied after the close");
+   filestream_delete(exp);
+
+   /* Closed after the search's last step, on the unthreaded queue, with
+    * the CRC left and nothing to copy: the task ends in the check that
+    * closes the content, before the next load (the dummy core's)
+    * starts. The list and notice stay out. */
+   c2_record_delete(src, c2_saves);
+   threaded = tasks_threaded(false);
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   stats_watch(last);
+   for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
+      task_queue_check();
+   CHECK(discovery_held() && stats_of(last),
+         "find_unload_while_held: held %d before the close, %u stats",
+         discovery_held(), stats_of(last));
+   ra_log_start();
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: closed: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
+
+   /* Closed in the search with the sure candidate back: the old task
+    * stops beside the next load's */
+   c2_record(src, c2_saves, "game ua", NULL);
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held(), "find_unload_while_held: unthreaded, not held");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   tasks_threaded(threaded);
+   CHECK(!path_is_valid(exp),
+         "find_unload_while_held: unthreaded: copied after the close");
+   filestream_delete(exp);
+
+   c2_start("ua", "game ua", bin);
+   CHECK(   file_holds(exp, pattern, SRM_SIZE)
+         && log_count("(copied)") == 1,
+         "find_unload_while_held: the next load copied %d, told %u",
+         file_holds(exp, pattern, SRM_SIZE), log_count("(copied)"));
+   c2_siblings_done();
+   printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
 }
 
 /* The only save, in Other Core's folder with a record of this content:
@@ -5597,8 +5738,8 @@ static void lane_find_netplay_subsystem_listed(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* A state in another core's state folder: listed, never adopted; this
- * session's own, not offered, also kept beside the content */
+/* A state in another core's state folder: listed, never adopted or
+ * told; this session's own, not offered, also kept beside the content */
 static void lane_find_states_listed(void)
 {
    char bin[PATH_MAX_LENGTH];
@@ -5633,6 +5774,7 @@ static void lane_find_states_listed(void)
    c2_file(exp, c2_dir, "a", "srm");
    c2_start("a", "game a", bin);
    c2_offered_once("find_states_listed", src, exp, 1, SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0, "find_states_listed: told");
    c2_close();
 
    /* An auto state alone */
@@ -5644,6 +5786,8 @@ static void lane_find_states_listed(void)
    c2_start("a", "game a", bin);
    c2_offered_once("find_states_listed: auto", src, exp, 1,
          SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0,
+         "find_states_listed: auto, told");
    c2_close();
    strlcpy(conf, states, DIR_MAX_LENGTH);
 
@@ -5676,12 +5820,424 @@ static void lane_find_states_listed(void)
          c2_start("a", "game a", bin);
       c2_offered_once(i ? "find_states_listed: beside, member"
             : "find_states_listed: beside", src, exp, 1, SAVE_FOUND_STATE);
+      CHECK(log_count("were found elsewhere") == 0,
+            "find_states_listed: beside %u, told", i);
       c2_close();
    }
    settings->bools.savestates_in_content_dir = in_content;
    settings->bools.sort_savestates_enable    = by_core;
    c2_siblings_done();
    printf("[%s] find_states_listed\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A core with no save RAM never writes its .srm, so it is missing at
+ * every load: a state found for it is listed each time, never told */
+static void lane_nosram_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned i, n[3], listed[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   c2_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, c2_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   /* The plain state root, as before 1.16 */
+   c2_file(src, p, "ns", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      c2_start("ns", "mode:nosram", bin);
+      l         = save_find_found();
+      listed[i] =    l && l->num == 1
+                  && (l->found[0].flags & SAVE_FOUND_STATE)
+                  && string_is_equal(l->found[0].path, src);
+      n[i]      = log_count("were found elsewhere");
+      c2_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   c2_done();
+   CHECK(   !n[0] && !n[1] && !n[2] && listed[0] && listed[1] && listed[2],
+         "nosram_repeat: notices %u %u %u, state listed %u %u %u",
+         n[0], n[1], n[2], listed[0], listed[1], listed[2]);
+   printf("[%s] nosram_repeat\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Its control: a core with save RAM, never saved, its .srm offered
+ * from the content's folder beside a state; told at the first load
+ * only, as the close writes the .srm */
+static void lane_unsaved_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   unsigned i, n[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   c2_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, c2_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   c2_file(src, p, "us", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(src, c2_roms, "us", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      c2_start("us", "game us", bin);
+      n[i] = log_count("were found elsewhere");
+      c2_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   c2_done();
+   CHECK(n[0] == 1 && !n[1] && !n[2], "unsaved_repeat: notices %u %u %u",
+         n[0], n[1], n[2]);
+   printf("[%s] unsaved_repeat\n", failures == before ? "ok" : "FAIL");
+}
+
+/* C3's lanes: the configured save folder is <dir>/c3/card/saves, its
+ * card missing until a lane puts it back, and A15 stands the default
+ * save folder, <dir>/c3/default, in for it */
+static char c3_root[PATH_MAX_LENGTH];
+static char c3_card[PATH_MAX_LENGTH];
+static char c3_saves[PATH_MAX_LENGTH];
+static char c3_default[PATH_MAX_LENGTH];
+static char c3_default_kept[DIR_MAX_LENGTH];
+/* Saves sorted by core, with c2_siblings()'s cores */
+static bool c3_by_core;
+
+static void c3_setup(bool by_core)
+{
+   c3_by_core = by_core;
+   if (by_core)
+      c2_siblings();
+   else
+      c2_setup();
+   fill_pathname_join(c3_root, dir, "c3", sizeof(c3_root));
+   fill_pathname_join(c3_card, c3_root, "card", sizeof(c3_card));
+   fill_pathname_join(c3_saves, c3_card, "saves", sizeof(c3_saves));
+   fill_pathname_join(c3_default, c3_root, "default", sizeof(c3_default));
+   path_mkdir(c3_default);
+   strlcpy(c3_default_kept, g_defaults.dirs[DEFAULT_DIR_SRAM],
+         sizeof(c3_default_kept));
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], c3_default,
+         sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), c3_saves,
+         DIR_MAX_LENGTH);
+}
+
+/* With no load after it: save_folders.json keeps what this one left */
+static void c3_close(void)
+{
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+}
+
+static void c3_done(void)
+{
+   strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], c3_default_kept,
+         sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+   if (c3_by_core)
+      c2_siblings_done();
+   else
+      c2_done();
+   c3_by_core = false;
+   tree_clear(c3_root);
+}
+
+/* Where this core's saves go under @folder, in @s */
+static void c3_dir(char *s, const char *folder)
+{
+   if (c3_by_core)
+      fill_pathname_join(s, folder, "save_core", PATH_MAX_LENGTH);
+   else
+      strlcpy(s, folder, PATH_MAX_LENGTH);
+}
+
+/* save_folders.json holds a fallback note */
+static bool c3_noted(void)
+{
+   bool noted;
+   void *buf   = NULL;
+   int64_t len = 0;
+   if (!filestream_read_file(c2_folders, &buf, &len))
+      return false;
+   noted = strstr((const char*)buf, "\"used\"") != NULL;
+   free(buf);
+   return noted;
+}
+
+/* A session of <name>.bin on the stand-in, its save there changed from
+ * pattern; @p1 gets what it left */
+static void c3_fallback_session(const char *lane, const char *name,
+      unsigned char *p1)
+{
+   char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char text[32];
+   void *buf   = NULL;
+   int64_t len = 0;
+   c3_dir(d, c3_default);
+   path_mkdir(d);
+   c2_file(srm, d, name, "srm");
+   save_plant(srm, pattern, SRM_SIZE);
+   strlcpy(c2_dir, d, sizeof(c2_dir));
+   snprintf(text, sizeof(text), "game %s", name);
+   c2_start(name, text, bin);
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVEFILE), c3_default),
+         "%s: saves in %s", lane, dir_get_ptr(RARCH_DIR_SAVEFILE));
+   save_changed(5);
+   c3_close();
+   memset(p1, 0, SRM_SIZE);
+   if (filestream_read_file(srm, &buf, &len))
+   {
+      if (len == SRM_SIZE)
+         memcpy(p1, buf, SRM_SIZE);
+      free(buf);
+   }
+   CHECK(   len == SRM_SIZE && memcmp(p1, pattern, SRM_SIZE)
+         && c3_noted(),
+         "%s: stand-in save %s, note %s", lane,
+         len == SRM_SIZE ? "unchanged" : "not written",
+         c3_noted() ? "kept" : "missing");
+}
+
+/* The card back, holding <name>.srm as @data; a session */
+static void c3_card_session(const char *name, const unsigned char *data,
+      char *bin)
+{
+   char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char text[32];
+   path_mkdir(c3_card);
+   path_mkdir(c3_saves);
+   c3_dir(d, c3_saves);
+   path_mkdir(d);
+   c2_file(srm, d, name, "srm");
+   if (data)
+      save_plant(srm, data, SRM_SIZE);
+   strlcpy(c2_dir, d, sizeof(c2_dir));
+   snprintf(text, sizeof(text), "game %s", name);
+   c2_start(name, text, bin);
+}
+
+/* Saves made on the stand-in, then the card back with an older save:
+ * the stand-in's offered though a save is in place, nothing copied,
+ * the card's loaded */
+static void lane_fallback_return_offer(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char card_srm[PATH_MAX_LENGTH];
+   char default_srm[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   char line[64];
+   unsigned char p1[SRM_SIZE];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_return_offer", "a", p1);
+   c3_card_session("a", pattern, bin);
+   l = save_find_found();
+   c2_file(card_srm, c3_saves, "a", "srm");
+   c2_file(default_srm, c3_default, "a", "srm");
+   loaded_line(line, sizeof(line), pattern);
+   CHECK(   l && l->num == 1 && (l->found[0].flags & SAVE_FOUND_FALLBACK)
+         && string_is_equal(l->found[0].path, default_srm)
+         && string_is_equal(l->found[0].expected, card_srm),
+         "fallback_return_offer: %u found (%s, flags %u)", found_num(),
+         l ? l->found[0].path : "", l ? l->found[0].flags : 0);
+   CHECK(   file_holds(card_srm, pattern, SRM_SIZE)
+         && file_holds(default_srm, p1, SRM_SIZE),
+         "fallback_return_offer: card's %s, stand-in's %s",
+         file_holds(card_srm, pattern, SRM_SIZE) ? "kept" : "changed",
+         file_holds(default_srm, p1, SRM_SIZE) ? "kept" : "changed");
+   CHECK(log_count("Saves made while") == 1 && log_count("(copied)") == 0,
+         "fallback_return_offer: %u told, %u copied",
+         log_count("Saves made while"), log_count("(copied)"));
+   CHECK(strstr(core_log() + log_mark, line) != NULL,
+         "fallback_return_offer: not the card's save:\n%s",
+         core_log() + log_mark);
+   c3_close();
+
+   /* Missing in place, the stand-in's save under another layout with a
+    * record of this content: offered, never copied */
+   c2_file(card_srm, c3_saves, "o", "srm");
+   fill_pathname_join(other, c3_default, "save_core", sizeof(other));
+   path_mkdir(other);
+   c2_file(other, other, "o", "srm");
+   filestream_write_file(other, pattern, SRM_SIZE);
+   c2_record(other, c3_default, "game o", NULL);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c3_card_session("o", NULL, bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, other)
+         && (l->found[0].flags & SAVE_FOUND_STAND_IN)
+         && log_count("(copied)") == 0 && !path_is_valid(card_srm),
+         "fallback_return_offer: other layout: %u found (%s, flags %u), "
+         "%u copied, expected %s", found_num(), l ? l->found[0].path : "",
+         l ? l->found[0].flags : 0, log_count("(copied)"),
+         path_is_valid(card_srm) ? "written" : "missing");
+   c3_close();
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   c3_done();
+   printf("[%s] fallback_return_offer\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The stand-in's save the same as the card's, then the card's
+ * compressed with the same bytes: nothing offered */
+static void lane_fallback_offer_same_file(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned before = failures;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_offer_same_file", "s", p1);
+   c3_card_session("s", p1, bin);
+   CHECK(!save_find_found(), "fallback_offer_same_file: %u found",
+         found_num());
+   c3_close();
+#if defined(HAVE_COMPRESSION)
+   {
+      char srm[PATH_MAX_LENGTH];
+      c2_file(srm, c3_saves, "s", "srm");
+      CHECK(   rzipstream_write_file(srm, p1, SRM_SIZE)
+            && !file_holds(srm, p1, SRM_SIZE),
+            "fallback_offer_same_file: not compressed");
+      c3_card_session("s", NULL, bin);
+      CHECK(!save_find_found(),
+            "fallback_offer_same_file: compressed: %u found", found_num());
+      c3_close();
+   }
+#endif
+   /* A fresh card in place, the stand-in's the same bytes */
+   {
+      char srm[PATH_MAX_LENGTH];
+      unsigned char blank[SRM_SIZE];
+      memset(blank, 0xFF, sizeof(blank));
+      c2_file(srm, c3_default, "f", "srm");
+      filestream_write_file(srm, blank, SRM_SIZE);
+      c3_card_session("f", blank, bin);
+      CHECK(!save_find_found(),
+            "fallback_offer_same_file: fresh card: %u found", found_num());
+      c3_close();
+   }
+   c3_done();
+   printf("[%s] fallback_offer_same_file\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The stand-in gone: nothing offered, and its note dropped at the
+ * next load */
+static void lane_fallback_note_dropped(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   unsigned before = failures;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_note_dropped", "d", p1);
+   tree_clear(c3_default);
+   CHECK(!path_is_directory(c3_default),
+         "fallback_note_dropped: stand-in still there");
+   c3_card_session("d", pattern, bin);
+   CHECK(!save_find_found(), "fallback_note_dropped: %u found",
+         found_num());
+   c3_close();
+   c3_card_session("d", NULL, bin);
+   CHECK(!save_find_found() && !c3_noted(),
+         "fallback_note_dropped: then %u found, note %s", found_num(),
+         c3_noted() ? "kept" : "dropped");
+   c3_close();
+   c3_done();
+   printf("[%s] fallback_note_dropped\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Sorted by core, the save missing in place: Other Core's with a
+ * record of this content, and the stand-in's from this core. Neither
+ * is copied; both are offered. */
+static void lane_fallback_blocks_match(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   const struct save_found_list *l;
+   size_t i;
+   unsigned fallback = 0;
+   unsigned sibling  = 0;
+   unsigned before   = failures;
+
+   c3_setup(true);
+   c3_fallback_session("fallback_blocks_match", "g", p1);
+   path_mkdir(c3_card);
+   fill_pathname_join(p, c3_saves, "Other Core", sizeof(p));
+   path_mkdir(p);
+   c2_file(src, p, "g", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c3_saves, "game g", NULL);
+   c3_card_session("g", NULL, bin);
+   l = save_find_found();
+   for (i = 0; l && i < l->num; i++)
+      if (l->found[i].flags & SAVE_FOUND_COPIED)
+         continue;
+      else if (l->found[i].flags & SAVE_FOUND_FALLBACK)
+         fallback++;
+      else if (string_is_equal(l->found[i].path, src))
+         sibling++;
+   c3_dir(p, c3_saves);
+   c2_file(exp, p, "g", "srm");
+   CHECK(   found_num() == 2 && fallback == 1 && sibling == 1
+         && log_count("(copied)") == 0 && !path_is_valid(exp),
+         "fallback_blocks_match: %u found, %u offered, %u copied, "
+         "expected %s", found_num(), fallback + sibling,
+         log_count("(copied)"), path_is_valid(exp) ? "written" : "missing");
+   c3_close();
+   c3_done();
+   printf("[%s] fallback_blocks_match\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Saves kept beside the content, the configured folder not checked:
+ * no note applies */
+static void lane_fallback_beside_content(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   bool *beside    = &config_get_ptr()->bools.savefiles_in_content_dir;
+   unsigned before = failures;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_beside_content", "c", p1);
+   c2_file(srm, c2_roms, "c", "srm");
+   save_plant(srm, pattern, SRM_SIZE);
+   strlcpy(c2_dir, c2_roms, sizeof(c2_dir));
+   *beside = true;
+   c2_start("c", "game c", bin);
+   CHECK(!save_find_found() && log_count("Saves made while") == 0,
+         "fallback_beside_content: %u found, %u told", found_num(),
+         log_count("Saves made while"));
+   c3_close();
+   *beside = false;
+   c3_done();
+   printf("[%s] fallback_beside_content\n",
+         failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -5897,6 +6453,8 @@ int main(int argc, char *argv[])
    lane_find_empty_file();
    lane_find_no_memory();
    lane_find_unload_while_held();
+   lane_replaced_loose_rom();
+   lane_moved_loose_rom();
 #ifdef HAVE_CLOUDSYNC
    lane_find_after_cloud_sync();
 #endif
@@ -5925,6 +6483,13 @@ int main(int argc, char *argv[])
    lane_find_cut_name_not_offered();
    lane_find_netplay_subsystem_listed();
    lane_find_states_listed();
+   lane_nosram_repeat();
+   lane_unsaved_repeat();
+   lane_fallback_return_offer();
+   lane_fallback_offer_same_file();
+   lane_fallback_note_dropped();
+   lane_fallback_blocks_match();
+   lane_fallback_beside_content();
 #endif
    /* Last: it quits. */
    lane_quit();
