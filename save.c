@@ -8650,6 +8650,44 @@ static void save_file_record_set(struct save_file *f,
    }
 }
 
+/* Main thread: @r replaces @f's record; a record write that took the
+ * old one writes again */
+static void save_file_record_republish(struct save_file *f,
+      struct save_file_record *r)
+{
+   save_file_record_set(f, r);
+   /* Read by a write: a claim after it sees @r, one before is seen here */
+   if (     retro_atomic_fetch_or_int(&f->record_due, 0)
+         & (SAVE_RECORD_WRITTEN | SAVE_RECORD_WRITING))
+      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);
+}
+
+void event_save_records_crc(uint32_t crc, unsigned gen)
+{
+   struct save_file *f;
+   if (     gen != runloop_state_get_ptr()->save_load_gen
+         || !save_records_facts_set)
+      return;
+   save_records_facts.crc     = crc;
+   save_records_facts.has_crc = true;
+   for (f = save_file_list; f; f = f->next)
+   {
+      struct save_file_record *r;
+      const struct save_record *cur = (const struct save_record*)
+         retro_atomic_load_acquire_ptr(&f->record);
+      if (!cur || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
+         continue;
+      if (!save_backups_record_copy(&r->record, cur))
+      {
+         free(r);
+         continue;
+      }
+      r->record.crc     = crc;
+      r->record.has_crc = true;
+      save_file_record_republish(f, r);
+   }
+}
+
 /* Two record strings alike; absent reads as "" */
 static bool save_file_record_same(const char *a, const char *b)
 {

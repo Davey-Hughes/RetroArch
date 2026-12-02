@@ -304,6 +304,13 @@ void event_save_records_session(const struct save_records_session *s)
 { (void)s; }
 bool core_info_get_current_core(core_info_t **core)
 { *core = NULL; return false; }
+bool task_content_load_crc32(uint32_t *crc) { (void)crc; return false; }
+struct content_lend *content_lend_take(void) { return NULL; }
+size_t content_lend_size(const struct content_lend *lend)
+{ (void)lend; return 0; }
+void content_lend_return(struct content_lend *lend) { (void)lend; }
+bool task_push_save_crc(struct content_lend *lend, unsigned gen)
+{ (void)lend; (void)gen; return false; }
 
 static void reset(unsigned frames, bool quirk)
 {

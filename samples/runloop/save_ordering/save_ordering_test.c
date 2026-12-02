@@ -66,6 +66,7 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <dynamic/dylib.h>
+#include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -76,6 +77,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
 
 #include "../../../runloop.h"
@@ -377,6 +379,18 @@ static void switch_to(const char *bin)
    path_set(RARCH_PATH_CORE, core_path);
    CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
             NULL, NULL), "%s did not start", bin);
+   run_until(mode_ran);
+}
+
+/* As switch_to(), from the companion UI with the entry's @crc */
+static void switch_to_ui(const char *bin, const char *crc)
+{
+   content_ctx_info_t info;
+   memset(&info, 0, sizeof(info));
+   log_mark = strlen(core_log());
+   CHECK(task_push_load_content_with_new_core_from_companion_ui(core_path,
+            bin, NULL, NULL, crc, &info, NULL, NULL),
+         "%s did not start", bin);
    run_until(mode_ran);
 }
 
@@ -2640,6 +2654,19 @@ static void lane_other_content_copy(void)
          log_count("was written by another game"));
    CHECK(lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
          "other_content_copy: a core-changed copy");
+
+   /* One path, two CRCs */
+   folder_clear(bak);
+   ra_log_start();
+   switch_to_ui(gg, "1a2b3c4d|crc");
+   save_changed(5);
+   switch_to_ui(gg, "0badf00d|crc");
+   save_changed(5);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_OTHER_CONTENT, 1, 0)
+           && log_count("was written by another game") == 1,
+         "other_content_copy: one path, two CRCs, %u notices",
+         log_count("was written by another game"));
    folder_clear(bak);
    filestream_delete(md);
    filestream_delete(gg);
@@ -2742,6 +2769,309 @@ static void lane_record_type_image(void)
    filestream_delete(rec);
    printf("[%s] record_type_image\n", failures == before ? "ok" : "FAIL");
 }
+
+/* Any task, finished or not */
+static bool task_any(retro_task_t *task, void *data)
+{
+   (void)task;
+   (void)data;
+   return true;
+}
+
+static bool queue_empty(void)
+{
+   task_finder_data_t find;
+   find.func     = task_any;
+   find.userdata = NULL;
+   return !task_queue_find(&find);
+}
+
+/* @bin loaded (from the companion UI with @ui_crc when not NULL), its
+ * save changed and written, the task queue empty, closed: its save's
+ * record in @r */
+static bool crc_session(const char *bin, const char *ui_crc,
+      struct save_record *r)
+{
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   bool got;
+   memset(r, 0, sizeof(*r));
+   if (ui_crc)
+      switch_to_ui(bin, ui_crc);
+   else
+      switch_to(bin);
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   run_until(queue_empty);
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, r);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   return got;
+}
+
+static void put_le(unsigned char *p, uint32_t v, unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+      p[i] = (unsigned char)(v >> (8 * i));
+}
+
+/* @path: a zip holding @member, stored */
+static bool zip_stored(const char *path, const char *member,
+      const void *data, size_t len)
+{
+   unsigned char *z;
+   size_t name_len = strlen(member);
+   size_t at       = 30 + name_len + len;
+   size_t size     = at + 46 + name_len + 22;
+   uint32_t crc    = encoding_crc32(0, (const uint8_t*)data, len);
+   bool ok;
+   if (!(z = (unsigned char*)calloc(1, size)))
+      return false;
+   put_le(z, 0x04034b50, 4);
+   put_le(z + 4, 10, 2);
+   put_le(z + 14, crc, 4);
+   put_le(z + 18, (uint32_t)len, 4);
+   put_le(z + 22, (uint32_t)len, 4);
+   put_le(z + 26, (uint32_t)name_len, 2);
+   memcpy(z + 30, member, name_len);
+   memcpy(z + 30 + name_len, data, len);
+   put_le(z + at, 0x02014b50, 4);
+   put_le(z + at + 4, 20, 2);
+   put_le(z + at + 6, 10, 2);
+   put_le(z + at + 16, crc, 4);
+   put_le(z + at + 20, (uint32_t)len, 4);
+   put_le(z + at + 24, (uint32_t)len, 4);
+   put_le(z + at + 28, (uint32_t)name_len, 2);
+   memcpy(z + at + 46, member, name_len);
+   put_le(z + at + 46 + name_len, 0x06054b50, 4);
+   put_le(z + at + 46 + name_len + 8, 1, 2);
+   put_le(z + at + 46 + name_len + 10, 1, 2);
+   put_le(z + at + 46 + name_len + 12, (uint32_t)(46 + name_len), 4);
+   put_le(z + at + 46 + name_len + 16, (uint32_t)at, 4);
+   ok = filestream_write_file(path, z, (int64_t)size);
+   free(z);
+   return ok;
+}
+
+static struct retro_vfs_interface opens_iface;
+static char opens_path[PATH_MAX_LENGTH];
+static unsigned opens_seen;
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV counting_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   if (*opens_path && string_is_equal(path, opens_path))
+      opens_seen++;
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+/* Counts filestream opens of @path from now; NULL: stops */
+static void opens_watch(const char *path)
+{
+   struct retro_vfs_interface_info info;
+   memset(&opens_iface, 0, sizeof(opens_iface));
+   opens_iface.get_path     = retro_vfs_file_get_path_impl;
+   opens_iface.open         = counting_open;
+   opens_iface.close        = retro_vfs_file_close_impl;
+   opens_iface.size         = retro_vfs_file_size_impl;
+   opens_iface.tell         = retro_vfs_file_tell_impl;
+   opens_iface.seek         = retro_vfs_file_seek_impl;
+   opens_iface.read         = retro_vfs_file_read_impl;
+   opens_iface.write        = retro_vfs_file_write_impl;
+   opens_iface.flush        = retro_vfs_file_flush_impl;
+   opens_iface.remove       = retro_vfs_file_remove_impl;
+   opens_iface.rename       = retro_vfs_file_rename_impl;
+   opens_iface.truncate     = retro_vfs_file_truncate_impl;
+   opens_iface.stat         = retro_vfs_stat_impl;
+   opens_iface.mkdir        = retro_vfs_mkdir_impl;
+   opens_iface.stat_64      = retro_vfs_stat_64_impl;
+   opens_iface.set_readonly = retro_vfs_set_readonly_impl;
+   opens_iface.get_mtime    = retro_vfs_get_mtime_impl;
+   opens_iface.set_mtime    = retro_vfs_set_mtime_impl;
+   opens_seen    = 0;
+   opens_path[0] = '\0';
+   if (path)
+      strlcpy(opens_path, path, sizeof(opens_path));
+   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.iface = path ? &opens_iface : NULL;
+   filestream_vfs_init(&info);
+}
+
+/* @len bytes of a pattern at @path; the bytes' CRC */
+static uint32_t rom_write(const char *path, size_t len)
+{
+   size_t i;
+   uint32_t crc;
+   unsigned char *rom = (unsigned char*)malloc(len);
+   if (!rom)
+      return 0;
+   for (i = 0; i < len; i++)
+      rom[i] = (unsigned char)(i * 31 + (i >> 11));
+   crc = encoding_crc32(0, rom, len);
+   CHECK(filestream_write_file(path, rom, (int64_t)len), "%s: not written",
+         path);
+   free(rom);
+   return crc;
+}
+
+#ifndef _WIN32
+/* The content CRC each source gives the record, and none where there
+ * is none */
+static void lane_record_crc_sources(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char zip[PATH_MAX_LENGTH];
+   struct save_record r;
+   static const char member[] = "zip member bytes";
+   uint32_t crc;
+   bool got;
+   unsigned before = failures;
+
+   lane_file(bin, "crcui", "bin");
+   filestream_write_file(bin, "mode:crcui", 10);
+   got = crc_session(bin, "1a2b3c4d|crc", &r);
+   CHECK(got && r.has_crc && r.crc == 0x1a2b3c4d,
+         "record_crc_sources: companion UI, %s %08x", got ? "record" : "none",
+         (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   got = crc_session(bin, "00000000|crc", &r);
+   CHECK(got && !r.has_crc,
+         "record_crc_sources: companion UI placeholder, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   lane_file(bin, "disc", "bin");
+   filestream_write_file(bin, "mode:disc", 9);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && !r.has_crc, "record_crc_sources: fullpath, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   lane_file(zip, "crczip", "zip");
+   CHECK(zip_stored(zip, "m.bin", member, sizeof(member)),
+         "record_crc_sources: no zip");
+   crc = encoding_crc32(0, (const uint8_t*)member, sizeof(member));
+   strlcpy(bin, zip, sizeof(bin));
+   strlcat(bin, "#m.bin", sizeof(bin));
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "record_crc_sources: zip member, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(zip);
+
+   lane_file(bin, "crcui", "bin");
+   rom_write(bin, 1 << 20);
+   got = crc_session(bin, "1a2b3c4d|crc", &r);
+   CHECK(got && r.has_crc && r.crc == 0x1a2b3c4d,
+         "record_crc_sources: companion UI in memory, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+
+   lane_file(bin, "crc1m", "bin");
+   crc = rom_write(bin, 1 << 20);
+   opens_watch(bin);
+   got = crc_session(bin, NULL, &r);
+   CHECK(     got && r.has_crc && r.crc == crc && opens_seen == 1,
+         "record_crc_sources: 1 MiB in memory, %s %08x, wanted %08x, "
+         "%u opens", got ? "record" : "none", (unsigned)r.crc,
+         (unsigned)crc, opens_seen);
+   if (got)
+      save_backups_record_free(&r);
+   opens_watch(NULL);
+   filestream_delete(bin);
+
+   lane_file(bin, "crc65m", "bin");
+   rom_write(bin, (size_t)65 << 20);
+   opens_watch(bin);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && !r.has_crc && opens_seen == 1,
+         "record_crc_sources: 65 MiB in memory, %s %08x, %u opens",
+         got ? "record" : "none", (unsigned)r.crc, opens_seen);
+   if (got)
+      save_backups_record_free(&r);
+   opens_watch(NULL);
+   filestream_delete(bin);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   printf("[%s] record_crc_sources\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Soft-patched content gives no CRC: the bytes are not the file's */
+static void lane_crc_patched_none(void)
+{
+   static const unsigned char ips[] = { 'P', 'A', 'T', 'C', 'H',
+      0, 0, 1, 0, 1, 0x42, 'E', 'O', 'F' };
+   static char bin[PATH_MAX_LENGTH];
+   char patch[PATH_MAX_LENGTH];
+   struct save_record r;
+   bool got;
+   unsigned before = failures;
+
+   lane_file(bin, "crcpatch", "bin");
+   lane_file(patch, "crcpatch", "ips");
+   filestream_write_file(bin, "mode:crcpatch", 13);
+   filestream_write_file(patch, ips, sizeof(ips));
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   ra_log_start();
+   got = crc_session(bin, NULL, &r);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   CHECK(log_count("[Patch] Found") == 1, "crc_patched_none: not patched");
+   CHECK(got && !r.has_crc, "crc_patched_none: %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(bin);
+   filestream_delete(patch);
+   printf("[%s] crc_patched_none\n", failures == before ? "ok" : "FAIL");
+}
+
+/* 64 MiB in memory, closed the frame after its load: the bytes stay
+ * until the hash is through, and its CRC is not the next content's */
+static void lane_crc_close_while_hashing(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   bool got;
+   unsigned before = failures;
+
+   memset(&r, 0, sizeof(r));
+   lane_file(bin, "crcclose", "bin");
+   rom_write(bin, (size_t)64 << 20);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   switch_to(bin);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   switch_to(idle_bin);
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   run_until(queue_empty);
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+   filestream_delete(bin);
+   printf("[%s] crc_close_while_hashing\n",
+         failures == before ? "ok" : "FAIL");
+}
+#endif
 
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
@@ -2938,6 +3268,11 @@ int main(int argc, char *argv[])
    lane_other_content_copy();
    lane_record_off_bsv();
    lane_record_type_image();
+#ifndef _WIN32
+   lane_record_crc_sources();
+   lane_crc_patched_none();
+   lane_crc_close_while_hashing();
+#endif
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

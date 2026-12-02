@@ -564,6 +564,15 @@ struct save_records_session
  * the facts this session's records carry. Copied. */
 void event_save_records_session(const struct save_records_session *s);
 
+struct content_lend;
+
+/* Takes @lend; CRCs it (CONTENT_LEND_STEP per call without threads)
+ * and hands the CRC to event_save_records_crc(). False: @lend
+ * returned. */
+bool task_push_save_crc(struct content_lend *lend, unsigned gen);
+/* Main thread: the session's content CRC, for load @gen only */
+void event_save_records_crc(uint32_t crc, unsigned gen);
+
 /* Once a content load, it first sweeps leftover temps of each save
  * and item file, and of their copies. */
 bool event_load_save_files(bool is_sram_load_disabled);

@@ -36,7 +36,7 @@ static uint8_t state[16];
 #define STATE_PAD 256
 static int state_pad;
 static uint32_t frame[16 * 16];
-static char log_buf[8192];
+static char log_buf[32768];
 static char card_path[512];
 /* initname: the file retro_init() names, from SAVE_CORE_INIT_ITEM. */
 static char init_path[512];
@@ -380,13 +380,15 @@ void retro_deinit(void)
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
+/* SAVE_CORE_IN_MEMORY set: the content comes in memory */
 void retro_get_system_info(struct retro_system_info *info)
 {
+   bool in_memory = getenv("SAVE_CORE_IN_MEMORY") != NULL;
    memset(info, 0, sizeof(*info));
    info->library_name     = "save_core";
    info->library_version  = library_version;
-   info->valid_extensions = "bin";
-   info->need_fullpath    = true;
+   info->valid_extensions = in_memory ? "bin|ips" : "bin";
+   info->need_fullpath    = !in_memory;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)

@@ -6366,6 +6366,7 @@ static bool event_init_content(
 
    runloop_reset_auto_state_load(runloop_st);
    runloop_st->save_load_hold                   = 0;
+   runloop_st->save_load_gen++;
 
    if (current_core_type == CORE_TYPE_PLAIN)
       runloop_st->flags |=  RUNLOOP_FLAG_USE_SRAM;
@@ -6405,7 +6406,9 @@ static bool event_init_content(
    runloop_set_save_backup_roots(runloop_st, settings);
    {
       struct save_records_session s;
-      core_info_t *core_info = NULL;
+      core_info_t *core_info    = NULL;
+      struct content_lend *lend = content_lend_take();
+      bool borrow               = false;
       memset(&s, 0, sizeof(s));
       s.core_name    = runloop_st->system.info.library_name;
       s.core_version = runloop_st->system.info.library_version;
@@ -6421,7 +6424,32 @@ static bool event_init_content(
                | BSV_FLAG_MOVIE_START_PLAYBACK))
          s.off       = true;
 #endif
+      if (!s.off)
+      {
+         if (lend)
+            s.content_size = (int64_t)content_lend_size(lend);
+         if (task_content_load_crc32(&s.crc))
+            s.has_crc      = true;
+#ifdef HAVE_COMPRESSION
+         else if (path_contains_compressed_file(s.content_path))
+         {
+            uint64_t size  = 0;
+            if ((s.crc = file_archive_get_file_crc32_and_size(
+                     s.content_path, &size)))
+            {
+               s.has_crc      = true;
+               s.content_size = (int64_t)size;
+            }
+         }
+#endif
+         else
+            borrow         = lend != NULL;
+      }
       event_save_records_session(&s);
+      if (borrow)
+         task_push_save_crc(lend, runloop_st->save_load_gen);
+      else
+         content_lend_return(lend);
    }
    {
       /* A not-loaded .auto an earlier session left held */

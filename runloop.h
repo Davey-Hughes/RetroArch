@@ -438,6 +438,9 @@ struct runloop
    /* enum save_load_hold_flags. While set, the core does not run and
     * nothing loads or writes its saves. Main-thread only. */
    uint8_t save_load_hold;
+   /* Bumped at each event_init_content(): the load a task's result is
+    * for. Main-thread only. */
+   unsigned save_load_gen;
    /* quit_pending: a quit from the frame loop is waiting for a state
     * task to finish writing (retroarch_main_quit_staged()).  The loop
     * presents the last frame and runs nothing else until it is through.
