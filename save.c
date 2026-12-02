@@ -404,13 +404,21 @@ static void save_file_record_landed(struct save_file *f, bool worker)
       retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_DUE);
 }
 
+static bool save_file_type_owed(struct save_file *f);
+static void save_file_record_type(struct save_file *f);
+
 /* Main thread, at the close: the records only its own writes owe */
 static void save_file_records_close(void)
 {
    struct save_file *f;
    for (f = save_file_list; f; f = f->next)
       if (f->record_path)
+      {
+         /* A type change paid since its claim */
+         save_file_type_owed(f);
+         save_file_record_type(f);
          save_file_record_write(f, true);
+      }
 }
 
 /* owed: 1 << reason while owed. The claim before its copy moves it to
@@ -4837,11 +4845,13 @@ static void save_file_claim(struct save_file *f, const save_item_t *it)
       if (f->type_owed)
          save_file_type_cancel(f);
       save_items_held_follow(&f->type_held, it);
+      save_file_record_type(f);
       return;
    }
    save_items_held_set(&f->type_claim, it);
    if (!f->type_owed)
       save_file_type_owe(f);
+   save_file_record_type(f);
 }
 
 /* Item @it names its file without taking it: the first type named is
@@ -8695,6 +8705,88 @@ static bool save_file_record_same(const char *a, const char *b)
    return string_is_equal(a ? a : "", b ? b : "");
 }
 
+/* A frontend-owned item's type, the one a record keeps */
+static bool save_file_type_recorded(const save_items_held_t *h)
+{
+   return h->known
+      && (   h->storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+          || h->storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB);
+}
+
+static bool save_file_record_type_is(const struct save_record *r,
+      const save_items_held_t *h)
+{
+   if (!save_file_type_recorded(h))
+      return !r->type_id && !r->type_format;
+   return    save_file_record_same(r->type_id, h->id)
+          && save_file_record_same(r->type_format, h->format)
+          && save_file_record_same(r->type_cut_format, h->cut_format)
+          && r->type_size     == (int64_t)h->size
+          && r->type_cut_size == (h->cut_format ? (int64_t)h->cut_size : -1)
+          && r->type_storage  == h->storage;
+}
+
+static void save_file_record_type_set(struct save_record *r,
+      const save_items_held_t *h)
+{
+   bool typed = save_file_type_recorded(h);
+   free(r->type_id);
+   free(r->type_format);
+   free(r->type_cut_format);
+   r->type_id         = typed && h->id ? strdup(h->id) : NULL;
+   r->type_format     = typed && h->format ? strdup(h->format) : NULL;
+   r->type_cut_format = typed && h->cut_format
+      ? strdup(h->cut_format) : NULL;
+   r->type_size       = typed ? (int64_t)h->size : -1;
+   r->type_cut_size   = r->type_cut_format ? (int64_t)h->cut_size : -1;
+   r->type_storage    = typed ? h->storage : 0;
+}
+
+/* Main thread: @f's record takes the type @f holds now */
+static void save_file_record_type(struct save_file *f)
+{
+   struct save_file_record *r;
+   const struct save_record *cur = (const struct save_record*)
+      retro_atomic_load_acquire_ptr(&f->record);
+   if (     !cur
+         || save_file_record_type_is(cur, &f->type_held)
+         || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
+      return;
+   if (!save_backups_record_copy(&r->record, cur))
+   {
+      free(r);
+      return;
+   }
+   save_file_record_type_set(&r->record, &f->type_held);
+   save_file_record_republish(f, r);
+}
+
+/* @f holds the type its record @old names, whatever this session's
+ * items named for it; unless a core-owned one did, which writes the
+ * file itself */
+static void save_file_type_from_record(struct save_file *f,
+      struct save_record *old)
+{
+   save_items_held_t *h = &f->type_held;
+   if (     (!old->type_id && !old->type_format)
+         || (   old->type_storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+             && old->type_storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+         || (h->known && !save_file_type_recorded(h)))
+      return;
+   save_items_held_free(h);
+   h->id                = old->type_id;
+   h->format            = old->type_format;
+   h->cut_format        = old->type_cut_format;
+   h->size              = old->type_size > 0 ? (size_t)old->type_size : 0;
+   h->cut_size          = h->cut_format && old->type_cut_size > 0
+      ? (size_t)old->type_cut_size : 0;
+   h->storage           = old->type_storage;
+   h->known             = true;
+   old->type_id         = NULL;
+   old->type_format     = NULL;
+   old->type_cut_format = NULL;
+}
+
 /* At the load, before any writer starts: the copies @f owes for what
  * its record @old (NULL: none reads) says last wrote it */
 static void save_file_record_compare(struct save_file *f,
@@ -8720,7 +8812,8 @@ static void save_file_record_compare(struct save_file *f,
 
 /* At the load, before any writer starts: @f's record path and the
  * record this session writes, with the old one's first write and
- * declined candidates; and the copies the old one owes */
+ * declined candidates; the copies the old one owes and the type it
+ * names */
 static void save_file_record_init(struct save_file *f)
 {
    struct save_record old;
@@ -8745,8 +8838,10 @@ static void save_file_record_init(struct save_file *f)
          r->record.num_declined = old.num_declined;
          old.declined           = NULL;
          old.num_declined       = 0;
+         save_file_type_from_record(f, &old);
          save_backups_record_free(&old);
       }
+      save_file_record_type_set(&r->record, &f->type_held);
       save_file_record_set(f, r);
    }
    else if (r)

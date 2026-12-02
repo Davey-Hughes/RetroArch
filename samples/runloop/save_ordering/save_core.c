@@ -86,6 +86,8 @@ static int srm_left;
 static unsigned eep_ready;
 static double fps = 60.0;
 static const char *library_version = "1";
+/* typeboot: item 0's type at the next load. */
+static int boot_type;
 static unsigned runs;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
@@ -105,6 +107,7 @@ void save_core_snap_arm(void) { snap_armed = 1; }
 void save_core_set_fps(double rate) { fps = rate; }
 /* The version the next retro_get_system_info() reports. */
 void save_core_set_version(const char *v) { library_version = v; }
+void save_core_set_boot_type(int other) { boot_type = other; }
 void save_core_set_state_pad(int on) { state_pad = on; }
 
 /* After @frames more retro_run() calls, register "card" at @path.
@@ -276,7 +279,8 @@ static void register_items(unsigned n)
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
          || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
-         || !strcmp(mode, "roots") || !strcmp(mode, "initname"))
+         || !strcmp(mode, "roots") || !strcmp(mode, "initname")
+         || !strcmp(mode, "typeboot"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
@@ -604,6 +608,8 @@ bool retro_load_game(const struct retro_game_info *game)
       /* initname: another type than retro_init() named. */
       if (!strcmp(mode, "initname"))
          moved = 1;
+      if (!strcmp(mode, "typeboot"))
+         moved = boot_type;
       register_items(2);
       /* roots: the type changes before the content's folders are set. */
       if (!strcmp(mode, "roots"))

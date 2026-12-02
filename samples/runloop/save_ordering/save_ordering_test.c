@@ -145,6 +145,7 @@ static core_again_t core_snap_arm;
 static core_fps_t   core_fps;
 static core_busy_t  core_state_pad;
 static core_version_t core_version;
+static core_busy_t  core_boot_type;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -2770,6 +2771,66 @@ static void lane_record_type_image(void)
    printf("[%s] record_type_image\n", failures == before ? "ok" : "FAIL");
 }
 
+/* A save item written and closed as one type, then the content again
+ * with another type at its file: copied once before the first write and
+ * shown once; nothing more when that type comes again. */
+static void lane_type_relaunch_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char first[SRM_SIZE];
+   void *buf       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   lane_file(srm, "typeboot", "srm");
+   CHECK(     save_backups_record_path(rec, sizeof(rec), srm)
+           && save_backups_dir(bak, sizeof(bak), srm),
+         "type_relaunch_copy: no record path");
+   mode_start("typeboot", bin);
+   save_changed(5);
+   switch_to(idle_bin);
+   memset(first, 0, sizeof(first));
+   if (filestream_read_file(srm, &buf, &len) && len == SRM_SIZE)
+      memcpy(first, buf, SRM_SIZE);
+   free(buf);
+   CHECK(     len == SRM_SIZE
+           && lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 0, 0),
+         "type_relaunch_copy: the first session");
+
+   core_boot_type(1);
+   switch_to(bin);
+   save_changed(6);
+   switch_to(idle_bin);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0)
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, first,
+              SRM_SIZE) == 1,
+         "type_relaunch_copy: %u copies, %u of the first type's save",
+         copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, first,
+            SRM_SIZE));
+   CHECK(log_count("The save type of") == 1,
+         "type_relaunch_copy: shown %u times",
+         log_count("The save type of"));
+
+   switch_to(bin);
+   save_changed(7);
+   switch_to(idle_bin);
+   core_boot_type(0);
+   CHECK(     lane_files(srm, SAVE_BACKUP_CORE_CHANGED, 1, 0)
+           && log_count("The save type of") == 1,
+         "type_relaunch_copy: the new type again, %u copies, shown %u "
+         "times", copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         log_count("The save type of"));
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] type_relaunch_copy\n", failures == before ? "ok" : "FAIL");
+}
+
 /* Any task, finished or not */
 static bool task_any(retro_task_t *task, void *data)
 {
@@ -3203,6 +3264,8 @@ int main(int argc, char *argv[])
          || !(core_fps = (core_fps_t)dylib_proc(lib, "save_core_set_fps"))
          || !(core_state_pad = (core_busy_t)dylib_proc(lib,
                "save_core_set_state_pad"))
+         || !(core_boot_type = (core_busy_t)dylib_proc(lib,
+               "save_core_set_boot_type"))
          || !(core_version = (core_version_t)dylib_proc(lib,
                "save_core_set_version")))
    {
@@ -3324,6 +3387,7 @@ int main(int argc, char *argv[])
    lane_other_content_copy();
    lane_record_off_bsv();
    lane_record_type_image();
+   lane_type_relaunch_copy();
 #ifndef _WIN32
    lane_record_crc_sources();
    lane_crc_patched_none();

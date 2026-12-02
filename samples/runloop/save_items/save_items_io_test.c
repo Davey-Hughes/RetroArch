@@ -7543,22 +7543,6 @@ static void test_type_record_storage(void)
    trec_check("buffer to blob", 1, want, sizeof(want));
 }
 
-/* The record lasts one content session. */
-static void test_type_record_relaunch(void)
-{
-   struct retro_save_item items[1];
-   trec_load(items, "core:a", 0);
-   wram[1] = 0x44;
-   save_files();
-   relaunch();
-   items[0] = trec_item("b", "core:b", 0);
-   register_items(items, 1);
-   event_load_save_files(false);
-   wram[1] = 9;
-   save_files();
-   trec_check("relaunch", 0, NULL, 0);
-}
-
 /* B, taken up unread beside A's waiting image, owes the file a copy
  * behind that image; the file's own type coming back cancels it. */
 static void test_type_record_debt_behind_image(void)
@@ -27523,6 +27507,155 @@ static void test_record_late_item(void)
    rec_clear(card_path);
 }
 
+/* A content session of item @id of type @format at sav_path, under
+ * core version @version: loaded (@late: registered after the load),
+ * byte 1 set to @byte, written */
+static void trel_session(const char *version, const char *id,
+      const char *format, unsigned char byte, bool late)
+{
+   struct retro_save_item items[1];
+   record_session(version);
+   items[0] = trec_item(id, format, 0);
+   if (!late)
+      register_items(items, 1);
+   event_load_save_files(false);
+   if (late)
+   {
+      register_items(items, 1);
+      event_save_items_fill(false);
+   }
+   wram[1] = byte;
+   CHECK(save_files() && holds(sav_path, image(), 12),
+         "type_relaunch: not written");
+}
+
+/* The record carries the file's type to the next session: another
+ * type there is copied and shown once, and is the file's from then. */
+static void test_type_record_relaunch(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 9, false);
+   trec_check("relaunch", 1, want, sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 0x21, false);
+   CHECK(core_changed_copies() == 1 && type_notices() == 0,
+         "type_record: relaunch: the new type copied again");
+   rec_clear(sav_path);
+}
+
+static void test_type_relaunch_same(void)
+{
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   trel_session("1", "a", "core:a", 9, false);
+   CHECK(core_changed_copies() == 0 && type_notices() == 0,
+         "type_relaunch_same: a copy or a notice");
+   rec_clear(sav_path);
+}
+
+static void test_type_record_carries_type(void)
+{
+   struct save_record r;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   if (rec_read(sav_path, &r))
+   {
+      CHECK(     r.type_id && !strcmp(r.type_id, "a")
+              && r.type_format && !strcmp(r.type_format, "core:a")
+              && r.type_size == 12
+              && r.type_storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+              && !r.type_cut_format && r.type_cut_size == -1,
+            "type_record_carries_type: not the item's type");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "type_record_carries_type: no record");
+   rec_clear(sav_path);
+}
+
+/* Another core version and another type: one copy covers both */
+static void test_type_relaunch_version(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("2", "b", "core:b", 9, false);
+   CHECK(     core_changed_copies() == 1 && type_notices() == 1
+           && holding(BACKUPS, want, sizeof(want)) == 1,
+         "type_relaunch_version: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
+/* The other type registered after the load */
+static void test_type_relaunch_late(void)
+{
+   unsigned char want[12];
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   memcpy(want, image(), sizeof(want));
+   relaunch();
+   trel_session("1", "b", "core:b", 9, true);
+   CHECK(     core_changed_copies() == 1 && type_notices() == 1
+           && holding(BACKUPS, want, sizeof(want)) == 1,
+         "type_relaunch_late: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
+#ifdef HAVE_THREADS
+/* A claim that changes the type reaches the record its writer writes */
+static void test_type_record_claim_republished(void)
+{
+   struct save_record r;
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   record_session("1");
+   items[0] = trec_item("a", "core:a+card", 1);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[1] = 9;
+   capture(h);
+   if (rec_read(sav_path, &r))
+   {
+      CHECK(     r.type_format && !strcmp(r.type_format, "core:a+card")
+              && r.type_size == 18,
+            "type_record_claim_republished: not the appended type");
+      save_backups_record_free(&r);
+   }
+   else
+      CHECK(0, "type_record_claim_republished: no record");
+   autosave_deinit();
+   CHECK(core_changed_copies() == 0 && type_notices() == 0,
+         "type_record_claim_republished: a copy or a notice");
+   rec_clear(sav_path);
+}
+#endif
+
+/* A core-owned item named the file since: the core wrote it, whatever
+ * the record says, and the recorded type coming back is another */
+static void test_type_relaunch_core_wrote(void)
+{
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   trec_register("a", NULL, TREC_CORE_FILE);
+   trel_session("1", "a", "core:a", 9, true);
+   CHECK(core_changed_copies() == 1 && type_notices() == 1,
+         "type_relaunch_core_wrote: not one copy and one type notice");
+   rec_clear(sav_path);
+}
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -27705,7 +27838,6 @@ int main(void)
    test_type_record_exact_cut();
    test_type_record_image_back();
    test_type_record_storage();
-   test_type_record_relaunch();
    test_type_record_debt_behind_image();
    test_type_record_unread();
    test_type_record_other_file();
@@ -28053,6 +28185,15 @@ int main(void)
    test_record_name_too_long_no_debt();
    test_record_off();
    test_record_late_item();
+   test_type_record_relaunch();
+   test_type_relaunch_same();
+   test_type_record_carries_type();
+   test_type_relaunch_version();
+   test_type_relaunch_late();
+   test_type_relaunch_core_wrote();
+#ifdef HAVE_THREADS
+   test_type_record_claim_republished();
+#endif
 
    save_items_clear();
    event_save_items_deinit();
