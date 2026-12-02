@@ -3303,6 +3303,19 @@ static char appear_path[PATH_MAX_LENGTH];
 static const unsigned char *appear_data;
 static size_t appear_len;
 
+/* @path, its extension lower-cased in @s while stats_fold is on */
+static const char *stats_folded(char *s, const char *path)
+{
+   char *ext;
+   if (!stats_fold)
+      return path;
+   strlcpy(s, path, PATH_MAX_LENGTH);
+   for (ext = (char*)path_get_extension(s); *ext; ext++)
+      if (*ext >= 'A' && *ext <= 'Z')
+         *ext += 'a' - 'A';
+   return s;
+}
+
 static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 {
    if (*stats_path && string_is_equal(path, stats_path))
@@ -3324,14 +3337,15 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
    if (stats_fold)
    {
       char folded[PATH_MAX_LENGTH];
-      char *ext;
-      strlcpy(folded, path, sizeof(folded));
-      for (ext = (char*)path_get_extension(folded); *ext; ext++)
-         if (*ext >= 'A' && *ext <= 'Z')
-            *ext += 'a' - 'A';
-      return retro_vfs_stat_64_impl(folded, size);
+      return retro_vfs_stat_64_impl(stats_folded(folded, path), size);
    }
    return retro_vfs_stat_64_impl(path, size);
+}
+
+static int RETRO_CALLCONV stats_mtime(const char *path, int64_t *mtime)
+{
+   char folded[PATH_MAX_LENGTH];
+   return retro_vfs_get_mtime_impl(stats_folded(folded, path), mtime);
 }
 
 /* As save_find.c: where case counts, a second stat with the extension
@@ -3350,7 +3364,7 @@ static void stats_hook(bool on)
    stats_iface.mkdir        = retro_vfs_mkdir_impl;
    stats_iface.stat_64      = stats_stat;
    stats_iface.set_readonly = retro_vfs_set_readonly_impl;
-   stats_iface.get_mtime    = retro_vfs_get_mtime_impl;
+   stats_iface.get_mtime    = stats_mtime;
    stats_iface.set_mtime    = retro_vfs_set_mtime_impl;
 #ifdef HAVE_THREADS
    main_thread = sthread_get_current_thread_id();
@@ -3428,6 +3442,16 @@ static void c2_done(void)
          DIR_MAX_LENGTH);
    stats_hook(false);
    tree_clear(c2_root);
+}
+
+/* An injected platform for C2's lanes: Linux with its home @home */
+static void c2_platform_linux(struct save_find_platform *plat,
+      const char *home)
+{
+   memset(plat, 0, sizeof(*plat));
+   plat->os   = SAVE_FIND_OS_LINUX;
+   plat->home = home;
+   save_find_set_platform(plat);
 }
 
 /* <c2>/roms/<name>.bin holding @text pushed, as @bin; its eep made
@@ -3717,11 +3741,23 @@ static void lane_find_unload_while_held(void)
    char bin[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    char bait[PATH_MAX_LENGTH];
+   char home[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
+   struct save_find_platform plat;
    bool threaded;
    unsigned i;
    unsigned before = failures;
 
    c2_setup();
+   /* The search's last stat: N in the injected home's last common
+    * location's last layout (row 6) */
+   fill_pathname_join(home, c2_root, "home", sizeof(home));
+   c2_platform_linux(&plat, home);
+   fill_pathname_join(p, home,
+         ".local/share/Steam/steamapps/common/RetroArch/saves", sizeof(p));
+   runloop_save_layout_dir(last, sizeof(last), p, "roms", "save_core",
+         true, true);
+   fill_pathname_join(last, last, "ua.srm", sizeof(last));
    c2_file(bait, c2_roms, "ua", "srm");
    filestream_write_file(bait, pattern, SRM_SIZE);
    c2_file(p, c2_saves, "ub", "srm");
@@ -3756,14 +3792,13 @@ static void lane_find_unload_while_held(void)
    c2_push("ua", "game ua", bin);
    c2_file(p, c2_saves, "ua", "eep");
    run_until_ms(discovery_held, 10000);
-   /* The bait's is the search's last stat (found: no case stat
-    * follows); the match ends the task */
-   stats_watch(bait);
-   for (i = 0; i < 20 && discovery_held() && !stats_of(bait); i++)
+   /* After the last stat, the match ends the task */
+   stats_watch(last);
+   for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
       task_queue_check();
-   CHECK(discovery_held() && stats_of(bait),
+   CHECK(discovery_held() && stats_of(last),
          "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(bait));
+         discovery_held(), stats_of(last));
    ra_log_start();
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
@@ -3772,6 +3807,7 @@ static void lane_find_unload_while_held(void)
    CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
          "find_unload_while_held: closed: %u found, %u told", found_num(),
          log_count("were found elsewhere"));
+   save_find_set_platform(NULL);
    c2_done();
    printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
 }
@@ -4758,6 +4794,32 @@ static void lane_find_case_variant(void)
    c2_close();
    filestream_delete(src);
 
+#if C2_CASE_STAT
+   /* Where case counts, N.SRM beside an empty N.srm, or beside another
+    * N.srm found, is a file of its own */
+   c2_file(exp, c2_saves, "e", "srm");
+   filestream_write_file(exp, "", 0);
+   c2_file(src, c2_saves, "e", "SRM");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("e", "game e", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src),
+         "find_case_variant: beside an empty N.srm: %u found: %s",
+         found_num(), l ? l->found[0].path : "");
+   c2_close();
+   filestream_delete(src);
+   c2_file(src, c2_roms, "c", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(exp, c2_roms, "c", "SRM");
+   filestream_write_file(exp, pattern, EEP_SIZE);
+   c2_start("c", "game c", bin);
+   CHECK(found_num() == 2, "find_case_variant: N.srm and N.SRM: %u found",
+         found_num());
+   c2_close();
+   filestream_delete(src);
+   filestream_delete(exp);
+#endif
+
    stats_fold = true;
    c2_file(src, c2_roms, "b", "srm");
    filestream_write_file(src, pattern, SRM_SIZE);
@@ -4779,6 +4841,196 @@ static void lane_find_case_variant(void)
    stats_fold = false;
    c2_done();
    printf("[%s] find_case_variant\n", failures == before ? "ok" : "FAIL");
+}
+
+/* @src holding the pattern found alone, as row @row; then the content
+ * closed and its expected save and record removed */
+static void c2_found_once(const char *lane, const char *src, unsigned row)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   c2_file(exp, c2_dir, "a", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("a", "game a", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].row == row
+         && string_is_equal(l->found[0].path, src)
+         && log_count("(copied)") == 0,
+         "%s: %s: %u found (%s, row %u)", lane, src, found_num(),
+         l ? l->found[0].path : "", l ? l->found[0].row : 0);
+   c2_close();
+   filestream_delete(src);
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+}
+
+/* Android's three default roots, injected as this install's (row 4),
+ * and another package's (row 6). Past row 3 only N is tried, and a
+ * root under another name is not searched again. */
+static void lane_find_android_defaults(void)
+{
+   static const char *const pkgs[] = { "com.retroarch",
+      "com.retroarch.aarch64", "com.retroarch.ra32" };
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char a[PATH_MAX_LENGTH];
+   char storage[PATH_MAX_LENGTH];
+   char data[PATH_MAX_LENGTH];
+   char link[PATH_MAX_LENGTH];
+   char roots[4][PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   struct save_find_platform plat;
+   const struct save_found_list *l;
+   unsigned i;
+   unsigned before = failures;
+
+   c2_setup();
+   fill_pathname_join(a, c2_root, "a", sizeof(a));
+   fill_pathname_join(storage, a, "emulated0", sizeof(storage));
+   fill_pathname_join(data, a, "user0", sizeof(data));
+   fill_pathname_join(roots[0], storage, "RetroArch", sizeof(roots[0]));
+   fill_pathname_join(roots[1], storage,
+         "Android/data/com.retroarch/files", sizeof(roots[1]));
+   fill_pathname_join(roots[2], data, "com.retroarch", sizeof(roots[2]));
+   fill_pathname_join(roots[3], storage,
+         "Android/data/com.retroarch.aarch64/files", sizeof(roots[3]));
+   memset(&plat, 0, sizeof(plat));
+   plat.os              = SAVE_FIND_OS_ANDROID;
+   plat.android_storage = storage;
+   plat.android_data    = data;
+   for (i = 0; i < 3; i++)
+   {
+      plat.android[i]  = roots[i];
+      plat.packages[i] = pkgs[i];
+   }
+   save_find_set_platform(&plat);
+   for (i = 0; i < 4; i++)
+   {
+      fill_pathname_join(d, roots[i], "saves", sizeof(d));
+      path_mkdir(d);
+      c2_file(src, d, "a", "srm");
+      c2_found_once("find_android_defaults", src, i < 3 ? 4 : 6);
+   }
+
+   /* [C-ND7 b]: another disc's name, or N upper-cased, is not tried */
+   fill_pathname_join(d, roots[0], "saves", sizeof(d));
+   c2_file(src, d, "g (Disc 2)", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(other, d, "g (Disc 1)", "SRM");
+#if C2_CASE_STAT
+   filestream_write_file(other, pattern, SRM_SIZE);
+#endif
+   c2_file(exp, c2_dir, "g (Disc 1)", "srm");
+   c2_start("g (Disc 1)", "game g", bin);
+   CHECK(!save_find_found(),
+         "find_android_defaults: variants past row 3: %u found: %s",
+         found_num(), save_find_found()
+         ? save_find_found()->found[0].path : "");
+   c2_close();
+   filestream_delete(src);
+   filestream_delete(other);
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+
+   /* This install's data folder, as the common location names it
+    * through a link (/data/data for /data/user/0): one row */
+   fill_pathname_join(link, a, "data", sizeof(link));
+   CHECK(symlink(data, link) == 0, "find_android_defaults: no link");
+   plat.android_data = link;
+   fill_pathname_join(d, roots[2], "saves", sizeof(d));
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_android_defaults: linked", src, 4);
+   filestream_delete(link);
+
+   save_find_set_platform(NULL);
+   c2_done();
+   printf("[%s] find_android_defaults\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The 5.16.1 common locations: an injected platform's under its home or
+ * %APPDATA%, the running one's under $HOME; each found as row 6. This
+ * install's save folder through a link is not searched again. */
+static void lane_find_common_location(void)
+{
+   static const char *const flatpak[] = {
+      ".var/app/org.libretro.RetroArch/config/retroarch/saves",
+      ".var/app/org.libretro.RetroArch/config/retroarch/saves/save_core" };
+   char home[PATH_MAX_LENGTH];
+   char appdata[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char link[PATH_MAX_LENGTH];
+   struct save_find_platform plat;
+   unsigned i;
+   unsigned before = failures;
+
+   c2_setup();
+   fill_pathname_join(home, c2_root, "home", sizeof(home));
+   c2_platform_linux(&plat, home);
+   for (i = 0; i < 2; i++)
+   {
+      fill_pathname_join(d, home, flatpak[i], sizeof(d));
+      path_mkdir(d);
+      c2_file(src, d, "a", "srm");
+      c2_found_once("find_common_location", src, 6);
+   }
+
+   plat.os = SAVE_FIND_OS_MACOS;
+   fill_pathname_join(d, home, "Library/Application Support/RetroArch/saves",
+         sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_common_location: macOS", src, 6);
+
+   plat.os      = SAVE_FIND_OS_WINDOWS;
+   plat.appdata = appdata;
+   fill_pathname_join(appdata, c2_root, "appdata", sizeof(appdata));
+   fill_pathname_join(d, appdata, "RetroArch/saves", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_common_location: Windows", src, 6);
+
+#ifdef __linux__
+   {
+      char kept[PATH_MAX_LENGTH];
+      const char *h = getenv("HOME");
+      strlcpy(kept, h ? h : "", sizeof(kept));
+      fill_pathname_join(d, c2_root, "rhome", sizeof(d));
+      setenv("HOME", d, 1);
+      save_find_set_platform(NULL);
+      fill_pathname_join(d, d, "snap/retroarch/current/.config/retroarch/saves",
+            sizeof(d));
+      path_mkdir(d);
+      c2_file(src, d, "a", "srm");
+      c2_found_once("find_common_location: running", src, 6);
+      if (h)
+         setenv("HOME", kept, 1);
+      else
+         unsetenv("HOME");
+   }
+#endif
+
+   /* ~/.config/retroarch linked to this install's: its saves are row
+    * 2's, once */
+   c2_platform_linux(&plat, home);
+   fill_pathname_join(d, home, ".config", sizeof(d));
+   path_mkdir(d);
+   fill_pathname_join(link, d, "retroarch", sizeof(link));
+   CHECK(symlink(c2_root, link) == 0, "find_common_location: no link");
+   fill_pathname_join(d, c2_saves, "save_core", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_common_location: linked", src, 2);
+   filestream_delete(link);
+
+   save_find_set_platform(NULL);
+   c2_done();
+   printf("[%s] find_common_location\n",
+         failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -5013,6 +5265,8 @@ int main(int argc, char *argv[])
    lane_find_archive_form();
    lane_find_m3u_disc();
    lane_find_case_variant();
+   lane_find_android_defaults();
+   lane_find_common_location();
 #endif
    /* Last: it quits. */
    lane_quit();

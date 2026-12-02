@@ -20,6 +20,7 @@
 #include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
+#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
@@ -50,14 +51,28 @@
 #define SAVE_FIND_CASES 2
 #endif
 
+/* save_find_state::own: a row 6 folder is one of this install's */
+#define SAVE_FIND_NOT_OWN 1
+#define SAVE_FIND_OWN     2
+
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
+
+/* A harness's platform; NULL: the running one */
+static const struct save_find_platform *save_find_platform_set;
 
 enum save_find_phase
 {
    SAVE_FIND_FILES = 0,
    SAVE_FIND_SEARCH,
    SAVE_FIND_MATCH
+};
+
+/* A file's size (-1: none) and mtime */
+struct save_find_stat
+{
+   int64_t size;
+   int64_t mtime;
 };
 
 /* What the match needs of a row */
@@ -76,8 +91,10 @@ struct save_find_state
    size_t room;
    /* By file: nothing usable at its expected path */
    bool *missing;
-   /* By file: a file there all the same (empty or a fresh card) */
-   bool *there;
+   /* By file: what is there all the same (empty or a fresh card) */
+   struct save_find_stat *there;
+   /* By dir: 0 not known yet; else SAVE_FIND_OWN or not */
+   unsigned char *own;
    /* By file: its record when missing, for what it declines */
    struct save_record *records;
    char *path;
@@ -89,8 +106,9 @@ struct save_find_state
    /* Candidates: file x dir x name, flattened */
    size_t next;
    unsigned phase;
-   /* This name's plain spelling found a file */
-   bool plain;
+   /* The file this name's plain spelling found */
+   struct save_find_stat plain;
+   bool skip_resolved;
    bool all;
    bool done;
 };
@@ -106,6 +124,117 @@ static void save_find_rows_free(struct save_found_list *l)
    }
    free(l->found);
    memset(l, 0, sizeof(*l));
+}
+
+void save_find_set_platform(const struct save_find_platform *p)
+{
+   save_find_platform_set = p;
+}
+
+const struct save_find_platform *save_find_get_platform(void)
+{
+   return save_find_platform_set;
+}
+
+/* @root/@leaf onto @out, unless it is in @skip or @out; @s is scratch */
+static void save_find_common_add(struct string_list *out,
+      const struct string_list *skip, const char *root, const char *leaf,
+      char *s)
+{
+   size_t i;
+   union string_list_elem_attr attr;
+   fill_pathname_join(s, root, leaf, PATH_MAX_LENGTH);
+   for (i = 0; skip && i < skip->size; i++)
+      if (save_files_path_equal(skip->elems[i].data, s))
+         return;
+   for (i = 0; i < out->size; i++)
+      if (save_files_path_equal(out->elems[i].data, s))
+         return;
+   attr.i = 0;
+   string_list_append(out, s, attr);
+}
+
+void save_find_common_roots(const struct save_find_platform *p, bool states,
+      const struct string_list *skip, struct string_list *out)
+{
+   static const char *const linux_roots[] = {
+      ".config/retroarch",
+      ".var/app/org.libretro.RetroArch/config/retroarch",
+      "snap/retroarch/current/.config/retroarch",
+      ".local/share/Steam/steamapps/common/RetroArch" };
+   static const char *const windows_roots[] = {
+      "C:\\RetroArch-Win64",
+      "C:\\RetroArch",
+      "C:\\Program Files (x86)\\Steam\\steamapps\\common\\RetroArch" };
+   static const char *const macos_roots[] = {
+      "Documents/RetroArch",
+      "Library/Application Support/RetroArch" };
+   size_t i;
+   char *s;
+   char *root;
+   const char *const *home_roots = NULL;
+   size_t num_home_roots         = 0;
+   const char *leaf              = states ? "states" : "saves";
+   if (!p || !out || !(s = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return;
+   root = s + PATH_MAX_LENGTH;
+   switch (p->os)
+   {
+      case SAVE_FIND_OS_LINUX:
+         home_roots     = linux_roots;
+         num_home_roots = ARRAY_SIZE(linux_roots);
+         break;
+      case SAVE_FIND_OS_MACOS:
+         home_roots     = macos_roots;
+         num_home_roots = ARRAY_SIZE(macos_roots);
+         break;
+      case SAVE_FIND_OS_WINDOWS:
+         if (!string_is_empty(p->appdata))
+         {
+            fill_pathname_join(root, p->appdata, "RetroArch",
+                  PATH_MAX_LENGTH);
+            save_find_common_add(out, skip, root, leaf, s);
+         }
+         for (i = 0; i < ARRAY_SIZE(windows_roots); i++)
+            save_find_common_add(out, skip, windows_roots[i], leaf, s);
+         break;
+      case SAVE_FIND_OS_ANDROID:
+         if (!string_is_empty(p->android_storage))
+         {
+            fill_pathname_join(root, p->android_storage, "RetroArch",
+                  PATH_MAX_LENGTH);
+            save_find_common_add(out, skip, root, leaf, s);
+         }
+         for (i = 0; i < ARRAY_SIZE(p->packages); i++)
+         {
+            if (string_is_empty(p->packages[i]))
+               continue;
+            if (!string_is_empty(p->android_storage))
+            {
+               fill_pathname_join(root, p->android_storage, "Android/data",
+                     PATH_MAX_LENGTH);
+               fill_pathname_join(root, root, p->packages[i],
+                     PATH_MAX_LENGTH);
+               fill_pathname_join(root, root, "files", PATH_MAX_LENGTH);
+               save_find_common_add(out, skip, root, leaf, s);
+            }
+            if (!string_is_empty(p->android_data))
+            {
+               fill_pathname_join(root, p->android_data, p->packages[i],
+                     PATH_MAX_LENGTH);
+               save_find_common_add(out, skip, root, leaf, s);
+            }
+         }
+         break;
+      default:
+         break;
+   }
+   for (i = 0; !string_is_empty(p->home) && i < num_home_roots; i++)
+   {
+      fill_pathname_join(root, p->home, home_roots[i], PATH_MAX_LENGTH);
+      save_find_common_add(out, skip, root, leaf, s);
+   }
+   free(s);
 }
 
 const struct save_found_list *save_find_found(void)
@@ -145,6 +274,7 @@ void save_find_input_free(struct save_find_input *in)
    free(in->player_tag);
    free(in->m3u);
    free(in->system);
+   string_list_free(in->skip);
    content_lend_return(in->lend);
    free(in);
 }
@@ -210,16 +340,16 @@ static bool save_find_compressed(const char *path)
 
 /* Nothing usable at @f's path: no file, an empty one, or the core's
  * fresh card (its bytes at the push, or all 0x00 or 0xFF). *@there:
- * a file is there. */
+ * its size, -1 when there is no file. */
 static bool save_find_file_missing(const struct save_find_file *f,
-      bool *there)
+      int64_t *there)
 {
    void *buf    = NULL;
    int64_t len  = 0;
    int64_t size = path_get_size(f->path);
    bool fresh;
    if (there)
-      *there = size >= 0;
+      *there = size;
    if (size <= 0)
       return true;
    if (f->mem_size <= 0)
@@ -241,24 +371,59 @@ static bool save_find_file_missing(const struct save_find_file *f,
    return fresh;
 }
 
-/* *@there: a file is at @path */
+/* *@at: the file at @path, size -1 when there is none */
 static bool save_find_listed(const struct save_find_state *st,
-      const char *path, bool *there)
+      const char *path, struct save_find_stat *at)
 {
    size_t i;
    for (i = 0; i < st->in->num_files; i++)
       if (save_files_path_equal(st->in->files[i].path, path))
       {
-         *there = st->there[i];
+         *at = st->there[i];
          return true;
       }
    for (i = 0; i < st->list.num; i++)
       if (save_files_path_equal(st->list.found[i].path, path))
       {
-         *there = true;
+         at->size  = st->list.found[i].size;
+         at->mtime = st->list.found[i].mtime;
          return true;
       }
    return false;
+}
+
+/* A row 6 folder in one of this install's save folders, both resolved
+ * once something is found there */
+static bool save_find_own(struct save_find_state *st, size_t dir)
+{
+   size_t i;
+   unsigned char own          = SAVE_FIND_NOT_OWN;
+   struct save_find_input *in = st->in;
+   const char *root           = in->dirs[dir].root;
+   if (st->own[dir])
+      return st->own[dir] == SAVE_FIND_OWN;
+   for (i = 0; !st->skip_resolved && in->skip && i < in->skip->size; i++)
+   {
+      char *s;
+      strlcpy(st->rec, in->skip->elems[i].data, PATH_MAX_LENGTH);
+      path_resolve_realpath(st->rec, PATH_MAX_LENGTH, true);
+      if ((s = strdup(st->rec)))
+      {
+         free(in->skip->elems[i].data);
+         in->skip->elems[i].data = s;
+      }
+   }
+   st->skip_resolved = true;
+   strlcpy(st->rec, root, PATH_MAX_LENGTH);
+   path_resolve_realpath(st->rec, PATH_MAX_LENGTH, true);
+   for (i = 0; in->skip && i < in->skip->size; i++)
+      if (save_files_path_equal(in->skip->elems[i].data, st->rec))
+         own = SAVE_FIND_OWN;
+   /* Its other layouts, under the same root */
+   for (i = 0; i < in->num_dirs; i++)
+      if (in->dirs[i].row == 6 && string_is_equal(in->dirs[i].root, root))
+         st->own[i] = own;
+   return own == SAVE_FIND_OWN;
 }
 
 static bool save_find_declined(const struct save_record *r,
@@ -274,10 +439,10 @@ static bool save_find_declined(const struct save_record *r,
    return false;
 }
 
-/* st->path, @size bytes, a row for @file; dropped when @file's record
+/* st->path, the file @at, a row for @file; dropped when @file's record
  * declines it */
 static void save_find_add(struct save_find_state *st, size_t file,
-      size_t dir, size_t name, int64_t size)
+      size_t dir, size_t name, const struct save_find_stat *at)
 {
    struct save_record r;
    struct save_found *row;
@@ -304,12 +469,13 @@ static void save_find_add(struct save_find_state *st, size_t file,
    cand          = &st->cands[st->list.num];
    memset(row, 0, sizeof(*row));
    memset(cand, 0, sizeof(*cand));
-   path_get_mtime(st->path, &row->mtime);
-   if (save_find_declined(&st->records[file], st->path, size, row->mtime))
+   if (save_find_declined(&st->records[file], st->path, at->size,
+            at->mtime))
       return;
    row->path     = strdup(st->path);
    row->expected = strdup(in->files[file].path);
-   row->size     = size;
+   row->size     = at->size;
+   row->mtime    = at->mtime;
    row->row      = d->row;
    if (in->names[name].offer_only)
       row->flags |= SAVE_FOUND_LISTED;
@@ -333,7 +499,7 @@ static void save_find_add(struct save_find_state *st, size_t file,
    }
    if (!row->core && d->row <= 2 && *path_basename(d->dir))
       row->core     = strdup(path_basename(d->dir));
-   if (size == in->files[file].mem_size && same_system)
+   if (at->size == in->files[file].mem_size && same_system)
       row->flags   |= SAVE_FOUND_LIKELY;
    st->list.num++;
 }
@@ -484,9 +650,12 @@ static bool save_find_step(struct save_find_state *st)
       f = &in->files[st->file];
       if (!st->legacy)
       {
+         struct save_find_stat *at = &st->there[st->file];
          if (     (st->missing[st->file] = save_find_file_missing(f,
-                     &st->there[st->file]))
-               && f->num_legacy)
+                     &at->size))
+               && at->size >= 0)
+            path_get_mtime(f->path, &at->mtime);
+         if (st->missing[st->file] && f->num_legacy)
             st->legacy = 1;
          else
             save_find_file_next(st);
@@ -513,35 +682,41 @@ static bool save_find_step(struct save_find_state *st)
       }
       for (; st->next < in->num_files * per_file; st->next++)
       {
-         int64_t size;
+         struct save_find_stat at;
          size_t file = st->next / per_file;
          size_t dir  = (st->next / per_dir) % in->num_dirs;
          size_t name = (st->next / per_name) % in->num_names;
          bool upper  = (st->next % per_name) != 0;
-         bool there;
          if (!st->missing[file])
          {
             st->next = (file + 1) * per_file - 1;
             continue;
          }
-         /* Where case is ignored, the plain spelling's file again */
-         if (upper && st->plain)
-            continue;
-         st->plain = false;
+         if (!upper)
+            st->plain.size = -1;
          /* Past rows 1-3: N and the archive form, as written */
          if (     (   !in->dirs[dir].all_names
                    && (upper || (name && !in->names[name].base)))
+               || st->own[dir] == SAVE_FIND_OWN
                || !save_find_candidate(st, file, dir, name, upper))
             continue;
-         if (save_find_listed(st, st->path, &there))
+         if (save_find_listed(st, st->path, &at))
          {
-            st->plain = !upper && there;
+            if (!upper)
+               st->plain = at;
             continue;
          }
-         if ((size = path_get_size(st->path)) > 0)
+         at.mtime = 0;
+         if ((at.size = path_get_size(st->path)) > 0)
          {
-            st->plain = !upper;
-            save_find_add(st, file, dir, name, size);
+            path_get_mtime(st->path, &at.mtime);
+            if (!upper)
+               st->plain = at;
+            /* Where case is ignored, the plain spelling's file again */
+            if (     (   !upper || at.size != st->plain.size
+                      || at.mtime != st->plain.mtime)
+                  && !(in->dirs[dir].row == 6 && save_find_own(st, dir)))
+               save_find_add(st, file, dir, name, &at);
          }
          st->next++;
          return false;
@@ -741,6 +916,7 @@ static void save_find_state_free(struct save_find_state *st)
    free(st->cands);
    free(st->missing);
    free(st->there);
+   free(st->own);
    free(st->path);
    free(st->rec);
    free(st);
@@ -763,7 +939,9 @@ bool task_push_save_find(struct save_find_input *in)
    }
    st->in = in;
    if (     !(st->missing = (bool*)calloc(in->num_files + 1, sizeof(bool)))
-         || !(st->there = (bool*)calloc(in->num_files + 1, sizeof(bool)))
+         || !(st->there = (struct save_find_stat*)calloc(in->num_files + 1,
+               sizeof(*st->there)))
+         || !(st->own = (unsigned char*)calloc(in->num_dirs + 1, 1))
          || !(st->records = (struct save_record*)calloc(in->num_files + 1,
                sizeof(*st->records)))
          || !(st->path = (char*)malloc(PATH_MAX_LENGTH))

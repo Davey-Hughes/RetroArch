@@ -335,6 +335,7 @@ void save_find_input_free(struct save_find_input *in)
    free(in->names);
    free(in->player_tag);
    free(in->system);
+   string_list_free(in->skip);
    content_lend_return(in->lend);
    free(in);
 }
@@ -349,6 +350,12 @@ bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
 bool save_find_name_add(struct save_find_input *in, const char *stem,
       bool base, bool offer_only)
 { (void)in; (void)stem; (void)base; (void)offer_only; return false; }
+const struct save_find_platform *save_find_get_platform(void)
+{ return NULL; }
+void save_find_common_roots(const struct save_find_platform *p, bool states,
+      const struct string_list *skip, struct string_list *out)
+{ (void)p; (void)states; (void)skip; (void)out; }
+struct defaults g_defaults;
 
 static void reset(unsigned frames, bool quirk)
 {

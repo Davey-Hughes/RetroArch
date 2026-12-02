@@ -25,6 +25,7 @@
 RETRO_BEGIN_DECLS
 
 struct content_lend;
+struct string_list;
 
 enum save_found_flags
 {
@@ -98,6 +99,7 @@ struct save_find_input
    struct save_find_name *names; size_t num_names; /* names[0]: N */
    char *player_tag;    /* " (P2)", or "" */
    char *m3u;           /* an .m3u content: the task adds its first disc */
+   struct string_list *skip; /* this install's save folders, as spelled */
    char *system;        /* this core's systemname, may be NULL */
    struct content_lend *lend; /* this content's bytes, or NULL */
    uint32_t crc;        /* the session's content CRC, when has_crc */
@@ -105,6 +107,38 @@ struct save_find_input
    bool has_crc;
    bool hashed;
 };
+
+enum save_find_os
+{
+   SAVE_FIND_OS_LINUX = 0,
+   SAVE_FIND_OS_WINDOWS,
+   SAVE_FIND_OS_MACOS,
+   SAVE_FIND_OS_ANDROID,
+   SAVE_FIND_OS_OTHER
+};
+
+/* Where a platform's installs keep their roots (spec 5.16.1) */
+struct save_find_platform
+{
+   enum save_find_os os;
+   const char *home;            /* ~, as fill_pathname_expand_special */
+   const char *appdata;         /* %APPDATA% */
+   const char *android_storage; /* "/storage/emulated/0" */
+   const char *android_data;    /* "/data/user/0" */
+   const char *android[3];      /* this install's default roots (row 4) */
+   const char *packages[3];     /* this build's first */
+};
+
+/* Main thread: the platform the next push uses, kept until the next
+ * call; NULL: the running one's */
+void save_find_set_platform(const struct save_find_platform *p);
+/* What save_find_set_platform() set, else NULL */
+const struct save_find_platform *save_find_get_platform(void);
+/* The 5.16.1 roots for @p, each joined with "saves" (or "states" with
+ * @states), appended to @out once; none in @skip, this install's save
+ * folders as spelled (the task compares them resolved) */
+void save_find_common_roots(const struct save_find_platform *p, bool states,
+      const struct string_list *skip, struct string_list *out);
 
 /* Splits a trailing " (P<n>)" off @stem: @rest gets the stem without
  * it; returns n, 0 when there is none ("Game (P2) x" has none) */

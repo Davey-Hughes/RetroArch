@@ -6451,7 +6451,8 @@ static void runloop_save_find_names(struct save_find_input *in,
       in->m3u = strdup(content);
 }
 
-/* A folder discovery looks in, once; none past @room */
+/* A folder discovery looks in, once; none past @room. Name variants
+ * and the case stat in rows 1-3 only. */
 static void runloop_save_find_dir(struct save_find_input *in, size_t room,
       const char *dir, const char *root, unsigned row)
 {
@@ -6470,22 +6471,103 @@ static void runloop_save_find_dir(struct save_find_input *in, size_t room,
       return;
    }
    d->row       = row;
-   d->all_names = true;
+   d->all_names = row <= 3;
    in->num_dirs++;
 }
 
-/* Row 2: the layouts under @root; @s is scratch */
+/* Row @row: the layouts under @root; @s is scratch */
 static void runloop_save_find_layouts(struct save_find_input *in,
       size_t room, char *s, const char *root, const char *content_dir_name,
-      const char *core, bool plain)
+      const char *core, bool plain, unsigned row)
 {
    unsigned i;
    for (i = plain ? 0 : 1; i < 4; i++)
    {
       runloop_save_layout_dir(s, PATH_MAX_LENGTH, root, content_dir_name,
             core, (i & 2) != 0, (i & 1) != 0);
-      runloop_save_find_dir(in, room, s, root, 2);
+      runloop_save_find_dir(in, room, s, root, row);
    }
+}
+
+#ifdef ANDROID
+/* Defined in frontend/drivers/platform_unix.c; declared here rather
+ * than via platform_unix.h, whose JNI includes host-side tooling
+ * cannot preprocess. */
+size_t android_default_dir(unsigned i, const char *leaf, char *s,
+      size_t len);
+#endif
+
+/* The running platform; @s holds its strings (4 * DIR_MAX_LENGTH) */
+static void runloop_save_find_platform(struct save_find_platform *p,
+      char *s)
+{
+   memset(p, 0, sizeof(*p));
+   p->os                 = SAVE_FIND_OS_OTHER;
+#if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+#if defined(ANDROID)
+   p->os                 = SAVE_FIND_OS_ANDROID;
+#elif defined(_WIN32)
+   p->os                 = SAVE_FIND_OS_WINDOWS;
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+   p->os                 = SAVE_FIND_OS_MACOS;
+#elif defined(__linux__)
+   p->os                 = SAVE_FIND_OS_LINUX;
+#endif
+   fill_pathname_home_dir(s, DIR_MAX_LENGTH);
+   p->home               = s;
+#if defined(_WIN32) && !defined(__WINRT__)
+   p->appdata            = getenv("APPDATA");
+#endif
+#ifdef ANDROID
+   {
+      unsigned i;
+      p->android_storage = "/storage/emulated/0";
+      p->android_data    = "/data/user/0";
+      p->packages[0]     = "com.retroarch";
+      p->packages[1]     = "com.retroarch.aarch64";
+      p->packages[2]     = "com.retroarch.ra32";
+      for (i = 0; i < 3; i++)
+         if (android_default_dir(i, NULL, s + (i + 1) * DIR_MAX_LENGTH,
+                  DIR_MAX_LENGTH))
+            p->android[i] = s + (i + 1) * DIR_MAX_LENGTH;
+      /* This build's package first: its data folder bears its name */
+      for (i = 1; p->android[2] && i < 3; i++)
+         if (string_is_equal(path_basename(p->android[2]), p->packages[i]))
+         {
+            const char *pkg = p->packages[i];
+            p->packages[i]  = p->packages[0];
+            p->packages[0]  = pkg;
+         }
+   }
+#endif
+#endif
+}
+
+/* This install's default save folder @i in @s (empty when it has
+ * none): g_defaults', then @p's Android roots'; false past the last */
+static bool runloop_save_find_default(const struct save_find_platform *p,
+      unsigned i, char *s)
+{
+   if (i > 3)
+      return false;
+   *s = '\0';
+   if (!i)
+      strlcpy(s, g_defaults.dirs[DEFAULT_DIR_SRAM], PATH_MAX_LENGTH);
+   else if (!string_is_empty(p->android[i - 1]))
+      fill_pathname_join(s, p->android[i - 1], "saves", PATH_MAX_LENGTH);
+   return true;
+}
+
+/* Row 4: the default save folders' layouts; @s and @root are scratch */
+static void runloop_save_find_defaults(struct save_find_input *in,
+      size_t room, char *s, char *root, const struct save_find_platform *p,
+      const char *content_dir_name, const char *core)
+{
+   unsigned i;
+   for (i = 0; runloop_save_find_default(p, i, root); i++)
+      if (*root)
+         runloop_save_find_layouts(in, room, s, root, content_dir_name,
+               core, true, 4);
 }
 
 /* Discovery for this content's save files: off under netplay, a BSV
@@ -6497,6 +6579,10 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    struct save_find_input *in = NULL;
    char *stem;
    char *p;
+   struct save_find_platform running;
+   const struct save_find_platform *plat = save_find_get_platform();
+   struct string_list *common   = NULL;
+   char *strings                = NULL;
    core_info_t *core_info       = NULL;
    core_info_list_t *cores      = NULL;
    size_t room                  = 0;
@@ -6543,10 +6629,33 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       free(stem);
    }
    core_info_get_list(&cores);
-   /* Row 1; row 2's four layouts and the old folders' three; A30's four
-    * layouts; row 3 and its old folder */
-   room = (cores ? cores->count : 0) + 4 + 3 + 4 + 1 + 1;
+   if (!plat && (strings = (char*)malloc(4 * DIR_MAX_LENGTH)))
+   {
+      runloop_save_find_platform(&running, strings);
+      plat = &running;
+   }
+   /* Row 6: the common locations, but this install's save folders */
    if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
+         && plat
+         && (in->skip = string_list_new())
+         && (common = string_list_new()))
+   {
+      unsigned k;
+      union string_list_elem_attr attr;
+      attr.i = 0;
+      if (!string_is_empty(root))
+         string_list_append(in->skip, root, attr);
+      for (k = 0; runloop_save_find_default(plat, k, p); k++)
+         if (*p)
+            string_list_append(in->skip, p, attr);
+      save_find_common_roots(plat, false, in->skip, common);
+   }
+   /* Row 1; row 2's four layouts and the old folders' three; A30's four
+    * layouts; row 3 and its old folder; row 4's four defaults' four
+    * layouts; row 6's four layouts each */
+   room = (cores ? cores->count : 0) + 4 + 3 + 4 + 1 + 1 + 4 * 4
+        + (common ? 4 * common->size : 0);
+   if (     p
          && (in->dirs = (struct save_find_dir*)calloc(room,
                sizeof(*in->dirs))))
    {
@@ -6588,7 +6697,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       if (*save_root)
       {
          runloop_save_find_layouts(in, room, p, save_root, name, core,
-               !beside);
+               !beside, 2);
          /* The folders an archive member's folders once named */
          for (i = 1; i < 4; i++)
             if (runloop_save_name_old(p, PATH_MAX_LENGTH, save_root, beside,
@@ -6602,7 +6711,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
             && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
             && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
             && !string_is_equal(rel, save_root))
-         runloop_save_find_layouts(in, room, p, rel, name, core, true);
+         runloop_save_find_layouts(in, room, p, rel, name, core, true, 2);
       /* Row 3: the content's folder; an archive member's is the
        * archive's */
       if (!string_is_empty(content))
@@ -6614,8 +6723,15 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
                   NULL))
             runloop_save_find_dir(in, room, rel, p, 3);
       }
+      if (plat)
+         runloop_save_find_defaults(in, room, p, rel, plat, name, core);
+      for (i = 0; common && i < common->size; i++)
+         runloop_save_find_layouts(in, room, p, common->elems[i].data, name,
+               core, true, 6);
    }
    free(p);
+   free(strings);
+   string_list_free(common);
    if (     !in->player_tag || !in->num_names
          || string_is_empty(in->names[0].stem)
          || !event_save_find_files(in))
