@@ -2357,6 +2357,31 @@ static void folders_list(void)
    roots();
 }
 
+/* The older roots: each entry's but the current one's, once, none
+ * empty; the current root listed earlier too is not one */
+static void folders_old_roots(void)
+{
+   struct string_list *l;
+   const char *list = ROOT "/config/" SAVE_BACKUPS_FOLDERS_FILE;
+   roots();
+   set_time(10, 0, 0);
+   put(list, "[\n"
+         "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\"},\n"
+         "  {\"saves\": \"/b\", \"states\": \"/bs\"},\n"
+         "  {\"saves\": \"\", \"states\": \"\"},\n"
+         "  {\"saves\": \"/b\", \"states\": \"/bs\"},\n"
+         "  {\"saves\": \"" ROOT "/saves\", \"states\": \"" ROOT "/states\"}"
+         "\n]\n");
+   CHECK(save_backups_note_folders(NULL, NULL, false));
+   l = save_backups_old_roots(false);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data, "/b"));
+   string_list_free(l);
+   l = save_backups_old_roots(true);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data, "/bs"));
+   string_list_free(l);
+   filestream_delete(list);
+}
+
 /* A save_folders.json that does not read whole is moved aside, never
  * written over: its entries stay, a second one beside the first. */
 static void save_folders_corrupt_kept(void)
@@ -2822,6 +2847,7 @@ int main(void)
    names_taken_once();
    backup_no_time();
    folders_list();
+   folders_old_roots();
    save_folders_corrupt_kept();
    device_tag();
    device_tag_adopted();
