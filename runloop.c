@@ -6002,6 +6002,8 @@ void runloop_event_deinit_core(void)
 #endif
    runloop_st->save_load_hold = 0;
    runloop_st->save_find_due  = false;
+   content_lend_return(runloop_st->save_find_lend);
+   runloop_st->save_find_lend = NULL;
    save_find_clear();
 }
 
@@ -6359,29 +6361,62 @@ static bool runloop_netplay_client(void)
 }
 #endif
 
+/* A folder discovery looks in, once */
+static void runloop_save_find_dir(struct save_find_input *in,
+      const char *dir, const char *root, unsigned row)
+{
+   size_t i;
+   struct save_find_dir *d = &in->dirs[in->num_dirs];
+   for (i = 0; i < in->num_dirs; i++)
+      if (string_is_equal(in->dirs[i].dir, dir))
+         return;
+   if (!(d->dir = strdup(dir)) || !(d->root = strdup(root)))
+   {
+      free(d->dir);
+      d->dir = NULL;
+      return;
+   }
+   d->row       = row;
+   d->all_names = true;
+   in->num_dirs++;
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
- * movie starting, a disabled save load or no save root.
+ * movie starting, a disabled save load or no save root. It takes the
+ * content's lend; else the CRC task does.
  * True: it holds their load. */
 static bool runloop_save_find_start(runloop_state_t *runloop_st)
 {
-   struct save_find_input *in;
+   struct save_find_input *in = NULL;
    char *stem;
-   core_info_t *core_info = NULL;
-   const char *content    = path_get(RARCH_PATH_CONTENT);
+   char *p;
+   core_info_t *core_info       = NULL;
+   core_info_list_t *cores      = NULL;
+   const char *content          = path_get(RARCH_PATH_CONTENT);
+   const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   struct content_lend *lend    = runloop_st->save_find_lend;
+   bool off                     =
+         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
+      || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE;
 #ifdef HAVE_NETWORKING
    if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-      return false;
+      off = true;
 #endif
 #ifdef HAVE_BSV_MOVIE
    if (input_state_get_ptr()->bsv_movie_state.flags
          & (BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK))
-      return false;
+      off = true;
 #endif
-   if (     (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
-         || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE
-         || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
+   runloop_st->save_find_lend = NULL;
+   if (off || !(in = (struct save_find_input*)calloc(1, sizeof(*in))))
+   {
+      task_push_save_crc(lend, runloop_st->save_load_gen);
       return false;
+   }
    in->gen        = runloop_st->save_load_gen;
+   in->lend       = lend;
+   in->crc        = runloop_st->save_find_crc;
+   in->has_crc    = runloop_st->save_find_has_crc;
    in->player_tag = strdup("");
    if (     core_info_get_current_core(&core_info) && core_info
          && core_info->systemname)
@@ -6396,21 +6431,41 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    }
    else
       free(stem);
-   if (     !string_is_empty(content)
-         && (in->dirs = (struct save_find_dir*)calloc(1, sizeof(*in->dirs)))
-         && (in->dirs[0].dir = strdup(content)))
+   core_info_get_list(&cores);
+   if (     (p = (char*)malloc(PATH_MAX_LENGTH))
+         && (in->dirs = (struct save_find_dir*)calloc(
+               (cores ? cores->count : 0) + 1, sizeof(*in->dirs))))
    {
-      path_basedir(in->dirs[0].dir);
-      in->dirs[0].root      = strdup(in->dirs[0].dir);
-      in->dirs[0].row       = 3;
-      in->dirs[0].all_names = true;
-      in->num_dirs          = 1;
+      size_t i;
+      /* Row 1: this system's other cores' folders */
+      for (i = 0; in->system && !string_is_empty(root) && cores
+            && i < cores->count; i++)
+      {
+         const core_info_t *c = &cores->list[i];
+         if (     string_is_equal(c->systemname, in->system)
+               && !string_is_empty(c->core_name)
+               && !core_info_core_file_id_is_equal(c->path,
+                  path_get(RARCH_PATH_CORE)))
+         {
+            fill_pathname_join(p, root, c->core_name, PATH_MAX_LENGTH);
+            runloop_save_find_dir(in, p, root, 1);
+         }
+      }
+      if (!string_is_empty(content))
+      {
+         fill_pathname_basedir(p, content, PATH_MAX_LENGTH);
+         runloop_save_find_dir(in, p, p, 3);
+      }
    }
+   free(p);
    if (     !in->player_tag || !in->num_names
          || string_is_empty(in->names[0].stem)
          || !event_save_find_files(in))
    {
+      lend     = in->lend;
+      in->lend = NULL;
       save_find_input_free(in);
+      task_push_save_crc(lend, runloop_st->save_load_gen);
       return false;
    }
    return task_push_save_find(in);
@@ -6428,6 +6483,9 @@ static bool event_init_content(
    runloop_st->save_load_hold                   = 0;
    runloop_st->save_load_gen++;
    runloop_st->save_find_due                    = false;
+   content_lend_return(runloop_st->save_find_lend);
+   runloop_st->save_find_lend                   = NULL;
+   runloop_st->save_find_has_crc                = false;
    save_find_clear();
 
    if (current_core_type == CORE_TYPE_PLAIN)
@@ -6510,10 +6568,13 @@ static bool event_init_content(
             borrow         = lend != NULL;
       }
       event_save_records_session(&s);
+      /* For discovery, which hands it on to task_push_save_crc() */
       if (borrow)
-         task_push_save_crc(lend, runloop_st->save_load_gen);
+         runloop_st->save_find_lend = lend;
       else
          content_lend_return(lend);
+      runloop_st->save_find_crc     = s.crc;
+      runloop_st->save_find_has_crc = s.has_crc;
    }
    {
       /* A not-loaded .auto an earlier session left held */

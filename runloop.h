@@ -442,6 +442,11 @@ struct runloop
    /* Bumped at each event_init_content(): the load a task's result is
     * for. Main-thread only. */
    unsigned save_load_gen;
+   /* The content's lent bytes and its CRC, for discovery until it
+    * starts (runloop_save_find_start()). Main thread only. */
+   struct content_lend *save_find_lend;
+   uint32_t save_find_crc;
+   bool save_find_has_crc;
    /* Discovery waits for the cloud sync's hold (core_run()). Main
     * thread only. */
    bool save_find_due;

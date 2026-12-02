@@ -304,6 +304,11 @@ void event_save_records_session(const struct save_records_session *s)
 { (void)s; }
 bool core_info_get_current_core(core_info_t **core)
 { *core = NULL; return false; }
+bool core_info_get_list(core_info_list_t **core)
+{ *core = NULL; return false; }
+bool core_info_core_file_id_is_equal(const char *core_path_a,
+      const char *core_path_b)
+{ (void)core_path_a; (void)core_path_b; return false; }
 bool task_content_load_crc32(uint32_t *crc) { (void)crc; return false; }
 struct content_lend *content_lend_take(void) { return NULL; }
 size_t content_lend_size(const struct content_lend *lend)
@@ -330,6 +335,7 @@ void save_find_input_free(struct save_find_input *in)
    free(in->names);
    free(in->player_tag);
    free(in->system);
+   content_lend_return(in->lend);
    free(in);
 }
 bool task_push_save_find(struct save_find_input *in)

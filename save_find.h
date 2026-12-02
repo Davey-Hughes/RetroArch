@@ -24,6 +24,8 @@
 
 RETRO_BEGIN_DECLS
 
+struct content_lend;
+
 enum save_found_flags
 {
    SAVE_FOUND_LIKELY   = (1 << 0), /* the core's size; its record, if any, names this system */
@@ -93,11 +95,17 @@ struct save_find_input
    struct save_find_name *names; size_t num_names; /* names[0]: N */
    char *player_tag;    /* " (P2)", or "" */
    char *system;        /* this core's systemname, may be NULL */
+   struct content_lend *lend; /* this content's bytes, or NULL */
+   uint32_t crc;        /* the session's content CRC, when has_crc */
+   uint32_t got_crc;    /* the task's CRC of lend, when hashed */
+   bool has_crc;
+   bool hashed;
 };
 
 /* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
  * callback. False: @in freed, nothing held. */
 bool task_push_save_find(struct save_find_input *in);
+/* Returns a lend it still holds */
 void save_find_input_free(struct save_find_input *in);
 
 RETRO_END_DECLS

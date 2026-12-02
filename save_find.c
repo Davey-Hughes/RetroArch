@@ -27,8 +27,10 @@
 #endif
 #include <string/stdstring.h>
 
+#include "content.h"
 #include "msg_hash.h"
 #include "runloop.h"
+#include "save_backups.h"
 #include "save_find.h"
 #include "verbosity.h"
 #include "tasks/tasks_internal.h"
@@ -36,20 +38,41 @@
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
 
+enum save_find_phase
+{
+   SAVE_FIND_FILES = 0,
+   SAVE_FIND_SEARCH,
+   SAVE_FIND_MATCH
+};
+
+/* What the match needs of a row */
+struct save_find_cand
+{
+   size_t file;
+   uint32_t crc;   /* its record's, when has_crc */
+   bool has_crc;
+};
+
 struct save_find_state
 {
    struct save_find_input *in;
    struct save_found_list list;
+   struct save_find_cand *cands; /* by row */
    size_t room;
    /* By file: nothing usable at its expected path */
    bool *missing;
+   /* By file: its record when missing, for what it declines */
+   struct save_record *records;
    char *path;
-   /* Expected files: file, then 1 + its legacy name's index */
+   char *rec;
+   /* Expected files and the match: file; then 1 + its legacy name's
+    * index */
    size_t file;
    size_t legacy;
    /* Candidates: file x dir x name, flattened */
    size_t next;
-   bool searching;
+   unsigned phase;
+   bool all;
    bool done;
 };
 
@@ -101,6 +124,7 @@ void save_find_input_free(struct save_find_input *in)
    free(in->names);
    free(in->player_tag);
    free(in->system);
+   content_lend_return(in->lend);
    free(in);
 }
 
@@ -160,27 +184,57 @@ static bool save_find_listed(const struct save_find_state *st,
    return false;
 }
 
+static bool save_find_declined(const struct save_record *r,
+      const char *path, int64_t size, int64_t mtime)
+{
+   size_t i;
+   for (i = 0; i < r->num_declined; i++)
+      if (     r->declined[i].size  == size
+            && r->declined[i].mtime == mtime
+            && r->declined[i].path
+            && save_files_path_equal(r->declined[i].path, path))
+         return true;
+   return false;
+}
+
+/* st->path, @size bytes, a row for @file; dropped when @file's record
+ * declines it */
 static void save_find_add(struct save_find_state *st, size_t file,
       size_t dir, size_t name, int64_t size)
 {
+   struct save_record r;
    struct save_found *row;
+   struct save_find_cand *cand;
+   const struct save_find_input *in = st->in;
+   const struct save_find_dir *d    = &in->dirs[dir];
+   bool same_system                 = true;
    if (st->list.num == st->room)
    {
       size_t room = st->room ? st->room * 2 : 4;
       struct save_found *found = (struct save_found*)realloc(
             st->list.found, room * sizeof(*found));
+      struct save_find_cand *cands;
       if (!found)
          return;
       st->list.found = found;
+      if (!(cands = (struct save_find_cand*)realloc(st->cands,
+                  room * sizeof(*cands))))
+         return;
+      st->cands      = cands;
       st->room       = room;
    }
    row           = &st->list.found[st->list.num];
+   cand          = &st->cands[st->list.num];
    memset(row, 0, sizeof(*row));
+   memset(cand, 0, sizeof(*cand));
+   path_get_mtime(st->path, &row->mtime);
+   if (save_find_declined(&st->records[file], st->path, size, row->mtime))
+      return;
    row->path     = strdup(st->path);
-   row->expected = strdup(st->in->files[file].path);
+   row->expected = strdup(in->files[file].path);
    row->size     = size;
-   row->row      = st->in->dirs[dir].row;
-   if (st->in->names[name].offer_only)
+   row->row      = d->row;
+   if (in->names[name].offer_only)
       row->flags |= SAVE_FOUND_LISTED;
    if (!row->path || !row->expected)
    {
@@ -188,7 +242,22 @@ static void save_find_add(struct save_find_state *st, size_t file,
       free(row->expected);
       return;
    }
-   path_get_mtime(st->path, &row->mtime);
+   cand->file    = file;
+   if (     save_backups_record_path_in(st->rec, PATH_MAX_LENGTH, d->root,
+               st->path)
+         && save_backups_record_read(st->rec, &r))
+   {
+      cand->crc     = r.crc;
+      cand->has_crc = r.has_crc;
+      same_system   = string_is_equal(r.system, in->system);
+      if (r.core_name)
+         row->core  = strdup(r.core_name);
+      save_backups_record_free(&r);
+   }
+   if (!row->core && d->row <= 2 && *path_basename(d->dir))
+      row->core     = strdup(path_basename(d->dir));
+   if (size == in->files[file].mem_size && same_system)
+      row->flags   |= SAVE_FOUND_LIKELY;
    st->list.num++;
 }
 
@@ -210,19 +279,117 @@ static bool save_find_candidate(struct save_find_state *st, size_t file,
    return strlen(st->path) < PATH_MAX_LENGTH - 1;
 }
 
-/* One stat, or one expected file read; true once there is nothing
- * left to do */
+/* @st->file is decided; its record is read when it is missing */
+static void save_find_file_next(struct save_find_state *st)
+{
+   const struct save_find_file *f = &st->in->files[st->file];
+   if (st->missing[st->file] && f->record)
+      save_backups_record_read(f->record, &st->records[st->file]);
+   st->legacy = 0;
+   st->file++;
+}
+
+/* Rows 1-6, under this game's own name, not a state */
+static bool save_find_sure_row(const struct save_found *row)
+{
+   return    row->row >= 1 && row->row <= 6
+          && !(row->flags & (SAVE_FOUND_LISTED | SAVE_FOUND_STATE
+                | SAVE_FOUND_FALLBACK));
+}
+
+static bool save_find_stem_equal(const char *a, const char *b)
+{
+   size_t len = strlen(a) - strlen(path_get_extension(a));
+   return    len == strlen(b) - strlen(path_get_extension(b))
+          && !strncmp(a, b, len);
+}
+
+/* Row @r's file to its expected path, unless something usable is
+ * there now. An .srm brings the .rtc beside it when the expected .rtc
+ * is missing; an .rtc never comes alone. */
+static void save_find_copy(struct save_find_state *st, size_t r)
+{
+   size_t i, j;
+   const struct save_find_input *in = st->in;
+   const struct save_find_file *f   = &in->files[st->cands[r].file];
+   if (     !save_find_file_missing(f)
+         || !save_backups_copy_synced(st->list.found[r].path, f->path))
+      return;
+   st->list.found[r].flags |= SAVE_FOUND_COPIED;
+   if (!string_is_equal_noncase(path_get_extension(f->path), "srm"))
+      return;
+   fill_pathname(st->path, st->list.found[r].path, ".rtc", PATH_MAX_LENGTH);
+   for (j = 0; j < in->num_files; j++)
+   {
+      if (     !in->files[j].rtc || !st->missing[j]
+            || !save_find_stem_equal(in->files[j].path, f->path))
+         continue;
+      for (i = 0; i < st->list.num; i++)
+         if (     st->cands[i].file == j
+               && save_files_path_equal(st->list.found[i].path, st->path)
+               && save_find_file_missing(&in->files[j])
+               && save_backups_copy_synced(st->path, in->files[j].path))
+            st->list.found[i].flags |= SAVE_FOUND_COPIED;
+   }
+}
+
+/* The sure matches: one CRC slice or one copy per call; true once
+ * none is left */
+static bool save_find_match(struct save_find_state *st)
+{
+   struct save_find_input *in = st->in;
+   for (; st->file < in->num_files; st->file++)
+   {
+      size_t i;
+      size_t one = 0;
+      size_t n   = 0;
+      if (!st->missing[st->file] || in->files[st->file].rtc)
+         continue;
+      for (i = 0; i < st->list.num; i++)
+         if (     st->cands[i].file == st->file
+               && save_find_sure_row(&st->list.found[i]))
+         {
+            one = i;
+            n++;
+         }
+      if (n != 1 || !st->cands[one].has_crc)
+         continue;
+      if (!in->has_crc && !in->hashed)
+      {
+         if (!in->lend)
+            continue;
+         if (content_lend_crc(in->lend, &in->got_crc,
+                  st->all ? 0 : CONTENT_LEND_STEP))
+         {
+            in->hashed = true;
+            content_lend_return(in->lend);
+            in->lend   = NULL;
+         }
+         return false;
+      }
+      if (st->cands[one].crc == (in->has_crc ? in->crc : in->got_crc))
+      {
+         save_find_copy(st, one);
+         st->file++;
+         return false;
+      }
+   }
+   return true;
+}
+
+/* One stat, one expected file read, one CRC slice or one copy; true
+ * once there is nothing left to do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
    size_t per_file                  = in->num_dirs * in->num_names;
 
-   if (!st->searching)
+   if (st->phase == SAVE_FIND_FILES)
    {
       const struct save_find_file *f;
       if (st->file >= in->num_files)
       {
-         st->searching = true;
+         st->phase = SAVE_FIND_SEARCH;
          return !per_file;
       }
       f = &in->files[st->file];
@@ -232,42 +399,45 @@ static bool save_find_step(struct save_find_state *st)
                && f->num_legacy)
             st->legacy = 1;
          else
-            st->file++;
+            save_find_file_next(st);
          return false;
       }
       /* An earlier name the load would take: present */
       if (path_get_size(f->legacy[st->legacy - 1]) > 0)
          st->missing[st->file] = false;
       if (!st->missing[st->file] || st->legacy++ == f->num_legacy)
-      {
-         st->legacy = 0;
-         st->file++;
-      }
+         save_find_file_next(st);
       return false;
    }
 
-   for (; st->next < in->num_files * per_file; st->next++)
+   if (st->phase == SAVE_FIND_SEARCH)
    {
-      int64_t size;
-      size_t file = st->next / per_file;
-      size_t dir  = (st->next / in->num_names) % in->num_dirs;
-      size_t name = st->next % in->num_names;
-      if (!st->missing[file])
+      for (; st->next < in->num_files * per_file; st->next++)
       {
-         st->next = (file + 1) * per_file - 1;
-         continue;
+         int64_t size;
+         size_t file = st->next / per_file;
+         size_t dir  = (st->next / in->num_names) % in->num_dirs;
+         size_t name = st->next % in->num_names;
+         if (!st->missing[file])
+         {
+            st->next = (file + 1) * per_file - 1;
+            continue;
+         }
+         if (     !save_find_candidate(st, file, dir, name)
+               || save_find_listed(st, st->path))
+            continue;
+         if ((size = path_get_size(st->path)) > 0)
+            save_find_add(st, file, dir, name, size);
+         st->next++;
+         return false;
       }
-      if (     !save_find_candidate(st, file, dir, name)
-            || save_find_listed(st, st->path))
-         continue;
-      if ((size = path_get_size(st->path)) > 0)
-         save_find_add(st, file, dir, name, size);
-      return ++st->next >= in->num_files * per_file;
+      st->phase = SAVE_FIND_MATCH;
+      st->file  = 0;
    }
-   return true;
+   return save_find_match(st);
 }
 
-/* With threads all at once; without, one stat per call */
+/* With threads all at once; without, one step per call */
 static void save_find_handler(retro_task_t *task)
 {
    struct save_find_state *st = (struct save_find_state*)task->state;
@@ -275,6 +445,7 @@ static void save_find_handler(retro_task_t *task)
 #ifdef HAVE_THREADS
    all = task_queue_is_threaded();
 #endif
+   st->all = all;
    do
    {
       if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
@@ -291,6 +462,31 @@ static void save_find_handler(retro_task_t *task)
    } while (all);
 }
 
+/* The source's folder on screen, its full path in the log */
+static void save_find_copied_notice(const char *path)
+{
+   char dir[NAME_MAX_LENGTH];
+   char s[NAME_MAX_LENGTH + 64];
+   int _len;
+   char *full;
+   const char *fmt = msg_hash_to_str(MSG_SAVE_FOUND_COPIED);
+   size_t len      = strlen(fmt) + strlen(path) + 1;
+   fill_pathname_parent_dir_name(dir, path, sizeof(dir));
+   if ((_len = snprintf(s, sizeof(s), fmt, dir)) > 0)
+   {
+      if ((size_t)_len >= sizeof(s))
+         _len = (int)sizeof(s) - 1;
+      runloop_msg_queue_push(s, (size_t)_len, 1, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   if ((full = (char*)malloc(len)))
+   {
+      snprintf(full, len, fmt, path);
+      RARCH_LOG("[SRAM] %s\n", full);
+      free(full);
+   }
+}
+
 /* Main thread. A load other than the one it was pushed for, or none,
  * gets nothing. */
 static void save_find_callback(retro_task_t *task, void *task_data,
@@ -298,13 +494,23 @@ static void save_find_callback(retro_task_t *task, void *task_data,
 {
    size_t i;
    bool offered                = false;
+   bool told                   = false;
    struct save_find_state *st  = (struct save_find_state*)task->state;
+   struct save_find_input *in  = st->in;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    (void)task_data; (void)user_data; (void)err;
-   if (     st->in->gen != runloop_st->save_load_gen
+   if (     in->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
       return;
    save_find_clear();
+   /* Before the release: the save load compares records with it */
+   if (in->hashed)
+      event_save_records_crc(in->got_crc, in->gen);
+   else if (in->lend)
+   {
+      task_push_save_crc(in->lend, in->gen);
+      in->lend = NULL;
+   }
    if (st->done)
    {
       save_find_list     = st->list;
@@ -318,6 +524,12 @@ static void save_find_callback(retro_task_t *task, void *task_data,
             row->expected);
       if (!(row->flags & SAVE_FOUND_COPIED))
          offered = true;
+      /* Its .srm names a copy, not the .rtc that came with it */
+      else if (!told && !in->files[st->cands[i].file].rtc)
+      {
+         save_find_copied_notice(row->path);
+         told = true;
+      }
    }
    if (offered)
    {
@@ -333,10 +545,19 @@ static void save_find_state_free(struct save_find_state *st)
 {
    if (!st)
       return;
+   if (st->records)
+   {
+      size_t i;
+      for (i = 0; i < st->in->num_files; i++)
+         save_backups_record_free(&st->records[i]);
+      free(st->records);
+   }
    save_find_input_free(st->in);
    save_find_rows_free(&st->list);
+   free(st->cands);
    free(st->missing);
    free(st->path);
+   free(st->rec);
    free(st);
 }
 
@@ -357,7 +578,10 @@ bool task_push_save_find(struct save_find_input *in)
    }
    st->in = in;
    if (     !(st->missing = (bool*)calloc(in->num_files + 1, sizeof(bool)))
+         || !(st->records = (struct save_record*)calloc(in->num_files + 1,
+               sizeof(*st->records)))
          || !(st->path = (char*)malloc(PATH_MAX_LENGTH))
+         || !(st->rec = (char*)malloc(PATH_MAX_LENGTH))
          || !(task = task_init()))
    {
       save_find_state_free(st);

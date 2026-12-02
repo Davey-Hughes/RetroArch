@@ -29,6 +29,8 @@ static uint8_t *freed;
 static uint8_t iram[IRAM_SIZE];
 static uint8_t eep[EEP_SIZE];
 static uint8_t card[CARD_SIZE];
+/* rtc: an RTC memory */
+static uint8_t rtc[8];
 static uint8_t state[16];
 /* A replay checkpoint holds at least one 128-byte statestream block,
  * written to a buffer 1.5 times the state's size: a replay needs a
@@ -577,6 +579,7 @@ bool retro_load_game(const struct retro_game_info *game)
    memset(iram, 0, sizeof(iram));
    memset(eep, 0, sizeof(eep));
    memset(card, 0, sizeof(card));
+   memset(rtc, 0, sizeof(rtc));
    base = game && game->path ? strrchr(game->path, '/') : NULL;
    snprintf(line, sizeof(line), "load %s", base ? base + 1 : "?");
    log_line(line);
@@ -663,10 +666,14 @@ unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 /* Save RAM keeps answering for the frontend's other users. */
 void *retro_get_memory_data(unsigned id)
 {
+   if (id == RETRO_MEMORY_RTC)
+      return strcmp(mode, "rtc") ? NULL : rtc;
    return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram") ? wram : NULL;
 }
 size_t retro_get_memory_size(unsigned id)
 {
+   if (id == RETRO_MEMORY_RTC)
+      return strcmp(mode, "rtc") ? 0 : sizeof(rtc);
    return id == RETRO_MEMORY_SAVE_RAM && strcmp(mode, "nosram")
       ? WRAM_SIZE : 0;
 }

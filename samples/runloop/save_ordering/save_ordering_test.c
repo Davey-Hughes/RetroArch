@@ -62,6 +62,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include <boolean.h>
 #include <compat/strl.h>
@@ -3272,6 +3275,10 @@ static char c2_root[PATH_MAX_LENGTH];
 static char c2_saves[PATH_MAX_LENGTH];
 static char c2_roms[PATH_MAX_LENGTH];
 static char c2_conf[DIR_MAX_LENGTH];
+/* Where the content's saves go: c2_saves, or its core's folder there */
+static char c2_dir[PATH_MAX_LENGTH];
+/* Saves sorted by core while C2's content runs */
+static bool c2_sorted;
 
 /* Stats of one path, from any thread; stats under a prefix wait: on
  * the task thread with threads, each one without. */
@@ -3284,10 +3291,21 @@ static unsigned stall_ms;
 static uintptr_t main_thread;
 #endif
 
+/* A stat of appear_on writes appear_data to appear_path, once */
+static char appear_on[PATH_MAX_LENGTH];
+static char appear_path[PATH_MAX_LENGTH];
+static const unsigned char *appear_data;
+static size_t appear_len;
+
 static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 {
    if (*stats_path && string_is_equal(path, stats_path))
       retro_atomic_fetch_add_int(&stats_seen, 1);
+   if (*appear_on && string_is_equal(path, appear_on))
+   {
+      appear_on[0] = '\0';
+      filestream_write_file(appear_path, appear_data, (int64_t)appear_len);
+   }
    if (stall_ms && *stall_prefix && string_starts_with(path, stall_prefix))
    {
 #ifdef HAVE_THREADS
@@ -3358,6 +3376,7 @@ static void c2_setup(void)
    path_mkdir(c2_roms);
    strlcpy(c2_conf, conf, sizeof(c2_conf));
    strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
+   strlcpy(c2_dir, c2_saves, sizeof(c2_dir));
    stats_hook(true);
    stats_watch("");
    stall("", 0);
@@ -3367,11 +3386,14 @@ static void c2_setup(void)
  * the run dir */
 static void c2_close(void)
 {
-   char *conf = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   char *conf     = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   bool *by_core  = &config_get_ptr()->bools.sort_savefiles_enable;
    stall("", 0);
    strlcpy(conf, c2_conf, DIR_MAX_LENGTH);
+   *by_core       = false;
    switch_to(idle_bin);
    queue_wait();
+   *by_core       = c2_sorted;
    strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
 }
 
@@ -3392,7 +3414,7 @@ static void c2_push(const char *name, const char *text, char *bin)
    char eep[PATH_MAX_LENGTH];
    unsigned char e[EEP_SIZE];
    c2_file(bin, c2_roms, name, "bin");
-   c2_file(eep, c2_saves, name, "eep");
+   c2_file(eep, c2_dir, name, "eep");
    filestream_write_file(bin, text, strlen(text));
    memset(e, 0x11, sizeof(e));
    if (!path_is_valid(eep))
@@ -3817,6 +3839,360 @@ static void lane_find_item_legacy_present(void)
    printf("[%s] find_item_legacy_present\n",
          failures == before ? "ok" : "FAIL");
 }
+
+/* Row 1's setup: the core runs from <c2>/cores beside "Other Core",
+ * both "Save Test" by their info files; saves sorted by core; the
+ * content in memory, so discovery hashes it */
+static char c2_other[PATH_MAX_LENGTH];
+static char c2_core_kept[PATH_MAX_LENGTH];
+static char c2_libretro_kept[DIR_MAX_LENGTH];
+static char c2_info_kept[PATH_MAX_LENGTH];
+
+static void c2_siblings(void)
+{
+   static const char *const infos[2][2] = {
+      { "save_core_libretro", "save_core" },
+      { "other_core_libretro", "Other Core" } };
+   settings_t *settings = config_get_ptr();
+   const char *ext      = strrchr(CORE_NAME, '.');
+   char cores[PATH_MAX_LENGTH];
+   char info[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char text[128];
+   bool force           = true;
+   unsigned i;
+
+   c2_setup();
+   fill_pathname_join(cores, c2_root, "cores", sizeof(cores));
+   fill_pathname_join(info, c2_root, "info", sizeof(info));
+   path_mkdir(cores);
+   path_mkdir(info);
+   strlcpy(c2_core_kept, core_path, sizeof(c2_core_kept));
+   for (i = 0; i < 2; i++)
+   {
+      snprintf(text, sizeof(text), "%s%s", infos[i][0], ext);
+      fill_pathname_join(p, cores, text, sizeof(p));
+      /* A link, not a copy: a copy loads as a second instance of the
+       * core, whose log the harness does not read */
+      if (!i)
+      {
+         strlcpy(core_path, p, sizeof(core_path));
+         CHECK(!symlink(c2_core_kept, core_path), "c2_siblings: no link");
+      }
+      else
+         filestream_write_file(p, "", 0);
+      snprintf(text, sizeof(text), "%s.info", infos[i][0]);
+      fill_pathname_join(p, info, text, sizeof(p));
+      snprintf(text, sizeof(text),
+            "corename = \"%s\"\nsystemname = \"Save Test\"\n", infos[i][1]);
+      filestream_write_file(p, text, (int64_t)strlen(text));
+   }
+   strlcpy(c2_libretro_kept, settings->paths.directory_libretro,
+         sizeof(c2_libretro_kept));
+   strlcpy(c2_info_kept, settings->paths.path_libretro_info,
+         sizeof(c2_info_kept));
+   strlcpy(settings->paths.directory_libretro, cores,
+         sizeof(settings->paths.directory_libretro));
+   strlcpy(settings->paths.path_libretro_info, info,
+         sizeof(settings->paths.path_libretro_info));
+   command_event(CMD_EVENT_CORE_INFO_INIT, &force);
+   c2_sorted                               = true;
+   settings->bools.sort_savefiles_enable   = true;
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   fill_pathname_join(c2_dir, c2_saves, "save_core", sizeof(c2_dir));
+   fill_pathname_join(c2_other, c2_saves, "Other Core", sizeof(c2_other));
+   path_mkdir(c2_dir);
+   path_mkdir(c2_other);
+}
+
+static void c2_siblings_done(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool force           = true;
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   c2_sorted = false;
+   strlcpy(core_path, c2_core_kept, sizeof(core_path));
+   strlcpy(settings->paths.directory_libretro, c2_libretro_kept,
+         sizeof(settings->paths.directory_libretro));
+   strlcpy(settings->paths.path_libretro_info, c2_info_kept,
+         sizeof(settings->paths.path_libretro_info));
+   command_event(CMD_EVENT_CORE_INFO_INIT, &force);
+   c2_done();
+}
+
+/* @path's record under @root: written by Other Core for content
+ * @text (no CRC when NULL), declining @declined when not NULL */
+static void c2_record(const char *path, const char *root, const char *text,
+      const struct save_record_declined *declined)
+{
+   char rec[PATH_MAX_LENGTH];
+   struct save_record r;
+   memset(&r, 0, sizeof(r));
+   r.save          = (char*)path;
+   r.core_name     = (char*)"Other Core";
+   r.core_version  = (char*)"1";
+   r.system        = (char*)"Save Test";
+   r.content_size  = -1;
+   r.type_size     = -1;
+   r.type_cut_size = -1;
+   if (text)
+   {
+      r.crc        = encoding_crc32(0, (const uint8_t*)text, strlen(text));
+      r.has_crc    = true;
+   }
+   if (declined)
+   {
+      r.declined     = (struct save_record_declined*)declined;
+      r.num_declined = 1;
+   }
+   CHECK(   save_backups_record_path_in(rec, sizeof(rec), root, path)
+         && save_backups_record_write(rec, &r, NULL, false),
+         "%s: no record", path);
+}
+
+static void c2_record_delete(const char *path, const char *root)
+{
+   char rec[PATH_MAX_LENGTH];
+   if (save_backups_record_path_in(rec, sizeof(rec), root, path))
+      filestream_delete(rec);
+}
+
+static int64_t mtime_of(const char *path)
+{
+   int64_t mtime = 0;
+   path_get_mtime(path, &mtime);
+   return mtime;
+}
+
+/* save_core's line for save RAM loaded with @data */
+static void loaded_line(char *s, size_t len, const unsigned char *data)
+{
+   unsigned i, sum = 0;
+   for (i = 0; i < SRM_SIZE; i++)
+      sum += data[i];
+   snprintf(s, len, "loaded 0 %u\n", sum);
+}
+
+/* The only save, in Other Core's folder with a record of this content:
+ * copied before the first frame, the source untouched */
+static void lane_find_sibling_core(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char line[64];
+   const struct save_found_list *l;
+   const char *loaded;
+   const char *run;
+   int64_t src_mtime;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "sib", "srm");
+   c2_file(src, c2_other, "sib", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c2_saves, "game sib", NULL);
+   src_mtime = mtime_of(src);
+   c2_start("sib", "game sib", bin);
+   l = save_find_found();
+   loaded_line(line, sizeof(line), pattern);
+   loaded = strstr(core_log() + log_mark, line);
+   run    = strstr(core_log() + log_mark, "\nrun");
+   CHECK(   file_holds(exp, pattern, SRM_SIZE)
+         && file_holds(src, pattern, SRM_SIZE) && mtime_of(src) == src_mtime,
+         "find_sibling_core: expected %s, source %s",
+         path_is_valid(exp) ? "differs" : "missing",
+         file_holds(src, pattern, SRM_SIZE) ? "kept" : "changed");
+   CHECK(loaded && run && loaded < run, "find_sibling_core: order:\n%s",
+         core_log() + log_mark);
+   CHECK(   log_count("(copied)") == 1 && l
+         && (l->found[0].flags & SAVE_FOUND_COPIED)
+         && string_is_equal(l->found[0].core, "Other Core"),
+         "find_sibling_core: %u told, %u found", log_count("(copied)"),
+         found_num());
+   c2_siblings_done();
+   printf("[%s] find_sibling_core\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Two saves with this content's record: both offered, neither copied */
+static void lane_find_two_candidates(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char newer[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "two", "srm");
+   c2_file(src, c2_other, "two", "srm");
+   c2_file(newer, c2_roms, "two", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   path_set_mtime(src, mtime_of(src) - 100);
+   c2_record(src, c2_saves, "game two", NULL);
+   filestream_write_file(newer, pattern, SRM_SIZE);
+   c2_record(newer, c2_roms, "game two", NULL);
+   c2_start("two", "game two", bin);
+   CHECK(   found_num() == 2 && !path_is_valid(exp)
+         && log_count("were found elsewhere") == 1,
+         "find_two_candidates: %u found, expected %s, %u told", found_num(),
+         path_is_valid(exp) ? "written" : "missing",
+         log_count("were found elsewhere"));
+   c2_siblings_done();
+   printf("[%s] find_two_candidates\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The core's size and no record: likely, offered, not copied */
+static void lane_find_size_only(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "size", "srm");
+   c2_file(src, c2_other, "size", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("size", "game size", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && (l->found[0].flags & SAVE_FOUND_LIKELY)
+         && string_is_equal(l->found[0].core, "Other Core")
+         && !path_is_valid(exp),
+         "find_size_only: %u found, likely %d", found_num(),
+         l && (l->found[0].flags & SAVE_FOUND_LIKELY));
+   c2_siblings_done();
+   printf("[%s] find_size_only\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A candidate the expected file's record declines is dropped, even
+ * with this content's record; changed, it is offered again */
+static void lane_find_declined(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   struct save_record_declined d;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "dec", "srm");
+   c2_file(src, c2_other, "dec", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c2_saves, "game dec", NULL);
+   d.path  = src;
+   d.size  = SRM_SIZE;
+   d.mtime = mtime_of(src);
+   c2_record(exp, c2_saves, NULL, &d);
+   c2_start("dec", "game dec", bin);
+   CHECK(!save_find_found() && !path_is_valid(exp),
+         "find_declined: %u found, expected %s", found_num(),
+         path_is_valid(exp) ? "written" : "missing");
+   c2_close();
+
+   /* No record now: only an offer can show it is not declined */
+   filestream_delete(exp);
+   c2_record(exp, c2_saves, NULL, &d);
+   c2_record_delete(src, c2_saves);
+   filestream_write_file(src, pattern, SRM_SIZE - 1);
+   c2_start("dec", "game dec", bin);
+   CHECK(found_num() == 1 && !path_is_valid(exp),
+         "find_declined: changed: %u found, expected %s", found_num(),
+         path_is_valid(exp) ? "written" : "missing");
+   c2_siblings_done();
+   printf("[%s] find_declined\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The expected file appears between its stat and the copy: kept, the
+ * candidate offered */
+static void lane_find_expected_appeared(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   unsigned char q[SRM_SIZE];
+   unsigned i;
+   unsigned before = failures;
+
+   for (i = 0; i < SRM_SIZE; i++)
+      q[i] = (unsigned char)(0xa0 + i);
+   c2_siblings();
+   c2_file(exp, c2_dir, "app", "srm");
+   c2_file(src, c2_other, "app", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c2_saves, "game app", NULL);
+   strlcpy(appear_path, exp, sizeof(appear_path));
+   appear_data = q;
+   appear_len  = sizeof(q);
+   strlcpy(appear_on, src, sizeof(appear_on));
+   c2_start("app", "game app", bin);
+   CHECK(   !*appear_on && file_holds(exp, q, SRM_SIZE) && found_num() == 1
+         && log_count("(copied)") == 0,
+         "find_expected_appeared: stat seen %d, expected %s, %u found, "
+         "%u copied", !*appear_on,
+         file_holds(exp, q, SRM_SIZE) ? "kept" : "replaced", found_num(),
+         log_count("(copied)"));
+   appear_on[0] = '\0';
+   c2_siblings_done();
+   printf("[%s] find_expected_appeared\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A copied .srm brings the .rtc beside it when the expected .rtc is
+ * missing; an .rtc alone is offered */
+static void lane_find_rtc_with_srm(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp_srm[PATH_MAX_LENGTH];
+   char exp_rtc[PATH_MAX_LENGTH];
+   char src_srm[PATH_MAX_LENGTH];
+   char src_rtc[PATH_MAX_LENGTH];
+   static const unsigned char t[8]  = { 1, 2, 3, 4, 5, 6, 7, 8 };
+   static const unsigned char t2[8] = { 9, 10, 11, 12, 13, 14, 15, 16 };
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp_srm, c2_dir, "rtc", "srm");
+   c2_file(exp_rtc, c2_dir, "rtc", "rtc");
+   c2_file(src_srm, c2_other, "rtc", "srm");
+   c2_file(src_rtc, c2_other, "rtc", "rtc");
+   filestream_write_file(src_srm, pattern, SRM_SIZE);
+   c2_record(src_srm, c2_saves, "mode:rtc", NULL);
+   filestream_write_file(src_rtc, t, sizeof(t));
+   c2_start("rtc", "mode:rtc", bin);
+   CHECK(   file_holds(exp_srm, pattern, SRM_SIZE)
+         && file_holds(exp_rtc, t, sizeof(t)),
+         "find_rtc_with_srm: srm %s, rtc %s",
+         path_is_valid(exp_srm) ? "there" : "missing",
+         path_is_valid(exp_rtc) ? "there" : "missing");
+   CHECK(log_count("(copied)") == 1 && log_count("rtc.srm (copied)") == 1,
+         "find_rtc_with_srm: %u told, the srm %u times",
+         log_count("(copied)"), log_count("rtc.srm (copied)"));
+   c2_close();
+
+   filestream_delete(exp_srm);
+   filestream_write_file(exp_rtc, t2, sizeof(t2));
+   c2_start("rtc", "mode:rtc", bin);
+   CHECK(   file_holds(exp_srm, pattern, SRM_SIZE)
+         && file_holds(exp_rtc, t2, sizeof(t2)),
+         "find_rtc_with_srm: rtc present: srm %s, rtc %s",
+         path_is_valid(exp_srm) ? "there" : "missing",
+         file_holds(exp_rtc, t2, sizeof(t2)) ? "kept" : "replaced");
+   c2_close();
+
+   filestream_delete(exp_srm);
+   filestream_delete(exp_rtc);
+   filestream_delete(src_srm);
+   c2_record_delete(src_srm, c2_saves);
+   c2_record(src_rtc, c2_saves, "mode:rtc", NULL);
+   c2_start("rtc", "mode:rtc", bin);
+   CHECK(!path_is_valid(exp_rtc) && found_num() == 1,
+         "find_rtc_with_srm: rtc alone: rtc %s, %u found",
+         path_is_valid(exp_rtc) ? "copied" : "missing", found_num());
+   c2_siblings_done();
+   printf("[%s] find_rtc_with_srm\n", failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -4035,6 +4411,12 @@ int main(int argc, char *argv[])
    lane_find_after_cloud_sync();
 #endif
    lane_find_item_legacy_present();
+   lane_find_sibling_core();
+   lane_find_two_candidates();
+   lane_find_size_only();
+   lane_find_declined();
+   lane_find_expected_appeared();
+   lane_find_rtc_with_srm();
 #endif
    /* Last: it quits. */
    lane_quit();

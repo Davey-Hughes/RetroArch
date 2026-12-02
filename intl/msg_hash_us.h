@@ -33874,6 +33874,10 @@ MSG_HASH(
    "Saves for this game were found elsewhere; see Save Backups."
    )
 MSG_HASH(
+   MSG_SAVE_FOUND_COPIED,
+   "Loaded your save from %s (copied)."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )
