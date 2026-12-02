@@ -104,6 +104,10 @@ struct save_find_input
                          * <save_root>/<corename> to row 1 */
    size_t num_info;
    char *save_root;     /* row 1's root */
+   /* Folders the task lists, once each, for copies of the files */
+   char **listings;
+   unsigned *listing_rows;
+   size_t num_listings;
    /* No history loaded: its file, which the task reads for this
     * content's cores, each by its info file */
    char *history;
@@ -173,6 +177,9 @@ bool save_find_history_entry(const struct playlist_entry *e,
 /* @core_path's info file under @info_dir to @in's, once */
 void save_find_info_add(struct save_find_input *in, const char *info_dir,
       const char *core_path);
+/* @dir to @in's listings as row @row, once */
+void save_find_listing_add(struct save_find_input *in, const char *dir,
+      unsigned row);
 
 /* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
  * callback. False: @in freed, nothing held. */

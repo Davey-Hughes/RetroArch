@@ -869,6 +869,15 @@ static bool save_backups_of(const char *name, struct save_backup_name *out,
       && string_is_equal(name + out->ext_off, ext);
 }
 
+bool save_backups_copy_of(const char *name, const char *path)
+{
+   struct save_backup_name parsed;
+   const char *base = path_basename_nocompression(path);
+   const char *ext  = save_backups_ext(base);
+   return save_backups_of(name, &parsed, base, (size_t)(ext - base), false,
+         ext);
+}
+
 /* The copies of a file in a folder, as a copy's name and retention
  * read them */
 struct save_backups_copies

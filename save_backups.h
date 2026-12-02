@@ -110,6 +110,10 @@ size_t save_backups_dir(char *s, size_t len, const char *path);
 /* Reads a file name (no folder). False when it is not a copy's name. */
 bool save_backups_parse(const char *name, struct save_backup_name *out);
 
+/* @name (no folder) is a copy of the file at @path under its whole
+ * name; a cut one, which two names can share, never is */
+bool save_backups_copy_of(const char *name, const char *path);
+
 /* @reason's word, as in a copy's name. */
 const char *save_backups_reason_name(enum save_backup_reason reason);
 

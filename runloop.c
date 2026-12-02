@@ -6558,6 +6558,38 @@ static void runloop_save_find_defaults(struct save_find_input *in,
                core, true, 4);
 }
 
+/* Row 7: the folders copies of @in's files are in; and, for the files
+ * under @root, an old cloud sync's backups in @assets */
+static void runloop_save_find_listings(struct save_find_input *in,
+      const char *root, const char *assets)
+{
+   size_t i;
+   size_t _len = root ? strlen(root) : 0;
+   char *s     = (char*)malloc(PATH_MAX_LENGTH);
+   if (!s)
+      return;
+   while (_len && PATH_CHAR_IS_SLASH(root[_len - 1]))
+      _len--;
+   for (i = 0; i < in->num_files; i++)
+   {
+      char *slash;
+      const char *path = in->files[i].path;
+      if (save_backups_dir(s, PATH_MAX_LENGTH, path))
+         save_find_listing_add(in, s, 7);
+      /* Cloud sync's key for it: "saves/" and its path below the root */
+      if (     !_len || string_is_empty(assets)
+            || strncmp(path, root, _len) || !PATH_CHAR_IS_SLASH(path[_len]))
+         continue;
+      fill_pathname_join_special(s, assets, "cloud_backups", PATH_MAX_LENGTH);
+      fill_pathname_join(s, s, "saves", PATH_MAX_LENGTH);
+      fill_pathname_join(s, s, path + _len + 1, PATH_MAX_LENGTH);
+      if ((slash = find_last_slash(s)))
+         *slash = '\0';
+      save_find_listing_add(in, s, 7);
+   }
+   free(s);
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
  * movie starting, a disabled save load or no save root. It takes the
  * content's lend; else the CRC task does.
@@ -6580,6 +6612,11 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    const char *content          = path_get(RARCH_PATH_CONTENT);
    const char *root             = dir_get_ptr(RARCH_DIR_SAVEFILE);
    struct content_lend *lend    = runloop_st->save_find_lend;
+   /* As the save redirect has it: the content's folder when saves are
+    * kept beside it */
+   bool beside                  =
+         config_get_ptr()->bools.savefiles_in_content_dir
+      || string_is_empty(root);
    bool off                     =
          (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED)
       || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE;
@@ -6665,10 +6702,6 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       const char *conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
       settings_t *settings = config_get_ptr();
       const char *info_dir = settings->paths.path_libretro_info;
-      /* As the save redirect has it: the content's folder when saves
-       * are kept beside it */
-      bool beside       =    config_get_ptr()->bools.savefiles_in_content_dir
-                          || string_is_empty(root);
       name[0]           = '\0';
       if (beside)
          fill_pathname_basedir(save_root,
@@ -6782,6 +6815,8 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       task_push_save_crc(lend, runloop_st->save_load_gen);
       return false;
    }
+   runloop_save_find_listings(in, beside ? NULL : root,
+         config_get_ptr()->paths.directory_core_assets);
    return task_push_save_find(in);
 }
 

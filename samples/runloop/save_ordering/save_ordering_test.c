@@ -84,6 +84,7 @@
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <vfs/vfs_implementation.h>
+#include <retro_dirent.h>
 #include <retro_timers.h>
 #include <retro_atomic.h>
 #ifdef HAVE_THREADS
@@ -3347,6 +3348,14 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
    return retro_vfs_stat_64_impl(path, size);
 }
 
+static struct retro_vfs_dir_handle *RETRO_CALLCONV stats_opendir(
+      const char *dir, bool include_hidden)
+{
+   if (*stats_path && string_is_equal(dir, stats_path))
+      retro_atomic_fetch_add_int(&stats_seen, 1);
+   return retro_vfs_opendir_impl(dir, include_hidden);
+}
+
 static int RETRO_CALLCONV stats_mtime(const char *path, int64_t *mtime)
 {
    char folded[PATH_MAX_LENGTH];
@@ -3371,15 +3380,22 @@ static void stats_hook(bool on)
    stats_iface.set_readonly = retro_vfs_set_readonly_impl;
    stats_iface.get_mtime    = stats_mtime;
    stats_iface.set_mtime    = retro_vfs_set_mtime_impl;
+   stats_iface.opendir         = stats_opendir;
+   stats_iface.readdir         = retro_vfs_readdir_impl;
+   stats_iface.dirent_get_name = retro_vfs_dirent_get_name_impl;
+   stats_iface.dirent_is_dir   = retro_vfs_dirent_is_dir_impl;
+   stats_iface.closedir        = retro_vfs_closedir_impl;
+   stats_iface.dirent_stat     = retro_vfs_dirent_stat_impl;
 #ifdef HAVE_THREADS
    main_thread = sthread_get_current_thread_id();
 #endif
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = on ? &stats_iface : NULL;
    path_vfs_init(&info);
+   dirent_vfs_init(&info);
 }
 
-/* Counts the stats of @path from now */
+/* Counts the stats and listings of @path from now */
 static void stats_watch(const char *path)
 {
    strlcpy(stats_path, path, sizeof(stats_path));
@@ -3407,6 +3423,14 @@ static void c2_file(char *s, const char *folder, const char *name,
    char base[64];
    snprintf(base, sizeof(base), "%s.%s", name, ext);
    fill_pathname_join(s, folder, base, PATH_MAX_LENGTH);
+}
+
+/* Where an old cloud sync kept its backups, in @s */
+static void c2_cloud_dir(char *s, size_t len)
+{
+   fill_pathname_join_special(s,
+         config_get_ptr()->paths.directory_core_assets, "cloud_backups",
+         len);
 }
 
 /* An injected platform for C2's lanes: Linux with its home @home */
@@ -3762,23 +3786,15 @@ static void lane_find_unload_while_held(void)
    char bin[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    char bait[PATH_MAX_LENGTH];
-   char home[PATH_MAX_LENGTH];
    char last[PATH_MAX_LENGTH];
-   struct save_find_platform plat;
    bool threaded;
    unsigned i;
    unsigned before = failures;
 
    c2_setup();
-   /* The search's last stat: N in the injected home's last common
-    * location's last layout (row 6) */
-   fill_pathname_join(home, c2_root, "home", sizeof(home));
-   c2_platform_linux(&plat, home);
-   fill_pathname_join(p, home,
-         ".local/share/Steam/steamapps/common/RetroArch/saves", sizeof(p));
-   runloop_save_layout_dir(last, sizeof(last), p, "roms", "save_core",
-         true, true);
-   fill_pathname_join(last, last, "ua.srm", sizeof(last));
+   /* The search's last step: the old cloud sync's listing (row 7) */
+   c2_cloud_dir(last, sizeof(last));
+   fill_pathname_join(last, last, "saves", sizeof(last));
    c2_file(bait, c2_roms, "ua", "srm");
    filestream_write_file(bait, pattern, SRM_SIZE);
    c2_file(p, c2_saves, "ub", "srm");
@@ -3813,7 +3829,7 @@ static void lane_find_unload_while_held(void)
    c2_push("ua", "game ua", bin);
    c2_file(p, c2_saves, "ua", "eep");
    run_until_ms(discovery_held, 10000);
-   /* After the last stat, the match ends the task */
+   /* After the last listing, the match ends the task */
    stats_watch(last);
    for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
       task_queue_check();
@@ -4263,6 +4279,7 @@ static void lane_find_rtc_with_srm(void)
    char exp_rtc[PATH_MAX_LENGTH];
    char src_srm[PATH_MAX_LENGTH];
    char src_rtc[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
    static const unsigned char t[8]  = { 1, 2, 3, 4, 5, 6, 7, 8 };
    static const unsigned char t2[8] = { 9, 10, 11, 12, 13, 14, 15, 16 };
    unsigned before = failures;
@@ -4301,6 +4318,9 @@ static void lane_find_rtc_with_srm(void)
    filestream_delete(src_srm);
    c2_record_delete(src_srm, c2_saves);
    c2_record(src_rtc, c2_saves, "mode:rtc", NULL);
+   /* Not the earlier sessions' copies, row 7's */
+   fill_pathname_join(d, c2_saves, "backups/save_core", sizeof(d));
+   folder_clear(d);
    c2_start("rtc", "mode:rtc", bin);
    CHECK(!path_is_valid(exp_rtc) && found_num() == 1,
          "find_rtc_with_srm: rtc alone: rtc %s, %u found",
@@ -5307,6 +5327,86 @@ static void lane_find_history_file(void)
    c2_siblings_done();
    printf("[%s] find_history_file\n", failures == before ? "ok" : "FAIL");
 }
+
+/* A copy in a.srm's copy folder and an old cloud sync's backup of it,
+ * each with a record of this content: offered, never copied */
+static void lane_find_backups_never_auto(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char cloud[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[2][PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned i;
+   unsigned listed = 0;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "a", "srm");
+   fill_pathname_join(d, c2_saves, "backups/save_core", sizeof(d));
+   path_mkdir(d);
+   fill_pathname_join(src[0], d,
+         "a - 2026-11-03 12-00-00 - 1-kqmz - Other Core - core-changed.srm",
+         sizeof(src[0]));
+   c2_cloud_dir(cloud, sizeof(cloud));
+   fill_pathname_join(d, cloud, "saves/save_core", sizeof(d));
+   path_mkdir(d);
+   fill_pathname_join(src[1], d, "a.srm-261103-120000", sizeof(src[1]));
+   for (i = 0; i < 2; i++)
+   {
+      filestream_write_file(src[i], pattern, SRM_SIZE);
+      c2_record(src[i], i ? cloud : c2_saves, "game a", NULL);
+   }
+   c2_start("a", "game a", bin);
+   l = save_find_found();
+   for (i = 0; l && i < l->num; i++)
+      if (     l->found[i].row == 7
+            && (l->found[i].flags & SAVE_FOUND_LISTED)
+            && (   string_is_equal(l->found[i].path, src[0])
+                || string_is_equal(l->found[i].path, src[1])))
+         listed++;
+   CHECK(   found_num() == 2 && listed == 2 && !path_is_valid(exp)
+         && log_count("(copied)") == 0
+         && log_count("were found elsewhere") == 1,
+         "find_backups_never_auto: %u found, %u listed, expected %s, "
+         "%u copied", found_num(), listed,
+         path_is_valid(exp) ? "written" : "missing", log_count("(copied)"));
+   tree_clear(cloud);
+   c2_siblings_done();
+   printf("[%s] find_backups_never_auto\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A copy of another long stem, cut to a's name and the cut mark: not
+ * a's copy */
+static void lane_find_cut_name_not_offered(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_siblings();
+   c2_file(exp, c2_dir, "a", "srm");
+   fill_pathname_join(d, c2_saves, "backups/save_core", sizeof(d));
+   path_mkdir(d);
+   fill_pathname_join(src, d,
+         "a~ - 2026-11-03 12-00-00 - 1-kqmz - Other Core - core-changed.srm",
+         sizeof(src));
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("a", "game a", bin);
+   l = save_find_found();
+   CHECK(!l && !path_is_valid(exp),
+         "find_cut_name_not_offered: %u found (%s), expected %s",
+         found_num(), l ? l->found[0].path : "",
+         path_is_valid(exp) ? "written" : "missing");
+   c2_siblings_done();
+   printf("[%s] find_cut_name_not_offered\n",
+         failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -5545,6 +5645,8 @@ int main(int argc, char *argv[])
    lane_find_old_root();
    lane_find_uninstalled_sibling();
    lane_find_history_file();
+   lane_find_backups_never_auto();
+   lane_find_cut_name_not_offered();
 #endif
    /* Last: it quits. */
    lane_quit();

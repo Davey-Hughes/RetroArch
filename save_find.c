@@ -21,6 +21,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
+#include <lists/dir_list.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
@@ -118,6 +119,10 @@ struct save_find_state
    size_t skip_next;
    /* Uninstalled cores' info files read */
    size_t info;
+   /* The folder listed, its next entry; the next listing */
+   struct string_list *listed;
+   size_t entry;
+   size_t listing;
    bool all;
    bool done;
 };
@@ -284,6 +289,10 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   for (i = 0; i < in->num_listings; i++)
+      free(in->listings[i]);
+   free(in->listings);
+   free(in->listing_rows);
    free(in->history);
    free(in->content);
    free(in->core);
@@ -400,6 +409,35 @@ void save_find_info_add(struct save_find_input *in, const char *info_dir,
    in->info[in->num_info++] = s;
 }
 
+void save_find_listing_add(struct save_find_input *in, const char *dir,
+      unsigned row)
+{
+   size_t i;
+   char **listings;
+   unsigned *rows;
+   char *s;
+   if (string_is_empty(dir))
+      return;
+   for (i = 0; i < in->num_listings; i++)
+      if (string_is_equal(in->listings[i], dir))
+         return;
+   if (!(listings = (char**)realloc(in->listings,
+               (in->num_listings + 1) * sizeof(*listings))))
+      return;
+   in->listings = listings;
+   if (     !(rows = (unsigned*)realloc(in->listing_rows,
+               (in->num_listings + 1) * sizeof(*rows)))
+         || !(s = strdup(dir)))
+   {
+      if (rows)
+         in->listing_rows = rows;
+      return;
+   }
+   in->listing_rows           = rows;
+   listings[in->num_listings] = s;
+   rows[in->num_listings++]   = row;
+}
+
 /* History's file, none being loaded: this content's cores join the
  * info files, installed or not (the task cannot ask core_info) */
 static void save_find_history(struct save_find_state *st)
@@ -447,7 +485,9 @@ static void save_find_info(struct save_find_state *st)
       conf = config_file_new_take_string((char*)buf, (size_t)len, path);
    if (conf)
    {
-      config_get_array(conf, "corename", name, sizeof(name));
+      /* Cut short, it names another folder */
+      if (!config_get_array(conf, "corename", name, sizeof(name)))
+         name[0] = '\0';
       config_file_free(conf);
    }
    if (!*name || string_is_empty(in->save_root))
@@ -594,16 +634,16 @@ static bool save_find_declined(const struct save_record *r,
    return false;
 }
 
-/* st->path, the file @at, a row for @file; dropped when @file's record
- * declines it */
+/* st->path, the file @at in @d, a row for @file; dropped when @file's
+ * record declines it. Its own record is read when @d has a root. */
 static void save_find_add(struct save_find_state *st, size_t file,
-      size_t dir, size_t name, const struct save_find_stat *at)
+      const struct save_find_dir *d, unsigned flags,
+      const struct save_find_stat *at)
 {
    struct save_record r;
    struct save_found *row;
    struct save_find_cand *cand;
    const struct save_find_input *in = st->in;
-   const struct save_find_dir *d    = &in->dirs[dir];
    bool same_system                 = true;
    if (st->list.num == st->room)
    {
@@ -632,8 +672,7 @@ static void save_find_add(struct save_find_state *st, size_t file,
    row->size     = at->size;
    row->mtime    = at->mtime;
    row->row      = d->row;
-   if (in->names[name].offer_only)
-      row->flags |= SAVE_FOUND_LISTED;
+   row->flags    = flags;
    if (!row->path || !row->expected)
    {
       free(row->path);
@@ -641,7 +680,8 @@ static void save_find_add(struct save_find_state *st, size_t file,
       return;
    }
    cand->file    = file;
-   if (     save_backups_record_path_in(st->rec, PATH_MAX_LENGTH, d->root,
+   if (     d->root
+         && save_backups_record_path_in(st->rec, PATH_MAX_LENGTH, d->root,
                st->path)
          && save_backups_record_read(st->rec, &r))
    {
@@ -685,6 +725,74 @@ static bool save_find_candidate(struct save_find_state *st, size_t file,
          changed = true;
       }
    return changed;
+}
+
+/* An old cloud sync's backup of the file named @base:
+ * "<base>-YYMMDD-HHMMSS" */
+static bool save_find_cloud_backup(const char *name, const char *base)
+{
+   size_t i;
+   size_t _len = strlen(base);
+   if (strncmp(name, base, _len) || name[_len] != '-')
+      return false;
+   name += _len + 1;
+   for (i = 0; i < 13; i++)
+      if (i == 6 ? name[i] != '-' : (name[i] < '0' || name[i] > '9'))
+         return false;
+   return !name[13];
+}
+
+/* Row 7: one folder listed, or the stat of one name there that is a
+ * copy of a missing file, never a cut one (C-D20); false once none is
+ * left */
+static bool save_find_listing(struct save_find_state *st)
+{
+   size_t i;
+   const struct save_find_input *in = st->in;
+   for (;;)
+   {
+      if (!st->listed)
+      {
+         i = 0;
+         while (i < in->num_files && !st->missing[i])
+            i++;
+         if (i == in->num_files || st->listing >= in->num_listings)
+            return false;
+         st->entry  = 0;
+         st->listed = dir_list_new(in->listings[st->listing++], NULL,
+               false, true, false, false);
+         return true;
+      }
+      while (st->entry < st->listed->size)
+      {
+         struct save_find_stat at;
+         struct save_find_dir d;
+         const char *name = path_basename_nocompression(
+               st->listed->elems[st->entry++].data);
+         for (i = 0; i < in->num_files; i++)
+            if (     st->missing[i]
+                  && (   save_backups_copy_of(name, in->files[i].path)
+                      || save_find_cloud_backup(name,
+                         path_basename_nocompression(in->files[i].path))))
+               break;
+         if (i == in->num_files)
+            continue;
+         strlcpy(st->path, st->listed->elems[st->entry - 1].data,
+               PATH_MAX_LENGTH);
+         at.mtime = 0;
+         if ((at.size = path_get_size(st->path)) > 0)
+         {
+            path_get_mtime(st->path, &at.mtime);
+            memset(&d, 0, sizeof(d));
+            d.dir = in->listings[st->listing - 1];
+            d.row = in->listing_rows[st->listing - 1];
+            save_find_add(st, i, &d, SAVE_FOUND_LISTED, &at);
+         }
+         return true;
+      }
+      string_list_free(st->listed);
+      st->listed = NULL;
+   }
 }
 
 /* @st->file is decided; its record is read when it is missing */
@@ -785,9 +893,9 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* One stat, one path resolved, one expected, history or info file read,
- * one CRC slice or one copy (an .srm with its .rtc); true once there is
- * nothing left to do */
+/* One stat, one path resolved, one folder listed, one expected, history
+ * or info file read, one CRC slice or one copy (an .srm with its .rtc);
+ * true once there is nothing left to do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
@@ -801,7 +909,7 @@ static bool save_find_step(struct save_find_state *st)
       if (st->file >= in->num_files)
       {
          st->phase = SAVE_FIND_SEARCH;
-         return !per_file;
+         return !per_file && !in->num_listings;
       }
       f = &in->files[st->file];
       if (!st->legacy)
@@ -849,8 +957,9 @@ static bool save_find_step(struct save_find_state *st)
          if (save_find_own(st, dir))
             return false;
          if (st->own[dir] != SAVE_FIND_OWN)
-            save_find_add(st, st->next / per_file, dir,
-                  (st->next / per_name) % in->num_names, &st->held);
+            save_find_add(st, st->next / per_file, &in->dirs[dir],
+                  in->names[(st->next / per_name) % in->num_names].offer_only
+                  ? SAVE_FOUND_LISTED : 0, &st->held);
          st->held.size = 0;
          st->next++;
          return false;
@@ -896,12 +1005,15 @@ static bool save_find_step(struct save_find_state *st)
                   st->held = at;
                   return false;
                }
-               save_find_add(st, file, dir, name, &at);
+               save_find_add(st, file, &in->dirs[dir],
+                     in->names[name].offer_only ? SAVE_FOUND_LISTED : 0, &at);
             }
          }
          st->next++;
          return false;
       }
+      if (save_find_listing(st))
+         return false;
       st->phase = SAVE_FIND_MATCH;
       st->file  = 0;
    }
@@ -1098,6 +1210,7 @@ static void save_find_state_free(struct save_find_state *st)
    free(st->missing);
    free(st->there);
    free(st->own);
+   string_list_free(st->listed);
    free(st->path);
    free(st->rec);
    free(st);
