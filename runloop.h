@@ -102,6 +102,7 @@ enum poll_type_override_t
 enum save_load_hold_flags
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
    /* Set with the first hold; cleared when the saves load or the content
     * unloads, so a close while held loads and writes none of them. */
    SAVE_LOAD_HOLD_PENDING    = (1 << 7)
@@ -450,6 +451,14 @@ struct runloop
    /* Bumped at each event_init_content(): the load a task's result is
     * for. Main-thread only. */
    unsigned save_load_gen;
+   /* The content's lent bytes and its CRC, for discovery until it
+    * starts (runloop_save_find_start()). Main thread only. */
+   struct content_lend *save_find_lend;
+   uint32_t save_find_crc;
+   bool save_find_has_crc;
+   /* Discovery waits for the cloud sync's hold (core_run()). Main
+    * thread only. */
+   bool save_find_due;
    /* quit_pending: a quit from the frame loop is waiting for a state
     * task to finish writing (retroarch_main_quit_staged()).  The loop
     * presents the last frame and runs nothing else until it is through.
@@ -1334,9 +1343,16 @@ bool runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot);
 
 /* Where @content_path's states would be named, as a load resolves
- * it with the current core; changes no state and creates nothing. */
+ * it with core @core; changes no state and creates nothing. The
+ * folder listings a load also makes (an old layout's folder, an
+ * archive member's kept name) are left out. */
 void runloop_savestate_name_for_content(settings_t *settings,
-      const char *content_path, char *s, size_t len);
+      const char *content_path, const char *core, char *s, size_t len);
+
+/* The same for @basename, a content path without its extension as
+ * runloop_path_set_basename() makes it; @s is not @basename. */
+void runloop_savestate_name_for_basename(settings_t *settings,
+      const char *basename, const char *core, char *s, size_t len);
 
 bool runloop_get_replay_path(char *path, size_t len, int slot);
 
@@ -1368,6 +1384,13 @@ void runloop_save_root_set_config(const char *path);
 /* A folder name the save root keeps for itself, in any letter case:
  * no content or core folder right under a root takes one */
 bool runloop_save_dir_name_reserved(const char *name);
+
+/* A save or state folder under @root, joined as the save redirect
+ * does: root[/content dir][/core]. @content_dir_name is not checked
+ * with runloop_save_dir_name_reserved(). */
+size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
+      const char *content_dir_name, const char *core,
+      bool by_content, bool by_core);
 
 #ifdef HAVE_CLOUDSYNC
 /* Cloud sync, which walks only the main config's save and state

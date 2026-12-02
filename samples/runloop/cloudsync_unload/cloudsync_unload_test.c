@@ -257,17 +257,37 @@ static retro_time_t run_held(const char *core_path, unsigned frames)
    return longest;
 }
 
+/* Discovery holds the content's saves, or they load at the next pass */
+static bool saves_pending(void)
+{
+   uint8_t hold = runloop_state_get_ptr()->save_load_hold;
+   return (hold & SAVE_LOAD_HOLD_DISCOVERY) || hold == SAVE_LOAD_HOLD_PENDING;
+}
+
+/* Passes while saves_pending(), until @end at most: discovery's task
+ * runs when its thread is scheduled, not within a count of passes. */
+static void run_while_pending(retro_time_t end)
+{
+   while (saves_pending() && cpu_features_get_time_usec() < end)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+}
+
 /* The sync lands what the server has (@data) and ends; the saves load
  * from it at a later frame. */
 static void land_sync(const char *core_path, const uint8_t *data)
 {
    unsigned i;
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
    write_save(data);
    end_sync();
    for (i = 0; i < 120 && !sram_holds(core_path, data); i++)
    {
       runloop_iterate();
       task_queue_check();
+      run_while_pending(end);
    }
 }
 
@@ -369,6 +389,7 @@ static bool launch_from_menu(const char *core_path, const char *content_path)
       runloop_iterate();
       task_queue_check();
    }
+   run_while_pending(cpu_features_get_time_usec() + 10000000);
    return content_running();
 }
 
@@ -409,6 +430,7 @@ static void lane_launch_menu_items(const char *item_core,
 {
    char told[32];
    const char *at;
+   retro_time_t end;
    unsigned i, sum = 0, before = failures;
    real_syncs = false;
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
@@ -428,10 +450,12 @@ static void lane_launch_menu_items(const char *item_core,
          "items: filled, told or run while held");
    write_save(synced);
    end_sync();
+   end = cpu_features_get_time_usec() + 10000000;
    for (i = 0; i < 120 && !strstr(item_log(item_core), "\nrun\n"); i++)
    {
       runloop_iterate();
       task_queue_check();
+      run_while_pending(end);
    }
    /* The srm item's 48 bytes, summed when it is told */
    for (i = 0; i < 48; i++)
