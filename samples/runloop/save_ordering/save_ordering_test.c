@@ -101,8 +101,10 @@
 #include "../../../command.h"
 #include "../../../content.h"
 #include "../../../configuration.h"
+#include "../../../defaults.h"
 #include "../../../file_path_special.h"
 #include "../../../paths.h"
+#include "../../../playlist.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../input/input_driver.h"
 #include "../../../tasks/task_content.h"
@@ -3279,6 +3281,9 @@ static char c2_root[PATH_MAX_LENGTH];
 static char c2_saves[PATH_MAX_LENGTH];
 static char c2_roms[PATH_MAX_LENGTH];
 static char c2_conf[DIR_MAX_LENGTH];
+/* save_folders.json, and where c2_setup() keeps the run's */
+static char c2_folders[PATH_MAX_LENGTH];
+static char c2_folders_kept[PATH_MAX_LENGTH];
 /* Where the content's saves go: c2_saves, or its core's folder there */
 static char c2_dir[PATH_MAX_LENGTH];
 /* Saves sorted by core while C2's content runs */
@@ -3427,6 +3432,12 @@ static void c2_setup(void)
    fill_pathname_join(c2_roms, c2_root, "roms", sizeof(c2_roms));
    path_mkdir(c2_saves);
    path_mkdir(c2_roms);
+   /* Older lanes' save roots are not C2's to search */
+   fill_pathname_join(c2_folders, dir, SAVE_BACKUPS_FOLDERS_FILE,
+         sizeof(c2_folders));
+   fill_pathname_join(c2_folders_kept, c2_root, "save_folders.kept",
+         sizeof(c2_folders_kept));
+   filestream_rename(c2_folders, c2_folders_kept);
    strlcpy(c2_conf, conf, sizeof(c2_conf));
    strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
    strlcpy(c2_dir, c2_saves, sizeof(c2_dir));
@@ -3446,6 +3457,8 @@ static void c2_close(void)
    *by_core       = false;
    switch_to(idle_bin);
    queue_wait();
+   /* Idle's root is not an older one of C2's */
+   filestream_delete(c2_folders);
    *by_core       = c2_sorted;
    strlcpy(conf, c2_saves, DIR_MAX_LENGTH);
 }
@@ -3453,6 +3466,8 @@ static void c2_close(void)
 static void c2_done(void)
 {
    c2_close();
+   if (path_is_valid(c2_folders_kept))
+      filestream_rename(c2_folders_kept, c2_folders);
    strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), c2_conf,
          DIR_MAX_LENGTH);
    save_find_set_platform(NULL);
@@ -5035,6 +5050,129 @@ static void lane_find_common_location(void)
    printf("[%s] find_common_location\n",
          failures == before ? "ok" : "FAIL");
 }
+
+/* <dir>/save_folders.json: @old's entry, then the current one */
+static void c2_folders_write(const char *old)
+{
+   char text[3 * PATH_MAX_LENGTH];
+   snprintf(text, sizeof(text),
+         "[\n  {\"saves\": \"%s\", \"states\": \"%s\"},"
+         "\n  {\"saves\": \"%s\", \"states\": \"%s\"}\n]\n",
+         old, old, c2_saves, dir_get_ptr(RARCH_DIR_SAVESTATE));
+   filestream_write_file(c2_folders, text, (int64_t)strlen(text));
+}
+
+/* An older save root save_folders.json names: row 5, its layouts too */
+static void lane_find_old_root(void)
+{
+   char old[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char link[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   c2_setup();
+   fill_pathname_join(old, c2_root, "old", sizeof(old));
+   path_mkdir(old);
+   c2_folders_write(old);
+   c2_file(src, old, "a", "srm");
+   c2_found_once("find_old_root", src, 5);
+
+   fill_pathname_join(d, old, "save_core", sizeof(d));
+   path_mkdir(d);
+   c2_folders_write(old);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_old_root: by core", src, 5);
+
+   /* ~/.config/retroarch linked to an older root's base: its saves are
+    * row 5's, once */
+   fill_pathname_join(d, c2_root, "oldbase", sizeof(d));
+   fill_pathname_join(old, d, "saves", sizeof(old));
+   path_mkdir(old);
+   fill_pathname_join(link, c2_root, "home/.config", sizeof(link));
+   path_mkdir(link);
+   fill_pathname_join(link, link, "retroarch", sizeof(link));
+   CHECK(symlink(d, link) == 0, "find_old_root: no link");
+   c2_folders_write(old);
+   c2_file(src, old, "a", "srm");
+   c2_found_once("find_old_root: linked", src, 5);
+   filestream_delete(link);
+
+   c2_done();
+   printf("[%s] find_old_root\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A history holding @bin run by @core, as the next load reads it;
+ * that load's history init frees it */
+static void c2_history(const char *bin, const char *core)
+{
+   playlist_config_t cfg;
+   struct playlist_entry e;
+   char p[PATH_MAX_LENGTH];
+   memset(&cfg, 0, sizeof(cfg));
+   fill_pathname_join(p, c2_root, "history.lpl", sizeof(p));
+   playlist_config_set_path(&cfg, p);
+   cfg.capacity = 16;
+   CHECK(   !g_defaults.content_history
+         && (g_defaults.content_history = playlist_init(&cfg)) != NULL,
+         "c2_history: no history");
+   memset(&e, 0, sizeof(e));
+   e.path      = (char*)bin;
+   e.core_path = (char*)core;
+   e.core_name = (char*)"Gone";
+   if (g_defaults.content_history)
+      playlist_push(g_defaults.content_history, &e);
+}
+
+/* History's cores for this content: one gone, its info file kept, by
+ * its corename; one installed, of another system, by its folder; both
+ * row 1 */
+static void lane_find_uninstalled_sibling(void)
+{
+   const char *ext      = strrchr(CORE_NAME, '.');
+   bool force           = true;
+   char cores[PATH_MAX_LENGTH];
+   char info[PATH_MAX_LENGTH];
+   char bin[PATH_MAX_LENGTH];
+   char core[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char text[128];
+   unsigned before = failures;
+
+   c2_siblings();
+   fill_pathname_join(cores, c2_root, "cores", sizeof(cores));
+   fill_pathname_join(info, c2_root, "info", sizeof(info));
+   fill_pathname_join(p, info, "gone_libretro.info", sizeof(p));
+   snprintf(text, sizeof(text), "corename = \"Gone Core\"\n");
+   filestream_write_file(p, text, (int64_t)strlen(text));
+   c2_file(bin, c2_roms, "a", "bin");
+   snprintf(text, sizeof(text), "gone_libretro%s", ext);
+   fill_pathname_join(core, cores, text, sizeof(core));
+   c2_history(bin, core);
+   fill_pathname_join(d, c2_saves, "Gone Core", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "a", "srm");
+   c2_found_once("find_uninstalled_sibling", src, 1);
+
+   fill_pathname_join(p, info, "other_core_libretro.info", sizeof(p));
+   snprintf(text, sizeof(text),
+         "corename = \"Other Core\"\nsystemname = \"Elsewhere\"\n");
+   filestream_write_file(p, text, (int64_t)strlen(text));
+   command_event(CMD_EVENT_CORE_INFO_INIT, &force);
+   snprintf(text, sizeof(text), "other_core_libretro%s", ext);
+   fill_pathname_join(core, cores, text, sizeof(core));
+   c2_history(bin, core);
+   c2_file(src, c2_other, "a", "srm");
+   c2_found_once("find_uninstalled_sibling: installed", src, 1);
+
+   if (g_defaults.content_history)
+      command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
+   c2_siblings_done();
+   printf("[%s] find_uninstalled_sibling\n",
+         failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -5270,6 +5408,8 @@ int main(int argc, char *argv[])
    lane_find_case_variant();
    lane_find_android_defaults();
    lane_find_common_location();
+   lane_find_old_root();
+   lane_find_uninstalled_sibling();
 #endif
    /* Last: it quits. */
    lane_quit();

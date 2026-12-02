@@ -215,6 +215,7 @@ bool android_get_vfs_authorized_locations(
 #include "core_info.h"
 #include "dynamic.h"
 #include "defaults.h"
+#include "playlist.h"
 #include "msg_hash.h"
 #include "paths.h"
 #include "save_items.h"
@@ -6571,6 +6572,28 @@ static void runloop_save_find_defaults(struct save_find_input *in,
                core, true, 4);
 }
 
+/* An uninstalled core's info file, once */
+static void runloop_save_find_info(struct save_find_input *in,
+      const char *path)
+{
+   size_t i;
+   char **info;
+   char *s;
+   for (i = 0; i < in->num_info; i++)
+      if (string_is_equal(in->info[i], path))
+         return;
+   if (!(s = strdup(path)))
+      return;
+   if (!(info = (char**)realloc(in->info,
+               (in->num_info + 1) * sizeof(*info))))
+   {
+      free(s);
+      return;
+   }
+   in->info                 = info;
+   in->info[in->num_info++] = s;
+}
+
 /* Discovery for this content's save files: off under netplay, a BSV
  * movie starting, a disabled save load or no save root. It takes the
  * content's lend; else the CRC task does.
@@ -6583,6 +6606,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    struct save_find_platform running;
    const struct save_find_platform *plat = save_find_get_platform();
    struct string_list *common   = NULL;
+   struct string_list *old      = NULL;
+   playlist_t *history          = g_defaults.content_history;
+   size_t num_history           = history ? playlist_size(history) : 0;
    char *strings                = NULL;
    core_info_t *core_info       = NULL;
    core_info_list_t *cores      = NULL;
@@ -6635,7 +6661,10 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       runloop_save_find_platform(&running, strings);
       plat = &running;
    }
-   /* Row 6: the common locations, but this install's save folders */
+   /* Row 5: the older save roots */
+   old = save_backups_old_roots(false);
+   /* Row 6: the common locations, but this install's save folders and
+    * the older ones */
    if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
          && plat
          && (in->skip = string_list_new())
@@ -6649,12 +6678,16 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       for (k = 0; runloop_save_find_default(plat, k, p); k++)
          if (*p)
             string_list_append(in->skip, p, attr);
+      for (k = 0; old && k < old->size; k++)
+         string_list_append(in->skip, old->elems[k].data, attr);
       save_find_common_roots(plat, false, in->skip, common);
    }
-   /* Row 1; row 2's four layouts and the old folders' three; A30's four
-    * layouts; row 3 and its old folder; row 4's four defaults' four
-    * layouts; row 6's four layouts each */
-   room = (cores ? cores->count : 0) + 4 + 3 + 4 + 1 + 1 + 4 * 4
+   /* Row 1, this system's cores and history's; row 2's four layouts and
+    * the old folders' three; A30's four layouts; row 3 and its old
+    * folder; row 4's four defaults' four layouts; rows 5 and 6's four
+    * layouts each */
+   room = (cores ? cores->count : 0) + num_history + 4 + 3 + 4 + 1 + 1
+        + 4 * 4 + (old ? 4 * old->size : 0)
         + (common ? 4 * common->size : 0);
    if (     p
          && (in->dirs = (struct save_find_dir*)calloc(room,
@@ -6666,6 +6699,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       char *rel         = p + 2 * PATH_MAX_LENGTH;
       const char *core  = runloop_st->system.info.library_name;
       const char *conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+      const char *info_dir = config_get_ptr()->paths.path_libretro_info;
       /* As the save redirect has it: the content's folder when saves
        * are kept beside it */
       bool beside       =    config_get_ptr()->bools.savefiles_in_content_dir
@@ -6694,6 +6728,42 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
             runloop_save_find_dir(in, room, p, save_root, 1);
          }
       }
+      /* Row 1: the cores history ran this content with; an uninstalled
+       * one's folder is its info file's corename, which the task reads */
+      for (i = 0; *save_root && !string_is_empty(content)
+            && i < num_history; i++)
+      {
+         core_info_t *c                     = NULL;
+         const struct playlist_entry *entry = NULL;
+         playlist_get_index(history, i, &entry);
+         if (     !entry || string_is_empty(entry->path)
+               || string_is_empty(entry->core_path)
+               || string_is_equal(entry->core_path, FILE_PATH_DETECT)
+               || !save_files_path_equal(entry->path, content)
+               || core_info_core_file_id_is_equal(entry->core_path,
+                  path_get(RARCH_PATH_CORE)))
+            continue;
+         if (core_info_find(entry->core_path, &c))
+         {
+            if (!string_is_empty(c->core_name))
+            {
+               fill_pathname_join(p, save_root, c->core_name,
+                     PATH_MAX_LENGTH);
+               runloop_save_find_dir(in, room, p, save_root, 1);
+            }
+         }
+         else if (!string_is_empty(info_dir)
+               && core_info_get_file_id(
+                  path_basename_nocompression(entry->core_path), rel,
+                  PATH_MAX_LENGTH))
+         {
+            strlcat(rel, FILE_PATH_CORE_INFO_EXTENSION, PATH_MAX_LENGTH);
+            fill_pathname_join_special(p, info_dir, rel, PATH_MAX_LENGTH);
+            runloop_save_find_info(in, p);
+         }
+      }
+      if (in->num_info)
+         in->save_root = strdup(save_root);
       /* Row 2, without the plain one beside the content: that is row 3 */
       if (*save_root)
       {
@@ -6726,6 +6796,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       }
       if (plat)
          runloop_save_find_defaults(in, room, p, rel, plat, name, core);
+      for (i = 0; old && i < old->size; i++)
+         runloop_save_find_layouts(in, room, p, old->elems[i].data, name,
+               core, true, 5);
       for (i = 0; common && i < common->size; i++)
          runloop_save_find_layouts(in, room, p, common->elems[i].data, name,
                core, true, 6);
@@ -6733,6 +6806,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    free(p);
    free(strings);
    string_list_free(common);
+   string_list_free(old);
    if (     !in->player_tag || !in->num_names
          || string_is_empty(in->names[0].stem)
          || !event_save_find_files(in))

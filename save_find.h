@@ -99,6 +99,10 @@ struct save_find_input
    struct save_find_name *names; size_t num_names; /* names[0]: N */
    char *player_tag;    /* " (P2)", or "" */
    char *m3u;           /* an .m3u content: the task adds its first disc */
+   char **info;         /* uninstalled cores' info files: the task adds
+                         * <save_root>/<corename> to row 1 */
+   size_t num_info;
+   char *save_root;     /* row 1's root */
    struct string_list *skip; /* this install's save folders, as spelled */
    char *system;        /* this core's systemname, may be NULL */
    struct content_lend *lend; /* this content's bytes, or NULL */

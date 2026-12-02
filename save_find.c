@@ -18,6 +18,7 @@
 
 #include <compat/strl.h>
 #include <encodings/crc32.h>
+#include <file/config_file.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
 #include <lists/string_list.h>
@@ -112,6 +113,8 @@ struct save_find_state
    struct save_find_stat held;
    /* This install's save folders resolved so far */
    size_t skip_next;
+   /* Uninstalled cores' info files read */
+   size_t info;
    bool all;
    bool done;
 };
@@ -274,6 +277,10 @@ void save_find_input_free(struct save_find_input *in)
    free(in->files);
    free(in->dirs);
    free(in->names);
+   for (i = 0; i < in->num_info; i++)
+      free(in->info[i]);
+   free(in->info);
+   free(in->save_root);
    free(in->player_tag);
    free(in->m3u);
    free(in->system);
@@ -325,6 +332,60 @@ static void save_find_m3u(struct save_find_input *in)
    free(buf);
    free(in->m3u);
    in->m3u = NULL;
+}
+
+/* An uninstalled core's info file: its corename's folder joins row 1,
+ * ahead of the later rows; before the search starts */
+static void save_find_info(struct save_find_state *st)
+{
+   size_t at;
+   char name[NAME_MAX_LENGTH];
+   struct save_find_dir *dirs;
+   unsigned char *own;
+   void *buf                  = NULL;
+   int64_t len                = 0;
+   config_file_t *conf        = NULL;
+   struct save_find_input *in = st->in;
+   const char *path           = in->info[st->info++];
+   bool got                   = false;
+   if (filestream_read_file(path, &buf, &len))
+      conf = config_file_new_take_string((char*)buf, (size_t)len, path);
+   if (conf)
+   {
+      got = config_get_array(conf, "corename", name, sizeof(name))
+         && *name;
+      config_file_free(conf);
+   }
+   if (!got || string_is_empty(in->save_root))
+      return;
+   fill_pathname_join(st->path, in->save_root, name, PATH_MAX_LENGTH);
+   for (at = 0; at < in->num_dirs; at++)
+      if (string_is_equal(in->dirs[at].dir, st->path))
+         return;
+   if (!(own = (unsigned char*)realloc(st->own, in->num_dirs + 2)))
+      return;
+   st->own               = own;
+   own[in->num_dirs + 1] = 0;
+   if (!(dirs = (struct save_find_dir*)realloc(in->dirs,
+               (in->num_dirs + 1) * sizeof(*dirs))))
+      return;
+   in->dirs = dirs;
+   at       = 0;
+   while (at < in->num_dirs && dirs[at].row <= 1)
+      at++;
+   memmove(&dirs[at + 1], &dirs[at], (in->num_dirs - at) * sizeof(*dirs));
+   memset(&dirs[at], 0, sizeof(*dirs));
+   if (     !(dirs[at].dir = strdup(st->path))
+         || !(dirs[at].root = strdup(in->save_root)))
+   {
+      free(dirs[at].dir);
+      memmove(&dirs[at], &dirs[at + 1],
+            (in->num_dirs - at) * sizeof(*dirs));
+      return;
+   }
+   dirs[at].row       = 1;
+   dirs[at].all_names = true;
+   in->num_dirs++;
 }
 
 #if defined(HAVE_COMPRESSION)
@@ -635,9 +696,9 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* One stat, one path resolved, one expected file read, one CRC slice or
- * one copy (an .srm with its .rtc); true once there is nothing left to
- * do */
+/* One stat, one path resolved, one expected or info file read, one CRC
+ * slice or one copy (an .srm with its .rtc); true once there is nothing
+ * left to do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
@@ -677,13 +738,18 @@ static bool save_find_step(struct save_find_state *st)
 
    if (st->phase == SAVE_FIND_SEARCH)
    {
-      size_t i = 0;
-      /* An .m3u's first disc, read only when a file is missing */
-      while (in->m3u && i < in->num_files && !st->missing[i])
+      size_t i  = 0;
+      bool read = in->m3u || st->info < in->num_info;
+      /* An .m3u's first disc and the info files, read only when a file
+       * is missing */
+      while (read && i < in->num_files && !st->missing[i])
          i++;
-      if (in->m3u && i < in->num_files)
+      if (read && i < in->num_files)
       {
-         save_find_m3u(st->in);
+         if (in->m3u)
+            save_find_m3u(st->in);
+         else
+            save_find_info(st);
          return false;
       }
       if (st->held.size > 0)

@@ -2456,6 +2456,9 @@ static void save_folders_free(struct save_folders_list *l)
    free(l->e);
 }
 
+/* What save_backups_note_folders() read and wrote at this load */
+static struct save_folders_list save_folders_kept;
+
 /* <config>/save_folders.json into @s; false with no config folder */
 static bool save_folders_path(char *s, size_t len)
 {
@@ -2513,6 +2516,8 @@ bool save_backups_note_folders(const char *configured, const char *used,
    const char *states = save_backups_roots[SAVE_BACKUPS_ROOT_SAVESTATE];
    char *path         = NULL;
 
+   save_folders_free(&save_folders_kept);
+   memset(&save_folders_kept, 0, sizeof(save_folders_kept));
    if (     !(path = (char*)malloc(PATH_MAX_LENGTH))
          || !save_folders_path(path, PATH_MAX_LENGTH))
    {
@@ -2603,7 +2608,39 @@ bool save_backups_note_folders(const char *configured, const char *used,
    }
    if (device || (tagged && ok))
       save_backups_device_kept = true;
-   save_folders_free(&l);
+   save_folders_kept = l;
    free(path);
    return ok;
+}
+
+struct string_list *save_backups_old_roots(bool states)
+{
+   size_t i, j;
+   union string_list_elem_attr attr;
+   const struct save_folders_list *l = &save_folders_kept;
+   struct string_list *out           = NULL;
+   const char *current               = NULL;
+   int key = states ? SAVE_FOLDERS_STATES : SAVE_FOLDERS_SAVES;
+   attr.i  = 0;
+   for (i = l->n; i-- > 0; )
+      if (l->e[i].v[SAVE_FOLDERS_SAVES] || l->e[i].v[SAVE_FOLDERS_STATES])
+      {
+         current = l->e[i].v[key];
+         break;
+      }
+   for (i = 0; i < l->n; i++)
+   {
+      const char *v = l->e[i].v[key];
+      if (string_is_empty(v) || save_folders_same(v, current))
+         continue;
+      for (j = 0; out && j < out->size; j++)
+         if (string_is_equal(out->elems[j].data, v))
+            break;
+      if (out && j < out->size)
+         continue;
+      if (!out && !(out = string_list_new()))
+         return NULL;
+      string_list_append(out, v, attr);
+   }
+   return out;
 }

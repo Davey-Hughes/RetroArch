@@ -333,6 +333,10 @@ void save_find_input_free(struct save_find_input *in)
    free(in->files);
    free(in->dirs);
    free(in->names);
+   for (i = 0; i < in->num_info; i++)
+      free(in->info[i]);
+   free(in->info);
+   free(in->save_root);
    free(in->player_tag);
    free(in->system);
    string_list_free(in->skip);
@@ -356,6 +360,18 @@ void save_find_common_roots(const struct save_find_platform *p, bool states,
       const struct string_list *skip, struct string_list *out)
 { (void)p; (void)states; (void)skip; (void)out; }
 struct defaults g_defaults;
+struct string_list *save_backups_old_roots(bool states)
+{ (void)states; return NULL; }
+size_t playlist_size(playlist_t *playlist) { (void)playlist; return 0; }
+void playlist_get_index(playlist_t *playlist, size_t idx,
+      const struct playlist_entry **entry)
+{ (void)playlist; (void)idx; *entry = NULL; }
+bool save_files_path_equal(const char *a, const char *b)
+{ return string_is_equal(a, b); }
+bool core_info_find(const char *core_path, core_info_t **core_info)
+{ (void)core_path; (void)core_info; return false; }
+size_t core_info_get_file_id(const char *core_filename, char *s, size_t len)
+{ (void)core_filename; (void)s; (void)len; return 0; }
 
 static void reset(unsigned frames, bool quirk)
 {

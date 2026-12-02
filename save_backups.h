@@ -365,6 +365,10 @@ void save_backups_record_free(struct save_record *r);
  * from it. Rewritten only when something changed. */
 bool save_backups_note_folders(const char *configured, const char *used,
       bool sync);
+/* Main thread: the saves (or @states) folder of each entry but the
+ * current one, as this load's save_backups_note_folders() read them;
+ * NULL when none */
+struct string_list *save_backups_old_roots(bool states);
 
 RETRO_END_DECLS
 
