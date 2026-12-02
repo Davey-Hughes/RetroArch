@@ -5781,6 +5781,7 @@ static void lane_fallback_return_offer(void)
    char bin[PATH_MAX_LENGTH];
    char card_srm[PATH_MAX_LENGTH];
    char default_srm[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
    char line[64];
    unsigned char p1[SRM_SIZE];
    const struct save_found_list *l;
@@ -5810,6 +5811,24 @@ static void lane_fallback_return_offer(void)
          "fallback_return_offer: not the card's save:\n%s",
          core_log() + log_mark);
    c3_close();
+
+   /* Missing in place, the stand-in's save under another layout with a
+    * record of this content: not listed, never copied */
+   c2_file(card_srm, c3_saves, "o", "srm");
+   fill_pathname_join(other, c3_default, "save_core", sizeof(other));
+   path_mkdir(other);
+   c2_file(other, other, "o", "srm");
+   filestream_write_file(other, pattern, SRM_SIZE);
+   c2_record(other, c3_default, "game o", NULL);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c3_card_session("o", NULL, bin);
+   CHECK(   !save_find_found() && log_count("(copied)") == 0
+         && !path_is_valid(card_srm),
+         "fallback_return_offer: other layout: %u found, %u copied, "
+         "expected %s", found_num(), log_count("(copied)"),
+         path_is_valid(card_srm) ? "written" : "missing");
+   c3_close();
+   unsetenv("SAVE_CORE_IN_MEMORY");
    c3_done();
    printf("[%s] fallback_return_offer\n",
          failures == before ? "ok" : "FAIL");

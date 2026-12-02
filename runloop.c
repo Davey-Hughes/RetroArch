@@ -6452,14 +6452,39 @@ static void runloop_save_find_names(struct save_find_input *in,
       in->m3u = strdup(content);
 }
 
+/* @dir is @parent or a folder under it */
+static bool runloop_save_dir_under(const char *dir, const char *parent)
+{
+   size_t _len = strlen(parent);
+   while (_len > 1 && PATH_CHAR_IS_SLASH(parent[_len - 1]))
+      _len--;
+   return    _len && !strncmp(dir, parent, _len)
+          && (!dir[_len] || PATH_CHAR_IS_SLASH(dir[_len]));
+}
+
+/* Under a row 9 stand-in, not the configured folder: its files are
+ * offered as row 9 only, never copied */
+static bool runloop_save_find_fallen(const struct save_find_input *in,
+      const char *dir)
+{
+   size_t i;
+   if (in->fallback_name && runloop_save_dir_under(dir, in->fallback_name))
+      return false;
+   for (i = 0; i < in->num_fallbacks; i++)
+      if (runloop_save_dir_under(dir, in->fallbacks[i]))
+         return true;
+   return false;
+}
+
 /* A folder discovery looks in, once; none past @room, nor this
- * session's own states folder */
+ * session's own states folder, nor a stand-in's past row 9 */
 static void runloop_save_find_dir(struct save_find_input *in, size_t room,
       const char *dir, const char *root, unsigned row, bool states)
 {
    if (     in->num_dirs < room
          && !(states && string_is_equal(dir,
                dir_get_ptr(RARCH_DIR_CURRENT_SAVESTATE)))
+         && (row == 9 || !runloop_save_find_fallen(in, dir))
          && save_find_dir_init(in, &in->dirs[in->num_dirs], dir, root,
             row, states))
       in->num_dirs++;
