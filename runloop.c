@@ -6440,6 +6440,8 @@ static bool event_init_content(
                s.has_crc      = true;
                s.content_size = (int64_t)size;
             }
+            else
+               borrow         = lend != NULL;
          }
 #endif
          else

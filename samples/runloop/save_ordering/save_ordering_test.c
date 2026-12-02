@@ -2786,6 +2786,32 @@ static bool queue_empty(void)
    return !task_queue_find(&find);
 }
 
+/* The task queue empty, 10 s at most: its worker runs when it is
+ * scheduled, not within a count of passes */
+static void queue_wait(void)
+{
+   unsigned i;
+   run_until(queue_empty);
+   for (i = 0; i < 10000 && !queue_empty(); i++)
+   {
+      retro_sleep(1);
+      task_queue_check();
+   }
+}
+
+/* The task queue threaded or not from here, through the setting each
+ * load applies; what the setting was */
+static bool tasks_threaded(bool on)
+{
+   settings_t *settings = config_get_ptr();
+   bool was             = settings->bools.threaded_data_runloop_enable;
+   queue_wait();
+   settings->bools.threaded_data_runloop_enable = on;
+   retroarch_task_queue_configure();
+   task_queue_check();
+   return was;
+}
+
 /* @bin loaded (from the companion UI with @ui_crc when not NULL), its
  * save changed and written, the task queue empty, closed: its save's
  * record in @r */
@@ -2802,7 +2828,7 @@ static bool crc_session(const char *bin, const char *ui_crc,
       switch_to(bin);
    strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
    save_changed(5);
-   run_until(queue_empty);
+   queue_wait();
    switch_to(idle_bin);
    got =    save_backups_record_path(rec, sizeof(rec), srm)
          && save_backups_record_read(rec, r);
@@ -2926,6 +2952,7 @@ static void lane_record_crc_sources(void)
    char zip[PATH_MAX_LENGTH];
    struct save_record r;
    static const char member[] = "zip member bytes";
+   static const unsigned char crc_none[] = { 0x9d, 0x0a, 0xd9, 0x6d };
    uint32_t crc;
    bool got;
    unsigned before = failures;
@@ -2967,6 +2994,21 @@ static void lane_record_crc_sources(void)
    CHECK(got && r.has_crc && r.crc == crc,
          "record_crc_sources: zip member, %s %08x, wanted %08x",
          got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(zip);
+
+   /* The archive's directory has no CRC to give (0): the bytes in
+    * hand are hashed, and theirs is 0 too */
+   lane_file(zip, "crczip0", "zip");
+   CHECK(zip_stored(zip, "m.bin", crc_none, sizeof(crc_none)),
+         "record_crc_sources: no zip");
+   strlcpy(bin, zip, sizeof(bin));
+   strlcat(bin, "#m.bin", sizeof(bin));
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && !r.crc && r.content_size == 4,
+         "record_crc_sources: zip member with CRC 0, %s %08x",
+         got ? (r.has_crc ? "record" : "no CRC") : "none", (unsigned)r.crc);
    if (got)
       save_backups_record_free(&r);
    filestream_delete(zip);
@@ -3038,27 +3080,40 @@ static void lane_crc_patched_none(void)
    printf("[%s] crc_patched_none\n", failures == before ? "ok" : "FAIL");
 }
 
-/* 64 MiB in memory, closed the frame after its load: the bytes stay
- * until the hash is through, and its CRC is not the next content's */
+/* 64 MiB in memory, hashed a step a pass on an unthreaded task queue.
+ * Left to finish, it gives its CRC. Closed the frame after its load,
+ * the bytes stay until the hash is through, and its CRC is not the
+ * next content's */
 static void lane_crc_close_while_hashing(void)
 {
    static char bin[PATH_MAX_LENGTH];
    char srm[PATH_MAX_LENGTH];
    char rec[PATH_MAX_LENGTH];
    struct save_record r;
+   uint32_t crc;
    bool got;
+   bool threaded   = tasks_threaded(false);
    unsigned before = failures;
 
-   memset(&r, 0, sizeof(r));
    lane_file(bin, "crcclose", "bin");
-   rom_write(bin, (size_t)64 << 20);
+   crc = rom_write(bin, (size_t)64 << 20);
    setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   memset(&r, 0, sizeof(r));
+   queue_wait();
    switch_to(bin);
    unsetenv("SAVE_CORE_IN_MEMORY");
+   CHECK(!queue_empty(), "crc_close_while_hashing: hashed before the close");
    switch_to(idle_bin);
    strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
    save_changed(5);
-   run_until(queue_empty);
+   queue_wait();
    switch_to(idle_bin);
    got =    save_backups_record_path(rec, sizeof(rec), srm)
          && save_backups_record_read(rec, &r);
@@ -3068,6 +3123,7 @@ static void lane_crc_close_while_hashing(void)
       save_backups_record_free(&r);
    filestream_delete(rec);
    filestream_delete(bin);
+   tasks_threaded(threaded);
    printf("[%s] crc_close_while_hashing\n",
          failures == before ? "ok" : "FAIL");
 }

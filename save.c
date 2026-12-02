@@ -8656,7 +8656,8 @@ static void save_file_record_republish(struct save_file *f,
       struct save_file_record *r)
 {
    save_file_record_set(f, r);
-   /* Read by a write: a claim after it sees @r, one before is seen here */
+   /* The read is an RMW, to order against a claim: one after it sees
+    * @r, one before is seen here */
    if (     retro_atomic_fetch_or_int(&f->record_due, 0)
          & (SAVE_RECORD_WRITTEN | SAVE_RECORD_WRITING))
       retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);

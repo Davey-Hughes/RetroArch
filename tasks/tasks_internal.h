@@ -566,8 +566,8 @@ void event_save_records_session(const struct save_records_session *s);
 
 struct content_lend;
 
-/* Takes @lend; CRCs it (CONTENT_LEND_STEP per call without threads)
- * and hands the CRC to event_save_records_crc(). False: @lend
+/* Takes @lend; CRCs it (CONTENT_LEND_STEP per call on an unthreaded
+ * queue) and hands the CRC to event_save_records_crc(). False: @lend
  * returned. */
 bool task_push_save_crc(struct content_lend *lend, unsigned gen);
 /* Main thread: the session's content CRC, for load @gen only */
