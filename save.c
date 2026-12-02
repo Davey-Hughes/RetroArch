@@ -8875,13 +8875,23 @@ static bool save_file_of_item(const struct save_file *f)
    return false;
 }
 
-/* @f for @path; its record file in @rec (PATH_MAX_LENGTH) */
+/* @f for @path, when its name is @n and a suffix; its record file in
+ * @rec (PATH_MAX_LENGTH). False for another name: one the core gives,
+ * or another content's. */
 static bool save_files_find_set(struct save_find_file *f, const char *path,
-      char *rec)
+      const char *n, char *rec)
 {
-   f->mem_size = -1;
-   if (!(f->path = strdup(path)))
+   const char *name = path_basename(path);
+   size_t _len      = strlen(n);
+   if (strncmp(name, n, _len) || name[_len] != '.')
       return false;
+   f->mem_size = -1;
+   if (!(f->path = strdup(path)) || !(f->suffix = strdup(name + _len)))
+   {
+      free(f->path);
+      f->path = NULL;
+      return false;
+   }
    if (save_backups_record_path(rec, PATH_MAX_LENGTH, path))
       f->record = strdup(rec);
    return true;
@@ -8890,20 +8900,25 @@ static bool save_files_find_set(struct save_find_file *f, const char *path,
 bool event_save_find_files(struct save_find_input *in)
 {
    unsigned i;
+   char *name;
    size_t k, n                 = 0;
    char *rec                   = NULL;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    size_t room                 = (task_save_files ? task_save_files->size : 0)
       + (set ? set->num_items : 0);
 
-   if (     !room
-         || !(rec = (char*)malloc(PATH_MAX_LENGTH))
+   if (     !room || !in->num_names
+         || !(rec = (char*)malloc(2 * PATH_MAX_LENGTH))
          || !(in->files = (struct save_find_file*)calloc(room,
                sizeof(*in->files))))
    {
       free(rec);
       return false;
    }
+   /* N with its player's tag */
+   name = rec + PATH_MAX_LENGTH;
+   strlcpy(name, in->names[0].stem, PATH_MAX_LENGTH);
+   strlcat(name, in->player_tag ? in->player_tag : "", PATH_MAX_LENGTH);
    for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       retro_ctx_memory_info_t mem;
@@ -8918,7 +8933,8 @@ bool event_save_find_files(struct save_find_input *in)
       /* A memory the core reports none of is not read at load; save
        * RAM is looked for anyway, as a core may size it later */
       if (     (!mem.size && type != RETRO_MEMORY_SAVE_RAM)
-            || !save_files_find_set(f, task_save_files->elems[i].data, rec))
+            || !save_files_find_set(f, task_save_files->elems[i].data,
+               name, rec))
          continue;
       f->rtc = type == RETRO_MEMORY_RTC;
       if (mem.size)
@@ -8938,7 +8954,7 @@ bool event_save_find_files(struct save_find_input *in)
       const save_item_t *it    = &set->items[i];
       struct save_find_file *f = &in->files[n];
       if (     !it->path || !save_items_frontend_owned(it)
-            || !save_files_find_set(f, it->path, rec))
+            || !save_files_find_set(f, it->path, name, rec))
          continue;
       n++;
       if (save_item_crc(set, i, &len, &crc))

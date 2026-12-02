@@ -4422,6 +4422,85 @@ static void lane_find_reserved_content_dir(void)
    printf("[%s] find_reserved_content_dir\n",
          failures == before ? "ok" : "FAIL");
 }
+/* An item's name after N is kept whole (N.pak1.mpk is looked for as
+ * X.pak1.mpk); a name the core gives an item is not looked for */
+static void lane_find_item_names(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(exp, c2_dir, "dot", "pak1.mpk");
+   c2_file(src, c2_roms, "dot", "pak1.mpk");
+   filestream_write_file(src, pattern, EEP_SIZE);
+   c2_start("dot", "mode:dotitem", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src)
+         && string_is_equal(l->found[0].expected, exp),
+         "find_item_names: dotted: %u found: %s for %s", found_num(),
+         l ? l->found[0].path : "", l ? l->found[0].expected : "");
+   c2_done();
+
+   /* The only N.mcd, with this content's record, is not the shared card */
+   c2_siblings();
+   fill_pathname_join(exp, c2_dir, "memcards/shared.mcd", sizeof(exp));
+   c2_file(src, c2_other, "fix", "mcd");
+   filestream_write_file(src, pattern, EEP_SIZE);
+   c2_record(src, c2_saves, "mode:fixeditem", NULL);
+   c2_start("fix", "mode:fixeditem", bin);
+   CHECK(   !save_find_found() && !path_is_valid(exp)
+         && log_count("(copied)") == 0,
+         "find_item_names: fixed: %u found, the card %s, %u copied",
+         found_num(), path_is_valid(exp) ? "written" : "missing",
+         log_count("(copied)"));
+   c2_siblings_done();
+   printf("[%s] find_item_names\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Saves kept beside the content: rows 1 and 2 are under its folder */
+static void lane_find_beside_content(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   bool *beside    = &config_get_ptr()->bools.savefiles_in_content_dir;
+   unsigned i;
+   unsigned before = failures;
+
+   c2_siblings();
+   fill_pathname_join(c2_dir, c2_roms, "save_core", sizeof(c2_dir));
+   path_mkdir(c2_dir);
+   c2_file(exp, c2_dir, "bes", "srm");
+   for (i = 0; i < 2; i++)
+   {
+      /* Row 2, per content folder; row 1, Other Core's */
+      fill_pathname_join(d, c2_roms, i ? "Other Core" : "roms", sizeof(d));
+      path_mkdir(d);
+      c2_file(src, d, "bes", "srm");
+      filestream_write_file(src, pattern, SRM_SIZE);
+      *beside = true;
+      c2_start("bes", "game bes", bin);
+      *beside = false;
+      l = save_find_found();
+      CHECK(   l && l->num == 1 && l->found[0].row == 2 - i
+            && string_is_equal(l->found[0].path, src) && !path_is_valid(exp),
+            "find_beside_content: %s: %u found (%s, row %u), expected %s",
+            src, found_num(), l ? l->found[0].path : "",
+            l ? l->found[0].row : 0,
+            path_is_valid(exp) ? "written" : "missing");
+      c2_close();
+      filestream_delete(src);
+      filestream_delete(exp);
+      c2_record_delete(exp, c2_roms);
+   }
+   c2_siblings_done();
+   printf("[%s] find_beside_content\n", failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -4650,6 +4729,8 @@ int main(int argc, char *argv[])
    lane_find_layouts();
    lane_cwd_relative_candidate();
    lane_find_reserved_content_dir();
+   lane_find_item_names();
+   lane_find_beside_content();
 #endif
    /* Last: it quits. */
    lane_quit();

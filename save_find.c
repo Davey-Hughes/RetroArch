@@ -111,6 +111,7 @@ void save_find_input_free(struct save_find_input *in)
    {
       free(in->files[i].path);
       free(in->files[i].record);
+      free(in->files[i].suffix);
       for (k = 0; k < in->files[i].num_legacy; k++)
          free(in->files[i].legacy[k]);
       free(in->files[i].legacy);
@@ -269,16 +270,12 @@ static bool save_find_candidate(struct save_find_state *st, size_t file,
       size_t dir, size_t name)
 {
    const struct save_find_input *in = st->in;
-   const char *ext = path_get_extension(in->files[file].path);
    fill_pathname_join(st->path, in->dirs[dir].dir, in->names[name].stem,
          PATH_MAX_LENGTH);
    strlcat(st->path, in->player_tag, PATH_MAX_LENGTH);
-   if (*ext)
-   {
-      strlcat(st->path, ".", PATH_MAX_LENGTH);
-      if (strlcat(st->path, ext, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
-         return false;
-   }
+   if (strlcat(st->path, in->files[file].suffix, PATH_MAX_LENGTH)
+         >= PATH_MAX_LENGTH)
+      return false;
    return strlen(st->path) < PATH_MAX_LENGTH - 1;
 }
 

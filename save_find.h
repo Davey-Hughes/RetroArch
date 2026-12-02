@@ -63,6 +63,8 @@ struct save_find_file
 {
    char *path;          /* expected, absolute */
    char *record;        /* its record file, NULL when none fits */
+   char *suffix;        /* its name after N and the player's tag: ".srm",
+                         * ".pak1.mpk" */
    char **legacy;       /* an item's earlier names */
    size_t num_legacy;
    int64_t mem_size;    /* the core's size for it, -1 unknown */

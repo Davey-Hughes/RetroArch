@@ -311,6 +311,14 @@ static void register_items(unsigned n)
       items[0].num_segments = grown ? 2 : 1;
       items[1].path         = moved ? "eep2" : "eep";
    }
+   /* dotitem: the eep's name has a dot; fixeditem: the core names it */
+   if (!strcmp(mode, "dotitem"))
+      items[1].path         = "pak1.mpk";
+   if (!strcmp(mode, "fixeditem"))
+   {
+      items[1].root         = RETRO_SAVE_ROOT_SAVE_DIR;
+      items[1].path         = "memcards/shared.mcd";
+   }
    items[2]               = items[1];
    if (departed)
       items[0]            = items[1];
