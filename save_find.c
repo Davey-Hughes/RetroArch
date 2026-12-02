@@ -108,7 +108,10 @@ struct save_find_state
    unsigned phase;
    /* The file this name's plain spelling found */
    struct save_find_stat plain;
-   bool skip_resolved;
+   /* A row 6 hit waiting for its folder's check; size 0: none */
+   struct save_find_stat held;
+   /* This install's save folders resolved so far */
+   size_t skip_next;
    bool all;
    bool done;
 };
@@ -392,8 +395,9 @@ static bool save_find_listed(const struct save_find_state *st,
    return false;
 }
 
-/* A row 6 folder in one of this install's save folders, both resolved
- * once something is found there */
+/* Whether row 6 folder @dir is in one of this install's save folders,
+ * into st->own: resolves one path a call, those folders then its root;
+ * false once the answer is there */
 static bool save_find_own(struct save_find_state *st, size_t dir)
 {
    size_t i;
@@ -401,10 +405,11 @@ static bool save_find_own(struct save_find_state *st, size_t dir)
    struct save_find_input *in = st->in;
    const char *root           = in->dirs[dir].root;
    if (st->own[dir])
-      return st->own[dir] == SAVE_FIND_OWN;
-   for (i = 0; !st->skip_resolved && in->skip && i < in->skip->size; i++)
+      return false;
+   if (in->skip && st->skip_next < in->skip->size)
    {
       char *s;
+      i = st->skip_next++;
       strlcpy(st->rec, in->skip->elems[i].data, PATH_MAX_LENGTH);
       path_resolve_realpath(st->rec, PATH_MAX_LENGTH, true);
       if ((s = strdup(st->rec)))
@@ -412,8 +417,8 @@ static bool save_find_own(struct save_find_state *st, size_t dir)
          free(in->skip->elems[i].data);
          in->skip->elems[i].data = s;
       }
+      return true;
    }
-   st->skip_resolved = true;
    strlcpy(st->rec, root, PATH_MAX_LENGTH);
    path_resolve_realpath(st->rec, PATH_MAX_LENGTH, true);
    for (i = 0; in->skip && i < in->skip->size; i++)
@@ -423,7 +428,7 @@ static bool save_find_own(struct save_find_state *st, size_t dir)
    for (i = 0; i < in->num_dirs; i++)
       if (in->dirs[i].row == 6 && string_is_equal(in->dirs[i].root, root))
          st->own[i] = own;
-   return own == SAVE_FIND_OWN;
+   return true;
 }
 
 static bool save_find_declined(const struct save_record *r,
@@ -630,8 +635,9 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* One stat, one expected file read, one CRC slice or one copy (an
- * .srm with its .rtc); true once there is nothing left to do */
+/* One stat, one path resolved, one expected file read, one CRC slice or
+ * one copy (an .srm with its .rtc); true once there is nothing left to
+ * do */
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
@@ -680,6 +686,18 @@ static bool save_find_step(struct save_find_state *st)
          save_find_m3u(st->in);
          return false;
       }
+      if (st->held.size > 0)
+      {
+         size_t dir = (st->next / per_dir) % in->num_dirs;
+         if (save_find_own(st, dir))
+            return false;
+         if (st->own[dir] != SAVE_FIND_OWN)
+            save_find_add(st, st->next / per_file, dir,
+                  (st->next / per_name) % in->num_names, &st->held);
+         st->held.size = 0;
+         st->next++;
+         return false;
+      }
       for (; st->next < in->num_files * per_file; st->next++)
       {
          struct save_find_stat at;
@@ -713,10 +731,16 @@ static bool save_find_step(struct save_find_state *st)
             if (!upper)
                st->plain = at;
             /* Where case is ignored, the plain spelling's file again */
-            if (     (   !upper || at.size != st->plain.size
-                      || at.mtime != st->plain.mtime)
-                  && !(in->dirs[dir].row == 6 && save_find_own(st, dir)))
+            if (     !upper || at.size != st->plain.size
+                  || at.mtime != st->plain.mtime)
+            {
+               if (in->dirs[dir].row == 6 && !st->own[dir])
+               {
+                  st->held = at;
+                  return false;
+               }
                save_find_add(st, file, dir, name, &at);
+            }
          }
          st->next++;
          return false;

@@ -6516,7 +6516,8 @@ static void runloop_save_find_platform(struct save_find_platform *p,
    fill_pathname_home_dir(s, DIR_MAX_LENGTH);
    p->home               = s;
 #if defined(_WIN32) && !defined(__WINRT__)
-   p->appdata            = getenv("APPDATA");
+   if (fill_pathname_application_data(s + DIR_MAX_LENGTH, DIR_MAX_LENGTH))
+      p->appdata         = s + DIR_MAX_LENGTH;
 #endif
 #ifdef ANDROID
    {

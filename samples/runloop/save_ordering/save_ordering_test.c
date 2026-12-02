@@ -3404,10 +3404,25 @@ static void c2_file(char *s, const char *folder, const char *name,
    fill_pathname_join(s, folder, base, PATH_MAX_LENGTH);
 }
 
+/* An injected platform for C2's lanes: Linux with its home @home */
+static void c2_platform_linux(struct save_find_platform *plat,
+      const char *home)
+{
+   memset(plat, 0, sizeof(*plat));
+   plat->os   = SAVE_FIND_OS_LINUX;
+   plat->home = home;
+   save_find_set_platform(plat);
+}
+
+/* C2's lanes search a home of their own (<c2>/home), not $HOME */
 static void c2_setup(void)
 {
+   static struct save_find_platform plat;
+   static char home[PATH_MAX_LENGTH];
    char *conf = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
    fill_pathname_join(c2_root, dir, "c2", sizeof(c2_root));
+   fill_pathname_join(home, c2_root, "home", sizeof(home));
+   c2_platform_linux(&plat, home);
    fill_pathname_join(c2_saves, c2_root, "saves", sizeof(c2_saves));
    fill_pathname_join(c2_roms, c2_root, "roms", sizeof(c2_roms));
    path_mkdir(c2_saves);
@@ -3440,18 +3455,9 @@ static void c2_done(void)
    c2_close();
    strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), c2_conf,
          DIR_MAX_LENGTH);
+   save_find_set_platform(NULL);
    stats_hook(false);
    tree_clear(c2_root);
-}
-
-/* An injected platform for C2's lanes: Linux with its home @home */
-static void c2_platform_linux(struct save_find_platform *plat,
-      const char *home)
-{
-   memset(plat, 0, sizeof(*plat));
-   plat->os   = SAVE_FIND_OS_LINUX;
-   plat->home = home;
-   save_find_set_platform(plat);
 }
 
 /* <c2>/roms/<name>.bin holding @text pushed, as @bin; its eep made
@@ -3807,7 +3813,6 @@ static void lane_find_unload_while_held(void)
    CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
          "find_unload_while_held: closed: %u found, %u told", found_num(),
          log_count("were found elsewhere"));
-   save_find_set_platform(NULL);
    c2_done();
    printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
 }
@@ -4945,7 +4950,6 @@ static void lane_find_android_defaults(void)
    c2_found_once("find_android_defaults: linked", src, 4);
    filestream_delete(link);
 
-   save_find_set_platform(NULL);
    c2_done();
    printf("[%s] find_android_defaults\n",
          failures == before ? "ok" : "FAIL");
@@ -5027,7 +5031,6 @@ static void lane_find_common_location(void)
    c2_found_once("find_common_location: linked", src, 2);
    filestream_delete(link);
 
-   save_find_set_platform(NULL);
    c2_done();
    printf("[%s] find_common_location\n",
          failures == before ? "ok" : "FAIL");
