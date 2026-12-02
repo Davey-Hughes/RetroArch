@@ -27642,6 +27642,59 @@ static void test_type_record_claim_republished(void)
 }
 #endif
 
+#ifdef HAVE_THREADS
+static bool rec_type_id_is(const char *path, const char *id)
+{
+   struct save_record r;
+   bool ok;
+   if (!rec_read(path, &r))
+      return false;
+   ok = r.type_id && !strcmp(r.type_id, id);
+   save_backups_record_free(&r);
+   return ok;
+}
+
+/* A type change's copy made, then its writer retired and still inside
+ * a write at a synced save: the record keeps the old type until no
+ * writer of the file is left */
+static void test_type_record_waits_for_writer(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   trel_session("1", "a", "core:a", 0x44, false);
+   relaunch();
+   record_session("1");
+   items[0] = trec_item("b", "core:b", 0);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   wram[1] = 9;
+   capture(h);
+   CHECK(core_changed_copies() == 1 && rec_type_id_is(sav_path, "a"),
+         "type_record_waits_for_writer: no copy at the first write");
+   /* Quiet first: the next change is written at once */
+   capture(h);
+   worker_rename(sav_path, 2);
+   wram[1] = 0x45;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   register_items(NULL, 0);
+   save_files();
+   CHECK(rec_type_id_is(sav_path, "a"),
+         "type_record_waits_for_writer: the record moved on under a "
+         "writer");
+   retired_release();
+   autosave_deinit();
+   save_files();
+   CHECK(rec_type_id_is(sav_path, "b"),
+         "type_record_waits_for_writer: not the new type at the close");
+   rec_clear(sav_path);
+}
+#endif
+
 /* A core-owned item named the file since: the core wrote it, whatever
  * the record says, and the recorded type coming back is another */
 static void test_type_relaunch_core_wrote(void)
@@ -28193,6 +28246,7 @@ int main(void)
    test_type_relaunch_core_wrote();
 #ifdef HAVE_THREADS
    test_type_record_claim_republished();
+   test_type_record_waits_for_writer();
 #endif
 
    save_items_clear();

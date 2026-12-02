@@ -406,6 +406,7 @@ static void save_file_record_landed(struct save_file *f, bool worker)
 
 static bool save_file_type_owed(struct save_file *f);
 static void save_file_record_type(struct save_file *f);
+static autosave_t *save_file_writer(const char *path);
 
 /* Main thread, at the close: the records only its own writes owe */
 static void save_file_records_close(void)
@@ -414,8 +415,10 @@ static void save_file_records_close(void)
    for (f = save_file_list; f; f = f->next)
       if (f->record_path)
       {
-         /* A type change paid since its claim */
-         save_file_type_owed(f);
+         /* A type change paid since its claim; a retired writer may
+          * still carry its debt to the file, in neither place */
+         if (!save_file_writer(f->path))
+            save_file_type_owed(f);
          save_file_record_type(f);
          save_file_record_write(f, true);
       }
@@ -8742,13 +8745,17 @@ static void save_file_record_type_set(struct save_record *r,
    r->type_storage    = typed ? h->storage : 0;
 }
 
-/* Main thread: @f's record takes the type @f holds now */
+/* Main thread: @f's record takes the type @f holds now, once no
+ * copy for a type is owed or on its way: a type settled early must
+ * not reach the record before its copy is made */
 static void save_file_record_type(struct save_file *f)
 {
    struct save_file_record *r;
    const struct save_record *cur = (const struct save_record*)
       retro_atomic_load_acquire_ptr(&f->record);
    if (     !cur
+         || save_file_writer(f->path)
+         || save_file_type_unpaid(f)
          || save_file_record_type_is(cur, &f->type_held)
          || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
       return;
@@ -8771,6 +8778,7 @@ static void save_file_type_from_record(struct save_file *f,
    if (     (!old->type_id && !old->type_format)
          || (   old->type_storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
              && old->type_storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+         || f->type_owed
          || (h->known && !save_file_type_recorded(h)))
       return;
    save_items_held_free(h);
