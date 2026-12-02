@@ -5328,6 +5328,30 @@ static void lane_find_history_file(void)
    printf("[%s] find_history_file\n", failures == before ? "ok" : "FAIL");
 }
 
+/* The next load of a's: @src alone found, as row 7, never copied */
+static void c2_backup_found(const char *lane, const char *src)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   c2_file(exp, c2_dir, "a", "srm");
+   filestream_delete(exp);
+   c2_record_delete(exp, c2_saves);
+   /* Not the earlier sessions' copies */
+   fill_pathname_join(d, c2_saves, "backups/save_core", sizeof(d));
+   folder_clear(d);
+   c2_start("a", "game a", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && l->found[0].row == 7
+         && string_is_equal(l->found[0].path, src) && !path_is_valid(exp)
+         && log_count("(copied)") == 0,
+         "%s: %u found (%s), expected %s, %u copied", lane, found_num(),
+         l ? l->found[0].path : "", path_is_valid(exp) ? "written" : "missing",
+         log_count("(copied)"));
+   c2_close();
+}
+
 /* A copy in a.srm's copy folder and an old cloud sync's backup of it,
  * each with a record of this content: offered, never copied */
 static void lane_find_backups_never_auto(void)
@@ -5338,6 +5362,7 @@ static void lane_find_backups_never_auto(void)
    char d[PATH_MAX_LENGTH];
    char src[2][PATH_MAX_LENGTH];
    const struct save_found_list *l;
+   const char *base = dir_get_ptr(RARCH_DIR_SAVEFILE_BASE);
    unsigned i;
    unsigned listed = 0;
    unsigned before = failures;
@@ -5372,6 +5397,27 @@ static void lane_find_backups_never_auto(void)
          "find_backups_never_auto: %u found, %u listed, expected %s, "
          "%u copied", found_num(), listed,
          path_is_valid(exp) ? "written" : "missing", log_count("(copied)"));
+   c2_close();
+
+   /* The one candidate, its record where a row's own is read (under
+    * its folder): still not copied */
+   filestream_delete(src[0]);
+   fill_pathname_basedir(d, src[1], sizeof(d));
+   c2_record(src[1], d, "game a", NULL);
+   c2_backup_found("find_backups_never_auto: alone", src[1]);
+   filestream_delete(src[1]);
+
+   /* Keyed under the main config's save root, not this session's */
+   CHECK(string_starts_with(exp, base) && PATH_CHAR_IS_SLASH(exp[strlen(base)]),
+         "find_backups_never_auto: %s not under %s", exp, base);
+   fill_pathname_join(d, cloud, "saves", sizeof(d));
+   fill_pathname_join(src[1], d, exp + strlen(base) + 1, sizeof(src[1]));
+   strlcat(src[1], "-261103-120000", sizeof(src[1]));
+   fill_pathname_basedir(d, src[1], sizeof(d));
+   path_mkdir(d);
+   filestream_write_file(src[1], pattern, SRM_SIZE);
+   c2_backup_found("find_backups_never_auto: base key", src[1]);
+
    tree_clear(cloud);
    c2_siblings_done();
    printf("[%s] find_backups_never_auto\n",

@@ -6558,34 +6558,43 @@ static void runloop_save_find_defaults(struct save_find_input *in,
                core, true, 4);
 }
 
-/* Row 7: the folders copies of @in's files are in; and, for the files
- * under @root, an old cloud sync's backups in @assets */
-static void runloop_save_find_listings(struct save_find_input *in,
-      const char *root, const char *assets)
+/* Row 7: an old cloud sync's backups of @path in @assets, when it is
+ * under @root, the save root its key was taken from ("saves/" and the
+ * path below it); @s is scratch */
+static void runloop_save_find_cloud(struct save_find_input *in, char *s,
+      const char *root, const char *path, const char *assets)
 {
-   size_t i;
+   char *slash;
    size_t _len = root ? strlen(root) : 0;
-   char *s     = (char*)malloc(PATH_MAX_LENGTH);
-   if (!s)
-      return;
    while (_len && PATH_CHAR_IS_SLASH(root[_len - 1]))
       _len--;
+   if (     !_len || string_is_empty(assets)
+         || strncmp(path, root, _len) || !PATH_CHAR_IS_SLASH(path[_len]))
+      return;
+   fill_pathname_join_special(s, assets, "cloud_backups", PATH_MAX_LENGTH);
+   fill_pathname_join(s, s, "saves", PATH_MAX_LENGTH);
+   fill_pathname_join(s, s, path + _len + 1, PATH_MAX_LENGTH);
+   if ((slash = find_last_slash(s)))
+      *slash = '\0';
+   save_find_listing_add(in, s, 7);
+}
+
+/* Row 7: the folders copies of @in's files are in, and an old cloud
+ * sync's backups of them, keyed under the main config's save root
+ * (@base) or the session's (@root) */
+static void runloop_save_find_listings(struct save_find_input *in,
+      const char *root, const char *base, const char *assets)
+{
+   size_t i;
+   char *s = (char*)malloc(PATH_MAX_LENGTH);
+   if (!s)
+      return;
    for (i = 0; i < in->num_files; i++)
    {
-      char *slash;
-      const char *path = in->files[i].path;
-      if (save_backups_dir(s, PATH_MAX_LENGTH, path))
+      if (save_backups_dir(s, PATH_MAX_LENGTH, in->files[i].path))
          save_find_listing_add(in, s, 7);
-      /* Cloud sync's key for it: "saves/" and its path below the root */
-      if (     !_len || string_is_empty(assets)
-            || strncmp(path, root, _len) || !PATH_CHAR_IS_SLASH(path[_len]))
-         continue;
-      fill_pathname_join_special(s, assets, "cloud_backups", PATH_MAX_LENGTH);
-      fill_pathname_join(s, s, "saves", PATH_MAX_LENGTH);
-      fill_pathname_join(s, s, path + _len + 1, PATH_MAX_LENGTH);
-      if ((slash = find_last_slash(s)))
-         *slash = '\0';
-      save_find_listing_add(in, s, 7);
+      runloop_save_find_cloud(in, s, base, in->files[i].path, assets);
+      runloop_save_find_cloud(in, s, root, in->files[i].path, assets);
    }
    free(s);
 }
@@ -6816,6 +6825,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       return false;
    }
    runloop_save_find_listings(in, beside ? NULL : root,
+         beside ? NULL : dir_get_ptr(RARCH_DIR_SAVEFILE_BASE),
          config_get_ptr()->paths.directory_core_assets);
    return task_push_save_find(in);
 }

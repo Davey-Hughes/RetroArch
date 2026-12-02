@@ -337,6 +337,10 @@ void save_find_input_free(struct save_find_input *in)
       free(in->info[i]);
    free(in->info);
    free(in->save_root);
+   for (i = 0; i < in->num_listings; i++)
+      free(in->listings[i]);
+   free(in->listings);
+   free(in->listing_rows);
    free(in->history);
    free(in->content);
    free(in->core);
@@ -383,6 +387,11 @@ bool save_find_history_entry(const struct playlist_entry *e,
 void save_find_info_add(struct save_find_input *in, const char *info_dir,
       const char *core_path)
 { (void)in; (void)info_dir; (void)core_path; }
+void save_find_listing_add(struct save_find_input *in, const char *dir,
+      unsigned row)
+{ (void)in; (void)dir; (void)row; }
+size_t save_backups_dir(char *s, size_t len, const char *path)
+{ (void)path; if (len) *s = '\0'; return 0; }
 
 static void reset(unsigned frames, bool quirk)
 {
