@@ -7009,9 +7009,9 @@ static bool event_init_content(
                   ? RARCH_DIR_SAVESTATE_CONFIGURED
                   : RARCH_DIR_SAVEFILE_CONFIGURED),
                dir_get_ptr(i ? RARCH_DIR_SAVESTATE : RARCH_DIR_SAVEFILE),
-               false);
+               i == 1, false);
       else
-         save_backups_note_folders(NULL, NULL, false);
+         save_backups_note_folders(NULL, NULL, false, false);
    }
 
    /* Set entry slot from playlist entry if available */

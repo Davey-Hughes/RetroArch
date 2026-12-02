@@ -298,8 +298,8 @@ void save_backups_set_roots(const char *savefile_dir,
 { (void)savefile_dir; (void)savestate_dir; (void)content_dir;
   (void)system_dir; (void)config_dir; (void)app_data_dir; (void)core; }
 bool save_backups_note_folders(const char *configured, const char *used,
-      bool sync)
-{ (void)configured; (void)used; (void)sync; return true; }
+      bool states, bool sync)
+{ (void)configured; (void)used; (void)states; (void)sync; return true; }
 void event_save_records_session(const struct save_records_session *s)
 { (void)s; }
 bool core_info_get_current_core(core_info_t **core)
