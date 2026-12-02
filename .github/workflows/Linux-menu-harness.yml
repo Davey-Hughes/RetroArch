@@ -315,6 +315,8 @@ jobs:
           # and does not wait; Unload Core goes by the
           # game override the content loaded with: the .auto it did not
           # load is kept, and the savestate bypass still saves.
+          # A save missing at load is looked for while the frame loop
+          # answers commands and the core waits, and offered once.
           # The kill-mid-write lane and its runs under load stay local.
           # The harness builds above removed the binary to read its link
           # line.
@@ -348,7 +350,8 @@ jobs:
              --lane unload_bypass_after_held \
              --lane auto_load_ignored --lane auto_state_same \
              --lane content_switch_auto_save --lane symlink_save_kept \
-             --lane owed_copy_fails_then_kill
+             --lane owed_copy_fails_then_kill \
+             --lane find_hold_main_loop
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test

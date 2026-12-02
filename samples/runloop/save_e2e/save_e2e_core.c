@@ -8,7 +8,8 @@
  * SAVE_E2E_LATE=n: reports no save RAM before frame n.
  * SAVE_E2E_RTC=n: an RTC of n bytes (seed SAVE_E2E_SEED + 1), reported
  *    with save RAM.
- * SAVE_E2E_IGNORE_LOAD=1: a state load reports success, changes nothing. */
+ * SAVE_E2E_IGNORE_LOAD=1: a state load reports success, changes nothing.
+ * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,8 +110,21 @@ static void touch_list(void)
    }
 }
 
+static void first_run(void)
+{
+   const char *path = getenv("SAVE_E2E_FIRST_RUN");
+   FILE *f;
+   if (path && *path && (f = fopen(path, "wb")))
+   {
+      fwrite(sram, 1, sram_size, f);
+      fclose(f);
+   }
+}
+
 RETRO_API void retro_run(void)
 {
+   if (!frame)
+      first_run();
    touch_list();
    if (frame == touch_frame)
    {

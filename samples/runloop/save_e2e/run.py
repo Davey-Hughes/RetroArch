@@ -1911,6 +1911,62 @@ def lane_symlink_save_kept(args, n):
     return r, failures
 
 
+def lane_find_hold_main_loop(args, n):
+    """A save missing at its expected path is looked for before it
+    loads: with each stat of the candidate held 2 s, the frame loop
+    still answers commands, the core runs only after the search, and
+    the candidate is offered once, not loaded."""
+    r = Run(args.run_dir, 'find_hold_main_loop-%d' % n)
+    port = free_port()
+    bait = r.dir / 'game.srm'
+    bait.write_bytes(pattern(111))
+    mark, first = r.dir / 'stat-held', r.dir / 'first-run'
+    stall_ms = 2000
+    cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port))
+    env = r.env(SAVE_E2E_FRAME_MS=10, SAVE_E2E_FIRST_RUN=first,
+                LD_PRELOAD=args.shim, SAVE_E2E_STAT_STALL=bait,
+                SAVE_E2E_STAT_STALL_MS=stall_ms,
+                SAVE_E2E_STAT_STALL_MARK=mark)
+    r.start(args, cfg, 1000000000, env)
+    cmds = Commands(r, port)
+    failures = []
+    check(failures, r.wait_for(mark), 'no stat of the candidate held')
+    # The command port opens after the search starts.
+    check(failures, cmds.ready(), 'commands never read')
+    answered, slowest = [], 0.0
+    while not first.exists() and r.proc.poll() is None:
+        start = time.time()
+        reply = cmds.ask(b'GET_STATUS')
+        took = time.time() - start
+        if first.exists():
+            break
+        slowest = max(slowest, took)
+        if reply:
+            answered.append(start)
+        time.sleep(0.02)
+    ran = r.wait_for(first)
+    check(failures, ran, 'the core never ran')
+    rc = cmds.quit()
+    check(failures, rc == 0, 'retroarch exit %s' % rc)
+    if ran and mark.exists():
+        gap = (first.stat().st_mtime_ns - mark.stat().st_mtime_ns) // 1000000
+        lead = (first.stat().st_mtime - answered[0]) * 1000 if answered else 0
+        check(failures, gap >= stall_ms - 100,
+              'the core ran %d ms after the search began' % gap)
+        check(failures, lead >= 1000 and slowest < 0.1,
+              'GET_STATUS in the search: %d answered, the first %d ms '
+              'before the core ran, the slowest in %d ms'
+              % (len(answered), lead, slowest * 1000))
+        check(failures, first.read_bytes() == bytes(SIZE),
+              'the candidate was loaded')
+    log = log_text(r)
+    check(failures, log.count('were found elsewhere') == 1,
+          '%d "found elsewhere" notices' % log.count('were found elsewhere'))
+    check(failures, bait.read_bytes() == pattern(111),
+          'the candidate changed')
+    return r, failures
+
+
 LANES = {
     'owed_copy_fails_then_kill': lane_owed_copy_fails_then_kill,
     'auto_load_ignored': lane_auto_load_ignored,
@@ -1956,12 +2012,13 @@ LANES = {
     'unload_override_kept': lane_unload_override_kept,
     'unload_override_after_held': lane_unload_override_after_held,
     'unload_bypass_after_held': lane_unload_bypass_after_held,
+    'find_hold_main_loop': lane_find_hold_main_loop,
 }
 HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'unload_after_held_state', 'load_after_held_state',
               'quit_during_unload', 'quit_during_unload_override',
               'unload_override_after_held', 'unload_bypass_after_held',
-              'recovery_announced_after_write')
+              'recovery_announced_after_write', 'find_hold_main_loop')
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
