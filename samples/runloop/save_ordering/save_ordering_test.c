@@ -267,6 +267,21 @@ static void file_holds_wait(const char *path, const unsigned char *data,
       retro_sleep(1);
 }
 
+/* SAVE_FILES until @path holds @data, 10 s at most: a save refused
+ * while the file's copy job still writes is handed again by the next. */
+static void save_files_wait(const char *path, const unsigned char *data,
+      size_t len)
+{
+   unsigned i;
+   for (i = 0; i < 10000; i++)
+   {
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      if (file_holds(path, data, len))
+         break;
+      retro_sleep(1);
+   }
+}
+
 /* Copies of @path in @folder for @reason, or with
  * SAVE_BACKUP_REASON_LAST for any reason but "unsaved", holding @data
  * when it is not NULL. */
@@ -1988,9 +2003,8 @@ static void lane_replay_seek(void)
    file_holds_wait(eepf, pre, EEP_SIZE);
    replay_play_once(bak, eepf, pre, "replay_seek");
    mem[0] = 0x60;
-   command_event(CMD_EVENT_SAVE_FILES, NULL);
    memcpy(again, mem, sizeof(again));
-   file_holds_wait(eepf, again, EEP_SIZE);
+   save_files_wait(eepf, again, EEP_SIZE);
    CHECK(copies_holding(bak, eepf, SAVE_BACKUP_BEFORE_STATE_LOAD, pre,
             EEP_SIZE) == 1,
          "replay_seek: no copy of the save from before the replay");
