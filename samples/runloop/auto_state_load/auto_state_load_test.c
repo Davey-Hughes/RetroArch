@@ -343,6 +343,12 @@ bool task_push_save_find(struct save_find_input *in)
 void save_find_clear(void) { }
 unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
 { strlcpy(rest, stem, len); return 0; }
+bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
+      unsigned *disc, unsigned *of)
+{ (void)stem; (void)at; (void)end; (void)disc; (void)of; return false; }
+bool save_find_name_add(struct save_find_input *in, const char *stem,
+      bool base, bool offer_only)
+{ (void)in; (void)stem; (void)base; (void)offer_only; return false; }
 
 static void reset(unsigned frames, bool quirk)
 {

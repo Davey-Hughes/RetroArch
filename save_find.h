@@ -85,6 +85,7 @@ struct save_find_dir
 struct save_find_name
 {
    char *stem;          /* without the player tag */
+   bool base;           /* the archive form: tried in every dir */
    bool offer_only;     /* other discs, the .m3u name */
 };
 
@@ -96,6 +97,7 @@ struct save_find_input
    struct save_find_dir  *dirs;  size_t num_dirs;
    struct save_find_name *names; size_t num_names; /* names[0]: N */
    char *player_tag;    /* " (P2)", or "" */
+   char *m3u;           /* an .m3u content: the task adds its first disc */
    char *system;        /* this core's systemname, may be NULL */
    struct content_lend *lend; /* this content's bytes, or NULL */
    uint32_t crc;        /* the session's content CRC, when has_crc */
@@ -111,6 +113,9 @@ unsigned save_find_player_tag(const char *stem, char *rest, size_t len);
  * its start and end in @stem, N and M (0 when absent) */
 bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
       unsigned *disc, unsigned *of);
+/* Adds @stem to @in's names, once; false when it could not */
+bool save_find_name_add(struct save_find_input *in, const char *stem,
+      bool base, bool offer_only);
 
 /* Main thread: takes @in; holds SAVE_LOAD_HOLD_DISCOVERY until its
  * callback. False: @in freed, nothing held. */

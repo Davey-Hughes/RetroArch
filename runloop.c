@@ -6361,6 +6361,96 @@ static bool runloop_netplay_client(void)
 }
 #endif
 
+/* A save or state folder as written is relative: not "sd:/" (a
+ * console's device), "\saves" (a drive's root) or "default" */
+static bool runloop_save_dir_relative(const char *s)
+{
+   return    !string_is_empty(s)
+          && !path_is_absolute(s)
+          && !PATH_CHAR_IS_SLASH(*s)
+          && !strchr(s, ':')
+          && !string_is_equal(s, "default");
+}
+
+/* The folder under @root an archive member's saves had while its
+ * folders inside the archive were part of its name; 0 when there is
+ * none */
+static size_t runloop_save_name_old(char *s, size_t len, const char *root,
+      bool in_content_dir, bool by_content, const char *core)
+{
+   size_t _len;
+   const char *name = path_basename_nocompression(runloop_archive_dir);
+   if (     !*runloop_state.runtime_content_path_basename
+         || !*name
+         || runloop_archive_kept
+         || (!in_content_dir && !by_content))
+      return 0;
+   _len = fill_pathname_join_special_ext(s, root,
+         in_content_dir ? runloop_archive_dir : "",
+         by_content ? name : "", "", len);
+   if (!string_is_empty(core))
+      _len = fill_pathname_join(s, s, core, len);
+   return _len;
+}
+
+/* Past this, " of M" counts no more discs */
+#define RUNLOOP_SAVE_FIND_DISCS 16
+
+/* @n, the content's other archive form, the other discs' names and @n
+ * without its disc tag; an .m3u's first disc is the task's */
+static void runloop_save_find_names(struct save_find_input *in,
+      const char *n, const char *content)
+{
+   size_t at, end;
+   unsigned disc, of, i;
+   char s[NAME_MAX_LENGTH];
+   const char *delim = NULL;
+   if (!save_find_name_add(in, n, false, false))
+      return;
+   /* The archive's name for a member's, the member's for an archive's */
+   if (!string_is_empty(content) && (delim = path_get_archive_delim(content)))
+   {
+      const char *a = delim;
+      while (a > content && !PATH_CHAR_IS_SLASH(a[-1]))
+         a--;
+      strlcpy(s, a, (size_t)(delim - a) + 1 < sizeof(s)
+            ? (size_t)(delim - a) + 1 : sizeof(s));
+      path_remove_extension(s);
+      save_find_name_add(in, s, true, false);
+      strlcpy(s, path_basename_nocompression(delim + 1), sizeof(s));
+      path_remove_extension(s);
+      save_find_name_add(in, s, true, false);
+   }
+   if (save_find_disc_tag(n, &at, &end, &disc, &of) && at + 6 < sizeof(s))
+   {
+      unsigned discs = !of ? 4
+         : of < RUNLOOP_SAVE_FIND_DISCS ? of : RUNLOOP_SAVE_FIND_DISCS;
+      for (i = 1; i <= discs; i++)
+      {
+         int _len;
+         if (i == disc)
+            continue;
+         /* " (Disc" or " (Disk" as written */
+         memcpy(s, n, at + 6);
+         if (of)
+            _len = snprintf(s + at + 6, sizeof(s) - at - 6, " %u of %u)%s",
+                  i, of, n + end);
+         else
+            _len = snprintf(s + at + 6, sizeof(s) - at - 6, " %u)%s",
+                  i, n + end);
+         if (_len > 0 && (size_t)_len < sizeof(s) - at - 6)
+            save_find_name_add(in, s, false, true);
+      }
+      /* The tag cut out: the .m3u's name */
+      strlcpy(s, n, at + 1);
+      strlcat(s, n + end, sizeof(s));
+      save_find_name_add(in, s, false, true);
+   }
+   if (     !string_is_empty(content)
+         && string_is_equal_noncase(path_get_extension(content), "m3u"))
+      in->m3u = strdup(content);
+}
+
 /* A folder discovery looks in, once */
 static void runloop_save_find_dir(struct save_find_input *in,
       const char *dir, const char *root, unsigned row)
@@ -6437,22 +6527,23 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    /* N without its player's tag, which the task puts back on each name */
    if ((stem = strdup(path_basename(runloop_st->name.savefile))))
    {
+      char *rest;
       path_remove_extension(stem);
-      if (     (in->names = (struct save_find_name*)calloc(1,
-                  sizeof(*in->names)))
-            && (in->names[0].stem = (char*)malloc(strlen(stem) + 1)))
+      if ((rest = (char*)malloc(strlen(stem) + 1)))
       {
-         save_find_player_tag(stem, in->names[0].stem, strlen(stem) + 1);
-         in->player_tag = strdup(stem + strlen(in->names[0].stem));
-         in->num_names  = 1;
+         save_find_player_tag(stem, rest, strlen(stem) + 1);
+         in->player_tag = strdup(stem + strlen(rest));
+         runloop_save_find_names(in, rest, content);
+         free(rest);
       }
       free(stem);
    }
    core_info_get_list(&cores);
-   /* Rows 1 and 3, and row 2's four layouts under two roots */
+   /* Row 1; row 2's four layouts under two roots, and the old folders
+    * under one; row 3 and its old folder */
    if (     (p = (char*)malloc(3 * PATH_MAX_LENGTH))
          && (in->dirs = (struct save_find_dir*)calloc(
-               (cores ? cores->count : 0) + 1 + 2 * 4, sizeof(*in->dirs))))
+               (cores ? cores->count : 0) + 3 * 4 + 1, sizeof(*in->dirs))))
    {
       size_t i;
       char name[NAME_MAX_LENGTH];
@@ -6490,19 +6581,32 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
       }
       /* Row 2, without the plain one beside the content: that is row 3 */
       if (*save_root)
+      {
          runloop_save_find_layouts(in, p, save_root, name, core, !beside);
-      /* A relative save folder, as the working directory placed it */
-      if (     !string_is_empty(conf) && !path_is_absolute(conf)
-            && !PATH_CHAR_IS_SLASH(*conf) && !strchr(conf, ':')
-            && !string_is_equal(conf, "default")
+         /* The folders an archive member's folders once named */
+         for (i = 1; i < 4; i++)
+            if (runloop_save_name_old(p, PATH_MAX_LENGTH, save_root, beside,
+                     (i & 2) != 0, (i & 1) ? core : NULL))
+               runloop_save_find_dir(in, p, save_root, 2);
+      }
+      /* A relative save folder, as the working directory placed it; a
+       * root still relative is that folder already */
+      if (     runloop_save_dir_relative(conf)
+            && path_is_absolute(save_root)
             && strlcpy(rel, conf, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
             && path_resolve_realpath(rel, PATH_MAX_LENGTH, false)
             && !string_is_equal(rel, save_root))
          runloop_save_find_layouts(in, p, rel, name, core, true);
+      /* Row 3: the content's folder; an archive member's is the
+       * archive's */
       if (!string_is_empty(content))
       {
-         fill_pathname_basedir(p, content, PATH_MAX_LENGTH);
+         strlcpy(p, content, PATH_MAX_LENGTH);
+         path_basedir_wrapper(p);
          runloop_save_find_dir(in, p, p, 3);
+         if (runloop_save_name_old(rel, PATH_MAX_LENGTH, p, true, false,
+                  NULL))
+            runloop_save_find_dir(in, rel, p, 3);
       }
    }
    free(p);
@@ -12302,13 +12406,7 @@ void runloop_save_root_resolve(char *s, size_t len)
    static bool logged = false;
    char dir[DIR_MAX_LENGTH];
    size_t _len = strlcpy(dir, s, sizeof(dir));
-   /* Not relative: "sd:/" (a console's device), "\saves" (a drive's root) */
-   if (     !*s
-         || !*runloop_save_config_dir
-         || path_is_absolute(s)
-         || PATH_CHAR_IS_SLASH(*s)
-         || strchr(s, ':')
-         || string_is_equal(s, "default"))
+   if (!*runloop_save_config_dir || !runloop_save_dir_relative(s))
       return;
    /* Never a cut path */
    if (     _len < sizeof(dir)
@@ -12525,18 +12623,11 @@ static void runloop_save_dir_old(char *s, size_t len,
       const char *core, bool states)
 {
    char dir[DIR_MAX_LENGTH];
-   const char *name = path_basename_nocompression(runloop_archive_dir);
-   if (     !*runloop_state.runtime_content_path_basename
-         || !*name
-         || runloop_archive_kept
-         || (!in_content_dir && !by_content)
-         || (by_content && runloop_save_dir_name_reserved(name)))
+   if (     (by_content && runloop_save_dir_name_reserved(
+               path_basename_nocompression(runloop_archive_dir)))
+         || !runloop_save_name_old(dir, sizeof(dir), root, in_content_dir,
+               by_content, core))
       return;
-   fill_pathname_join_special_ext(dir, root,
-         in_content_dir ? runloop_archive_dir : "",
-         by_content ? name : "", "", sizeof(dir));
-   if (core)
-      fill_pathname_join(dir, dir, core, sizeof(dir));
    if (     !string_is_equal(dir, s)
          && path_is_directory(dir)
          && (     runloop_archive_unlisted

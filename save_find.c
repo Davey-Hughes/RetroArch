@@ -19,6 +19,7 @@
 #include <compat/strl.h>
 #include <encodings/crc32.h>
 #include <file/file_path.h>
+#include <formats/rm3u.h>
 #include <queues/task_queue.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
@@ -35,8 +36,19 @@
 #include "verbosity.h"
 #include "tasks/tasks_internal.h"
 
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
+
 /* A later console's tag on its save names (local multiplayer) */
 #define SAVE_FIND_PLAYER_TAG " (P%u)"
+
+/* Where case counts, a second stat with the extension upper-cased */
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+#define SAVE_FIND_CASES 1
+#else
+#define SAVE_FIND_CASES 2
+#endif
 
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
@@ -127,9 +139,55 @@ void save_find_input_free(struct save_find_input *in)
    free(in->dirs);
    free(in->names);
    free(in->player_tag);
+   free(in->m3u);
    free(in->system);
    content_lend_return(in->lend);
    free(in);
+}
+
+bool save_find_name_add(struct save_find_input *in, const char *stem,
+      bool base, bool offer_only)
+{
+   size_t i;
+   struct save_find_name *names;
+   for (i = 0; i < in->num_names; i++)
+      if (string_is_equal(in->names[i].stem, stem))
+         return true;
+   if (     !*stem
+         || !(names = (struct save_find_name*)realloc(in->names,
+               (in->num_names + 1) * sizeof(*names))))
+      return false;
+   in->names = names;
+   if (!(names[in->num_names].stem = strdup(stem)))
+      return false;
+   names[in->num_names].base       = base;
+   names[in->num_names].offer_only = offer_only;
+   in->num_names++;
+   return true;
+}
+
+/* The .m3u's first disc's name, offered only */
+static void save_find_m3u(struct save_find_input *in)
+{
+   char stem[NAME_MAX_LENGTH];
+   void *buf           = NULL;
+   int64_t len         = 0;
+   rm3u_t *m3u         = NULL;
+   rm3u_entry_t *entry = NULL;
+   if (     filestream_read_file(in->m3u, &buf, &len)
+         && (m3u = rm3u_init(in->m3u))
+         && rm3u_parse(m3u, (const char*)buf)
+         && rm3u_get_entry(m3u, 0, &entry)
+         && entry->path)
+   {
+      strlcpy(stem, path_basename(entry->path), sizeof(stem));
+      path_remove_extension(stem);
+      save_find_name_add(in, stem, false, true);
+   }
+   rm3u_free(m3u);
+   free(buf);
+   free(in->m3u);
+   in->m3u = NULL;
 }
 
 #if defined(HAVE_COMPRESSION)
@@ -265,18 +323,32 @@ static void save_find_add(struct save_find_state *st, size_t file,
    st->list.num++;
 }
 
-/* The candidate's path in st->path; false when it does not fit */
+/* The candidate's path in st->path, @upper with its last extension
+ * upper-cased; false when it does not fit or @upper changes nothing */
 static bool save_find_candidate(struct save_find_state *st, size_t file,
-      size_t dir, size_t name)
+      size_t dir, size_t name, bool upper)
 {
+   char *s;
+   bool changed                     = false;
    const struct save_find_input *in = st->in;
    fill_pathname_join(st->path, in->dirs[dir].dir, in->names[name].stem,
          PATH_MAX_LENGTH);
    strlcat(st->path, in->player_tag, PATH_MAX_LENGTH);
-   if (strlcat(st->path, in->files[file].suffix, PATH_MAX_LENGTH)
-         >= PATH_MAX_LENGTH)
+   if (     strlcat(st->path, in->files[file].suffix, PATH_MAX_LENGTH)
+            >= PATH_MAX_LENGTH
+         || strlen(st->path) >= PATH_MAX_LENGTH - 1)
       return false;
-   return strlen(st->path) < PATH_MAX_LENGTH - 1;
+   if (!upper)
+      return true;
+   if (!(s = strrchr(st->path, '.')))
+      return false;
+   for (s++; *s; s++)
+      if (*s >= 'a' && *s <= 'z')
+      {
+         *s     -= 'a' - 'A';
+         changed = true;
+      }
+   return changed;
 }
 
 /* @st->file is decided; its record is read when it is missing */
@@ -382,7 +454,15 @@ static bool save_find_match(struct save_find_state *st)
 static bool save_find_step(struct save_find_state *st)
 {
    const struct save_find_input *in = st->in;
-   size_t per_file                  = in->num_dirs * in->num_names;
+   size_t per_name                  = SAVE_FIND_CASES;
+   size_t per_dir                   = in->num_names * per_name;
+   size_t per_file                  = in->num_dirs * per_dir;
+
+   if (in->m3u)
+   {
+      save_find_m3u(st->in);
+      return false;
+   }
 
    if (st->phase == SAVE_FIND_FILES)
    {
@@ -416,14 +496,18 @@ static bool save_find_step(struct save_find_state *st)
       {
          int64_t size;
          size_t file = st->next / per_file;
-         size_t dir  = (st->next / in->num_names) % in->num_dirs;
-         size_t name = st->next % in->num_names;
+         size_t dir  = (st->next / per_dir) % in->num_dirs;
+         size_t name = (st->next / per_name) % in->num_names;
+         bool upper  = (st->next % per_name) != 0;
          if (!st->missing[file])
          {
             st->next = (file + 1) * per_file - 1;
             continue;
          }
-         if (     !save_find_candidate(st, file, dir, name)
+         /* Past rows 1-3: N and the archive form, as written */
+         if (     (   !in->dirs[dir].all_names
+                   && (upper || (name && !in->names[name].base)))
+               || !save_find_candidate(st, file, dir, name, upper)
                || save_find_listed(st, st->path))
             continue;
          if ((size = path_get_size(st->path)) > 0)

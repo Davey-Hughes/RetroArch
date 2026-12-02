@@ -3693,12 +3693,19 @@ static void lane_find_unload_while_held(void)
    char bin[PATH_MAX_LENGTH];
    char p[PATH_MAX_LENGTH];
    char bait[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
    bool threaded;
    unsigned i;
    unsigned before = failures;
 
    c2_setup();
    c2_file(bait, c2_roms, "ua", "srm");
+   /* The search's last stat: the bait's, upper-cased where case counts */
+#ifdef __APPLE__
+   strlcpy(last, bait, sizeof(last));
+#else
+   c2_file(last, c2_roms, "ua", "SRM");
+#endif
    filestream_write_file(bait, pattern, SRM_SIZE);
    c2_file(p, c2_saves, "ub", "srm");
    save_plant(p, pattern, SRM_SIZE);
@@ -3732,13 +3739,13 @@ static void lane_find_unload_while_held(void)
    c2_push("ua", "game ua", bin);
    c2_file(p, c2_saves, "ua", "eep");
    run_until_ms(discovery_held, 10000);
-   /* The bait's is the search's last stat; the match ends the task */
-   stats_watch(bait);
-   for (i = 0; i < 20 && discovery_held() && !stats_of(bait); i++)
+   /* After the last stat, the match ends the task */
+   stats_watch(last);
+   for (i = 0; i < 20 && discovery_held() && !stats_of(last); i++)
       task_queue_check();
-   CHECK(discovery_held() && stats_of(bait),
+   CHECK(discovery_held() && stats_of(last),
          "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(bait));
+         discovery_held(), stats_of(last));
    ra_log_start();
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
@@ -4236,6 +4243,7 @@ static void lane_find_player_tag(void)
    char p1[PATH_MAX_LENGTH];
    char p2[PATH_MAX_LENGTH];
    char rest[64];
+   const struct save_found_list *l;
    size_t at       = 0;
    size_t end      = 0;
    unsigned n      = 0;
@@ -4294,12 +4302,24 @@ static void lane_find_player_tag(void)
          "find_player_tag: P2's own: %u told, %u found, expected %s",
          log_count("(copied)"), found_num(),
          path_is_valid(exp) ? "differs" : "missing");
+   c2_close();
+
+   /* Another disc's name keeps the tag too */
+   c2_file(p1, c2_other, "g (Disc 2)", "srm");
+   c2_file(p2, c2_other, "g (Disc 2) (P2)", "srm");
+   filestream_write_file(p1, pattern, SRM_SIZE);
+   filestream_write_file(p2, pattern, SRM_SIZE);
+   c2_start("g (Disc 1) (P2)", "game g", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && strstr(l->found[0].path, "(Disc 2) (P2)"),
+         "find_player_tag: disc: %u found: %s", found_num(),
+         l ? l->found[0].path : "");
    c2_siblings_done();
    printf("[%s] find_player_tag\n", failures == before ? "ok" : "FAIL");
 }
 
-/* Row 2: a save in another layout under the save root is offered, never
- * copied */
+/* Row 2: a save in another layout under the save root, with no record:
+ * offered */
 static void lane_find_layouts(void)
 {
    static const char *const dirs[] = { "", "roms", "roms/save_core",
@@ -4358,7 +4378,9 @@ static void lane_cwd_relative_candidate(void)
    char old[PATH_MAX_LENGTH];
    char src[PATH_MAX_LENGTH];
    char live[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
    const struct save_found_list *l;
+   unsigned n;
    unsigned before = failures;
 
    c2_setup();
@@ -4382,6 +4404,27 @@ static void lane_cwd_relative_candidate(void)
          && string_is_equal(l->found[0].path, src),
          "cwd_relative_candidate: %u found: %s", found_num(),
          l ? l->found[0].path : "");
+   c2_close();
+   filestream_delete(src);
+
+   /* No config folder: "saves" stays the working directory's, one
+    * folder however it is spelled. The session's saves land there. */
+   fill_pathname_join(d, old, "save_core", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "rel", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   strlcpy(c2_dir, old, sizeof(c2_dir));
+   runloop_save_root_set_config(NULL);
+   CHECK(!chdir(cwd), "cwd_relative_candidate: no chdir");
+   strlcpy(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), "saves",
+         DIR_MAX_LENGTH);
+   c2_start("rel", "game rel", bin);
+   n = found_num();
+   c2_close();
+   CHECK(!chdir(kept), "cwd_relative_candidate: no chdir back");
+   fill_pathname_join(d, dir, "harness.cfg", sizeof(d));
+   runloop_save_root_set_config(d);
+   CHECK(n == 1, "cwd_relative_candidate: relative root: %u found", n);
    c2_done();
    tree_clear(live);
    printf("[%s] cwd_relative_candidate\n",
@@ -4500,6 +4543,197 @@ static void lane_find_beside_content(void)
    }
    c2_siblings_done();
    printf("[%s] find_beside_content\n", failures == before ? "ok" : "FAIL");
+}
+
+/* @content pushed and run; its eep @eep made present when missing */
+static void c2_load(const char *content, const char *eep)
+{
+   content_ctx_info_t info;
+   unsigned char e[EEP_SIZE];
+   memset(e, 0x11, sizeof(e));
+   if (!path_is_valid(eep))
+      save_plant(eep, e, sizeof(e));
+   memset(&info, 0, sizeof(info));
+   ra_log_start();
+   log_mark = strlen(core_log());
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(content, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "%s did not start", content);
+   run_until_ms(mode_ran, 10000);
+   CHECK(mode_ran(), "%s did not run", content);
+}
+
+/* The other archive form, both ways, and the folder inside the archive
+ * that once named an archive member's saves (A17) */
+static void lane_find_archive_form(void)
+{
+   static const char member[] = "game m";
+   static const char *const envs[] = { "SAVE_CORE_IN_MEMORY",
+      "SAVE_CORE_ARCHIVE", "SAVE_CORE_IN_MEMORY" };
+   char zip[PATH_MAX_LENGTH];
+   char content[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   settings_t *settings = config_get_ptr();
+   unsigned i;
+   unsigned before      = failures;
+
+   c2_setup();
+   c2_file(zip, c2_roms, "x", "zip");
+   CHECK(zip_stored(zip, "m.bin", member, sizeof(member) - 1),
+         "find_archive_form: no zip");
+   strlcpy(content, zip, sizeof(content));
+   strlcat(content, "#m.bin", sizeof(content));
+   /* A member; the archive, which the core takes; a member, its saves
+    * kept beside it */
+   for (i = 0; i < 3; i++)
+   {
+      const char *folder = i == 2 ? c2_roms : c2_saves;
+      c2_file(exp, folder, i == 1 ? "x" : "m", "srm");
+      c2_file(eep, folder, i == 1 ? "x" : "m", "eep");
+      c2_file(src, folder, i == 1 ? "m" : "x", "srm");
+      filestream_write_file(src, pattern, SRM_SIZE);
+      setenv(envs[i], "1", 1);
+      settings->bools.savefiles_in_content_dir = i == 2;
+      c2_load(content, eep);
+      settings->bools.savefiles_in_content_dir = false;
+      unsetenv(envs[i]);
+      l = save_find_found();
+      CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src)
+            && !path_is_valid(exp) && log_count("(copied)") == 0,
+            "find_archive_form: %s: %u found: %s, expected %s", src,
+            found_num(), l ? l->found[0].path : "",
+            path_is_valid(exp) ? "written" : "missing");
+      c2_close();
+      filestream_delete(src);
+      filestream_delete(exp);
+      c2_record_delete(exp, folder);
+   }
+
+   /* A17: sorted by content, y.zip#sub/n.bin's saves were under "sub";
+    * an eep in both keeps the redirect in "roms" */
+   c2_file(zip, c2_roms, "y", "zip");
+   CHECK(zip_stored(zip, "sub/n.bin", member, sizeof(member) - 1),
+         "find_archive_form: no zip");
+   strlcpy(content, zip, sizeof(content));
+   strlcat(content, "#sub/n.bin", sizeof(content));
+   fill_pathname_join(d, c2_saves, "sub", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "n", "eep");
+   filestream_write_file(src, pattern, EEP_SIZE);
+   c2_file(src, d, "n", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   fill_pathname_join(d, c2_saves, "roms", sizeof(d));
+   path_mkdir(d);
+   c2_file(exp, d, "n", "srm");
+   c2_file(eep, d, "n", "eep");
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   settings->bools.sort_savefiles_by_content_enable = true;
+   c2_load(content, eep);
+   settings->bools.sort_savefiles_by_content_enable = false;
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src)
+         && l->found[0].row == 2 && !path_is_valid(exp),
+         "find_archive_form: A17: %u found: %s, expected %s", found_num(),
+         l ? l->found[0].path : "", path_is_valid(exp) ? "written" : "missing");
+   c2_close();
+
+   /* ... and beside the content, under "roms/sub" */
+   fill_pathname_join(d, c2_roms, "sub", sizeof(d));
+   path_mkdir(d);
+   c2_file(src, d, "n", "eep");
+   filestream_write_file(src, pattern, EEP_SIZE);
+   c2_file(src, d, "n", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(exp, c2_roms, "n", "srm");
+   c2_file(eep, c2_roms, "n", "eep");
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   settings->bools.savefiles_in_content_dir = true;
+   c2_load(content, eep);
+   settings->bools.savefiles_in_content_dir = false;
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src)
+         && l->found[0].row == 3 && !path_is_valid(exp),
+         "find_archive_form: A17 beside: %u found: %s, expected %s",
+         found_num(), l ? l->found[0].path : "",
+         path_is_valid(exp) ? "written" : "missing");
+   c2_done();
+   printf("[%s] find_archive_form\n", failures == before ? "ok" : "FAIL");
+}
+
+/* An .m3u's first disc and a disc's other names: offered, never copied */
+static void lane_find_m3u_disc(void)
+{
+   static const char m3u[] = "Game (Disc 1).bin\n";
+   char bin[PATH_MAX_LENGTH];
+   char content[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(content, c2_roms, "Game", "m3u");
+   filestream_write_file(content, m3u, sizeof(m3u) - 1);
+   c2_file(exp, c2_saves, "Game", "srm");
+   c2_file(eep, c2_saves, "Game", "eep");
+   c2_file(src, c2_saves, "Game (Disc 1)", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   /* In memory: the .m3u's CRC, which the record holds */
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c2_record(src, c2_saves, m3u, NULL);
+   c2_load(content, eep);
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, src)
+         && (l->found[0].flags & SAVE_FOUND_LISTED) && !path_is_valid(exp)
+         && log_count("(copied)") == 0,
+         "find_m3u_disc: .m3u: %u found: %s (flags %u), expected %s",
+         found_num(), l ? l->found[0].path : "", l ? l->found[0].flags : 0,
+         path_is_valid(exp) ? "written" : "missing");
+   c2_close();
+   filestream_delete(src);
+   c2_record_delete(src, c2_saves);
+
+   c2_file(src, c2_saves, "Game (Disc 2)", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   filestream_write_file(exp, pattern, SRM_SIZE);
+   c2_start("Game (Disc 1)", "game disc", bin);
+   l = save_find_found();
+   CHECK(   l && l->num == 2 && (l->found[0].flags & SAVE_FOUND_LISTED)
+         && (l->found[1].flags & SAVE_FOUND_LISTED)
+         && log_count("(copied)") == 0,
+         "find_m3u_disc: disc: %u found, %u copied", found_num(),
+         log_count("(copied)"));
+   c2_done();
+   printf("[%s] find_m3u_disc\n", failures == before ? "ok" : "FAIL");
+}
+
+/* N.SRM, copied from a system that ignores case: found where case
+ * counts (elsewhere the plain stat finds it) */
+static void lane_find_case_variant(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned before = failures;
+
+   c2_setup();
+   c2_file(src, c2_roms, "a", "SRM");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_start("a", "game a", bin);
+   l = save_find_found();
+   CHECK(l && l->num == 1 && l->found[0].row == 3,
+         "find_case_variant: %u found: %s", found_num(),
+         l ? l->found[0].path : "");
+   c2_done();
+   printf("[%s] find_case_variant\n", failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -4731,6 +4965,9 @@ int main(int argc, char *argv[])
    lane_find_reserved_content_dir();
    lane_find_item_names();
    lane_find_beside_content();
+   lane_find_archive_form();
+   lane_find_m3u_disc();
+   lane_find_case_variant();
 #endif
    /* Last: it quits. */
    lane_quit();

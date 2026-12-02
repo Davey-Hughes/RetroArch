@@ -1260,7 +1260,7 @@ void runloop_save_root_set_config(const char *path);
 bool runloop_save_dir_name_reserved(const char *name);
 
 /* A save or state folder under @root, joined as the save redirect
- * does: root[/content dir][/core]. The caller checks @content_dir_name
+ * does: root[/content dir][/core]. @content_dir_name is not checked
  * with runloop_save_dir_name_reserved(). */
 size_t runloop_save_layout_dir(char *s, size_t len, const char *root,
       const char *content_dir_name, const char *core,

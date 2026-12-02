@@ -394,15 +394,21 @@ void retro_deinit(void)
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
-/* SAVE_CORE_IN_MEMORY set: the content comes in memory */
+/* SAVE_CORE_IN_MEMORY set: the content comes in memory.
+ * SAVE_CORE_ARCHIVE set: the core takes zip archives itself. */
 void retro_get_system_info(struct retro_system_info *info)
 {
    bool in_memory = getenv("SAVE_CORE_IN_MEMORY") != NULL;
+   bool archive   = getenv("SAVE_CORE_ARCHIVE") != NULL;
    memset(info, 0, sizeof(*info));
    info->library_name     = "save_core";
    info->library_version  = library_version;
-   info->valid_extensions = in_memory ? "bin|ips" : "bin";
+   if (in_memory)
+      info->valid_extensions = archive ? "bin|ips|zip" : "bin|ips";
+   else
+      info->valid_extensions = archive ? "bin|zip" : "bin";
    info->need_fullpath    = !in_memory;
+   info->block_extract    = archive;
 }
 
 void retro_get_system_av_info(struct retro_system_av_info *info)
