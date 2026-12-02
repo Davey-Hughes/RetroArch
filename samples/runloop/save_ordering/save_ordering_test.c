@@ -2693,6 +2693,56 @@ static void lane_record_off_bsv(void)
    printf("[%s] record_off_bsv\n", failures == before ? "ok" : "FAIL");
 }
 
+/* A save another core version wrote, a game write, then a type change
+ * that takes the waiting image: the image is copied for the type, the
+ * file for the record at the next write, and nothing at later ones. */
+static void lane_record_type_image(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   unsigned before = failures;
+
+   lane_file(srm, "rectype", "srm");
+   lane_file(bin, "rectype", "bin");
+   filestream_write_file(srm, pattern, SRM_SIZE);
+   CHECK(     record_plant(srm, "0", rec)
+           && save_backups_dir(bak, sizeof(bak), srm),
+         "record_type_image: no record");
+   memcpy(conv, pattern, SRM_SIZE);
+   conv[1] = 0x44;
+   filestream_write_file(bin, "mode:typewait", 13);
+   ra_log_start();
+   switch_to(bin);
+   settle_word = "run\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "record_type_image: no type change");
+   save_changed(2);
+   save_changed(3);
+   switch_to(idle_bin);
+   CHECK(     copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED) == 2
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, conv,
+              SRM_SIZE) == 1
+           && copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+              SRM_SIZE) == 1,
+         "record_type_image: %u copies, %u of the image, %u of the file",
+         copies_in(bak, srm, SAVE_BACKUP_CORE_CHANGED),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, conv, SRM_SIZE),
+         copies_holding(bak, srm, SAVE_BACKUP_CORE_CHANGED, pattern,
+            SRM_SIZE));
+   CHECK(log_count("The save type of") == 1,
+         "record_type_image: not shown once");
+   CHECK(lane_files(srm, SAVE_BACKUP_REASON_LAST, 2, 0),
+         "record_type_image: files");
+   folder_clear(bak);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   filestream_delete(rec);
+   printf("[%s] record_type_image\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -2887,6 +2937,7 @@ int main(int argc, char *argv[])
    lane_core_changed_copy();
    lane_other_content_copy();
    lane_record_off_bsv();
+   lane_record_type_image();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

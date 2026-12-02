@@ -27458,7 +27458,7 @@ static void test_record_name_too_long_no_debt(void)
    CHECK(!core_changed_copies() && !record_writes(),
          "record_long: a copy, or a record written");
    filestream_delete(path);
-   rec_clear(srm_path);
+   record_hook(false);
 }
 
 /* A session with records off neither reads nor writes one */

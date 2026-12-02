@@ -115,8 +115,8 @@ enum save_file_flags
    /* A failed write of its record was logged */
    SAVE_FILE_RECORD_WARNED      = (1 << 21),
    SAVE_FILE_OTHER_NOTICED      = (1 << 22),
-   /* Unpaid core-changed copies: its record's, a type change's. One
-    * copy pays both. */
+   /* Unpaid core-changed copies: its record's, a type change's. A copy
+    * of the file pays both; an image copy only the type's. */
    SAVE_FILE_RECORD_OWES        = (1 << 23),
    SAVE_FILE_TYPE_OWES          = (1 << 24)
 };
