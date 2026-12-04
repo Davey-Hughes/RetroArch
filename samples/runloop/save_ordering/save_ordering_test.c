@@ -3298,7 +3298,7 @@ static retro_atomic_int_t stats_seen;
 static char stall_prefix[PATH_MAX_LENGTH];
 static retro_atomic_int_t stall_ms;
 /* Storage that ignores case: a stat of "x.SRM" answers for "x.srm" */
-static bool stats_fold;
+static retro_atomic_int_t stats_fold;
 #ifdef HAVE_THREADS
 static uintptr_t main_thread;
 #endif
@@ -3313,7 +3313,7 @@ static size_t appear_len;
 static const char *stats_folded(char *s, const char *path)
 {
    char *ext;
-   if (!stats_fold)
+   if (!retro_atomic_load_acquire_int(&stats_fold))
       return path;
    strlcpy(s, path, PATH_MAX_LENGTH);
    for (ext = (char*)path_get_extension(s); *ext; ext++)
@@ -3341,7 +3341,7 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
       retro_sleep(10);
 #endif
    }
-   if (stats_fold)
+   if (retro_atomic_load_acquire_int(&stats_fold))
    {
       char folded[PATH_MAX_LENGTH];
       return retro_vfs_stat_64_impl(stats_folded(folded, path), size);
@@ -3414,6 +3414,9 @@ static unsigned stats_of(const char *path)
 static void stall(const char *prefix, unsigned ms)
 {
    retro_atomic_store_release_int(&stall_ms, 0);
+   /* A stat that loaded the old delay may still read the prefix */
+   if (!ms)
+      return;
    strlcpy(stall_prefix, prefix, sizeof(stall_prefix));
    retro_atomic_store_release_int(&stall_ms, (int)ms);
 }
@@ -4862,7 +4865,7 @@ static void lane_find_case_variant(void)
    filestream_delete(exp);
 #endif
 
-   stats_fold = true;
+   retro_atomic_store_release_int(&stats_fold, 1);
    c2_file(src, c2_roms, "b", "srm");
    filestream_write_file(src, pattern, SRM_SIZE);
    c2_start("b", "game b", bin);
@@ -4880,7 +4883,7 @@ static void lane_find_case_variant(void)
          "find_case_variant: ignoring case, a fresh card: %u found: %s",
          found_num(), save_find_found() ? save_find_found()->found[0].path
          : "");
-   stats_fold = false;
+   retro_atomic_store_release_int(&stats_fold, 0);
    c2_done();
    printf("[%s] find_case_variant\n", failures == before ? "ok" : "FAIL");
 }
