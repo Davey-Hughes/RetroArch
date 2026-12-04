@@ -34,7 +34,9 @@ enum save_found_flags
    SAVE_FOUND_STATE    = (1 << 1), /* a state: listed, never adopted */
    SAVE_FOUND_LISTED   = (1 << 2), /* rows 7-8 and other discs' names: offered only */
    SAVE_FOUND_FALLBACK = (1 << 3), /* C3: made under a temporary save folder */
-   SAVE_FOUND_COPIED   = (1 << 4)  /* the auto-copy's source */
+   SAVE_FOUND_COPIED   = (1 << 4), /* the auto-copy's source */
+   SAVE_FOUND_STAND_IN = (1 << 5)  /* C3: elsewhere under a temporary save folder:
+                                    * offered only; its file is not copied */
 };
 
 struct save_found
@@ -85,6 +87,7 @@ struct save_find_dir
    unsigned row;
    bool all_names;      /* every name variant and the case stat */
    bool states;         /* N.state, N.state.auto only */
+   bool stand_in;       /* rows 1-8, saves under a fallback: offered only */
 };
 
 struct save_find_name
@@ -182,8 +185,9 @@ bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
 bool save_find_name_add(struct save_find_input *in, const char *stem,
       bool base, bool offer_only);
 /* @d: @dir under @root as row @row, for saves or @states (name variants
- * and the case stat in rows 1-3 of saves only); false when @in lists
- * @dir already for the same, or it could not */
+ * and the case stat in rows 1-3 of saves only; saves under one of @in's
+ * fallbacks offered only); false when @in lists @dir already for the
+ * same, or it could not */
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
       unsigned row, bool states);

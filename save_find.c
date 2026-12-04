@@ -364,6 +364,41 @@ static void save_find_m3u(struct save_find_input *in)
    in->m3u = NULL;
 }
 
+/* @dir is @parent or a folder under it, as the platform compares names;
+ * a trailing slash on @parent is ignored */
+static bool save_find_dir_under(const char *dir, const char *parent)
+{
+   char *s;
+   bool under;
+   size_t _len = strlen(parent);
+   while (_len > 1 && PATH_CHAR_IS_SLASH(parent[_len - 1]))
+      _len--;
+   if (     !_len || strlen(dir) < _len
+         || (dir[_len] && !PATH_CHAR_IS_SLASH(dir[_len]))
+         || !(s = (char*)malloc(2 * (_len + 1))))
+      return false;
+   strlcpy(s, dir, _len + 1);
+   strlcpy(s + _len + 1, parent, _len + 1);
+   under = save_files_path_equal(s, s + _len + 1);
+   free(s);
+   return under;
+}
+
+/* @dir is under a fallback, outside the configured folder when that
+ * sits in the fallback */
+static bool save_find_stand_in(const struct save_find_input *in,
+      const char *dir)
+{
+   size_t i;
+   for (i = 0; i < in->num_fallbacks; i++)
+      if (     save_find_dir_under(dir, in->fallbacks[i])
+            && !(   in->fallback_name
+                 && save_find_dir_under(in->fallback_name, in->fallbacks[i])
+                 && save_find_dir_under(dir, in->fallback_name)))
+         return true;
+   return false;
+}
+
 bool save_find_dir_init(const struct save_find_input *in,
       struct save_find_dir *d, const char *dir, const char *root,
       unsigned row, bool states)
@@ -383,6 +418,7 @@ bool save_find_dir_init(const struct save_find_input *in,
    d->row       = row;
    d->states    = states;
    d->all_names = row <= 3 && !states;
+   d->stand_in  = row != 9 && !states && save_find_stand_in(in, dir);
    return true;
 }
 
@@ -871,8 +907,8 @@ static bool save_find_same(const char *path, const char *expected)
 
 /* Row 9 (C3): one stat of each stand-in folder, a gone one to
  * in->gone; then each file under each row 9 folder still there,
- * offered when the file in place is missing or differs. One a call;
- * false once none is left */
+ * offered unless the file at the expected path holds the same. One a
+ * call; false once none is left */
 static bool save_find_fallback(struct save_find_state *st)
 {
    struct save_find_input *in = st->in;
@@ -905,7 +941,7 @@ static bool save_find_fallback(struct save_find_state *st)
       at.mtime = 0;
       if (     !save_find_listed(st, st->path, &at)
             && (at.size = path_get_size(st->path)) > 0
-            && (   st->missing[file]
+            && (   st->there[file].size < 0
                 || !save_find_same(st->path, in->files[file].path)))
       {
          path_get_mtime(st->path, &at.mtime);
@@ -984,7 +1020,7 @@ static bool save_find_sure_row(const struct save_found *row)
 {
    return    row->row >= 1 && row->row <= 6
           && !(row->flags & (SAVE_FOUND_LISTED | SAVE_FOUND_STATE
-                | SAVE_FOUND_FALLBACK));
+                | SAVE_FOUND_FALLBACK | SAVE_FOUND_STAND_IN));
 }
 
 static bool save_find_stem_equal(const char *a, const char *b)
@@ -1036,13 +1072,20 @@ static bool save_find_match(struct save_find_state *st)
       if (!st->missing[st->file] || in->files[st->file].rtc)
          continue;
       for (i = 0; i < st->list.num; i++)
-         if (     st->cands[i].file == st->file
-               && save_find_sure_row(&st->list.found[i]))
+      {
+         if (st->cands[i].file != st->file)
+            continue;
+         /* A temporary save folder's: offered, so none is copied */
+         if (st->list.found[i].flags
+               & (SAVE_FOUND_FALLBACK | SAVE_FOUND_STAND_IN))
+            break;
+         if (save_find_sure_row(&st->list.found[i]))
          {
             one = i;
             n++;
          }
-      if (n != 1 || !st->cands[one].has_crc)
+      }
+      if (i < st->list.num || n != 1 || !st->cands[one].has_crc)
          continue;
       if (!in->has_crc && !in->hashed)
       {
@@ -1067,12 +1110,15 @@ static bool save_find_match(struct save_find_state *st)
    return true;
 }
 
-/* Rows 7-8 and other discs' names: offered only */
+/* Rows 7-8 and other discs' names: offered only; a stand-in's folders
+ * as well, and they keep their files from being copied */
 static unsigned save_find_flags(const struct save_find_input *in,
       size_t dir, size_t name)
 {
-   return in->dirs[dir].row >= 7 || in->names[name].offer_only
-      ? SAVE_FOUND_LISTED : 0;
+   unsigned flags = in->dirs[dir].stand_in ? SAVE_FOUND_STAND_IN : 0;
+   if (in->dirs[dir].row >= 7 || in->names[name].offer_only)
+      flags |= SAVE_FOUND_LISTED;
+   return flags;
 }
 
 /* One stat, one path resolved, one folder listed, one expected, history

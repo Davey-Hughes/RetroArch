@@ -5678,10 +5678,16 @@ static char c3_card[PATH_MAX_LENGTH];
 static char c3_saves[PATH_MAX_LENGTH];
 static char c3_default[PATH_MAX_LENGTH];
 static char c3_default_kept[DIR_MAX_LENGTH];
+/* Saves sorted by core, with c2_siblings()'s cores */
+static bool c3_by_core;
 
-static void c3_setup(void)
+static void c3_setup(bool by_core)
 {
-   c2_setup();
+   c3_by_core = by_core;
+   if (by_core)
+      c2_siblings();
+   else
+      c2_setup();
    fill_pathname_join(c3_root, dir, "c3", sizeof(c3_root));
    fill_pathname_join(c3_card, c3_root, "card", sizeof(c3_card));
    fill_pathname_join(c3_saves, c3_card, "saves", sizeof(c3_saves));
@@ -5707,8 +5713,21 @@ static void c3_done(void)
 {
    strlcpy(g_defaults.dirs[DEFAULT_DIR_SRAM], c3_default_kept,
          sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
-   c2_done();
+   if (c3_by_core)
+      c2_siblings_done();
+   else
+      c2_done();
+   c3_by_core = false;
    tree_clear(c3_root);
+}
+
+/* Where this core's saves go under @folder, in @s */
+static void c3_dir(char *s, const char *folder)
+{
+   if (c3_by_core)
+      fill_pathname_join(s, folder, "save_core", PATH_MAX_LENGTH);
+   else
+      strlcpy(s, folder, PATH_MAX_LENGTH);
 }
 
 /* save_folders.json holds a fallback note */
@@ -5731,12 +5750,15 @@ static void c3_fallback_session(const char *lane, const char *name,
 {
    char bin[PATH_MAX_LENGTH];
    char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
    char text[32];
    void *buf   = NULL;
    int64_t len = 0;
-   c2_file(srm, c3_default, name, "srm");
+   c3_dir(d, c3_default);
+   path_mkdir(d);
+   c2_file(srm, d, name, "srm");
    save_plant(srm, pattern, SRM_SIZE);
-   strlcpy(c2_dir, c3_default, sizeof(c2_dir));
+   strlcpy(c2_dir, d, sizeof(c2_dir));
    snprintf(text, sizeof(text), "game %s", name);
    c2_start(name, text, bin);
    CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVEFILE), c3_default),
@@ -5762,13 +5784,16 @@ static void c3_card_session(const char *name, const unsigned char *data,
       char *bin)
 {
    char srm[PATH_MAX_LENGTH];
+   char d[PATH_MAX_LENGTH];
    char text[32];
    path_mkdir(c3_card);
    path_mkdir(c3_saves);
-   c2_file(srm, c3_saves, name, "srm");
+   c3_dir(d, c3_saves);
+   path_mkdir(d);
+   c2_file(srm, d, name, "srm");
    if (data)
       save_plant(srm, data, SRM_SIZE);
-   strlcpy(c2_dir, c3_saves, sizeof(c2_dir));
+   strlcpy(c2_dir, d, sizeof(c2_dir));
    snprintf(text, sizeof(text), "game %s", name);
    c2_start(name, text, bin);
 }
@@ -5787,7 +5812,7 @@ static void lane_fallback_return_offer(void)
    const struct save_found_list *l;
    unsigned before = failures;
 
-   c3_setup();
+   c3_setup(false);
    c3_fallback_session("fallback_return_offer", "a", p1);
    c3_card_session("a", pattern, bin);
    l = save_find_found();
@@ -5813,7 +5838,7 @@ static void lane_fallback_return_offer(void)
    c3_close();
 
    /* Missing in place, the stand-in's save under another layout with a
-    * record of this content: not listed, never copied */
+    * record of this content: offered, never copied */
    c2_file(card_srm, c3_saves, "o", "srm");
    fill_pathname_join(other, c3_default, "save_core", sizeof(other));
    path_mkdir(other);
@@ -5822,10 +5847,13 @@ static void lane_fallback_return_offer(void)
    c2_record(other, c3_default, "game o", NULL);
    setenv("SAVE_CORE_IN_MEMORY", "1", 1);
    c3_card_session("o", NULL, bin);
-   CHECK(   !save_find_found() && log_count("(copied)") == 0
-         && !path_is_valid(card_srm),
-         "fallback_return_offer: other layout: %u found, %u copied, "
-         "expected %s", found_num(), log_count("(copied)"),
+   l = save_find_found();
+   CHECK(   l && l->num == 1 && string_is_equal(l->found[0].path, other)
+         && (l->found[0].flags & SAVE_FOUND_STAND_IN)
+         && log_count("(copied)") == 0 && !path_is_valid(card_srm),
+         "fallback_return_offer: other layout: %u found (%s, flags %u), "
+         "%u copied, expected %s", found_num(), l ? l->found[0].path : "",
+         l ? l->found[0].flags : 0, log_count("(copied)"),
          path_is_valid(card_srm) ? "written" : "missing");
    c3_close();
    unsetenv("SAVE_CORE_IN_MEMORY");
@@ -5842,7 +5870,7 @@ static void lane_fallback_offer_same_file(void)
    unsigned char p1[SRM_SIZE];
    unsigned before = failures;
 
-   c3_setup();
+   c3_setup(false);
    c3_fallback_session("fallback_offer_same_file", "s", p1);
    c3_card_session("s", p1, bin);
    CHECK(!save_find_found(), "fallback_offer_same_file: %u found",
@@ -5861,6 +5889,18 @@ static void lane_fallback_offer_same_file(void)
       c3_close();
    }
 #endif
+   /* A fresh card in place, the stand-in's the same bytes */
+   {
+      char srm[PATH_MAX_LENGTH];
+      unsigned char blank[SRM_SIZE];
+      memset(blank, 0xFF, sizeof(blank));
+      c2_file(srm, c3_default, "f", "srm");
+      filestream_write_file(srm, blank, SRM_SIZE);
+      c3_card_session("f", blank, bin);
+      CHECK(!save_find_found(),
+            "fallback_offer_same_file: fresh card: %u found", found_num());
+      c3_close();
+   }
    c3_done();
    printf("[%s] fallback_offer_same_file\n",
          failures == before ? "ok" : "FAIL");
@@ -5874,7 +5914,7 @@ static void lane_fallback_note_dropped(void)
    unsigned char p1[SRM_SIZE];
    unsigned before = failures;
 
-   c3_setup();
+   c3_setup(false);
    c3_fallback_session("fallback_note_dropped", "d", p1);
    tree_clear(c3_default);
    CHECK(!path_is_directory(c3_default),
@@ -5890,6 +5930,79 @@ static void lane_fallback_note_dropped(void)
    c3_close();
    c3_done();
    printf("[%s] fallback_note_dropped\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Sorted by core, the save missing in place: Other Core's with a
+ * record of this content, and the stand-in's from this core. Neither
+ * is copied; both are offered. */
+static void lane_fallback_blocks_match(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   const struct save_found_list *l;
+   size_t i;
+   unsigned fallback = 0;
+   unsigned sibling  = 0;
+   unsigned before   = failures;
+
+   c3_setup(true);
+   c3_fallback_session("fallback_blocks_match", "g", p1);
+   path_mkdir(c3_card);
+   fill_pathname_join(p, c3_saves, "Other Core", sizeof(p));
+   path_mkdir(p);
+   c2_file(src, p, "g", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c3_saves, "game g", NULL);
+   c3_card_session("g", NULL, bin);
+   l = save_find_found();
+   for (i = 0; l && i < l->num; i++)
+      if (l->found[i].flags & SAVE_FOUND_COPIED)
+         continue;
+      else if (l->found[i].flags & SAVE_FOUND_FALLBACK)
+         fallback++;
+      else if (string_is_equal(l->found[i].path, src))
+         sibling++;
+   c3_dir(p, c3_saves);
+   c2_file(exp, p, "g", "srm");
+   CHECK(   found_num() == 2 && fallback == 1 && sibling == 1
+         && log_count("(copied)") == 0 && !path_is_valid(exp),
+         "fallback_blocks_match: %u found, %u offered, %u copied, "
+         "expected %s", found_num(), fallback + sibling,
+         log_count("(copied)"), path_is_valid(exp) ? "written" : "missing");
+   c3_close();
+   c3_done();
+   printf("[%s] fallback_blocks_match\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Saves kept beside the content, the configured folder not checked:
+ * no note applies */
+static void lane_fallback_beside_content(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   unsigned char p1[SRM_SIZE];
+   bool *beside    = &config_get_ptr()->bools.savefiles_in_content_dir;
+   unsigned before = failures;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_beside_content", "c", p1);
+   c2_file(srm, c2_roms, "c", "srm");
+   save_plant(srm, pattern, SRM_SIZE);
+   strlcpy(c2_dir, c2_roms, sizeof(c2_dir));
+   *beside = true;
+   c2_start("c", "game c", bin);
+   CHECK(!save_find_found() && log_count("Saves made while") == 0,
+         "fallback_beside_content: %u found, %u told", found_num(),
+         log_count("Saves made while"));
+   c3_close();
+   *beside = false;
+   c3_done();
+   printf("[%s] fallback_beside_content\n",
          failures == before ? "ok" : "FAIL");
 }
 #endif
@@ -6137,6 +6250,8 @@ int main(int argc, char *argv[])
    lane_fallback_return_offer();
    lane_fallback_offer_same_file();
    lane_fallback_note_dropped();
+   lane_fallback_blocks_match();
+   lane_fallback_beside_content();
 #endif
    /* Last: it quits. */
    lane_quit();
