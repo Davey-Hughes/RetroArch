@@ -3295,6 +3295,7 @@ static bool c2_sorted;
 static struct retro_vfs_interface stats_iface;
 static char stats_path[PATH_MAX_LENGTH];
 static retro_atomic_int_t stats_seen;
+static retro_atomic_int_t stats_watching;
 static char stall_prefix[PATH_MAX_LENGTH];
 static retro_atomic_int_t stall_ms;
 /* Storage that ignores case: a stat of "x.SRM" answers for "x.srm" */
@@ -3325,7 +3326,8 @@ static const char *stats_folded(char *s, const char *path)
 static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 {
    unsigned ms = (unsigned)retro_atomic_load_acquire_int(&stall_ms);
-   if (*stats_path && string_is_equal(path, stats_path))
+   if (     retro_atomic_load_acquire_int(&stats_watching)
+         && string_is_equal(path, stats_path))
       retro_atomic_fetch_add_int(&stats_seen, 1);
    if (*appear_on && string_is_equal(path, appear_on))
    {
@@ -3352,7 +3354,8 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 static struct retro_vfs_dir_handle *RETRO_CALLCONV stats_opendir(
       const char *dir, bool include_hidden)
 {
-   if (*stats_path && string_is_equal(dir, stats_path))
+   if (     retro_atomic_load_acquire_int(&stats_watching)
+         && string_is_equal(dir, stats_path))
       retro_atomic_fetch_add_int(&stats_seen, 1);
    return retro_vfs_opendir_impl(dir, include_hidden);
 }
@@ -3396,16 +3399,22 @@ static void stats_hook(bool on)
    dirent_vfs_init(&info);
 }
 
-/* Counts the stats and listings of @path from now */
+/* Counts the stats and listings of @path from now; "": none */
 static void stats_watch(const char *path)
 {
+   retro_atomic_store_release_int(&stats_watching, 0);
+   /* A stat that loaded the old flag may still read the path */
+   if (!*path)
+      return;
    strlcpy(stats_path, path, sizeof(stats_path));
    retro_atomic_store_release_int(&stats_seen, 0);
+   retro_atomic_store_release_int(&stats_watching, 1);
 }
 
 static unsigned stats_of(const char *path)
 {
-   if (!string_is_equal(path, stats_path))
+   if (     !retro_atomic_load_acquire_int(&stats_watching)
+         || !string_is_equal(path, stats_path))
       return 0;
    return (unsigned)retro_atomic_load_acquire_int(&stats_seen);
 }
