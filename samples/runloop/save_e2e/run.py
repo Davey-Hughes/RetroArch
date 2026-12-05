@@ -2150,7 +2150,7 @@ def lane_use_this_save(args, n):
     failures = []
     port = free_port()
     cfg = r.config(network_cmd_enable='true', network_cmd_port=str(port),
-                   menu_show_confirm='true', rgui_show_start_screen='false',
+                   menu_show_confirm='true',
                    **AUTO_STATE_CFG)
     auto = r.dir / 'states' / 'game.state.auto'
     calls = r.dir / 'calls'
