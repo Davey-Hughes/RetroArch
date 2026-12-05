@@ -49,6 +49,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/settings/packed_rows/**'
       - 'save.c'
@@ -92,6 +93,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/settings/packed_rows/**'
       - 'save.c'
@@ -625,6 +627,16 @@ jobs:
           samples/menu/core_info_page/build.sh
           ./samples/menu/core_info_page/core_info_page_test
           make -C samples/menu/core_info_page clean
+
+      - name: Build and run save_backups_menu_test
+        shell: bash
+        run: |
+          set -eu
+          # Save Backups: the Quick Menu entry, its list, Use This Save
+          # and Start Fresh.
+          samples/menu/save_backups/build.sh
+          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
+          make -C samples/menu/save_backups clean
 
       - name: Build and run load_content_filter_test
         shell: bash

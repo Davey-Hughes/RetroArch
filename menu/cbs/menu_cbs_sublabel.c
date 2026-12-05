@@ -1525,6 +1525,20 @@ static int action_bind_sublabel_core_backup_entry(
    return 1;
 }
 
+/* Built into 'alt' with the list; a section header has none */
+static int action_bind_sublabel_save_backup_entry(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   const char *alt = list->list[i].alt;
+   if (!alt)
+      return 0;
+   strlcpy(s, alt, len);
+   return 1;
+}
+
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_vulkan_driver_path, MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH)
 
@@ -2780,6 +2794,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_CORE_DELETE_BACKUP_LIST, MENU_ENUM_SUBLABEL_CORE_DELETE_BACKUP_LIST },
       { MENU_ENUM_LABEL_DISK_INDEX, MENU_ENUM_SUBLABEL_DISK_INDEX },
       { MENU_ENUM_LABEL_DISK_OPTIONS, MENU_ENUM_SUBLABEL_DISK_OPTIONS },
+      { MENU_ENUM_LABEL_SAVE_BACKUPS, MENU_ENUM_SUBLABEL_SAVE_BACKUPS },
       { MENU_ENUM_LABEL_DISK_TRAY_EJECT, MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT },
       { MENU_ENUM_LABEL_DISK_TRAY_INSERT, MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT },
       { MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS, MENU_ENUM_SUBLABEL_CORE_INPUT_REMAPPING_OPTIONS },
@@ -3045,6 +3060,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_PLAYLIST_ENTRY, action_bind_sublabel_playlist_entry },
       { MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_ENTRY, action_bind_sublabel_core_backup_entry },
       { MENU_ENUM_LABEL_CORE_DELETE_BACKUP_ENTRY, action_bind_sublabel_core_backup_entry },
+      { MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, action_bind_sublabel_save_backup_entry },
    };
    {
       uint32_t key = (uint32_t)cbs->enum_idx;

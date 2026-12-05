@@ -44,6 +44,9 @@
 #include "save_find.h"
 #include "verbosity.h"
 #include "tasks/tasks_internal.h"
+#ifdef HAVE_MENU
+#include "menu/menu_driver.h"
+#endif
 
 #ifdef __MACH__
 #include <TargetConditionals.h>
@@ -310,6 +313,18 @@ static void save_find_recount(void)
          n++;
    }
    save_find_num_rows = n;
+}
+
+/* Save Backups' rows changed. Menu flags are a plain read-modify-write:
+ * set here, in a task callback on the main thread. */
+static void save_find_menu_refresh(void)
+{
+#ifdef HAVE_MENU
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (menu_st)
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
 }
 
 const struct save_listed_list *save_find_listed(void)
@@ -1520,6 +1535,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
       memset(&st->list, 0, sizeof(st->list));
    }
    save_find_recount();
+   save_find_menu_refresh();
    for (i = 0; i < save_find_list.num; i++)
    {
       const struct save_found *row = &save_find_list.found[i];
@@ -1852,6 +1868,7 @@ static void save_find_list_callback(retro_task_t *task, void *task_data,
    save_find_listed_rows.gen = st->in->gen;
    memset(&st->list, 0, sizeof(st->list));
    save_find_recount();
+   save_find_menu_refresh();
 }
 
 static void save_find_list_input_free(struct save_list_input *in)

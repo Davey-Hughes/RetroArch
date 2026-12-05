@@ -387,6 +387,8 @@ static enum msg_hash_enums action_ok_dl_to_enum(unsigned lbl)
          return MENU_ENUM_LABEL_DEFERRED_CORE_RESTORE_BACKUP_LIST;
       case ACTION_OK_DL_CORE_DELETE_BACKUP_LIST:
          return MENU_ENUM_LABEL_DEFERRED_CORE_DELETE_BACKUP_LIST;
+      case ACTION_OK_DL_SAVE_BACKUPS_LIST:
+         return MENU_ENUM_LABEL_DEFERRED_SAVE_BACKUPS_LIST;
       case ACTION_OK_DL_VIDEO_SETTINGS_LIST:
          return MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST;
       case ACTION_OK_DL_VIDEO_SYNCHRONIZATION_SETTINGS_LIST:
@@ -1984,6 +1986,7 @@ int generic_action_ok_displaylist_push(
       case ACTION_OK_DL_REMAP_FILE_MANAGER_LIST:
       case ACTION_OK_DL_ADD_TO_PLAYLIST:
       case ACTION_OK_DL_ADD_TO_PLAYLIST_QUICKMENU:
+      case ACTION_OK_DL_SAVE_BACKUPS_LIST:
          ACTION_OK_DL_LBL(action_ok_dl_to_enum(action_type), DISPLAYLIST_GENERIC);
          break;
       case ACTION_OK_DL_CDROM_INFO_DETAIL_LIST:
@@ -7367,6 +7370,7 @@ static int action_ok_delete_entry(const char *path,
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_cdrom_info_list, ACTION_OK_DL_CDROM_INFO_DETAIL_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_restore_backup_list, ACTION_OK_DL_CORE_RESTORE_BACKUP_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_push_core_delete_backup_list, ACTION_OK_DL_CORE_DELETE_BACKUP_LIST)
+STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_save_backups_list, ACTION_OK_DL_SAVE_BACKUPS_LIST)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_preset_manager, ACTION_OK_DL_SHADER_PRESET_MANAGER_LIST)
 STATIC_DEFAULT_ACTION_OK_FUNC(action_ok_shader_parameters, ACTION_OK_DL_SHADER_PARAMETERS)
@@ -10689,6 +10693,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
 #endif
          case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
             BIND_ACTION_OK(cbs, action_ok_push_default);
+            break;
+         case MENU_SETTING_ACTION_SAVE_BACKUPS:
+            BIND_ACTION_OK(cbs, action_ok_save_backups_list);
             break;
          case FILE_TYPE_PLAYLIST_ENTRY:
             BIND_ACTION_OK(cbs, action_ok_playlist_entry_collection);

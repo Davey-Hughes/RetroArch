@@ -1,0 +1,907 @@
+/* Save Backups in the menu: the Quick Menu entry, its list and rows.
+ *
+ * Links the shipping RetroArch objects with only main() replaced and
+ * boots the frontend on the null drivers from a config in the run dir,
+ * with save_e2e_core and an "Other Core" of the same system installed.
+ * Each lane keeps its content in a folder of its own, under names no
+ * other lane uses. Every file call the main thread makes is counted.
+ *
+ * Lanes:
+ *  entry_shown_when_needed  the Quick Menu lists Save Backups for a
+ *          copy, a recovery file or a save found elsewhere, not for a
+ *          save alone; its build makes no file call.
+ *  entry_after_copy  a copy made while the content runs brings the
+ *          entry within 60 frames.
+ *  sections_and_rows  the list: a header per section that has rows,
+ *          each row named for the screen, its path in the label slot
+ *          and its sublabel.
+ *  list_shrinks_while_open  the open list loses a deleted copy's row
+ *          within 60 frames; the selection stays inside it.
+ *
+ * Usage: save_backups_menu_test <empty run dir> [--lane <name>]
+ * Prints "[ok] <lane>" or "[FAIL] <lane>"; exits non-zero on a failure.
+ *
+ *   ./configure --disable-qt && make
+ *   samples/menu/save_backups/build.sh
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <boolean.h>
+#include <compat/strl.h>
+#include <file/config_file.h>
+#include <file/file_path.h>
+#include <lists/file_list.h>
+#include <queues/task_queue.h>
+#include <retro_dirent.h>
+#include <retro_miscellaneous.h>
+#include <retro_timers.h>
+#include <streams/file_stream.h>
+#include <string/stdstring.h>
+#include <time/rtime.h>
+#include <vfs/vfs_implementation.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
+
+#include "../../../configuration.h"
+#include "../../../command.h"
+#include "../../../content.h"
+#include "../../../paths.h"
+#include "../../../retroarch.h"
+#include "../../../runloop.h"
+#include "../../../save_backups.h"
+#include "../../../save_find.h"
+#include "../../../verbosity.h"
+#include "../../../frontend/frontend.h"
+#include "../../../frontend/frontend_driver.h"
+#include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_displaylist.h"
+#include "../../../menu/menu_driver.h"
+#include "../../../menu/menu_entries.h"
+#include "../../../tasks/task_content.h"
+#include "../../../msg_hash.h"
+
+#if defined(_WIN32)
+#define CORE_EXT ".dll"
+#elif defined(__APPLE__)
+#define CORE_EXT ".dylib"
+#else
+#define CORE_EXT ".so"
+#endif
+
+/* save_e2e_core's save RAM */
+#define SRM_SIZE 8192
+/* The Quick Menu entry's label, spelled out */
+#define ENTRY_LABEL "save_backups"
+
+static unsigned failures;
+static unsigned char pattern[SRM_SIZE];
+/* Other bytes: a copy of the same bytes as the newest is not made */
+static unsigned char changed[SRM_SIZE];
+static char run_dir[PATH_MAX_LENGTH];
+static char core_path[PATH_MAX_LENGTH];
+/* The saves of save_e2e and of Other Core, and Other Core's states */
+static char saves_dir[PATH_MAX_LENGTH];
+static char other_saves[PATH_MAX_LENGTH];
+static char other_states[PATH_MAX_LENGTH];
+/* The running lane's folder */
+static char lane_dir[PATH_MAX_LENGTH];
+
+/* Counts a failure, with its line and message, when @ok is false */
+static void check(bool ok, int line, const char *fmt, ...)
+{
+   va_list ap;
+   if (ok)
+      return;
+   failures++;
+   fprintf(stderr, "FAIL %s:%d: ", __FILE__, line);
+   va_start(ap, fmt);
+   vfprintf(stderr, fmt, ap);
+   va_end(ap);
+   fputc('\n', stderr);
+}
+
+/* setenv() is not in the Windows CRT */
+static void env_set(const char *name, const char *value)
+{
+#ifdef _WIN32
+   _putenv_s(name, value);
+#else
+   setenv(name, value, 1);
+#endif
+}
+
+/* -Wl,--wrap=runloop_msg_queue_push (build.sh): notices counted */
+static unsigned notices;
+
+void __real_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category);
+
+void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   notices++;
+   __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
+         icon, category);
+}
+
+/* File calls the main thread made since the count was zeroed */
+static unsigned vfs_calls;
+static struct retro_vfs_interface vfs_iface;
+#ifdef HAVE_THREADS
+static uintptr_t vfs_main;
+#endif
+
+static void vfs_count(void)
+{
+#ifdef HAVE_THREADS
+   if (sthread_get_current_thread_id() != vfs_main)
+      return;
+#endif
+   vfs_calls++;
+}
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV vfs_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   vfs_count();
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+static int RETRO_CALLCONV vfs_remove(const char *path)
+{
+   vfs_count();
+   return retro_vfs_file_remove_impl(path);
+}
+
+static int RETRO_CALLCONV vfs_rename(const char *old_path,
+      const char *new_path)
+{
+   vfs_count();
+   return retro_vfs_file_rename_impl(old_path, new_path);
+}
+
+static int RETRO_CALLCONV vfs_stat(const char *path, int32_t *size)
+{
+   vfs_count();
+   return retro_vfs_stat_impl(path, size);
+}
+
+static int RETRO_CALLCONV vfs_stat_64(const char *path, int64_t *size)
+{
+   vfs_count();
+   return retro_vfs_stat_64_impl(path, size);
+}
+
+static int RETRO_CALLCONV vfs_mkdir(const char *dir)
+{
+   vfs_count();
+   return retro_vfs_mkdir_impl(dir);
+}
+
+static int RETRO_CALLCONV vfs_get_mtime(const char *path, int64_t *mtime)
+{
+   vfs_count();
+   return retro_vfs_get_mtime_impl(path, mtime);
+}
+
+static int RETRO_CALLCONV vfs_set_mtime(const char *path, int64_t mtime)
+{
+   vfs_count();
+   return retro_vfs_set_mtime_impl(path, mtime);
+}
+
+static struct retro_vfs_dir_handle *RETRO_CALLCONV vfs_opendir(
+      const char *dir, bool include_hidden)
+{
+   vfs_count();
+   return retro_vfs_opendir_impl(dir, include_hidden);
+}
+
+/* The counting VFS, from the calling thread on */
+static void vfs_install(void)
+{
+   struct retro_vfs_interface_info info;
+   vfs_iface.get_path        = retro_vfs_file_get_path_impl;
+   vfs_iface.open            = vfs_open;
+   vfs_iface.close           = retro_vfs_file_close_impl;
+   vfs_iface.size            = retro_vfs_file_size_impl;
+   vfs_iface.tell            = retro_vfs_file_tell_impl;
+   vfs_iface.seek            = retro_vfs_file_seek_impl;
+   vfs_iface.read            = retro_vfs_file_read_impl;
+   vfs_iface.write           = retro_vfs_file_write_impl;
+   vfs_iface.flush           = retro_vfs_file_flush_impl;
+   vfs_iface.remove          = vfs_remove;
+   vfs_iface.rename          = vfs_rename;
+   vfs_iface.truncate        = retro_vfs_file_truncate_impl;
+   vfs_iface.stat            = vfs_stat;
+   vfs_iface.mkdir           = vfs_mkdir;
+   vfs_iface.opendir         = vfs_opendir;
+   vfs_iface.readdir         = retro_vfs_readdir_impl;
+   vfs_iface.dirent_get_name = retro_vfs_dirent_get_name_impl;
+   vfs_iface.dirent_is_dir   = retro_vfs_dirent_is_dir_impl;
+   vfs_iface.closedir        = retro_vfs_closedir_impl;
+   vfs_iface.stat_64         = vfs_stat_64;
+   vfs_iface.set_readonly    = retro_vfs_set_readonly_impl;
+   vfs_iface.get_mtime       = vfs_get_mtime;
+   vfs_iface.set_mtime       = vfs_set_mtime;
+   vfs_iface.dirent_stat     = retro_vfs_dirent_stat_impl;
+#ifdef HAVE_THREADS
+   vfs_main = sthread_get_current_thread_id();
+#endif
+   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.iface                      = &vfs_iface;
+   filestream_vfs_init(&info);
+   path_vfs_init(&info);
+   dirent_vfs_init(&info);
+}
+
+static bool task_any(retro_task_t *task, void *data)
+{
+   (void)task;
+   (void)data;
+   return true;
+}
+
+static bool queue_empty(void)
+{
+   task_finder_data_t find;
+   find.func     = task_any;
+   find.userdata = NULL;
+   return !task_queue_find(&find);
+}
+
+static void iterate_once(void)
+{
+   runloop_iterate();
+   task_queue_check();
+}
+
+/* Main loop passes until @done: 600 at most, not counting those that
+ * wait on a task (a worker runs when it is scheduled), 10 s of those */
+static bool run_until(bool (*done)(void))
+{
+   unsigned passes = 0;
+   unsigned waits  = 0;
+   while (!done() && passes < 600)
+   {
+      iterate_once();
+      if (!queue_empty() && waits < 10000)
+      {
+         retro_sleep(1);
+         waits++;
+      }
+      else
+         passes++;
+   }
+   return done();
+}
+
+static void queue_wait(void)
+{
+   run_until(queue_empty);
+}
+
+static bool content_running(void)
+{
+   return (content_get_flags() & CONTENT_ST_FLAG_IS_INITED)
+      && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY;
+}
+
+/* The content runs with its saves loaded */
+static bool session_ready(void)
+{
+   uint8_t hold = runloop_state_get_ptr()->save_load_hold;
+   return content_running() && !(hold & SAVE_LOAD_HOLD_DISCOVERY)
+      && hold != SAVE_LOAD_HOLD_PENDING;
+}
+
+static bool closed(void)
+{
+   return !content_running() && !runloop_state_get_ptr()->content_switching;
+}
+
+static void menu_on(void)
+{
+   if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   iterate_once();
+}
+
+/* <lane dir>/<stem>.bin loaded, as @bin; its saves loaded, its tasks
+ * done, the menu up */
+static void session_start(const char *stem, char *bin)
+{
+   content_ctx_info_t info;
+   char text[128];
+   path_mkdir(lane_dir);
+   snprintf(text, sizeof(text), "%s.bin", stem);
+   fill_pathname_join(bin, lane_dir, text, PATH_MAX_LENGTH);
+   snprintf(text, sizeof(text), "game %s", stem);
+   filestream_write_file(bin, text, (int64_t)strlen(text));
+   memset(&info, 0, sizeof(info));
+   /* A close leaves no core */
+   path_set(RARCH_PATH_CORE, core_path);
+   check(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
+         NULL, NULL), __LINE__, "%s did not start", bin);
+   run_until(session_ready);
+   check(session_ready(), __LINE__, "%s did not load", bin);
+   queue_wait();
+   menu_on();
+}
+
+static void session_close(void)
+{
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   check(closed(), __LINE__, "the content did not close");
+   queue_wait();
+}
+
+/* <@folder>/<@stem>.<@ext> holding the pattern, in @s */
+static void file_put(char *s, const char *folder, const char *stem,
+      const char *ext)
+{
+   char name[128];
+   path_mkdir(folder);
+   snprintf(name, sizeof(name), "%s.%s", stem, ext);
+   fill_pathname_join(s, folder, name, PATH_MAX_LENGTH);
+   filestream_write_file(s, pattern, SRM_SIZE);
+}
+
+/* A copy of @path */
+static void copy_make(const char *path, enum save_backup_reason reason)
+{
+   check(save_backups_copy_file_at(path, reason, true, NULL, NULL)
+         == SAVE_BACKUP_MADE, __LINE__, "no %s copy of %s",
+         save_backups_reason_name(reason), path);
+}
+
+/* An unsaved recovery file of @exp in <config>/recovery, in @s */
+static void unsaved_put(char *s, const char *exp, const char *stem)
+{
+   char name[256];
+   check(save_backups_place_dir(s, PATH_MAX_LENGTH, exp,
+         SAVE_BACKUPS_PLACE_CONFIG, false) > 0, __LINE__,
+         "no recovery folder for %s", exp);
+   path_mkdir(s);
+   snprintf(name, sizeof(name),
+         "%s - 2026-11-03 15-00-00 - 0001-kqmz - save_e2e - unsaved.srm",
+         stem);
+   fill_pathname_join(s, s, name, PATH_MAX_LENGTH);
+   filestream_write_file(s, pattern, SRM_SIZE);
+}
+
+/* The menu list a displaylist type builds, as the menu builds it */
+static file_list_t *build(enum menu_displaylist_ctl_state type,
+      const char *label)
+{
+   menu_displaylist_info_t info;
+   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   if (!list)
+      return NULL;
+   menu_displaylist_info_init(&info);
+   info.list  = list;
+   info.label = strdup(label);
+   info.path  = strdup("");
+   menu_displaylist_ctl(type, &info, config_get_ptr());
+   menu_displaylist_info_free(&info);
+   return list;
+}
+
+/* The Quick Menu; the main thread's file calls in its build in @calls */
+static file_list_t *quick_menu(unsigned *calls)
+{
+   file_list_t *list;
+   vfs_calls = 0;
+   list      = build(DISPLAYLIST_CONTENT_SETTINGS,
+         msg_hash_to_str(MENU_ENUM_LABEL_CONTENT_SETTINGS));
+   *calls    = vfs_calls;
+   return list;
+}
+
+/* @list's row labelled @label, -1 when none */
+static int row_of(const file_list_t *list, const char *label)
+{
+   size_t i;
+   for (i = 0; list && i < list->size; i++)
+      if (string_is_equal(list->list[i].label, label))
+         return (int)i;
+   return -1;
+}
+
+/* The Quick Menu lists Save Backups; its build made no file call */
+static bool entry_shown(const char *lane)
+{
+   unsigned calls;
+   file_list_t *list = quick_menu(&calls);
+   bool shown        = row_of(list, ENTRY_LABEL) >= 0;
+   check(list && list->size > 0, __LINE__, "%s: no Quick Menu", lane);
+   check(calls == 0, __LINE__, "%s: %u file calls in the Quick Menu build",
+         lane, calls);
+   file_list_free(list);
+   return shown;
+}
+
+/* One session per case: the entry only where there is something */
+static void lane_entry_shown_when_needed(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char found[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   /* The save alone, checked before anything writes it */
+   file_put(exp, saves_dir, "shown", "srm");
+   session_start("shown", bin);
+   check(!entry_shown("entry_shown_when_needed"), __LINE__,
+         "entry_shown_when_needed: a Save Backups row for a save alone");
+   session_close();
+
+   file_put(exp, saves_dir, "shown_copy", "srm");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   session_start("shown_copy", bin);
+   check(entry_shown("entry_shown_when_needed"), __LINE__,
+         "entry_shown_when_needed: no Save Backups row for a copy (count %u)",
+         (unsigned)save_find_count());
+   session_close();
+
+   file_put(exp, saves_dir, "shown_unsaved", "srm");
+   unsaved_put(rec, exp, "shown_unsaved");
+   session_start("shown_unsaved", bin);
+   check(entry_shown("entry_shown_when_needed"), __LINE__,
+         "entry_shown_when_needed: no Save Backups row for a recovery file "
+         "(count %u)", (unsigned)save_find_count());
+   session_close();
+   filestream_delete(rec);
+
+   file_put(found, other_saves, "shown_found", "srm");
+   session_start("shown_found", bin);
+   check(entry_shown("entry_shown_when_needed"), __LINE__,
+         "entry_shown_when_needed: no Save Backups row for a save found "
+         "elsewhere (count %u)", (unsigned)save_find_count());
+   session_close();
+
+   printf("[%s] entry_shown_when_needed\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A copy made while the content runs: the entry within 60 frames */
+static void lane_entry_after_copy(void)
+{
+   unsigned i;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   bool shown      = false;
+   unsigned before = failures;
+
+   file_put(exp, saves_dir, "after", "srm");
+   session_start("after", bin);
+   check(!entry_shown("entry_after_copy"), __LINE__,
+         "entry_after_copy: a Save Backups row before the copy");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   for (i = 0; i < 60 && !(shown = entry_shown("entry_after_copy")); i++)
+   {
+      iterate_once();
+      queue_wait();
+   }
+   check(shown, __LINE__, "entry_after_copy: no Save Backups row after %u "
+         "frames", i);
+   session_close();
+   printf("[%s] entry_after_copy\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Save Backups' list */
+static file_list_t *backups_list(void)
+{
+   return build(DISPLAYLIST_SAVE_BACKUPS, "deferred_save_backups_list");
+}
+
+/* Row @i's sublabel, as the menu asks for it, in @s */
+static void sublabel_of(file_list_t *list, size_t i, char *s, size_t len)
+{
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+      list->list[i].actiondata;
+   s[0] = '\0';
+   if (cbs && cbs->action_sublabel)
+      cbs->action_sublabel(list, list->list[i].type, (unsigned)i,
+            list->list[i].label, list->list[i].path, s, len);
+}
+
+/* Row @i is the section header @text, with no sublabel */
+static void check_header(file_list_t *list, size_t i, enum msg_hash_enums text)
+{
+   char sub[1024];
+   sublabel_of(list, i, sub, sizeof(sub));
+   check(   string_is_equal(list->list[i].path, msg_hash_to_str(text))
+         && list->list[i].type == MENU_INFO_MESSAGE && !*sub,
+         __LINE__, "sections_and_rows: row %u is \"%s\", type %u, "
+         "sublabel \"%s\"; want the header \"%s\"", (unsigned)i,
+         list->list[i].path, list->list[i].type, sub, msg_hash_to_str(text));
+}
+
+/* Row @i names @path in its label slot and on the sublabel's first
+ * line; its shown label ends with @end */
+static void check_row(file_list_t *list, size_t i, const char *path,
+      const char *end)
+{
+   char sub[1024];
+   const char *shown = list->list[i].path;
+   size_t len        = strlen(path);
+   size_t end_len    = strlen(end);
+   sublabel_of(list, i, sub, sizeof(sub));
+   check(   string_is_equal(list->list[i].label, path)
+         && !strncmp(sub, path, len) && sub[len] == '\n'
+         && strlen(shown) >= end_len
+         && string_is_equal(shown + strlen(shown) - end_len, end),
+         __LINE__, "sections_and_rows: row %u \"%s\" (%s), sublabel "
+         "\"%s\"; want %s, ending \"%s\"", (unsigned)i, shown,
+         list->list[i].label, sub, path, end);
+}
+
+/* A candidate and a state found elsewhere, two copies and a recovery
+ * file: three sections in order; with copies alone, one */
+static void lane_sections_and_rows(void)
+{
+   size_t i;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char cand[PATH_MAX_LENGTH];
+   char state[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char sub[1024];
+   char size[32];
+   file_list_t *list;
+   unsigned before = failures;
+
+   /* Two seconds apart: a copy's name has its time in seconds */
+   file_put(exp, saves_dir, "rows", "srm");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   retro_sleep(2000);
+   filestream_write_file(exp, changed, SRM_SIZE);
+   copy_make(exp, SAVE_BACKUP_REPLACED);
+   filestream_delete(exp);
+   file_put(cand, other_saves, "rows", "srm");
+   file_put(state, other_states, "rows", "state");
+   unsaved_put(rec, exp, "rows");
+   session_start("rows", bin);
+   list = backups_list();
+   check(list && list->size == 8, __LINE__,
+         "sections_and_rows: %u rows, want 8", list ? (unsigned)list->size : 0);
+   if (list && list->size == 8)
+   {
+      const struct save_listed_list *l = save_find_listed();
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
+      check_row(list, 1, cand, "Other Core");
+      check(string_is_equal(list->list[1].path, "Other Core")
+            && list->list[1].type == MENU_SETTING_ITEM_SAVE_BACKUP,
+            __LINE__, "sections_and_rows: the candidate shown as \"%s\", "
+            "type %u", list->list[1].path, list->list[1].type);
+      sublabel_of(list, 1, sub, sizeof(sub));
+      snprintf(size, sizeof(size), "%u B", (unsigned)SRM_SIZE);
+      check(strstr(strchr(sub, '\n') ? strchr(sub, '\n') : "", size) != NULL,
+            __LINE__, "sections_and_rows: no size in \"%s\"", sub);
+      check_row(list, 2, state, "Other Core");
+      check(list->list[2].type == 0, __LINE__,
+            "sections_and_rows: the state row has type %u",
+            list->list[2].type);
+      check_header(list, 3, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+      check(l && l->num_backups == 2, __LINE__,
+            "sections_and_rows: %u backups listed",
+            l ? (unsigned)l->num_backups : 0);
+      if (l && l->num_backups == 2)
+      {
+         check_row(list, 4, l->rows[0].path, " - replaced");
+         check_row(list, 5, l->rows[1].path, " - core-changed");
+      }
+      check_header(list, 6, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
+      check_row(list, 7, rec, "");
+      for (i = 0; i < list->size; i++)
+         check(   !strchr(list->list[i].path, '/')
+               && !strchr(list->list[i].path, '\\'), __LINE__,
+               "sections_and_rows: row %u shows a path: %s", (unsigned)i,
+               list->list[i].path);
+   }
+   file_list_free(list);
+   session_close();
+   filestream_delete(rec);
+
+   /* Copies alone: no Found Elsewhere */
+   file_put(exp, saves_dir, "copies", "srm");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   session_start("copies", bin);
+   list = backups_list();
+   check(list && list->size == 2, __LINE__,
+         "sections_and_rows: copies alone: %u rows, want 2",
+         list ? (unsigned)list->size : 0);
+   if (list && list->size == 2)
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+   file_list_free(list);
+   session_close();
+
+   printf("[%s] sections_and_rows\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The menu shows Save Backups' list, built */
+static bool list_open(void)
+{
+   const char *label            = NULL;
+   struct menu_state *menu_st   = menu_state_get_ptr();
+   file_list_t *selection       = MENU_LIST_GET_SELECTION(
+         menu_st->entries.list, 0);
+   menu_file_list_cbs_t *cbs    = selection && selection->size
+      ? (menu_file_list_cbs_t*)selection->list[0].actiondata : NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return string_is_equal(label, "deferred_save_backups_list")
+      && cbs && cbs->enum_idx == MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY;
+}
+
+/* Opened from the Quick Menu, its last row selected: deleting the
+ * newest copy takes a row away within 60 frames */
+static void lane_list_shrinks_while_open(void)
+{
+   int at;
+   unsigned i, calls;
+   size_t size = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char newest[PATH_MAX_LENGTH];
+   menu_file_list_cbs_t cbs;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *quick;
+   file_list_t *selection;
+   const struct save_listed_list *l;
+   unsigned before = failures;
+
+   file_put(exp, saves_dir, "shrink", "srm");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   retro_sleep(2000);
+   filestream_write_file(exp, changed, SRM_SIZE);
+   copy_make(exp, SAVE_BACKUP_REPLACED);
+   session_start("shrink", bin);
+   quick = quick_menu(&calls);
+   at    = row_of(quick, ENTRY_LABEL);
+   check(at >= 0, __LINE__, "list_shrinks_while_open: no Save Backups row");
+   if (at >= 0)
+   {
+      const char *label = quick->list[at].label;
+      memset(&cbs, 0, sizeof(cbs));
+      menu_cbs_init_bind_ok(&cbs, quick->list[at].path, label,
+            strlen(label), quick->list[at].type, (size_t)at, "", 0);
+      check(cbs.action_ok != NULL, __LINE__,
+            "list_shrinks_while_open: the entry has no OK");
+      if (cbs.action_ok)
+         cbs.action_ok(quick->list[at].path, label, quick->list[at].type,
+               (size_t)at, 0);
+      run_until(list_open);
+      check(list_open(), __LINE__, "list_shrinks_while_open: not opened");
+   }
+   file_list_free(quick);
+   selection = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   l         = save_find_listed();
+   if (list_open() && l && l->num_backups == 2)
+   {
+      size                   = selection->size;
+      menu_st->selection_ptr = size - 1;
+      strlcpy(newest, l->rows[0].path, sizeof(newest));
+      check(filestream_delete(newest) == 0, __LINE__,
+            "list_shrinks_while_open: %s not deleted", newest);
+      save_backups_changed();
+      for (i = 0; i < 60 && selection->size == size; i++)
+      {
+         iterate_once();
+         queue_wait();
+         selection = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      }
+      check(   selection->size == size - 1
+            && menu_st->selection_ptr < selection->size, __LINE__,
+            "list_shrinks_while_open: %u rows after %u frames (want %u), "
+            "selection %u", (unsigned)selection->size, i,
+            (unsigned)size - 1, (unsigned)menu_st->selection_ptr);
+   }
+   else
+      check(false, __LINE__, "list_shrinks_while_open: %u backups listed",
+            l ? (unsigned)l->num_backups : 0);
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   printf("[%s] list_shrinks_while_open\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+#define LANE(name) { #name, lane_##name }
+
+static const struct
+{
+   const char *name;
+   void (*run)(void);
+} lanes[] = {
+   LANE(entry_shown_when_needed),
+   LANE(entry_after_copy),
+   LANE(sections_and_rows),
+   LANE(list_shrinks_while_open)
+};
+
+/* @path's file copied to @to */
+static bool file_copy(const char *path, const char *to)
+{
+   int64_t len = 0;
+   void *buf   = NULL;
+   bool ok     = filestream_read_file(path, &buf, &len)
+      && filestream_write_file(to, buf, len);
+   free(buf);
+   return ok;
+}
+
+/* An installed core of system "Save Test": @name_libretro, from @from
+ * (an empty file when NULL), and its info file naming @corename */
+static bool core_install(const char *cores, const char *infos,
+      const char *name, const char *corename, const char *from, char *s)
+{
+   char file[PATH_MAX_LENGTH];
+   char text[256];
+   snprintf(text, sizeof(text), "%s_libretro%s", name, CORE_EXT);
+   fill_pathname_join(s, cores, text, PATH_MAX_LENGTH);
+   if (from ? !file_copy(from, s) : !filestream_write_file(s, "", 0))
+      return false;
+   snprintf(text, sizeof(text), "%s_libretro.info", name);
+   fill_pathname_join(file, infos, text, sizeof(file));
+   snprintf(text, sizeof(text),
+         "corename = \"%s\"\nsystemname = \"Save Test\"\n"
+         "supported_extensions = \"bin\"\n", corename);
+   return filestream_write_file(file, text, (int64_t)strlen(text));
+}
+
+int main(int argc, char *argv[])
+{
+   size_t i;
+   char path[PATH_MAX_LENGTH];
+   char cores[PATH_MAX_LENGTH];
+   char infos[PATH_MAX_LENGTH];
+   char saves[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   char cfg_path[PATH_MAX_LENGTH];
+   char bin[PATH_MAX_LENGTH];
+   char *rarch_argv[8] = {0};
+   int rarch_argc      = 0;
+   const char *only    = NULL;
+   bool ran            = false;
+   FILE *f;
+
+   if (argc < 2)
+   {
+      fprintf(stderr, "usage: %s <empty run dir> [--lane <name>]\n",
+            argv[0]);
+      return 2;
+   }
+   for (i = 2; i + 1 < (size_t)argc; i++)
+      if (string_is_equal(argv[i], "--lane"))
+         only = argv[++i];
+   strlcpy(run_dir, argv[1], sizeof(run_dir));
+   path_mkdir(run_dir);
+   path_resolve_realpath(run_dir, sizeof(run_dir), true);
+   fill_pathname_join(saves, run_dir, "saves", sizeof(saves));
+   if (path_is_directory(saves))
+   {
+      fprintf(stderr, "FAIL: %s is not empty\n", run_dir);
+      return 2;
+   }
+   for (i = 0; i < SRM_SIZE; i++)
+   {
+      pattern[i] = (unsigned char)(i ^ 0x5c);
+      changed[i] = (unsigned char)(i ^ 0xa3);
+   }
+
+   fill_pathname_join(cores, run_dir, "cores", sizeof(cores));
+   fill_pathname_join(infos, run_dir, "info", sizeof(infos));
+   fill_pathname_join(states, run_dir, "states", sizeof(states));
+   path_mkdir(cores);
+   path_mkdir(infos);
+   fill_pathname_join(saves_dir, saves, "save_e2e", sizeof(saves_dir));
+   fill_pathname_join(other_saves, saves, "Other Core", sizeof(other_saves));
+   fill_pathname_join(other_states, states, "Other Core",
+         sizeof(other_states));
+   path_mkdir(saves_dir);
+
+   /* The core built next to this binary */
+   fill_pathname_basedir(path, argv[0], sizeof(path));
+   fill_pathname_join(path, path, "save_e2e_core.so", sizeof(path));
+   if (     !core_install(cores, infos, "save_e2e", "save_e2e", path,
+               core_path)
+         || !core_install(cores, infos, "other_core", "Other Core", NULL,
+               bin))
+   {
+      fprintf(stderr, "FAIL: could not install the cores from %s\n", path);
+      return 1;
+   }
+
+   fill_pathname_join(cfg_path, run_dir, "harness.cfg", sizeof(cfg_path));
+   if (!(f = fopen(cfg_path, "wb")))
+      return 1;
+   fprintf(f, "video_driver = \"null\"\n");
+   fprintf(f, "audio_driver = \"null\"\n");
+   fprintf(f, "audio_enable = \"false\"\n");
+   fprintf(f, "input_driver = \"null\"\n");
+   fprintf(f, "input_joypad_driver = \"test\"\n");
+   fprintf(f, "midi_driver = \"null\"\n");
+   fprintf(f, "microphone_driver = \"null\"\n");
+   fprintf(f, "menu_driver = \"rgui\"\n");
+   fprintf(f, "video_threaded = \"false\"\n");
+   fprintf(f, "pause_nonactive = \"false\"\n");
+   fprintf(f, "menu_pause_libretro = \"false\"\n");
+   fprintf(f, "config_save_on_exit = \"false\"\n");
+   fprintf(f, "libretro_directory = \"%s\"\n", cores);
+   fprintf(f, "libretro_info_path = \"%s\"\n", infos);
+   fprintf(f, "core_info_cache_enable = \"false\"\n");
+   fprintf(f, "savefile_directory = \"%s\"\n", saves);
+   fprintf(f, "savestate_directory = \"%s\"\n", states);
+   fprintf(f, "sort_savefiles_enable = \"true\"\n");
+   fprintf(f, "sort_savestates_enable = \"true\"\n");
+   fprintf(f, "sort_savefiles_by_content_enable = \"false\"\n");
+   fprintf(f, "sort_savestates_by_content_enable = \"false\"\n");
+   fprintf(f, "savestate_auto_save = \"false\"\n");
+   fprintf(f, "savestate_auto_load = \"false\"\n");
+   fprintf(f, "autosave_interval = \"0\"\n");
+   fprintf(f, "core_assets_directory = \"%s/assets\"\n", run_dir);
+   fclose(f);
+   /* The recovery folder under the run dir, not the user's */
+   fill_pathname_join(path, run_dir, "config", sizeof(path));
+   env_set("XDG_CONFIG_HOME", path);
+
+   config_file_set_io_default(config_file_io_filestream());
+   rtime_init();
+   retroarch_config_init();
+   retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
+   frontend_driver_init_first(NULL);
+   runloop_msg_queue_init();
+
+   rarch_argv[rarch_argc++] = (char*)"retroarch";
+   rarch_argv[rarch_argc++] = (char*)"--config";
+   rarch_argv[rarch_argc++] = cfg_path;
+   if (getenv("HARNESS_VERBOSE"))
+      rarch_argv[rarch_argc++] = (char*)"-v";
+
+   /* No playlist folder in the current directory, and no history */
+   retroarch_user_dirs_hold();
+   if (!retroarch_main_init(rarch_argc, rarch_argv))
+   {
+      fprintf(stderr, "FAIL: retroarch_main_init failed\n");
+      return 1;
+   }
+   run_until(queue_empty);
+   vfs_install();
+   vfs_calls = 0;
+   path_is_valid(cfg_path);
+   check(vfs_calls == 1, __LINE__, "the file call counter saw %u calls of 1",
+         vfs_calls);
+
+   /* A first load sets the copy folders the lanes' copies go to */
+   fill_pathname_join(lane_dir, run_dir, "first", sizeof(lane_dir));
+   session_start("first", bin);
+   session_close();
+
+   for (i = 0; i < sizeof(lanes) / sizeof(lanes[0]); i++)
+   {
+      if (only && !string_is_equal(only, lanes[i].name))
+         continue;
+      fill_pathname_join(lane_dir, run_dir, lanes[i].name, sizeof(lane_dir));
+      lanes[i].run();
+      ran = true;
+   }
+   check(ran, __LINE__, "no lane named %s", only ? only : "");
+
+   main_exit(NULL);
+   if (failures)
+   {
+      fprintf(stderr, "%u failure(s)\n", failures);
+      return 1;
+   }
+   printf("all lanes pass\n");
+   return 0;
+}

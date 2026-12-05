@@ -12409,6 +12409,7 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL:
          case MENU_SETTING_ITEM_CORE_RESTORE_BACKUP:
          case MENU_SETTING_ITEM_CORE_DELETE_BACKUP:
+         case MENU_SETTING_ITEM_SAVE_BACKUP:
             /* None of these entries have icons - catch them
              * here (and leave icon_texture_index/icon_type
              * set to the default 'disabled' state) to avoid
@@ -12648,6 +12649,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SAVE_BACKUPS_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_SAVE_STATE;
