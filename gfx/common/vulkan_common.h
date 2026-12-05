@@ -596,6 +596,10 @@ typedef struct gfx_ctx_vulkan_data
     * present; NULL otherwise. Used to signal SMPTE-2086 mastering-display
     * metadata to the compositor after (re)creating an HDR swapchain. */
    PFN_vkSetHdrMetadataEXT set_hdr_metadata;
+   /* The HDR fallback last warned of, (asked << 2) | made; 0 for none. */
+   uint8_t hdr_fallback_warned;
+   /* vulkan_hdr_surface_serves() of the swapchain; 0 for none known. */
+   uint8_t hdr_serves;
 #endif
 } gfx_ctx_vulkan_data_t;
 
@@ -823,6 +827,10 @@ enum vulkan_output_flags
    VK_OUTPUT_FLAG_FENCE_PENDING      = (1 << 6)
 };
 
+/* vulkan_output_t::hdr_listed */
+#define VULKAN_OUTPUT_LISTS_HDR10 1
+#define VULKAN_OUTPUT_LISTS_SCRGB 2
+
 /* The caller's render pass for a swapchain in @format, VK_NULL_HANDLE
  * for none */
 typedef VkRenderPass (*vulkan_output_pass_t)(void *data, VkFormat format);
@@ -867,6 +875,12 @@ typedef struct vulkan_output
    /* The display's peak for the metadata, set by the caller; 0 for
     * 1000 nits */
    float peak_nits;
+   /* The HDR mode its display asks for, set by the caller: 0 SDR,
+    * 1 HDR10, 2 scRGB */
+   unsigned hdr_mode_wanted;
+   /* VULKAN_OUTPUT_LISTS_*: the HDR pairs the surface listed when the
+    * swapchain was last made */
+   uint8_t hdr_listed;
 #endif
    /* The main window's 10-bit SDR option, set by the caller */
    bool sdr_10bit;
@@ -874,12 +888,13 @@ typedef struct vulkan_output
 
 /* @output's surface, from @display and @surface as
  * vulkan_surface_create() takes them, and a swapchain of @dims (or of
- * the surface's own extent): in @owner's swapchain format; when
- * @owner's output is HDR, in its format and colour space where the
- * surface lists them, else in SDR. MAILBOX where the surface offers
- * it, else FIFO. @output is zeroed by the caller, with pass_for,
- * pass_data, set_hdr_metadata, peak_nits and sdr_10bit set. False when
- * it can't be made; retire still frees what was. */
+ * the surface's own extent): in the HDR mode hdr_mode_wanted asks,
+ * else the other one, where the surface lists it; else in SDR, in
+ * @owner's swapchain format when @owner's output is SDR. MAILBOX
+ * where the surface offers it, else FIFO. @output is zeroed by the
+ * caller, with pass_for, pass_data, set_hdr_metadata, peak_nits,
+ * hdr_mode_wanted and sdr_10bit set. False when it can't be made;
+ * retire still frees what was. */
 bool vulkan_output_create(vulkan_output_t *output,
       vulkan_context_t *owner, enum vulkan_wsi_type type,
       void *display, void *surface, unsigned dims);
@@ -915,6 +930,16 @@ void vulkan_debug_mark_memory(VkDevice device, VkDeviceMemory memory);
 
 #ifdef VULKAN_HDR_SWAPCHAIN
 bool vulkan_is_hdr10_format(VkFormat format);
+
+/* Warns once per driver init or change of outcome that the main
+ * surface makes HDR mode @asked as @made */
+void vulkan_hdr_fallback_warn(gfx_ctx_vulkan_data_t *vk,
+      unsigned asked, unsigned made);
+
+/* @vk's device's vkSetHdrMetadataEXT where it may be called, else NULL:
+ * for any of its swapchains, each sending it only in HDR10 */
+PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_device_entry(
+      const gfx_ctx_vulkan_data_t *vk);
 
 /* @vk's vkSetHdrMetadataEXT where its HDR10 swapchain takes metadata,
  * else NULL */

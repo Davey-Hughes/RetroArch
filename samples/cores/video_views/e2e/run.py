@@ -463,20 +463,59 @@ SECOND_OUTPUT_HDR10 = '[Vulkan] Second output: HDR10'
 WINDOW_NOT_DRAWN = "A screen window can't be drawn"
 # The X window x11_video_window_create() makes for screen 2.
 SCREEN2_WINDOW = b'RetroArch - Screen 2'
+# The fake HDR layer's line once screen 2's window, the second surface
+# made, has presented a frame
+WINDOW_PRESENTED = 'fake-hdr: surface 2 presented'
 # The HDR10 pairs on the main window's surface only, so a screen
 # window's output is SDR.
 SDR_WINDOWS = {'FAKE_HDR_FIRST_SURFACE_ONLY': '1'}
+# Two monitors side by side: RA-A, the main window's, and RA-B, which
+# screen 2's window is put on.
+TWO_MONITORS = (('RA-A', 0), ('RA-B', W))
+RA_B_WINDOW = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+               'video_screen2_display': 'RA-B'}
+# What the driver logs once per init, with the swapchain it made.
+DRIVER_INIT = '[Vulkan] Source is '
+# Video > HDR's mode, and RA-B's own mode and Brightness on its display
+# page: the titles of the menu's lists down to the entry, and the
+# entry's label.
+VIDEO_HDR_MODE = (('Settings', 'Video', 'HDR'), 'HDR')
+RA_B_HDR_MODE = (('Settings', 'Video', 'HDR', 'RA-B'), 'HDR Mode')
+RA_B_BRIGHTNESS = (('Settings', 'Video', 'HDR', 'RA-B'), 'Brightness')
+# A change that leaves the main window's scRGB swapchain as it is, and
+# one that leaves a screen window's output as it is, its swapchain
+# included.
+MAIN_KEPT = {DRIVER_INIT: 0, 'fake-hdr: scRGB swapchain': 0}
+WINDOW_KEPT = {DRIVER_INIT: 0, 'Second output:': 0, 'fake-hdr: surface': 0,
+               'fake-hdr: swapchain': 0}
+# A screen window's output rebuilt in another format on the surface it
+# has: its swapchain made again once, no surface, no driver init.
+WINDOW_REBUILT = {DRIVER_INIT: 0, 'Second output:': 1, 'fake-hdr: surface': 0,
+                  'fake-hdr: swapchain': 1}
+# Each swapchain the fake layer makes: its handle, its surface's number,
+# its format and the oldSwapchain it was given.
+SWAPCHAIN_MADE = re.compile(
+    r'fake-hdr: swapchain (\w+) on surface (\d+), format (\d+), old (\w+)')
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
 # RetroArch's), raw (points are the PQ codes' top bytes, not decoded),
 # game and composite (whether the HDR game pass and composite are taken:
 # True and menu by default), log (lines the log holds, in order), absent
-# (lines it does not hold), after (a line the screenshot waits for) and
+# (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()). The fake layer's own lines, and the log and after of
-# a case whose env sets one of its FAKE_HDR_ knobs, are checked on Xvfb
-# only, where the layer is.
+# window_errors()), window_white (the paper white those are encoded at,
+# 203 by default), surface ('scrgb' when the main window's surface
+# offers scRGB only, so its swapchain is the fake layer's scRGB one)
+# and monitors (the Xvfb screen split into (name, x) monitors; the case
+# runs on Xvfb only), flips (menu presses and the log lines each must
+# add, as flip_errors() takes them; Xvfb only), chained (the fake
+# layer's number of a surface whose swapchains must each hand over the
+# one before it, across a change of format: see chain_errors(); Xvfb
+# only).
+# The fake layer's own lines, and the log, after and absent (but
+# WINDOW_NOT_DRAWN) of a case whose env sets one of its FAKE_HDR_ knobs,
+# are checked on Xvfb only, where the layer is.
 HDR_CASES = [
     ('hdr-preset-menu-sbs', '3ds',
      {'video_stereo_mode': '2', 'video_shader_enable': 'true',
@@ -544,10 +583,214 @@ HDR_CASES = [
      # run.log, then retroarch.log
      {'env': {'FAKE_HDR_DROP_AFTER': '120'},
       'log': ['fake-hdr: HDR10 dropped', SECOND_OUTPUT_HDR10,
-              'HDR10 not available on this surface, falling back.',
+              'HDR10 not available on this surface, using SDR.',
               SECOND_OUTPUT_SDR],
       'absent': [WINDOW_NOT_DRAWN], 'game': False,
-      'after': 'HDR10 not available on this surface, falling back.'}),
+      'after': 'HDR10 not available on this surface, using SDR.'}),
+    # HDR10 asked where every surface offers scRGB only, as on the AYN
+    # Thor: both outputs come up scRGB, the window encodes for its own.
+    ('hdr-window-scrgb-fallback', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SCRGB_ONLY': '1'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: scRGB swapchain', 'fake-hdr: scRGB swapchain',
+              'HDR10 not available on this surface, using scRGB.',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR',
+                 'HDR game pass: mode 1'],
+      'game': False,
+      'after': '[Vulkan] Second output: scRGB'}),
+    # Screen 2's window on RA-B, whose slot has paper white 400: its PQ
+    # codes are 400 nits' while the main window, on RA-A with no slot,
+    # keeps Video > HDR's 203. Its stock screen goes straight in.
+    ('hdr-window-own-brightness', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0, 'game': False}),
+    # The same through the threaded wrapper's redraw.
+    ('hdr-window-own-brightness-threaded', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400',
+          video_threaded='true'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0, 'game': False}),
+    # A preset's screen on RA-B: drawn in the window's FP16 image, then
+    # encoded by its own HDR pass at RA-B's paper white.
+    ('hdr-preset-window-own-brightness', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_paper_white_nits='400',
+          video_shader_enable='true'),
+     [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'), 'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: HDR10 swapchain', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'window': [(800, 480, YELLOW)],
+      'window_white': 400.0}),
+    # scRGB asked where the main window's surface offers it and the
+    # window's HDR10 only: the main window is scRGB, the window HDR10.
+    ('hdr-window-scrgb-main-hdr10', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_hdr_mode': '2'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'scrgb,hdr10'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: surface 1 lists scrgb', 'fake-hdr: scRGB swapchain',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)], 'game': False}),
+    # The same with a preset: the HDR10 window's screen drawn in its FP16
+    # image and encoded by HDR10's own HDR pass beside the scRGB main
+    # window's.
+    ('hdr-preset-window-scrgb-main-hdr10', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_hdr_mode': '2', 'video_shader_enable': 'true'}, [],
+     # run.log, then retroarch.log
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'env': {'FAKE_HDR_SURFACES': 'scrgb,hdr10'}, 'surface': 'scrgb',
+      'log': ['fake-hdr: surface 1 lists scrgb', 'fake-hdr: scRGB swapchain',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # HDR10 asked where the window's surface offers scRGB only: the
+    # window is scRGB beside the HDR10 main window.
+    ('hdr-window-hdr10-on-scrgb', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'log': ['fake-hdr: surface 1 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              'fake-hdr: surface 2 lists scrgb', 'fake-hdr: scRGB swapchain',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'], 'game': False}),
+    # Screen 2's window on RA-B, whose slot turns HDR off: SDR there,
+    # though its surface lists HDR10, while the main window keeps it.
+    ('hdr-window-display-off', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='0'),
+     [(800, 480, GREEN)],
+     {'monitors': TWO_MONITORS,
+      'log': ['fake-hdr: surface 2 lists hdr10', SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN, SECOND_OUTPUT_HDR10], 'game': False}),
+    # Video > HDR Off and RA-B's slot HDR10, as on a desk with one HDR
+    # monitor: the main window is SDR, its chains made without HDR, and
+    # screen 2's window on RA-B encodes HDR10. No main points: the main
+    # window is 10-bit SDR.
+    ('hdr-window-display-hdr10', 'ds',
+     dict(RA_B_WINDOW, video_hdr_mode='0', video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='1'), [],
+     {'monitors': TWO_MONITORS, 'game': None, 'composite': None,
+      'log': ['fake-hdr: HDR10 swapchain', SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # HDR10 asked where the main window's surface offers SDR only and the
+    # window's HDR10: the main window falls back to SDR, the window draws
+    # its screen into an image of its own and encodes it in HDR10. No
+    # main points: the main window is then 10-bit SDR.
+    ('hdr-window-sdr-main', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # The same through the threaded video wrapper.
+    ('hdr-window-sdr-main-threaded', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_threaded': 'true'}, [],
+     # run.log, then retroarch.log
+     {'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # The same with a preset: its chain draws the window's screen into
+    # an image in the main window's format, which the window's own HDR
+    # pass encodes in HDR10.
+    ('hdr-preset-window-sdr-main', 'ds',
+     {'video_windows_enable': 'true', 'video_stereo_mode': '0',
+      'video_shader_enable': 'true'}, [],
+     # run.log, then retroarch.log
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'env': {'FAKE_HDR_SURFACES': 'sdr,hdr10'}, 'game': None,
+      'composite': None,
+      'log': ['fake-hdr: surface 1 lists sdr',
+              'fake-hdr: surface 2 lists hdr10', 'fake-hdr: HDR10 swapchain',
+              '[Vulkan] HDR10 not available on this surface, using SDR.',
+              SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN, 'Second output: SDR'],
+      'window': [(800, 480, YELLOW)]}),
+    # Video > HDR's mode changed while the surface offers scRGB only, as
+    # on the AYN Thor: HDR10 and scRGB make the same swapchain, so the
+    # driver is not restarted for either, nor the swapchain made again;
+    # Off restarts it once, in SDR.
+    ('hdr-mode-kept', 'ds', {'video_stereo_mode': '0', 'menu_driver': 'rgui'},
+     [],
+     {'env': {'FAKE_HDR_SCRGB_ONLY': '1'}, 'surface': 'scrgb',
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: scRGB swapchain', DRIVER_INIT],
+      'after': 'fake-hdr: scRGB swapchain',
+      'flips': [(VIDEO_HDR_MODE, 'right', 'scRGB', MAIN_KEPT),
+                (VIDEO_HDR_MODE, 'left', 'HDR10', MAIN_KEPT),
+                (VIDEO_HDR_MODE, 'left', 'Off',
+                 {DRIVER_INIT: 1, 'swapchain SDR.': 1,
+                  'fake-hdr: scRGB swapchain': 0})]}),
+    # The same through the threaded video wrapper.
+    ('hdr-mode-kept-threaded', 'ds',
+     {'video_stereo_mode': '0', 'video_threaded': 'true',
+      'menu_driver': 'rgui'}, [],
+     {'env': {'FAKE_HDR_SCRGB_ONLY': '1'}, 'surface': 'scrgb',
+      'game': None, 'composite': None,
+      'log': ['fake-hdr: scRGB swapchain', DRIVER_INIT],
+      'after': 'fake-hdr: scRGB swapchain',
+      'flips': [(VIDEO_HDR_MODE, 'right', 'scRGB', MAIN_KEPT),
+                (VIDEO_HDR_MODE, 'left', 'HDR10', MAIN_KEPT),
+                (VIDEO_HDR_MODE, 'left', 'Off',
+                 {DRIVER_INIT: 1, 'swapchain SDR.': 1,
+                  'fake-hdr: scRGB swapchain': 0})]}),
+    # Screen 2's window on RA-B, whose surface offers scRGB only: its
+    # output stays as RA-B's Brightness changes, and as its page asks
+    # scRGB, HDR10, Default (Video > HDR's HDR10) by turns. Off and then
+    # scRGB each make its swapchain again on the same surface, handing
+    # over the old one. The main window, on RA-A, is not restarted.
+    ('hdr-window-mode-kept', 'ds',
+     dict(RA_B_WINDOW, video_hdr_display1_name='RA-B',
+          video_hdr_display1_mode='1', menu_driver='rgui'), [],
+     # run.log, then retroarch.log
+     {'monitors': TWO_MONITORS, 'env': {'FAKE_HDR_SURFACES': 'hdr10,scrgb'},
+      'game': False, 'composite': None,
+      'log': ['fake-hdr: surface 2 lists scrgb',
+              '[Vulkan] Second output: scRGB'],
+      'absent': [WINDOW_NOT_DRAWN, 'fake-hdr: surface 3'],
+      'after': '[Vulkan] Second output: scRGB',
+      'chained': 2,
+      'flips': [(RA_B_BRIGHTNESS, 'right', '200', WINDOW_KEPT),
+                (RA_B_BRIGHTNESS, 'right', '210', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'left', 'HDR10', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'left', 'Default', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'HDR10', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'scRGB', WINDOW_KEPT),
+                (RA_B_HDR_MODE, 'right', 'Off',
+                 dict(WINDOW_REBUILT, **{SECOND_OUTPUT_SDR: 1})),
+                (RA_B_HDR_MODE, 'left', 'scRGB',
+                 dict(WINDOW_REBUILT,
+                      **{'[Vulkan] Second output: scRGB': 1}))]}),
 ]
 # (game, composite) for the other cases that check the HDR passes they
 # take; the runs made from a case (crop-threaded-menu-0,
@@ -700,10 +943,11 @@ def pq16_to_srgb8(code16, bt2020):
                  for v in lin)
 
 
-def srgb8_to_pq10(rgb):
-    """The 10-bit codes HDR10 encodes an SDR colour (r, g, b) as:
-    pq16_to_srgb8() backwards."""
-    white = float(HDR10_SETTINGS['video_hdr_paper_white_nits'])
+def srgb8_to_pq10(rgb, white=None):
+    """The 10-bit codes HDR10 encodes an SDR colour (r, g, b) as, at paper
+    white nits (Video > HDR's by default): pq16_to_srgb8() backwards."""
+    if white is None:
+        white = float(HDR10_SETTINGS['video_hdr_paper_white_nits'])
     lin = [(c / 255) ** 2.4 for c in rgb]
     lin = [sum(m * v for m, v in zip(row, lin)) for row in BT709_TO_2020]
     codes = []
@@ -733,6 +977,112 @@ def send(cmd, port):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.sendto(cmd.encode(), ('127.0.0.1', port))
     s.close()
+
+
+def menu_listing(reply):
+    """A MENU reply's title and entries, {label: (index, value)}."""
+    title, rows = None, {}
+    for line in reply.splitlines():
+        if title is None and line.startswith('MENU '):
+            title = line[5:]
+        cols = line.split('\t')
+        if len(cols) == 3 and cols[0].isdigit():
+            rows[cols[1]] = (int(cols[0]), cols[2])
+    return title, rows
+
+
+def menu_named(name, text):
+    """Whether a menu title or entry is name: a display's has its size
+    after it."""
+    return text == name or (text or '').startswith(name + ' (')
+
+
+def menu_press(port, d, path, label, action):
+    """Opens the menu, goes down to the list titled path[-1] through the
+    lists path names, presses action (left or right) on its entry label
+    and gives that entry's value after it. The MENU commands and their
+    replies go to d/menu.log."""
+    def ask(line):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.settimeout(10)
+            s.sendto((line + '\n').encode(), ('127.0.0.1', port))
+            reply = s.recv(65536).decode('utf-8', errors='replace')
+        finally:
+            s.close()
+        with open(os.path.join(d, 'menu.log'), 'a') as f:
+            f.write('> %s\n%s\n' % (line, reply))
+        return reply
+
+    def listing():
+        reply = ask('MENU show from 0')
+        title, rows = menu_listing(reply)
+        more = re.search(r'^MORE (\d+)$', reply, re.M)
+        while more:
+            reply = ask('MENU show from ' + more.group(1))
+            rows.update(menu_listing(reply)[1])
+            more = re.search(r'^MORE (\d+)$', reply, re.M)
+        return title, rows
+
+    ask('MENU open')
+    for _ in range(3 * len(path) + 3):
+        title, rows = listing()
+        if menu_named(path[-1], title) and label in rows:
+            ask('MENU %s %d' % (action, rows[label][0]))
+            return listing()[1].get(label, (0, None))[1]
+        at = [i + 1 for i, name in enumerate(path) if menu_named(name, title)]
+        down = [row for row in rows
+                if at and at[-1] < len(path) and menu_named(path[at[-1]], row)
+                or not at and menu_named(path[0], row)]
+        if down:
+            ask('MENU a %d' % rows[down[0]][0])
+        else:
+            ask('MENU b')
+    raise RuntimeError('no "%s" under %s' % (label, ' > '.join(path)))
+
+
+def log_sizes(d):
+    """How far run.log and retroarch.log have got."""
+    return [os.path.getsize(os.path.join(d, name))
+            if os.path.exists(os.path.join(d, name)) else 0
+            for name in ('run.log', 'retroarch.log')]
+
+
+def log_since(d, sizes):
+    """What run.log and retroarch.log have had since sizes, one after
+    the other."""
+    text = ''
+    for name, size in zip(('run.log', 'retroarch.log'), sizes):
+        path = os.path.join(d, name)
+        if os.path.exists(path):
+            with open(path, errors='replace') as f:
+                f.seek(size)
+                text += f.read()
+    return text
+
+
+def flip_errors(port, d, flips):
+    """Each of flips, ((path, label), action, value, counts), pressed in
+    the menu in turn: the entry must then show value, and the logs must
+    gain each line of counts that many times before the next."""
+    errors = []
+    for (path, label), action, value, counts in flips:
+        sizes = log_sizes(d)
+        try:
+            got = menu_press(port, d, path, label, action)
+        except (OSError, RuntimeError) as e:
+            return errors + ['%s %s: %s (see menu.log)' % (label, action, e)]
+        if got != value:
+            return errors + ['%s %s gave %s, not %s (see menu.log)'
+                             % (label, action, got, value)]
+        time.sleep(max(SETTLE, 2.0))
+        text = log_since(d, sizes)
+        for line in sorted(counts):
+            if text.count(line) != counts[line]:
+                errors.append('%s %s: "%s" logged %d times, not %d'
+                              % (label, value, line, text.count(line),
+                                 counts[line]))
+    return errors
 
 
 # Ports and displays handed to cases running side by side.
@@ -985,16 +1335,18 @@ def hdr_passes(name):
     return HDR_PASSES[max(found, key=len)] if found else (None, None)
 
 
-def hdr_errors(d, game, composite):
+def hdr_errors(d, game, composite, surface=None):
     """A run with HDR10 output must have it (on Xvfb the fake layer logs
-    its HDR10 swapchain), log no validation error and log each pass's
-    mode once, not per frame (no case changes it mid-run). game and
-    composite say whether it takes the HDR game pass and composite;
-    None checks neither way."""
+    its HDR10 swapchain, or its scRGB one when surface is 'scrgb'), log
+    no validation error and log each pass's mode once, not per frame (no
+    case changes it mid-run). game and composite say whether it takes
+    the HDR game pass and composite; None checks neither way."""
     text = log_text(d)
     errors = []
-    if XVFB and 'fake-hdr: HDR10 swapchain' not in text:
-        errors.append('no HDR10 swapchain was created (fell back to SDR?)')
+    swapchain = 'scRGB' if surface == 'scrgb' else 'HDR10'
+    if XVFB and 'fake-hdr: %s swapchain' % swapchain not in text:
+        errors.append('no %s swapchain was created (fell back to SDR?)'
+                      % swapchain)
     vuids = {}
     for line in text.splitlines():
         if 'Validation Error' in line:
@@ -1199,12 +1551,13 @@ def release_display(display):
         TAKEN_DISPLAYS.discard(int(display.lstrip(':')))
 
 
-def xvfb_start(env, depth=24):
-    """An Xvfb of the window's size: its process and DISPLAY."""
+def xvfb_start(env, depth=24, width=W):
+    """An Xvfb of the window's height, width wide: its process and
+    DISPLAY."""
     n = free_display()
     # A client disconnect must not reset the server during startup.
     p = subprocess.Popen(['Xvfb', ':%d' % n, '-screen', '0',
-                          '%dx%dx%d' % (W, H, depth), '-nolisten', 'tcp',
+                          '%dx%dx%d' % (width, H, depth), '-nolisten', 'tcp',
                           '-noreset'],
                          stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, env=env,
@@ -1276,11 +1629,9 @@ class XImage(ctypes.Structure):
                 ('blue_mask', ctypes.c_ulong)]
 
 
-def window_errors(display, points):
-    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
-    display, read as the 10-bit codes its swapchain wrote there: each
-    colour is wanted PQ-encoded, as the main window's HDR10 has it, or
-    as sRGB codes for a point (x, y, colour, 'sdr')."""
+def x11_lib():
+    """libX11, its calls the window checks make typed, with errors
+    ignored."""
     x11 = ctypes.CDLL('libX11.so.6')
     x11.XOpenDisplay.restype = ctypes.c_void_p
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -1302,27 +1653,50 @@ def window_errors(display, points):
     x11.XGetPixel.argtypes = [ctypes.POINTER(XImage), ctypes.c_int,
                               ctypes.c_int]
     x11.XDestroyImage.argtypes = [ctypes.POINTER(XImage)]
+    x11.XTranslateCoordinates.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
+        ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong)]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                ctypes.c_int]
     x11.XFree.argtypes = [ctypes.c_void_p]
+    x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XSetErrorHandler(ctypes.cast(X_IGNORE_ERRORS, ctypes.c_void_p))
+    return x11
+
+
+def screen2_window(x11, dpy):
+    """Screen 2's window on dpy, None when it has none."""
+    unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
+    count, win = ctypes.c_uint(), None
+    if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
+                      ctypes.byref(unused), ctypes.byref(unused),
+                      ctypes.byref(kids), ctypes.byref(count)):
+        for i in range(count.value):
+            name = ctypes.c_char_p()
+            if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
+                if name.value == SCREEN2_WINDOW:
+                    win = kids[i]
+                x11.XFree(name)
+        if kids:
+            x11.XFree(kids)
+    return win
+
+
+def window_errors(display, points, paper_white=203.0):
+    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
+    display, read as the 10-bit codes its swapchain wrote there: each
+    colour is wanted PQ-encoded at paper_white nits, or as sRGB codes
+    for a point (x, y, colour, 'sdr')."""
+    x11 = x11_lib()
     dpy = x11.XOpenDisplay(display.encode())
     if not dpy:
         return ["can't open %s for screen 2's window" % display]
     errors = []
     try:
-        unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
-        count, win = ctypes.c_uint(), None
-        if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
-                          ctypes.byref(unused), ctypes.byref(unused),
-                          ctypes.byref(kids), ctypes.byref(count)):
-            for i in range(count.value):
-                name = ctypes.c_char_p()
-                if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
-                    if name.value == SCREEN2_WINDOW:
-                        win = kids[i]
-                    x11.XFree(name)
-            if kids:
-                x11.XFree(kids)
+        win = screen2_window(x11, dpy)
         if win is None:
             return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
         for point in points:
@@ -1344,13 +1718,113 @@ def window_errors(display, points):
             if point[3:] == ('sdr',):
                 want = tuple(int(c * 1023 / 255.0 + 0.5) for c in colour)
             else:
-                want = srgb8_to_pq10(colour)
+                want = srgb8_to_pq10(colour, paper_white)
             if any(abs(g - e) > WINDOW_TOLERANCE for g, e in zip(got, want)):
                 errors.append("screen 2's window (%d,%d) got codes %s want %s"
                               % (x, y, got, want))
     finally:
         x11.XCloseDisplay(dpy)
     return errors
+
+
+def window_on_errors(display, span):
+    """Screen 2's window must have its left edge in span (x0, x1) of the
+    root window: on the monitor there."""
+    x11 = x11_lib()
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return ["can't open %s for screen 2's window" % display]
+    try:
+        win = screen2_window(x11, dpy)
+        if win is None:
+            return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        x11.XTranslateCoordinates(dpy, win, x11.XDefaultRootWindow(dpy), 0,
+                                  0, ctypes.byref(x), ctypes.byref(y),
+                                  ctypes.byref(child))
+        if not span[0] <= x.value < span[1]:
+            return ["screen 2's window is at x %d, not on its monitor "
+                    "(%d to %d)" % (x.value, span[0], span[1])]
+        return []
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+class XRRMonitorInfo(ctypes.Structure):
+    """Xrandr's XRRMonitorInfo."""
+    _fields_ = [('name', ctypes.c_ulong), ('primary', ctypes.c_int),
+                ('automatic', ctypes.c_int), ('noutput', ctypes.c_int),
+                ('x', ctypes.c_int), ('y', ctypes.c_int),
+                ('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('mwidth', ctypes.c_int), ('mheight', ctypes.c_int),
+                ('outputs', ctypes.POINTER(ctypes.c_ulong))]
+
+
+class XRRScreenResources(ctypes.Structure):
+    """Xrandr's XRRScreenResources, up to its outputs."""
+    _fields_ = [('timestamp', ctypes.c_ulong),
+                ('configTimestamp', ctypes.c_ulong),
+                ('ncrtc', ctypes.c_int),
+                ('crtcs', ctypes.POINTER(ctypes.c_ulong)),
+                ('noutput', ctypes.c_int),
+                ('outputs', ctypes.POINTER(ctypes.c_ulong))]
+
+
+def xvfb_monitors(display, monitors):
+    """Splits the Xvfb display into RandR monitors (name, x), W x H each,
+    the first holding the screen's output, as
+    samples/settings/video_screens/native_x11.c does; RetroArch lists
+    them through Xinerama, by those names."""
+    x11 = x11_lib()
+    xrr = ctypes.CDLL('libXrandr.so.2')
+    xrr.XRRAllocateMonitor.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrr.XRRAllocateMonitor.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    xrr.XRRSetMonitor.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                  ctypes.POINTER(XRRMonitorInfo)]
+    xrr.XRRFreeMonitors.argtypes = [ctypes.POINTER(XRRMonitorInfo)]
+    xrr.XRRGetMonitors.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrr.XRRGetMonitors.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                   ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    xrr.XRRGetScreenResourcesCurrent.restype = \
+        ctypes.POINTER(XRRScreenResources)
+    xrr.XRRGetScreenResourcesCurrent.argtypes = [ctypes.c_void_p,
+                                                 ctypes.c_ulong]
+    xrr.XRRFreeScreenResources.argtypes = [
+        ctypes.POINTER(XRRScreenResources)]
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        raise RuntimeError("can't open %s to set its monitors" % display)
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        output = 0
+        res = xrr.XRRGetScreenResourcesCurrent(dpy, root)
+        if res:
+            if res.contents.noutput > 0:
+                output = res.contents.outputs[0]
+            xrr.XRRFreeScreenResources(res)
+        for i, (name, x) in enumerate(monitors):
+            held = 1 if i == 0 and output else 0
+            mon = xrr.XRRAllocateMonitor(dpy, held)
+            mon.contents.name = x11.XInternAtom(dpy, name.encode(), 0)
+            mon.contents.x, mon.contents.y = x, 0
+            mon.contents.width, mon.contents.height = W, H
+            mon.contents.mwidth = W * 254 // 960
+            mon.contents.mheight = H * 286 // 1080
+            if held:
+                mon.contents.outputs[0] = output
+            xrr.XRRSetMonitor(dpy, root, mon)
+            xrr.XRRFreeMonitors(mon)
+        x11.XSync(dpy, 0)
+        count = ctypes.c_int()
+        mons = xrr.XRRGetMonitors(dpy, root, 1, ctypes.byref(count))
+        got = sorted((mons[i].x, mons[i].width) for i in range(count.value))
+        if mons:
+            xrr.XRRFreeMonitors(mons)
+        if got != sorted((x, W) for _, x in monitors):
+            raise RuntimeError('%s has monitors %s, not %s'
+                               % (display, got, monitors))
+    finally:
+        x11.XCloseDisplay(dpy)
 
 
 # Rounds of screenshots a pointer case takes before it gives up on the
@@ -1475,7 +1949,8 @@ def case_dir(root, driver, name, hw='off'):
 def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
-             window=()):
+             window=(), surface=None, window_white=203.0, monitors=None,
+             flips=()):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -1484,10 +1959,15 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     drawn the cursor in yet is not the code's failure. env_extra is
     added to RetroArch's environment. With HDR10 output raw reads the
     points as read_png() does, and passes, (game, composite), are what
-    hdr_errors() checks; hdr_passes() gives them by default. The
-    screenshot waits for the log line after, when given. window, points
-    on screen 2's window, are checked by window_errors() on Xvfb, with
-    RetroArch still up."""
+    hdr_errors() checks; hdr_passes() gives them by default, and surface
+    is the main window's for it. The screenshot waits for the log line
+    after, when given. window, points on screen 2's window, are checked
+    by window_errors() at paper white window_white on Xvfb, with
+    RetroArch still up, once the window has presented. On Xvfb,
+    monitors, (name, x) each, split the screen into those RandR monitors
+    before RetroArch starts, and screen 2's window must be on the one
+    its video_screen2_display names. flips are pressed in the menu as
+    flip_errors() has them, after the line after."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -1534,7 +2014,18 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         env['LD_PRELOAD'] = XV_STANDIN
     xvfb = wm = None
     if XVFB:
-        xvfb, env['DISPLAY'] = xvfb_start(env, 30 if hdr else 24)
+        xvfb, env['DISPLAY'] = xvfb_start(
+            env, 30 if hdr else 24,
+            max(x for _, x in monitors) + W if monitors else W)
+        try:
+            if monitors:
+                xvfb_monitors(env['DISPLAY'], monitors)
+        except Exception:
+            xvfb.terminate()
+            xvfb.wait(5)
+            release_display(env['DISPLAY'])
+            shutil.rmtree(env['XDG_RUNTIME_DIR'], ignore_errors=True)
+            raise
         if driver in WM_DRIVERS:
             # sdl12-compat otherwise creates a GL renderer on Xvfb.
             env['SDL_RENDER_DRIVER'] = 'software'
@@ -1561,7 +2052,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     log = open(os.path.join(d, 'run.log'), 'w')
     p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                          env=env, start_new_session=True)
-    shot, window_got = None, []
+    shot, window_got, flipped = None, [], []
     try:
         if not wait_for_views(p, d):
             startup_stack(p, d)
@@ -1569,6 +2060,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             wait_settled(p, d, expected_status(driver, settings))
         if after:
             wait_logged(p, d, after)
+        if flips:
+            flipped = flip_errors(port, d, flips)
         settle = time.time() + 5
         while gpu is not None and time.time() < settle:
             time.sleep(0.5)
@@ -1606,9 +2099,21 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             if pngs and png_done(os.path.join(d, 'shots', pngs[0])):
                 shot = os.path.join(d, 'shots', pngs[0])
         if window and XVFB:
-            window_got = window_errors(env['DISPLAY'], window)
+            # Read before its first frame, the window is black
+            if hdr:
+                wait_logged(p, d, WINDOW_PRESENTED)
+            if hdr and WINDOW_PRESENTED not in log_text(d):
+                window_got = ["screen 2's window not read: '%s' not logged "
+                              "within 20 s" % WINDOW_PRESENTED]
+            else:
+                window_got = window_errors(env['DISPLAY'], window,
+                                           window_white)
         elif window:
             print('[e2e] %s: window points not checked' % name, flush=True)
+        on = [x for n, x in monitors or ()
+              if n == settings.get('video_screen2_display')]
+        if on and XVFB:
+            window_got += window_on_errors(env['DISPLAY'], (on[0], on[0] + W))
         send('QUIT', port)
         try:
             p.wait(10)
@@ -1641,9 +2146,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         if os.path.basename(runtime_dir).startswith('ra-e2e-'):
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
-    errors = status_errors(d, driver, settings) + window_got
+    errors = status_errors(d, driver, settings) + window_got + flipped
     if hdr:
-        errors += hdr_errors(d, *(passes or hdr_passes(name)))
+        errors += hdr_errors(d, *(passes or hdr_passes(name)),
+                             surface=surface)
     if not shot:
         return errors + ['no screenshot (see %s)'
                          % os.path.join(d, 'run.log')]
@@ -1896,12 +2402,22 @@ def run_menu_case(retroarch, root, driver, case, brightness=False):
 def run_hdr_case(retroarch, root, driver, case):
     """An HDR_CASES case."""
     name, mapopt, settings, points, extra = case
+    if 'monitors' in extra and not XVFB:
+        print('[e2e] %s: its monitors need Xvfb; not run' % name, flush=True)
+        return []
+    if 'flips' in extra and not XVFB:
+        print('[e2e] %s: its log counts need the fake layer; not run'
+              % name, flush=True)
+        return []
     menu = extra.get('menu', False)
     args = ('--set-shader=' + extra['preset'],) if 'preset' in extra else ()
     knobs = any(k.startswith('FAKE_HDR_') for k in extra.get('env', {}))
     lines = [line for line in extra.get('log', ())
              if XVFB or not (knobs or line.startswith('fake-hdr:'))]
-    if len(lines) < len(extra.get('log', ())):
+    absent = [line for line in extra.get('absent', ())
+              if XVFB or not knobs or line == WINDOW_NOT_DRAWN]
+    if (len(lines) < len(extra.get('log', ()))
+            or len(absent) < len(extra.get('absent', ()))):
         print('[e2e] %s: log lines that need the fake layer not checked'
               % name, flush=True)
     errors = run_case(retroarch, root, driver,
@@ -1912,7 +2428,11 @@ def run_hdr_case(retroarch, root, driver, case):
                               extra.get('composite', menu)),
                       after=extra.get('after') if XVFB or not knobs
                       else None,
-                      window=extra.get('window', ()))
+                      window=extra.get('window', ()),
+                      surface=extra.get('surface'),
+                      window_white=extra.get('window_white', 203.0),
+                      monitors=extra.get('monitors'),
+                      flips=extra.get('flips', ()))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
@@ -1921,8 +2441,25 @@ def run_hdr_case(retroarch, root, driver, case):
                           % line)
             break
         at += len(line)
-    errors += ['"%s" in the log' % line for line in extra.get('absent', ())
-               if line in text]
+    errors += ['"%s" in the log' % line for line in absent if line in text]
+    if 'chained' in extra and XVFB:
+        errors += chain_errors(text, extra['chained'])
+    return errors
+
+
+def chain_errors(text, surface):
+    """The swapchains made on the fake layer's surface number surface:
+    each after the first was given the one before it as oldSwapchain,
+    and their formats differ, so a change of format kept the surface."""
+    made = [(handle, fmt, old) for handle, n, fmt, old
+            in SWAPCHAIN_MADE.findall(text) if int(n) == surface]
+    if len(made) < 2:
+        return ['%d swapchains made on surface %d' % (len(made), surface)]
+    errors = ['swapchain %s on surface %d was given old %s, not %s'
+              % (cur[0], surface, cur[2], prev[0])
+              for prev, cur in zip(made, made[1:]) if cur[2] != prev[0]]
+    if len(set(fmt for _, fmt, _ in made)) < 2:
+        errors.append('no change of format on surface %d' % surface)
     return errors
 
 
