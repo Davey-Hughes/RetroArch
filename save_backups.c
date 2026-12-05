@@ -1833,43 +1833,63 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
 }
 
 /* Prunes the timeline of recovery file @made in @dir of the files
- * @prune takes, read once listed: never the newest @mine takes (a
- * write may take it again) nor the newest @prune takes newer than the
- * save, as save_file_check_recovery_at() tells of one. */
+ * @prune takes, asked once a file after the listing: never the
+ * newest @mine takes (a write may take it again) nor the guard, the
+ * newest there @prune takes newer than the save, as
+ * save_file_check_recovery_at() tells of one. */
 static void save_backups_retain_recovery(const char *dir, const char *path,
       const char *made, save_backups_mine_t mine, void *mine_data,
       save_backups_mine_t prune, void *prune_data)
 {
-   size_t i;
+   size_t i, guard;
    struct save_backups_copies c;
    struct save_backup_name made_name;
-   int64_t mtime    = INT64_MIN;
+   int64_t newest   = INT64_MIN;
    const char *name = path_basename_nocompression(made);
-   char *found      = prune ? (char*)malloc(2 * PATH_MAX_LENGTH) : NULL;
+   char *found      = prune ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (!found)
       return;
    if (save_backups_list_copies(&c, dir, path, NULL) && c.names)
    {
-      for (i = 0; i < c.list->size; i++)
-         if (     c.mine[i]
-               && (   string_is_equal(name, path_basename_nocompression(
-                        c.list->elems[i].data))
-                   || !prune(c.list->elems[i].data, prune_data)))
-            c.mine[i] = false;
       /* An empty save is as old as a missing one */
-      if (!path_get_mtime(path, &mtime) || !path_get_size(path))
-         mtime = INT64_MIN;
-      save_backups_find_mine(found, PATH_MAX_LENGTH, path, INT64_MIN, mine,
-            mine_data);
-      save_backups_find_mine(found + PATH_MAX_LENGTH, PATH_MAX_LENGTH, path,
-            mtime, prune, prune_data);
-      for (i = 0; *found && i < c.list->size; i++)
-         if (string_is_equal(path_basename_nocompression(found),
-                  path_basename_nocompression(c.list->elems[i].data)))
+      if (!path_get_mtime(path, &newest) || !path_get_size(path))
+         newest = INT64_MIN;
+      guard = c.list->size;
+      /* One reading decides both what may go and the guard */
+      for (i = 0; i < c.list->size; i++)
+      {
+         int64_t t;
+         const char *file = c.list->elems[i].data;
+         bool is_made     = c.mine[i]
+            && string_is_equal(name, path_basename_nocompression(file));
+         if (!c.mine[i] || (!is_made && !prune(file, prune_data)))
+         {
             c.mine[i] = false;
+            continue;
+         }
+         /* Times may be whole seconds: on a tie, the later name */
+         if (     c.names[i].reason == SAVE_BACKUP_UNSAVED
+               && path_get_mtime(file, &t)
+               && (   t > newest
+                   || (  t == newest && guard < c.list->size
+                      && save_backups_cmp(&c.names[i], &c.names[guard])
+                         > 0)))
+         {
+            newest = t;
+            guard  = i;
+         }
+         if (is_made)
+            c.mine[i] = false;
+      }
+      if (save_backups_find_mine(found, PATH_MAX_LENGTH, path, INT64_MIN,
+               mine, mine_data))
+         for (i = 0; i < c.list->size; i++)
+            if (string_is_equal(path_basename_nocompression(found),
+                     path_basename_nocompression(c.list->elems[i].data)))
+               c.mine[i] = false;
       save_backups_retain(&c, SAVE_BACKUP_UNSAVED, 0,
             save_backups_parse(name, &made_name) ? made_name.time : c.stamp,
-            found[PATH_MAX_LENGTH] ? found + PATH_MAX_LENGTH : NULL, NULL);
+            guard < c.list->size ? c.list->elems[guard].data : NULL, NULL);
    }
    save_backups_free_copies(&c);
    free(found);

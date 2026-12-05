@@ -1920,6 +1920,44 @@ static void retention_recovery_reuse_kept(void)
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
 
+static unsigned rr_calls;
+static unsigned rr_calls_max;
+
+/* rr_prune() for the first rr_calls_max calls, then refusing all, as
+ * once another maker is counted */
+static bool rr_prune_counted(const char *file, void *data)
+{
+   return ++rr_calls <= rr_calls_max && rr_prune(file, data);
+}
+
+/* One reading of the predicate per file decides both what may go and
+ * the guard: a maker counted after it changes neither. */
+static void retention_recovery_one_reading(void)
+{
+   static char guarded[PATH_MAX_LENGTH], refused[PATH_MAX_LENGTH];
+   static char a[PATH_MAX_LENGTH], b[PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   int64_t t = (int64_t)time(NULL) + 1000;
+   rr_roots();
+   put(ROOT "/rr/Game.srm", "save");
+   CHECK(path_set_mtime(ROOT "/rr/Game.srm", t));
+   rr_put(guarded, sizeof(guarded), "Game", 1, "g");
+   CHECK(path_set_mtime(guarded, t + 100));
+   rr_put(refused, sizeof(refused), "Game", 2, "r");
+   CHECK(path_set_mtime(refused, t + 200));
+   rr_put(a, sizeof(a), "Game", 3, "t");
+   rr_put(b, sizeof(b), "Game", 4, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   rr_calls     = 0;
+   rr_calls_max = 4;
+   set_time(11, 0, 0);
+   CHECK(save_backups_recover_mine(s, sizeof(s), ROOT "/rr/Game.srm", "made",
+         4, false, false, NULL, NULL, rr_prune_counted, refused));
+   CHECK(rr_calls == 4);
+   CHECK(path_is_valid(guarded) && path_is_valid(refused));
+   CHECK(!path_is_valid(a) && !path_is_valid(b));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
 /* With the save missing or empty the newest recovery file stays past
  * the maximum age; older ones go. */
 static void retention_guard_missing_save(void)
@@ -1931,8 +1969,12 @@ static void retention_guard_missing_save(void)
    for (pass = 0; pass < 2; pass++)
    {
       rr_roots();
+      /* Empty, and newer than the guard: as old as a missing one */
       if (pass)
+      {
          put(ROOT "/rr/Game.srm", "");
+         CHECK(path_set_mtime(ROOT "/rr/Game.srm", t + 150));
+      }
       rr_put_at(guarded, sizeof(guarded), "2026-10-29 10-00-00", 1, "g");
       CHECK(path_set_mtime(guarded, t + 100));
       rr_put_at(refused, sizeof(refused), "2026-10-29 10-00-01", 2, "r");
@@ -3785,6 +3827,7 @@ int main(void)
    retention_recovery_no_predicate();
    retention_recovery_guard();
    retention_recovery_reuse_kept();
+   retention_recovery_one_reading();
    retention_guard_missing_save();
    retention_beside_unsaved_never();
    retention_call_sites();

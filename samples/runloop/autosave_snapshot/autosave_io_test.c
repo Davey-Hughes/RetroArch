@@ -7588,7 +7588,9 @@ static void lane_recovery_retention_making(void)
 }
 
 /* The file a load announces is the guard, and stays: under Keep
- * Newest 1 and in a newer file's bucket under Thin Over Time. */
+ * Newest 1 and in a newer file's bucket under Thin Over Time. Here it
+ * is also the newest a write may reuse: save_backups_test.c pins the
+ * guard alone. */
 static void lane_recovery_retention_guard(void)
 {
    static unsigned char image[BIG];
@@ -7656,6 +7658,36 @@ static void lane_retention_recovery_shared_name(void)
    clean();
 }
 
+/* An aside made through save_file_hold_aside() prunes as one maker:
+ * under Keep Newest 1 an older file goes, the aside stays. */
+static void lane_recovery_retention_aside(void)
+{
+   static unsigned char image[BIG];
+   char older[PATH_MAX_LENGTH];
+   struct string_list *list;
+   struct save_file *f = rec_begin(SAVE);
+   rec_plant(older, sizeof(older), 1);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   fill(image, BIG, 46);
+   CHECK(save_file_hold_aside(f, SAVE, image, BIG, false),
+         "recovery_retention_aside: no aside");
+   CHECK(!path_is_valid(older),
+         "recovery_retention_aside: the older file kept");
+   list = dir_list_new("cfg/recovery", NULL, false, true, false, false);
+   CHECK(   list && list->size == 1
+         && holds(list->elems[0].data, image, BIG)
+         &&    save_file_held_name(list->elems[0].data)
+            == retro_atomic_load_acquire_int(&f->aside_name),
+         "recovery_retention_aside: the aside not kept");
+   if (list)
+      string_list_free(list);
+   CHECK(retro_atomic_load_acquire_int(&f->rec_making) == 0,
+         "recovery_retention_aside: still counted");
+   path_deinit_savefile();
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   clean();
+}
+
 int main(int argc, char **argv)
 {
 #if defined(_WIN32) && !defined(_XBOX)
@@ -7707,6 +7739,7 @@ int main(int argc, char **argv)
    LANE(lane_recovery_retention_making);
    LANE(lane_recovery_retention_guard);
    LANE(lane_retention_recovery_shared_name);
+   LANE(lane_recovery_retention_aside);
    LANE(lane_changed_no_mtime);
    LANE(lane_noload_save);
    LANE(lane_explicit_request);
