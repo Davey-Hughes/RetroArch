@@ -129,9 +129,9 @@ S_UINT_EX(save_backup_retention_keep, SAVE_BACKUP_RETENTION_KEEP,
       "save_backup_retention_keep",
       DEFAULT_SAVE_BACKUP_RETENTION_KEEP, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 1, 1000, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Save Backups to Keep",
-      "With Keep Newest, how many files each save keeps in its backups folder, and in the recovery folder.")
+      "With Keep Newest, how many backups each save keeps, and how many of the recovery files it made this session.")
 S_UINT_EX(save_backup_retention_max_age, SAVE_BACKUP_RETENTION_MAX_AGE,
       "save_backup_retention_max_age",
       DEFAULT_SAVE_BACKUP_RETENTION_MAX_AGE, SD_FLAG_CMD_APPLY_AUTO, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 0, 3650, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Save Backup Maximum Age",
-      "With Thin Over Time, backups and recovery files older than this many days are deleted. 0 keeps them forever.")
+      "With Thin Over Time, backups older than this many days are deleted, as are recovery files a save made this session. 0 keeps them forever.")
