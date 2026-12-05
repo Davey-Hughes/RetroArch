@@ -15816,9 +15816,9 @@ static void test_held_file_read_outside_hold(void)
             save_file_era(f)), "held_read: not held");
    strlcpy(rec, f->held_path, sizeof(rec));
    f->held_path[0] = '\0';
-   save_file_backup_notice(f, blk_srm, true, false);
+   save_file_backup_notice(f, blk_srm, true, true);
    CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 1
-         && strstr(notice_last, "recovery"),
+         && logged('W', SAVE_BACKUPS_RECOVERY_DIR "\")") == 1,
          "held_read: the notice's folder taken from held_path");
    /* As a Windows folder listing may spell it */
    for (i = 0; rec[i]; i++)
@@ -18338,11 +18338,13 @@ static void deep_item_remove(const char *path)
 /* An item so deep that no copy name fits beside its file: a change
  * from outside is copied into its folder in <config>/recovery, by the
  * main thread and by its worker, as save RAM's is; none is made beside
- * it, and the one notice names that folder. */
+ * it, and the one notice's log line, where it has one, names that
+ * folder. */
 static void test_item_no_room(void)
 {
    static char path[PATH_MAX_LENGTH], dir[PATH_MAX_LENGTH];
    char newest[PATH_MAX_LENGTH];
+   char line[PATH_MAX_LENGTH + 16];
    unsigned char file[12], other[16];
    struct retro_save_item items[1];
    unsigned pass;
@@ -18353,7 +18355,6 @@ static void test_item_no_room(void)
 #endif
    for (pass = 0; pass < passes; pass++)
    {
-      const char *named;
 #ifdef HAVE_THREADS
       autosave_t *h = NULL;
 #endif
@@ -18392,13 +18393,14 @@ static void test_item_no_room(void)
       CHECK(holds(path, image(), 12), "no_room: not written after the copy");
       save_backups_place_dir(dir, sizeof(dir), path,
             SAVE_BACKUPS_PLACE_CONFIG, true);
-      named = strchr(notice_last, '|');
+      snprintf(line, sizeof(line), "-> \"%s\")", dir);
       CHECK(     copies(dir, SAVE_BACKUP_CHANGED_ELSEWHERE, newest,
                   sizeof(newest)) == 1
             && holds(newest, other, sizeof(other)),
             "no_room: no copy in its recovery folder");
+      /* The worker's is told from the check, which logs nothing */
       CHECK(     notices(MSG_SAVE_CHANGED_ELSEWHERE) == 1 && notice_num == 1
-            && named && string_is_equal(named + 1, dir),
+            && logged('W', line) == (pass ? 0u : 1u),
             "no_room: not one notice naming its recovery folder");
       save_backups_dir(dir, sizeof(dir), path);
       CHECK(!copies(dir, SAVE_BACKUP_REASON_LAST, NULL, 0),

@@ -1207,6 +1207,13 @@ static void save_file_image_paid(struct save_file *f,
    retro_atomic_fetch_and_int(&f->owed, ~(1 << why));
 }
 
+/* @msg's text names the folder, a second %s; the others say Save
+ * Backups */
+static bool save_file_notice_shows_dir(enum msg_hash_enums msg)
+{
+   return msg == MSG_SAVE_RAM_CUT_COPIED || msg == MSG_SAVE_ITEM_TYPE_CHANGED;
+}
+
 /* On screen with the file's name, and @dir for a second %s; with
  * @log, also in the log with its path, and @dir when the text names
  * Save Backups instead (never from autosave_check()). */
@@ -1214,8 +1221,7 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
       const char *dir, bool log)
 {
    char s[256];
-   bool dir_shown = msg == MSG_SAVE_RAM_CUT_COPIED
-      || msg == MSG_SAVE_ITEM_TYPE_CHANGED;
+   bool dir_shown = save_file_notice_shows_dir(msg);
    int _len = snprintf(s, sizeof(s), msg_hash_to_str(msg),
          path_basename_nocompression(path), dir);
    if (_len < 0)
@@ -1258,11 +1264,18 @@ static const char *save_file_place_dir(char *dir, const char *path,
       ? SAVE_BACKUPS_DIR : SAVE_BACKUPS_RECOVERY_DIR;
 }
 
-/* Names the folder at @place its file is in */
+/* Names the folder at @place its file is in, when the text or the log
+ * reads it */
 static void save_file_place_notice(enum msg_hash_enums msg,
       const char *path, int place, bool own, bool log)
 {
-   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   char *dir;
+   if (!log && !save_file_notice_shows_dir(msg))
+   {
+      save_file_notice_in(msg, path, "", false);
+      return;
+   }
+   dir = (char*)malloc(PATH_MAX_LENGTH);
    save_file_notice_in(msg, path,
          save_file_place_dir(dir, path, place, own), log);
    free(dir);

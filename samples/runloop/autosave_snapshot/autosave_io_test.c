@@ -185,7 +185,8 @@ static unsigned logged(char level, const char *text)
    return n;
 }
 
-/* The notices whose log line names the folder their file is in */
+/* The notices that tell where their file's copy is: in Save Backups
+ * on screen, the folder in the log */
 static bool notice_names_dir(int msg)
 {
    return msg == MSG_SAVE_WRITE_RECOVERED || msg == MSG_SAVES_WRITE_RECOVERED
@@ -220,10 +221,34 @@ void runloop_save_items_notice(const char *name)
    (void)name;
 }
 
+/* A copy of the file named @name for @reason below @dir */
+static bool copy_below(const char *dir, const char *name,
+      enum save_backup_reason reason)
+{
+   size_t i;
+   bool found               = false;
+   struct string_list *list = dir_list_new(dir, NULL, true, true, false,
+         false);
+   for (i = 0; list && !found && i < list->size; i++)
+   {
+      struct save_backup_name parsed;
+      const char *p = list->elems[i].data;
+      if (list->elems[i].attr.i == RARCH_DIRECTORY)
+         found = copy_below(p, name, reason);
+      else
+         found =    save_backups_parse(path_basename(p), &parsed)
+                 && parsed.reason == reason
+                 && save_backups_copy_of(path_basename(p), name);
+   }
+   dir_list_free(list);
+   return found;
+}
+
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
+   int id = atoi(msg + 3);
    (void)len;
    (void)prio;
    (void)duration;
@@ -232,8 +257,17 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)icon;
    (void)category;
    if (notice_num < MAX_NOTICES)
-      notice_ids[notice_num++] = atoi(msg + 3);
+      notice_ids[notice_num++] = id;
    strlcpy(notice_last, msg, sizeof(notice_last));
+   /* Logged or not, a copy of its file is there to be listed */
+   if (     notice_names_dir(id) && !notice_dir_unchecked
+         && !copy_below(".", strchr(msg, ' ') + 1,
+               id == MSG_SAVE_CHANGED_ELSEWHERE
+               ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED))
+   {
+      fprintf(stderr, "notice without its copy: %s: %s\n", lane_now, msg);
+      notice_dir_wrong++;
+   }
 }
 
 /* A notice's log line, "[SRAM] msg<n> <name> ("<path>" -> "<folder>")":
