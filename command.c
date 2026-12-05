@@ -74,6 +74,7 @@
 #include "record/record_driver.h"
 #include "retroarch.h"
 #include "runloop.h"
+#include "save_find.h"
 #include "verbosity.h"
 #include "version.h"
 #include "version_git.h"
@@ -6672,6 +6673,10 @@ bool command_event_load_auto_state(void)
       return false;
    }
 #endif
+   /* Use This Save's reload: its save, not the state's. Its close
+    * saves an auto state of its own. */
+   if (save_find_use_skip_auto_load())
+      return false;
 
    if (must_initialize
          && runloop_st->auto_state_load_attempted

@@ -34,18 +34,31 @@
 #include <string/stdstring.h>
 #include <time/rtime.h>
 
+#include "autosave.h"
+#include "command.h"
 #include "content.h"
 #include "core_info.h"
 #include "file_path_special.h"
 #include "msg_hash.h"
+#include "paths.h"
 #include "playlist.h"
 #include "runloop.h"
 #include "save_backups.h"
 #include "save_find.h"
 #include "verbosity.h"
+#include "tasks/task_content.h"
 #include "tasks/tasks_internal.h"
 #ifdef HAVE_MENU
 #include "menu/menu_driver.h"
+#endif
+#ifdef HAVE_CHEEVOS
+#include "cheevos/cheevos.h"
+#endif
+#ifdef HAVE_NETWORKING
+#include "network/netplay/netplay.h"
+#endif
+#ifdef HAVE_BSV_MOVIE
+#include "input/input_driver.h"
 #endif
 
 #ifdef __MACH__
@@ -85,6 +98,30 @@ static retro_atomic_int_t save_find_clears
 
 /* A harness's platform; NULL: the running one */
 static const struct save_find_platform *save_find_platform_set;
+
+/* Use This Save: the row its confirm is for */
+static char *save_find_use_path;
+struct save_find_use
+{
+   char *chosen;      /* the row's file */
+   char *expected;    /* the session file it replaces */
+   char *core;
+   char *content;
+   void *data;        /* the chosen bytes */
+   char *kept;        /* a recovery file holding them, after a failed write */
+   const char *error; /* the step that failed */
+   int64_t len;
+   unsigned gen;      /* the content load it is for */
+   unsigned step;
+   bool ok;
+};
+/* The command, waiting for its file's writers */
+static struct save_find_use *save_find_use_due;
+/* A job pushed whose callback has not run */
+static bool save_find_use_out;
+/* The reload whose auto state load is skipped: its gen and content */
+static char *save_find_skip_content;
+static unsigned save_find_skip_gen;
 
 enum save_find_phase
 {
@@ -344,6 +381,8 @@ void save_find_clear(void)
    save_find_listed_free(&save_find_listed_rows);
    save_find_num_rows      = 0;
    save_find_listing_armed = false;
+   free(save_find_use_path);
+   save_find_use_path      = NULL;
 }
 
 /* @mtime as local time into @s, "" when it has none */
@@ -1952,4 +1991,274 @@ bool save_find_listing_stale(void)
    /* Once a move: a start that pushes nothing is not tried each frame */
    save_find_listing_changes = changes;
    return true;
+}
+
+bool save_find_row_of(const char *path, char *expected, size_t len,
+      unsigned *flags)
+{
+   size_t i;
+   for (i = 0; i < save_find_listed_rows.num; i++)
+      if (save_files_path_equal(save_find_listed_rows.rows[i].path, path))
+      {
+         strlcpy(expected, save_find_listed_rows.rows[i].expected, len);
+         *flags = 0;
+         return true;
+      }
+   for (i = 0; i < save_find_list.num; i++)
+   {
+      const struct save_found *row = &save_find_list.found[i];
+      if (     !(row->flags & SAVE_FOUND_COPIED)
+            && save_files_path_equal(row->path, path))
+      {
+         strlcpy(expected, row->expected, len);
+         *flags = row->flags;
+         return true;
+      }
+   }
+   return false;
+}
+
+void save_find_use_select(const char *path)
+{
+   free(save_find_use_path);
+   save_find_use_path = path ? strdup(path) : NULL;
+}
+
+static void save_find_use_free(struct save_find_use *u)
+{
+   if (!u)
+      return;
+   free(u->chosen);
+   free(u->expected);
+   free(u->core);
+   free(u->content);
+   free(u->data);
+   free(u->kept);
+   free(u);
+}
+
+/* MSG_SAVE_USE_FAILED on screen, both files in the log */
+static void save_find_use_notice(const char *why, const char *chosen,
+      const char *expected)
+{
+   const char *_msg = msg_hash_to_str(MSG_SAVE_USE_FAILED);
+   RARCH_ERR("[Save] Couldn't use \"%s\" for \"%s\": %s.\n",
+         chosen ? chosen : "", expected ? expected : "", why);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+/* Before the unload: the session runs on as it was */
+static void save_find_use_failed(const struct save_find_use *u)
+{
+   runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
+   if (u->kept)
+      RARCH_LOG("[Save] \"%s\" kept as \"%s\".\n", u->chosen, u->kept);
+   save_find_use_notice(u->error ? u->error : "out of memory", u->chosen,
+         u->expected);
+}
+
+bool save_find_use(void)
+{
+   unsigned flags              = 0;
+   const char *why             = NULL;
+   bool busy                   = false;
+   bool relaunch               = false;
+   char *path                  = save_find_use_path;
+   char *expected              = (char*)malloc(PATH_MAX_LENGTH);
+   struct save_find_use *u     = NULL;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   save_find_use_path          = NULL;
+#ifdef HAVE_CHEEVOS
+   if (rcheevos_hardcore_active())
+   {
+      const char *_msg = msg_hash_to_str(
+            MSG_CHEEVOS_LOAD_SAVEFILE_PREVENTED_BY_HARDCORE_MODE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 0, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      free(expected);
+      free(path);
+      return false;
+   }
+#endif
+#ifdef HAVE_NETWORKING
+   busy = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
+#endif
+#ifdef HAVE_BSV_MOVIE
+   busy = busy || (input_state_get_ptr()->bsv_movie_state.flags
+         & (  BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK
+            | BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK)) != 0;
+#endif
+#ifdef HAVE_CLOUDSYNC
+   busy = busy || task_cloud_sync_in_progress();
+#endif
+#ifdef HAVE_MENU
+   relaunch =    !runloop_st->subsystem_current_count
+              && !string_is_empty(path_get(RARCH_PATH_CONTENT));
+#endif
+   if (expected)
+      expected[0] = '\0';
+   if (     !expected || !path
+         || !save_find_row_of(path, expected, PATH_MAX_LENGTH, &flags))
+      why = "no such row";
+   else if (flags & SAVE_FOUND_STATE)
+      why = "a state";
+   else if (runloop_st->save_load_hold || save_find_use_due
+         || save_find_use_out)
+      why = "its saves are held";
+   else if (busy)
+      why = "netplay, a replay or a cloud sync";
+   else if (runloop_save_files_off())
+      why = "saves are off";
+   else if (!relaunch)
+      why = "no relaunch";
+   else if (   !(u = (struct save_find_use*)calloc(1, sizeof(*u)))
+            || !(u->expected = strdup(expected))
+            || !(u->core     = strdup(path_get(RARCH_PATH_CORE)))
+            || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT))))
+      why = "out of memory";
+   if (why)
+   {
+      save_find_use_notice(why, path, expected);
+      save_find_use_free(u);
+      free(expected);
+      free(path);
+      return false;
+   }
+   free(expected);
+   u->chosen         = path;
+   u->gen            = runloop_st->save_load_gen;
+   save_find_use_due = u;
+   runloop_flush_save_files();
+   runloop_st->save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   save_find_use_check();
+   return true;
+}
+
+/* One step a call: read the chosen file, copy the save as "replaced",
+ * write the chosen bytes over it */
+static void save_find_use_handler(retro_task_t *task)
+{
+   enum save_backup_result r;
+   struct save_find_use *u = (struct save_find_use*)task->state;
+   bool end                = true;
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      u->error = "cancelled";
+   else if (u->step == 0)
+   {
+      if (filestream_read_file(u->chosen, &u->data, &u->len))
+         end = false;
+      else
+         u->error = "unreadable";
+   }
+   else if (u->step == 1)
+   {
+      r = save_backups_copy_file_at(u->expected, SAVE_BACKUP_REPLACED,
+            true, NULL, NULL);
+      if (r == SAVE_BACKUP_MADE || r == SAVE_BACKUP_NO_FILE)
+         end = false;
+      else
+         u->error = "no backup";
+   }
+   else if (filestream_write_file_atomic_synced(u->expected, u->data,
+            u->len))
+      u->ok = true;
+   else
+   {
+      /* The copy may have pruned the chosen file */
+      char *s = (char*)malloc(PATH_MAX_LENGTH);
+      if (s && save_backups_recover(s, PATH_MAX_LENGTH, u->expected,
+               u->data, (size_t)u->len, true))
+         u->kept = s;
+      else
+         free(s);
+      u->error = "unwritable";
+   }
+   u->step++;
+   if (end)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void save_find_use_callback(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   struct save_find_use *u     = (struct save_find_use*)task->state;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef HAVE_MENU
+   content_ctx_info_t info;
+#endif
+   (void)task_data; (void)user_data; (void)err;
+   save_find_use_out = false;
+   /* Closed meanwhile: the close let the hold go */
+   if (     u->gen != runloop_st->save_load_gen
+         || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+      return;
+   if (!u->ok)
+   {
+      save_find_use_failed(u);
+      return;
+   }
+   free(save_find_skip_content);
+   save_find_skip_gen = u->gen + 1;
+#ifdef HAVE_MENU
+   memset(&info, 0, sizeof(info));
+   if (     (save_find_skip_content = strdup(u->content))
+         && task_push_load_content_with_new_core_from_menu(u->core,
+            u->content, &info, CORE_TYPE_PLAIN, NULL, NULL))
+      return;
+#endif
+   /* The chosen bytes are in place: held, nothing writes them until
+    * the close */
+   RARCH_ERR("[Save] Couldn't relaunch \"%s\" after using \"%s\".\n",
+         u->content, u->chosen);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+}
+
+static void save_find_use_cleanup(retro_task_t *task)
+{
+   save_find_use_free((struct save_find_use*)task->state);
+}
+
+void save_find_use_check(void)
+{
+   retro_task_t *task          = NULL;
+   struct save_find_use *u     = save_find_use_due;
+   runloop_state_t *runloop_st = NULL;
+   if (!u)
+      return;
+   runloop_st = runloop_state_get_ptr();
+   if (     u->gen != runloop_st->save_load_gen
+         || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+   {
+      save_find_use_due = NULL;
+      save_find_use_free(u);
+      return;
+   }
+   if (!autosave_quiet(u->expected))
+      return;
+   save_find_use_due = NULL;
+   if (!(task = task_init()))
+   {
+      save_find_use_failed(u);
+      save_find_use_free(u);
+      return;
+   }
+   task->handler     = save_find_use_handler;
+   task->callback    = save_find_use_callback;
+   task->cleanup     = save_find_use_cleanup;
+   task->state       = u;
+   task->flags      |= RETRO_TASK_FLG_MUTE;
+   save_find_use_out = true;
+   task_queue_push(task);
+}
+
+bool save_find_use_skip_auto_load(void)
+{
+   bool skip =    save_find_skip_content
+               && save_find_skip_gen == runloop_state_get_ptr()->save_load_gen
+               && string_is_equal(save_find_skip_content,
+                     path_get(RARCH_PATH_CONTENT));
+   free(save_find_skip_content);
+   save_find_skip_content = NULL;
+   return skip;
 }

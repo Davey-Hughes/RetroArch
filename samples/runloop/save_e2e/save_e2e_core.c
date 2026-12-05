@@ -3,6 +3,8 @@
  *
  * SAVE_E2E_TOUCH_FRAME=n: at frame n, fills save RAM with the bytes
  *    run.py expects (seed SAVE_E2E_SEED) and creates SAVE_E2E_MARK.
+ * SAVE_E2E_TOUCH_ONCE=1: a touch whose mark is there already is
+ *    skipped, so a reload in the same run touches nothing.
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
  * SAVE_E2E_LATE=n: reports no save RAM before frame n.
@@ -10,7 +12,10 @@
  *    with save RAM.
  * SAVE_E2E_IGNORE_LOAD=1: a state load reports success, changes nothing.
  * SAVE_E2E_FIRST_RUN=<file>: the first retro_run() writes save RAM there.
- * SAVE_E2E_IN_MEMORY=1: the content comes in memory (need_fullpath off). */
+ * SAVE_E2E_IN_MEMORY=1: the content comes in memory (need_fullpath off).
+ * SAVE_E2E_CALLS=<file>: appends a line to it for each retro_load_game
+ *    ("load"), retro_unload_game ("unload"), retro_reset ("reset") and
+ *    retro_unserialize ("unserialize"). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +40,27 @@ static long env_long(const char *name, long fallback)
 {
    const char *v = getenv(name);
    return v && *v ? atol(v) : fallback;
+}
+
+static void calls_add(const char *what)
+{
+   const char *path = getenv("SAVE_E2E_CALLS");
+   FILE *f;
+   if (path && *path && (f = fopen(path, "ab")))
+   {
+      fprintf(f, "%s\n", what);
+      fclose(f);
+   }
+}
+
+/* SAVE_E2E_TOUCH_ONCE and a touch's mark is there: it touched already */
+static bool marked(const char *path)
+{
+   FILE *f;
+   if (!env_long("SAVE_E2E_TOUCH_ONCE", 0) || !(f = fopen(path, "rb")))
+      return false;
+   fclose(f);
+   return true;
 }
 
 /* The same generator as run.py's pattern(). */
@@ -89,7 +115,7 @@ RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
    (void)port;
    (void)device;
 }
-RETRO_API void retro_reset(void) { }
+RETRO_API void retro_reset(void) { calls_add("reset"); }
 
 static void touch_list(void)
 {
@@ -101,10 +127,15 @@ static void touch_list(void)
          char path[1024];
          const char *mark = getenv("SAVE_E2E_MARK");
          FILE *f;
-         fill(sram, sram_size, (unsigned)touches[i][1]);
          if (!mark || !*mark)
+         {
+            fill(sram, sram_size, (unsigned)touches[i][1]);
             continue;
+         }
          snprintf(path, sizeof(path), "%s-%ld", mark, touches[i][1]);
+         if (marked(path))
+            continue;
+         fill(sram, sram_size, (unsigned)touches[i][1]);
          if ((f = fopen(path, "wb")))
             fclose(f);
       }
@@ -131,9 +162,12 @@ RETRO_API void retro_run(void)
    {
       const char *mark = getenv("SAVE_E2E_MARK");
       FILE *f;
-      fill(sram, sram_size, seed);
-      if (mark && *mark && (f = fopen(mark, "wb")))
-         fclose(f);
+      if (!mark || !*mark || !marked(mark))
+      {
+         fill(sram, sram_size, seed);
+         if (mark && *mark && (f = fopen(mark, "wb")))
+            fclose(f);
+      }
    }
    frame++;
    poll_cb();
@@ -153,6 +187,7 @@ RETRO_API bool retro_serialize(void *data, size_t len)
 }
 RETRO_API bool retro_unserialize(const void *data, size_t len)
 {
+   calls_add("unserialize");
    if (!sram || len < sram_size)
       return false;
    if (!ignore_load)
@@ -171,6 +206,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
    (void)game;
+   calls_add("load");
    if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
       return false;
    sram_size   = (size_t)env_long("SAVE_E2E_SRAM", 8192);
@@ -215,6 +251,7 @@ RETRO_API bool retro_load_game_special(unsigned type,
 
 RETRO_API void retro_unload_game(void)
 {
+   calls_add("unload");
    free(sram);
    free(rtc);
    sram = NULL;

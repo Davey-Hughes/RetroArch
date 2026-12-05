@@ -11304,6 +11304,7 @@ int runloop_iterate(void)
 #endif
    if (save_find_listing_stale())
       runloop_save_listing_start(runloop_st);
+   save_find_use_check();
 
 #ifdef HAVE_COMMAND
    /* before the frame is decided: a STEPS checkpoint with the core off

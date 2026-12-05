@@ -116,6 +116,21 @@ bool task_push_save_list(struct save_list_input *in);
  * move. */
 bool save_find_listing_stale(void);
 
+/* Use This Save (main thread). The row of @path: its expected file
+ * into @expected and its save_found flags (0 for a listed row) into
+ * *@flags; false when no current row has that path */
+bool save_find_row_of(const char *path, char *expected, size_t len,
+      unsigned *flags);
+/* The file a Use This Save takes: the row's first OK */
+void save_find_use_select(const char *path);
+/* CMD_EVENT_SAVE_USE. False, with one notice, when refused */
+bool save_find_use(void);
+/* Once a frame: the job, once no writer of its file writes */
+void save_find_use_check(void);
+/* command_event_load_auto_state(): this load follows a Use This Save;
+ * true once, for that load only */
+bool save_find_use_skip_auto_load(void);
+
 struct save_find_file
 {
    char *path;          /* expected, absolute */

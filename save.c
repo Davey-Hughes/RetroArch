@@ -3225,9 +3225,11 @@ void autosave_check(void)
       }
       save_file_settle_held(handle->file);
       /* The worker asked and is waiting: the snapshot is ours to fill
-       * until the flag clears. None while a restart waits, so each
-       * worker comes to wait idle. */
+       * until the flag clears. None while a restart waits or Use This
+       * Save holds the saves, so each worker comes to wait idle. */
       if (     autosave_state.restart
+            || (runloop_state_get_ptr()->save_load_hold
+               & SAVE_LOAD_HOLD_REPLACED)
             || !retro_atomic_load_acquire_int(&handle->snapshot_requested)
             || (task_save_files && save_item_slot_held(i)))
          continue;
@@ -3768,6 +3770,22 @@ static bool autosave_file_changed(autosave_t *list, struct save_file *f,
 }
 
 #endif
+
+bool autosave_quiet(const char *path)
+{
+#ifdef HAVE_THREADS
+   unsigned i;
+   if (autosave_items_writing())
+      return false;
+   for (i = 0; i < autosave_state.num; i++)
+      if (     autosave_state.list[i]
+            && autosave_writing(autosave_state.list[i])
+            && string_is_equal_noncase(autosave_state.list[i]->path, path))
+         return false;
+#endif
+   (void)path;
+   return true;
+}
 
 static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
       struct ram_type *ram, unsigned slot)
@@ -7152,6 +7170,8 @@ static void autosave_items_check(void)
       save_file_check_notices(h->file, h->path, false);
       save_item_show_type(h->file, h->path, false);
       if (     autosave_state.restart
+            || (runloop_state_get_ptr()->save_load_hold
+               & SAVE_LOAD_HOLD_REPLACED)
             || !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || autosave_flush_waiting(h)
             || !autosave_fill_item(h))
@@ -9269,10 +9289,12 @@ bool content_savefile_is_live(const char *path)
    if (string_is_empty(path))
       return false;
    /* Held (save_load_hold): nothing was loaded, nothing writes them
-    * but the core its own files, and discovery the session's. */
+    * but the core its own files, and discovery or Use This Save the
+    * session's. */
    if (runloop_state_get_ptr()->save_load_hold)
    {
-      if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+      if (runloop_state_get_ptr()->save_load_hold
+            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED))
       {
          if (save_items_path_is_live(path))
             return true;

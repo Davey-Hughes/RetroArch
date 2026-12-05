@@ -33906,6 +33906,10 @@ MSG_HASH(
    "Saves made while %s was missing are in Save Backups."
    )
 MSG_HASH(
+   MSG_SAVE_USE_FAILED,
+   "Couldn't use that save; nothing was changed."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )
