@@ -3226,54 +3226,6 @@ static void lane_crc_patched_none(void)
    filestream_delete(patch);
    printf("[%s] crc_patched_none\n", failures == before ? "ok" : "FAIL");
 }
-
-/* 64 MiB in memory, hashed a step a pass on an unthreaded task queue.
- * Left to finish, it gives its CRC. Closed the frame after its load,
- * the bytes stay until the hash is through, and its CRC is not the
- * next content's */
-static void lane_crc_close_while_hashing(void)
-{
-   static char bin[PATH_MAX_LENGTH];
-   char srm[PATH_MAX_LENGTH];
-   char rec[PATH_MAX_LENGTH];
-   struct save_record r;
-   uint32_t crc;
-   bool got;
-   bool threaded   = tasks_threaded(false);
-   unsigned before = failures;
-
-   lane_file(bin, "crcclose", "bin");
-   crc = rom_write(bin, (size_t)64 << 20);
-   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
-   got = crc_session(bin, NULL, &r);
-   CHECK(got && r.has_crc && r.crc == crc,
-         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
-         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
-   if (got)
-      save_backups_record_free(&r);
-
-   memset(&r, 0, sizeof(r));
-   queue_wait();
-   switch_to(bin);
-   unsetenv("SAVE_CORE_IN_MEMORY");
-   CHECK(!queue_empty(), "crc_close_while_hashing: hashed before the close");
-   switch_to(idle_bin);
-   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
-   save_changed(5);
-   queue_wait();
-   switch_to(idle_bin);
-   got =    save_backups_record_path(rec, sizeof(rec), srm)
-         && save_backups_record_read(rec, &r);
-   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
-         got ? "record" : "none", (unsigned)r.crc);
-   if (got)
-      save_backups_record_free(&r);
-   filestream_delete(rec);
-   filestream_delete(bin);
-   tasks_threaded(threaded);
-   printf("[%s] crc_close_while_hashing\n",
-         failures == before ? "ok" : "FAIL");
-}
 #endif
 
 #ifndef _WIN32
@@ -3860,6 +3812,166 @@ static void lane_find_unload_while_held(void)
          log_count("were found elsewhere"));
    c2_done();
    printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
+}
+
+/* 64 MiB in memory, hashed by discovery before the save load, a step a
+ * pass on an unthreaded task queue. Left to finish, it gives the
+ * record its CRC. Closed while discovery hashes, its CRC reaches
+ * neither it nor the next content */
+static void lane_crc_close_while_hashing(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char srm[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
+   content_ctx_info_t info;
+   struct save_record r;
+   uint32_t crc;
+   bool got;
+   unsigned i;
+   bool threaded   = tasks_threaded(false);
+   unsigned before = failures;
+
+   lane_file(bin, "crcclose", "bin");
+   crc = rom_write(bin, (size_t)64 << 20);
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   got = crc_session(bin, NULL, &r);
+   CHECK(got && r.has_crc && r.crc == crc,
+         "crc_close_while_hashing: 64 MiB, %s %08x, wanted %08x",
+         got ? "record" : "none", (unsigned)r.crc, (unsigned)crc);
+   if (got)
+      save_backups_record_free(&r);
+
+   /* Past the search's last step, the old cloud sync's listing, each
+    * pass hashes a step */
+   c2_cloud_dir(last, sizeof(last));
+   fill_pathname_join(last, last, "saves", sizeof(last));
+   stats_hook(true);
+   memset(&info, 0, sizeof(info));
+   path_set(RARCH_PATH_CORE, core_path);
+   CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
+            NULL, NULL), "%s did not start", bin);
+   run_until_ms(discovery_held, 10000);
+   stats_watch(last);
+   for (i = 0; i < 1000 && discovery_held() && !stats_of(last); i++)
+      task_queue_check();
+   task_queue_check();
+   task_queue_check();
+   CHECK(discovery_held() && stats_of(last),
+         "crc_close_while_hashing: held %d at the close, %u stats",
+         discovery_held(), stats_of(last));
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   stats_watch("");
+   stats_hook(false);
+   switch_to(idle_bin);
+   memset(&r, 0, sizeof(r));
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(!got || !r.has_crc, "crc_close_while_hashing: closed, %08x",
+         (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+
+   memset(&r, 0, sizeof(r));
+   strlcpy(srm, runloop_state_get_ptr()->name.savefile, sizeof(srm));
+   save_changed(5);
+   queue_wait();
+   switch_to(idle_bin);
+   got =    save_backups_record_path(rec, sizeof(rec), srm)
+         && save_backups_record_read(rec, &r);
+   CHECK(got && !r.has_crc, "crc_close_while_hashing: idle, %s %08x",
+         got ? "record" : "none", (unsigned)r.crc);
+   if (got)
+      save_backups_record_free(&r);
+   filestream_delete(rec);
+   filestream_delete(bin);
+   tasks_threaded(threaded);
+   printf("[%s] crc_close_while_hashing\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A loose cartridge's save is compared by the CRC discovery hashes at
+ * the load: another game's bytes at the same path keep the first
+ * game's save as an other-content copy, with its notices */
+static void lane_replaced_loose_rom(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   unsigned char first[SRM_SIZE];
+   void *buf       = NULL;
+   int64_t len     = 0;
+   unsigned before = failures;
+
+   c2_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c2_file(exp, c2_dir, "rp", "srm");
+   c2_start("rp", "game rp", bin);
+   save_changed(7);
+   queue_wait();
+   c2_close();
+   memset(first, 0, sizeof(first));
+   CHECK(   filestream_read_file(exp, &buf, &len) && len == SRM_SIZE,
+         "replaced_loose_rom: first save %d bytes", (int)len);
+   if (buf && len == SRM_SIZE)
+      memcpy(first, buf, SRM_SIZE);
+   free(buf);
+   c2_start("rp", "other game, same name", bin);
+   save_changed(9);
+   queue_wait();
+   c2_close();
+   fill_pathname_join(bak, c2_saves, "backups", sizeof(bak));
+   CHECK(   copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first,
+               SRM_SIZE) == 1
+         && log_count("was written by another game") == 2,
+         "replaced_loose_rom: %u copies of the first game's save, %u notices",
+         copies_holding(bak, exp, SAVE_BACKUP_OTHER_CONTENT, first, SRM_SIZE),
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   c2_done();
+   printf("[%s] replaced_loose_rom\n", failures == before ? "ok" : "FAIL");
+}
+
+/* The same bytes moved to another folder: the same game, so no copy
+ * and no notice */
+static void lane_moved_loose_rom(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char eep[PATH_MAX_LENGTH];
+   char bak[PATH_MAX_LENGTH];
+   char moved[PATH_MAX_LENGTH];
+   unsigned n;
+   unsigned before = failures;
+
+   c2_setup();
+   setenv("SAVE_CORE_IN_MEMORY", "1", 1);
+   c2_file(exp, c2_dir, "mv", "srm");
+   c2_start("mv", "game mv", bin);
+   save_changed(5);
+   queue_wait();
+   c2_close();
+   fill_pathname_join(moved, c2_root, "moved", sizeof(moved));
+   path_mkdir(moved);
+   c2_file(moved, moved, "mv", "bin");
+   filestream_rename(bin, moved);
+   ra_log_start();
+   switch_to(moved);
+   save_changed(5);
+   queue_wait();
+   c2_close();
+   c2_file(eep, c2_dir, "mv", "eep");
+   fill_pathname_join(bak, c2_saves, "backups", sizeof(bak));
+   n =   copies_in(bak, exp, SAVE_BACKUP_OTHER_CONTENT)
+       + copies_in(bak, eep, SAVE_BACKUP_OTHER_CONTENT);
+   CHECK(n == 0 && log_count("was written by another game") == 0,
+         "moved_loose_rom: %u other-content copies, %u notices", n,
+         log_count("was written by another game"));
+   unsetenv("SAVE_CORE_IN_MEMORY");
+   c2_done();
+   printf("[%s] moved_loose_rom\n", failures == before ? "ok" : "FAIL");
 }
 
 #ifdef HAVE_CLOUDSYNC
@@ -6233,6 +6345,8 @@ int main(int argc, char *argv[])
    lane_find_empty_file();
    lane_find_no_memory();
    lane_find_unload_while_held();
+   lane_replaced_loose_rom();
+   lane_moved_loose_rom();
 #ifdef HAVE_CLOUDSYNC
    lane_find_after_cloud_sync();
 #endif

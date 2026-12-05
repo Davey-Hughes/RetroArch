@@ -1059,11 +1059,23 @@ static void save_find_copy(struct save_find_state *st, size_t r)
    }
 }
 
-/* The sure matches: one CRC slice or one copy (an .srm with its
- * .rtc) per call; true once none is left */
+/* The content's CRC, which the load compares records by, a slice per
+ * call; then the sure matches, one copy (an .srm with its .rtc) per
+ * call; true once none is left */
 static bool save_find_match(struct save_find_state *st)
 {
    struct save_find_input *in = st->in;
+   if (!in->has_crc && !in->hashed && in->lend)
+   {
+      if (content_lend_crc(in->lend, &in->got_crc,
+               st->all ? 0 : CONTENT_LEND_STEP))
+      {
+         in->hashed = true;
+         content_lend_return(in->lend);
+         in->lend   = NULL;
+      }
+      return false;
+   }
    for (; st->file < in->num_files; st->file++)
    {
       size_t i;
@@ -1085,21 +1097,9 @@ static bool save_find_match(struct save_find_state *st)
             n++;
          }
       }
-      if (i < st->list.num || n != 1 || !st->cands[one].has_crc)
+      if (     i < st->list.num || n != 1 || !st->cands[one].has_crc
+            || (!in->has_crc && !in->hashed))
          continue;
-      if (!in->has_crc && !in->hashed)
-      {
-         if (!in->lend)
-            continue;
-         if (content_lend_crc(in->lend, &in->got_crc,
-                  st->all ? 0 : CONTENT_LEND_STEP))
-         {
-            in->hashed = true;
-            content_lend_return(in->lend);
-            in->lend   = NULL;
-         }
-         return false;
-      }
       if (st->cands[one].crc == (in->has_crc ? in->crc : in->got_crc))
       {
          save_find_copy(st, one);
