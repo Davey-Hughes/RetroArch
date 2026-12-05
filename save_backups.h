@@ -113,7 +113,8 @@ enum save_backups_retention
 
 /* How each save's timelines are kept from the next file made: every
  * file, the newest @keep, or thinned with age, none older than
- * @max_age_days (0: forever). Any thread may be making a copy. */
+ * @max_age_days (0: forever). An unknown @mode is ignored. Any thread
+ * may be making a copy. */
 void save_backups_set_retention(enum save_backups_retention mode,
       unsigned keep, unsigned max_age_days);
 
@@ -289,22 +290,27 @@ size_t save_backups_recover_new(char *s, size_t len, const char *path,
 /* Whether the caller may take the recovery file @file */
 typedef bool (*save_backups_mine_t)(const char *file, void *data);
 
+/* Recovery file @file was made (@made) or pruned */
+typedef void (*save_backups_told_t)(const char *file, bool made,
+      void *data);
+
 /* As save_backups_recover_away(), where only a file @mine takes (any
  * without) serves; *@existing: the file already held @data, so is not
  * the caller's to replace. A file made in a recovery folder prunes
- * there the files @prune takes (none without), as the setting says. */
+ * there the files @prune takes (none without), as the setting says;
+ * @told, if any, hears of that file and of each pruned. */
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool *existing,
       save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
-      void *prune_data);
+      save_backups_told_t told, void *prune_data);
 
 /* As save_backups_recover(), or without @beside
  * save_backups_recover_away(), where only a file @mine takes serves;
- * @prune as save_backups_recover_found()'s */
+ * @prune and @told as save_backups_recover_found()'s */
 size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
       save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
-      void *prune_data);
+      save_backups_told_t told, void *prune_data);
 
 /* The newest "unsaved" file of @path changed after @mtime (INT64_MIN:
  * any), from where save_backups_recover() writes; its length, or 0. */

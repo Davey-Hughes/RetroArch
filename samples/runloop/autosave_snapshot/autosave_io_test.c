@@ -7499,6 +7499,13 @@ static void rec_plant(char *s, size_t len, unsigned seq)
    put(s, "t", 1);
 }
 
+/* As rec_plant(), a file @f made this session */
+static void rec_made(struct save_file *f, char *s, size_t len, unsigned seq)
+{
+   rec_plant(s, len, seq);
+   save_file_session_add(f, s);
+}
+
 /* A save file for @path, its recovery folder empty, no file newer
  * than the save */
 static struct save_file *rec_begin(const char *path)
@@ -7529,7 +7536,7 @@ static void lane_recovery_retention_live(void)
    {
       f = rec_begin(SAVE);
       for (k = 0; k < 6; k++)
-         rec_plant(names[k], sizeof(names[k]), k + 1);
+         rec_made(f, names[k], sizeof(names[k]), k + 1);
       retro_atomic_store_release_int(&f->lent[0],
             save_file_lent_key(names[1]));
       retro_atomic_store_release_int(&f->held_name,
@@ -7565,8 +7572,8 @@ static void lane_recovery_retention_making(void)
    static unsigned char image[BIG];
    char a[PATH_MAX_LENGTH], b[PATH_MAX_LENGTH], rec[PATH_MAX_LENGTH];
    struct save_file *f = rec_begin(SAVE);
-   rec_plant(a, sizeof(a), 1);
-   rec_plant(b, sizeof(b), 2);
+   rec_made(f, a, sizeof(a), 1);
+   rec_made(f, b, sizeof(b), 2);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
    retro_atomic_store_release_int(&f->rec_making, 1);
    fill(image, BIG, 42);
@@ -7603,11 +7610,11 @@ static void lane_recovery_retention_guard(void)
    {
       f = rec_begin(SAVE);
       CHECK(path_get_mtime(SAVE, &t), "recovery_retention_guard: no mtime");
-      rec_plant(y, sizeof(y), 1);
-      rec_plant(g, sizeof(g), 2);
+      rec_made(f, y, sizeof(y), 1);
+      rec_made(f, g, sizeof(g), 2);
       CHECK(path_set_mtime(g, t + 100),
             "recovery_retention_guard: cannot date the file");
-      rec_plant(x, sizeof(x), 3);
+      rec_made(f, x, sizeof(x), 3);
       save_backups_set_retention(mode ? SAVE_BACKUPS_RETAIN_THIN
             : SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
       fill(image, BIG, 44);
@@ -7645,7 +7652,7 @@ static void lane_retention_recovery_shared_name(void)
             & SAVE_FILE_NAME_SHARED),
          "retention_recovery_shared_name: not shared");
    for (k = 0; k < 3; k++)
-      rec_plant(names[k], sizeof(names[k]), k + 1);
+      rec_made(f, names[k], sizeof(names[k]), k + 1);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
    fill(image, BIG, 45);
    CHECK(save_file_recover_own(f, rec, sizeof(rec), "blk/a/game.srm", image,
@@ -7666,7 +7673,7 @@ static void lane_recovery_retention_aside(void)
    char older[PATH_MAX_LENGTH];
    struct string_list *list;
    struct save_file *f = rec_begin(SAVE);
-   rec_plant(older, sizeof(older), 1);
+   rec_made(f, older, sizeof(older), 1);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
    fill(image, BIG, 46);
    CHECK(save_file_hold_aside(f, SAVE, image, BIG, false),
@@ -7683,6 +7690,133 @@ static void lane_recovery_retention_aside(void)
       string_list_free(list);
    CHECK(retro_atomic_load_acquire_int(&f->rec_making) == 0,
          "recovery_retention_aside: still counted");
+   path_deinit_savefile();
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   clean();
+}
+
+/* Recovery files of another save of the name, this core's or
+ * another's, never opened this session, stay: under Keep Newest 1 and
+ * under Thin Over Time with a maximum age. */
+static void lane_recovery_retention_other_saves(void)
+{
+   static unsigned char image[BIG];
+   static char names[4][PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_file *f;
+   unsigned mode, k;
+   for (mode = 0; mode < 2; mode++)
+   {
+      f = rec_begin("blk/a/game.srm");
+      for (k = 0; k < 4; k++)
+      {
+         snprintf(names[k], sizeof(names[k]), "cfg/recovery/game - 2026-11-03"
+               " 10-00-%02u - %04u-kqmz - %s - unsaved.srm", k + 1, k + 1,
+               (k & 1) ? "bs_core" : "as_core");
+         put(names[k], "t", 1);
+      }
+      save_backups_set_retention(mode ? SAVE_BACKUPS_RETAIN_THIN
+            : SAVE_BACKUPS_RETAIN_NEWEST, 1, mode);
+      fill(image, BIG, 47);
+      CHECK(save_file_recover_own(f, rec, sizeof(rec), "blk/a/game.srm",
+            image, BIG, false, true),
+            "recovery_retention_other_saves: none made");
+      for (k = 0; k < 4; k++)
+         CHECK(path_is_valid(names[k]),
+               "recovery_retention_other_saves: another save's file pruned");
+      path_deinit_savefile();
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   clean();
+}
+
+/* Recovery files this save made in an earlier session stay */
+static void lane_recovery_retention_earlier_session(void)
+{
+   static unsigned char image[BIG];
+   static char names[2][PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   struct save_file *f = rec_begin(SAVE);
+   unsigned k;
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   for (k = 0; k < 2; k++)
+   {
+      fill(image, BIG, 48 + k);
+      CHECK(save_file_recover_own(f, names[k], sizeof(names[k]), SAVE,
+            image, BIG, false, true),
+            "recovery_retention_earlier_session: none made");
+   }
+   path_deinit_savefile();
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   f = save_file_at(SAVE);
+   fill(image, BIG, 50);
+   CHECK(save_file_recover_own(f, rec, sizeof(rec), SAVE, image, BIG, false,
+         true), "recovery_retention_earlier_session: none made after");
+   for (k = 0; k < 2; k++)
+      CHECK(path_is_valid(names[k]),
+            "recovery_retention_earlier_session: an earlier file pruned");
+   path_deinit_savefile();
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   clean();
+}
+
+/* This session's own older files are pruned, through each kind of
+ * maker, and their names forgotten; a lent file's too once dropped. */
+static void lane_recovery_retention_this_session(void)
+{
+   static unsigned char image[BIG];
+   static char names[3][PATH_MAX_LENGTH];
+   struct string_list *list;
+   struct save_file *f = rec_begin(SAVE);
+   unsigned k;
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   for (k = 0; k < 3; k++)
+   {
+      fill(image, BIG, 51 + k);
+      CHECK(save_file_recover_own(f, names[k], sizeof(names[k]), SAVE,
+            image, BIG, false, true),
+            "recovery_retention_this_session: none made");
+   }
+   /* The second was the file last kept in while the third was made */
+   CHECK(   !path_is_valid(names[0]) && path_is_valid(names[1])
+         && path_is_valid(names[2]),
+         "recovery_retention_this_session: not the oldest pruned");
+   CHECK(   !save_file_of_session(f, names[0])
+         && save_file_of_session(f, names[2]),
+         "recovery_retention_this_session: names not kept as made");
+   path_deinit_savefile();
+   f = rec_begin(SAVE);
+   for (k = 0; k < 3; k++)
+   {
+      fill(image, BIG, 54 + k);
+      CHECK(save_file_hold_aside(f, SAVE, image, BIG, false),
+            "recovery_retention_this_session: no aside");
+   }
+   list = dir_list_new("cfg/recovery", NULL, false, true, false, false);
+   fill(image, BIG, 54);
+   CHECK(list && list->size == 2,
+         "recovery_retention_this_session: the oldest aside kept");
+   for (k = 0; list && k < list->size; k++)
+      CHECK(!holds(list->elems[k].data, image, BIG),
+            "recovery_retention_this_session: the oldest aside kept");
+   if (list)
+      string_list_free(list);
+#ifdef HAVE_THREADS
+   {
+      char gone[PATH_MAX_LENGTH];
+      char *lent;
+      retro_atomic_fetch_or_int(&f->owed, 1 << SAVE_BACKUP_MID_SAVE);
+      lent = autosave_lend(f, SAVE, image, BIG, false);
+      CHECK(lent && save_file_of_session(f, lent),
+            "recovery_retention_this_session: a lent file not kept as made");
+      if (lent)
+         strlcpy(gone, lent, sizeof(gone));
+      autosave_lent_drop(f, &lent);
+      CHECK(!save_file_of_session(f, gone),
+            "recovery_retention_this_session: a dropped file kept as made");
+   }
+#endif
    path_deinit_savefile();
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
    clean();
@@ -7740,6 +7874,9 @@ int main(int argc, char **argv)
    LANE(lane_recovery_retention_guard);
    LANE(lane_retention_recovery_shared_name);
    LANE(lane_recovery_retention_aside);
+   LANE(lane_recovery_retention_other_saves);
+   LANE(lane_recovery_retention_earlier_session);
+   LANE(lane_recovery_retention_this_session);
    LANE(lane_changed_no_mtime);
    LANE(lane_noload_save);
    LANE(lane_explicit_request);

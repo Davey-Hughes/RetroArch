@@ -146,6 +146,8 @@ enum save_file_held
 #define SAVE_FILE_LENT_MAX 4
 /* save_file.lent while the main thread makes a lent file */
 #define SAVE_FILE_LENT_MAKING -1
+/* Recovery files a save file keeps the names of: more are never pruned */
+#define SAVE_FILE_SESSION_RECS 1024
 
 /* save_file.record_due */
 enum save_record_due
@@ -209,6 +211,9 @@ struct save_file
     * can exist until its name is kept above: while another is, none
     * is pruned (save_file_prunable()) */
    retro_atomic_int_t rec_making;
+   /* save_file_lent_key() of each recovery file made in a recovery
+    * folder this session, 0 when free: no other is pruned */
+   retro_atomic_int_t session_recs[SAVE_FILE_SESSION_RECS];
    char *held_path;
    retro_atomic_int_t copy_failed; /* its last copy failed */
    /* Save RAM at the first frame or in the last recovery file */
@@ -331,6 +336,8 @@ static struct save_file *save_file_at(const char *path)
    for (i = 0; i < SAVE_FILE_LENT_MAX; i++)
       retro_atomic_int_init(&f->lent[i], 0);
    retro_atomic_int_init(&f->rec_making, 0);
+   for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+      retro_atomic_int_init(&f->session_recs[i], 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -673,6 +680,50 @@ static bool save_file_mine(const char *rec, void *data)
             || save_file_made(rec, f));
 }
 
+/* Recovery file @rec of @f was made this session, by a maker counted */
+static void save_file_session_add(struct save_file *f, const char *rec)
+{
+   unsigned i;
+   int key = save_file_lent_key(rec);
+   if (!f)
+      return;
+   for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+      if (retro_atomic_load_acquire_int(&f->session_recs[i]) == key)
+         return;
+   for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+      if (retro_atomic_cas_int(&f->session_recs[i], 0, key))
+         return;
+}
+
+/* Recovery file @rec of @f is gone */
+static void save_file_session_drop(struct save_file *f, const char *rec)
+{
+   unsigned i;
+   int key = rec ? save_file_lent_key(rec) : 0;
+   for (i = 0; f && key && i < SAVE_FILE_SESSION_RECS; i++)
+      if (retro_atomic_cas_int(&f->session_recs[i], key, 0))
+         return;
+}
+
+static bool save_file_of_session(struct save_file *f, const char *rec)
+{
+   unsigned i;
+   int key = save_file_lent_key(rec);
+   for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+      if (retro_atomic_load_acquire_int(&f->session_recs[i]) == key)
+         return true;
+   return false;
+}
+
+/* save_backups_told_t of save file @data */
+static void save_file_told(const char *rec, bool made, void *data)
+{
+   if (made)
+      save_file_session_add((struct save_file*)data, rec);
+   else
+      save_file_session_drop((struct save_file*)data, rec);
+}
+
 /* A maker of @f's recovery files starts (1) or ends (-1) */
 static void save_file_making(struct save_file *f, int n)
 {
@@ -682,9 +733,9 @@ static void save_file_making(struct save_file *f, int n)
 
 /* save_backups_mine_t, any thread, read once the folder is listed, by
  * a maker counted once: whether recovery file @rec of save file @data
- * may be pruned. Not while another maker is counted, nor a file it
- * lent, holds, set aside or was kept in, nor any when another save
- * goes by its name. */
+ * may be pruned. Only one it made this session; not while another
+ * maker is counted, nor a file it lent, holds, set aside or was kept
+ * in, nor any when another save goes by its name. */
 static bool save_file_prunable(const char *rec, void *data)
 {
    struct save_file *f = (struct save_file*)data;
@@ -692,6 +743,7 @@ static bool save_file_prunable(const char *rec, void *data)
          && retro_atomic_load_acquire_int(&f->rec_making) <= 1
          && !(retro_atomic_load_acquire_int(&f->flags)
             & SAVE_FILE_NAME_SHARED)
+         && save_file_of_session(f, rec)
          && save_file_not_lent(rec, f)
          && !save_file_made(rec, f);
 }
@@ -712,7 +764,13 @@ static size_t save_file_recover_new(struct save_file *f, char *s,
       bool sync, char **lent)
 {
    if (!lent || !*lent)
-      return save_backups_recover_new(s, len, path, data, data_len, sync);
+   {
+      size_t made = save_backups_recover_new(s, len, path, data, data_len,
+            sync);
+      if (made)
+         save_file_session_add(f, s);
+      return made;
+   }
    strlcpy(s, *lent, len);
    free(*lent);
    *lent = NULL;
@@ -728,7 +786,8 @@ static size_t save_file_recover_found(struct save_file *f, char *s,
 {
    if (!lent || !*lent)
       return save_backups_recover_found(s, len, path, data, data_len,
-            sync, existing, save_file_not_lent, f, save_file_prunable, f);
+            sync, existing, save_file_not_lent, f, save_file_prunable,
+            save_file_told, f);
    if ((*existing = save_backups_recovered(s, len, path, data, data_len,
                sync, false, save_file_not_lent, f)))
       return strlen(s);
@@ -747,7 +806,8 @@ static size_t save_file_recover_own(struct save_file *f, char *rec,
    save_file_making(f, 1);
    if (f)
       made = save_backups_recover_mine(rec, rec_len, path, data, len, sync,
-            !away, save_file_mine, f, save_file_prunable, f);
+            !away, save_file_mine, f, save_file_prunable, save_file_told,
+            f);
    else if (away)
       made = save_backups_recover_away(rec, rec_len, path, data, len, sync);
    else
@@ -774,8 +834,8 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
          && (  !existing
             ||    retro_atomic_load_acquire_int(&f->aside_name)
                == save_file_held_name(rec)
-            || save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data,
-               len, sync)))
+            || save_file_recover_new(f, rec, PATH_MAX_LENGTH, path, data,
+               len, sync, NULL)))
    {
       ok = true;
       retro_atomic_store_release_int(&f->aside_name,
@@ -1782,7 +1842,10 @@ static char *autosave_lend(struct save_file *f, const char *path,
    if (     i < SAVE_FILE_LENT_MAX
          && save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data, len,
             sync))
+   {
+      save_file_session_add(f, rec);
       retro_atomic_store_release_int(&f->lent[i], save_file_lent_key(rec));
+   }
    else
    {
       if (i < SAVE_FILE_LENT_MAX)
@@ -1801,7 +1864,8 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
    if (!rec || !*rec)
       return;
    save_file_making(f, 1);
-   filestream_delete(*rec);
+   if (filestream_delete(*rec) == 0)
+      save_file_session_drop(f, *rec);
    save_file_lent_end(f, *rec);
    save_file_making(f, -1);
    free(*rec);
@@ -5764,8 +5828,11 @@ static void save_item_aside_retire(unsigned i)
    if (!r->handed_rec)
       return;
    if (filestream_delete(r->handed_rec) == 0)
+   {
+      save_file_session_drop(r->file, r->handed_rec);
       RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
             r->handed_rec);
+   }
    free(r->handed_rec);
    r->handed_rec = NULL;
    if (r->aside_handed)
@@ -5799,8 +5866,11 @@ static bool save_item_aside_handed(const save_items_set_t *set,
    }
    if (     r->handed_rec && !string_is_equal(r->handed_rec, rec)
          && filestream_delete(r->handed_rec) == 0)
+   {
+      save_file_session_drop(r->file, r->handed_rec);
       RARCH_LOG("[SRAM] Removed \"%s\": a newer one holds it.\n",
             r->handed_rec);
+   }
    free(r->handed_rec);
    r->handed_rec = rec;
    return true;
@@ -8594,6 +8664,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
                   && same
                   && filestream_delete(rec) == 0)
             {
+               save_file_session_drop(r->file, rec);
                RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
                      rec);
                r->aside_made = 0;
