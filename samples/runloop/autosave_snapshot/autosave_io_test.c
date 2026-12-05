@@ -145,12 +145,23 @@ void RARCH_LOG(const char *fmt, ...)
    va_end(ap);
 }
 
+static void notice_log_check(const char *line);
+
 void RARCH_WARN(const char *fmt, ...)
 {
+   size_t len = 3 * PATH_MAX_LENGTH;
+   char *line = (char*)malloc(len);
    va_list ap;
    va_start(ap, fmt);
    log_line('W', fmt, ap);
    va_end(ap);
+   if (!line)
+      return;
+   va_start(ap, fmt);
+   vsnprintf(line, len, fmt, ap);
+   va_end(ap);
+   notice_log_check(line);
+   free(line);
 }
 
 void RARCH_ERR(const char *fmt, ...)
@@ -174,7 +185,8 @@ static unsigned logged(char level, const char *text)
    return n;
 }
 
-/* The notices that name the folder their file is in */
+/* The notices that tell where their file's copy is: in Save Backups
+ * on screen, the folder in the log */
 static bool notice_names_dir(int msg)
 {
    return msg == MSG_SAVE_WRITE_RECOVERED || msg == MSG_SAVES_WRITE_RECOVERED
@@ -182,15 +194,13 @@ static bool notice_names_dir(int msg)
       || msg == MSG_SAVE_CHANGED_ELSEWHERE;
 }
 
-/* Each message is "msg<n> %s", so a notice tells which it was; one
- * naming a folder is "msg<n> %s|%s". */
+/* Each message is "msg<n> %s", so a notice tells which it was */
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
    static char ring[8][32];
    static unsigned next;
    char *s = ring[next++ & 7];
-   snprintf(s, sizeof(ring[0]), notice_names_dir((int)msg)
-         ? "msg%d %%s|%%s" : "msg%d %%s", (int)msg);
+   snprintf(s, sizeof(ring[0]), "msg%d %%s", (int)msg);
    return s;
 }
 
@@ -211,10 +221,39 @@ void runloop_save_items_notice(const char *name)
    (void)name;
 }
 
+/* A copy of the file named @name for @reason below @dir, in a backups
+ * or recovery folder (@in: @dir is in one) */
+static bool copy_below(const char *dir, const char *name,
+      enum save_backup_reason reason, bool in)
+{
+   size_t i;
+   bool found               = false;
+   struct string_list *list = dir_list_new(dir, NULL, true, true, false,
+         false);
+   for (i = 0; list && !found && i < list->size; i++)
+   {
+      struct save_backup_name parsed;
+      const char *p = list->elems[i].data;
+      if (list->elems[i].attr.i == RARCH_DIRECTORY)
+         found = copy_below(p, name, reason, in
+               || string_is_equal(path_basename(p), SAVE_BACKUPS_DIR)
+               || string_is_equal(path_basename(p),
+                  SAVE_BACKUPS_RECOVERY_DIR));
+      else
+         found =    in
+                 && save_backups_parse(path_basename(p), &parsed)
+                 && parsed.reason == reason
+                 && save_backups_copy_of(path_basename(p), name);
+   }
+   dir_list_free(list);
+   return found;
+}
+
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
+   int id = atoi(msg + 3);
    (void)len;
    (void)prio;
    (void)duration;
@@ -223,21 +262,45 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)icon;
    (void)category;
    if (notice_num < MAX_NOTICES)
-      notice_ids[notice_num++] = atoi(msg + 3);
+      notice_ids[notice_num++] = id;
    strlcpy(notice_last, msg, sizeof(notice_last));
-   if (notice_names_dir(atoi(msg + 3)) && !notice_dir_unchecked)
+   /* Logged or not, a copy of its file is there to be listed */
+   if (     notice_names_dir(id) && !notice_dir_unchecked
+         && !copy_below(".", strchr(msg, ' ') + 1,
+               id == MSG_SAVE_CHANGED_ELSEWHERE
+               ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED,
+               false))
    {
-      const char *dir = strchr(msg, '|');
-      if (     !dir || !dir[1]
-            || !copies(dir + 1, atoi(msg + 3) == MSG_SAVE_CHANGED_ELSEWHERE
+      fprintf(stderr, "notice without its copy: %s: %s\n", lane_now, msg);
+      notice_dir_wrong++;
+   }
+}
+
+/* A notice's log line, "[SRAM] msg<n> <name> ("<path>" -> "<folder>")":
+ * one naming its folder has its file there */
+static void notice_log_check(const char *line)
+{
+   char dir[PATH_MAX_LENGTH];
+   const char *at, *end;
+   int msg;
+   if (strncmp(line, "[SRAM] msg", 10) || notice_dir_unchecked)
+      return;
+   msg = atoi(line + 10);
+   if (!notice_names_dir(msg))
+      return;
+   at  = strstr(line, "\" -> \"");
+   end = at ? strrchr(at + 6, '"') : NULL;
+   if (end && end > at + 6 && (size_t)(end - at - 6) < sizeof(dir))
+   {
+      memcpy(dir, at + 6, end - at - 6);
+      dir[end - at - 6] = '\0';
+      if (copies(dir, msg == MSG_SAVE_CHANGED_ELSEWHERE
                ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED,
                NULL, 0))
-      {
-         fprintf(stderr, "notice names the wrong folder: %s: %s\n",
-               lane_now, msg);
-         notice_dir_wrong++;
-      }
+         return;
    }
+   fprintf(stderr, "notice names the wrong folder: %s: %s", lane_now, line);
+   notice_dir_wrong++;
 }
 
 static unsigned notices(enum msg_hash_enums msg)
@@ -1077,12 +1140,12 @@ static void lane_place_notice_no_name(void)
    notice_dir_unchecked = true;
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
    save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, SAVE,
-         SAVE_BACKUPS_PLACE_CONFIG, true, false);
-   CHECK(string_ends_with(notice_last, "|" SAVE_BACKUPS_RECOVERY_DIR),
+         SAVE_BACKUPS_PLACE_CONFIG, true, true);
+   CHECK(logged('W', "-> \"" SAVE_BACKUPS_RECOVERY_DIR "\")") == 1,
          "place_notice_no_name: recovery folder not named");
    save_file_place_notice(MSG_SAVE_CHANGED_ELSEWHERE, "",
-         SAVE_BACKUPS_PLACE_COPIES, true, false);
-   CHECK(string_ends_with(notice_last, "|" SAVE_BACKUPS_DIR),
+         SAVE_BACKUPS_PLACE_COPIES, true, true);
+   CHECK(logged('W', "-> \"" SAVE_BACKUPS_DIR "\")") == 1,
          "place_notice_no_name: backups folder not named");
    CHECK(notice_num == 2, "place_notice_no_name: not two notices");
    notice_dir_unchecked = false;
@@ -6373,7 +6436,7 @@ static void lane_ram_rtc_one_notice(void)
             && holding("cfg/recovery", rtc, BIG) == 1,
             "ram_rtc: not both recovered");
       CHECK(     notices(MSG_SAVES_WRITE_RECOVERED) == 1 && notice_num == 1
-            && strstr(notice_last, " game.srm|")
+            && string_ends_with(notice_last, " game.srm")
             && logged_msg(MSG_SAVES_WRITE_RECOVERED) == 1,
             "ram_rtc: not one notice for both");
       if (!pass)
@@ -6450,7 +6513,7 @@ static void lane_ram_rtc_two_saves(void)
    event_save_files(true, false, false, true, NULL, NULL);
    CHECK(     holds(RTC_SAVE, rtc, BIG) && holding("cfg/recovery", ram, BIG) == 1
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1 && notice_num == 1
-         && strstr(notice_last, " game.srm|"),
+         && string_ends_with(notice_last, " game.srm"),
          "rtc_two_saves: the .srm not held and told alone");
    fill(other, BIG, 60);
    put_elsewhere(RTC_SAVE, other, BIG, 4);
@@ -6462,7 +6525,7 @@ static void lane_ram_rtc_two_saves(void)
          "rtc_two_saves: the .rtc not held");
    CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == 2
          && !notices(MSG_SAVES_WRITE_RECOVERED) && notice_num == 2
-         && strstr(notice_last, " game.rtc|"),
+         && string_ends_with(notice_last, " game.rtc"),
          "rtc_two_saves: not a notice each");
    fat_mtime = false;
    use_test_vfs(false);
@@ -7254,8 +7317,8 @@ static void lane_explicit_copy_fails(void)
    CHECK(notices(MSG_SAVE_WRITE_RECOVERED) == 1
          && !notices(MSG_SAVE_BACKUP_FAILED),
          "explicit_fails: not one notice");
-   snprintf(line, sizeof(line), "msg%d %s", (int)MSG_SAVE_WRITE_RECOVERED,
-         save);
+   snprintf(line, sizeof(line), "msg%d game.srm (\"%s\" -> ",
+         (int)MSG_SAVE_WRITE_RECOVERED, save);
    CHECK(logged('W', line) == 1, "explicit_fails: not logged once");
    CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
             sizeof(newest)) == 1 && holds(newest, ram, BIG),

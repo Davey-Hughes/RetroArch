@@ -7234,7 +7234,6 @@ bool command_event_load_auto_state(void)
       return false;
    }
 #endif
-
    if (must_initialize
          && runloop_st->auto_state_load_attempted
          && !runloop_st->auto_state_load_ready)

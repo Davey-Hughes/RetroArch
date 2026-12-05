@@ -3895,6 +3895,154 @@ static void record_path_too_long(void)
    roots();
 }
 
+/* Every copy of a save, beside it and in its own no-room folder, newest
+ * first; another save's copies and recovery files are not its */
+static void list_file_copies(void)
+{
+   size_t i;
+   int changes;
+   struct save_backups_entries copies, unsaved;
+   static char rec[PATH_MAX_LENGTH];
+   const char *save = ROOT "/ls/Game.srm";
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_set_roots(ROOT "/ls", NULL, NULL, NULL, ROOT "/lscfg",
+         ROOT "/lsapp", "Snes9x");
+   changes = save_backups_changes();
+   put(save, "g1");
+   set_time(15, 0, 0);
+   CHECK(save_backups_copy_file_at(save, SAVE_BACKUP_CORE_CHANGED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE);
+   put(save, "g2");
+   set_time(15, 0, 1);
+   CHECK(save_backups_copy_file_at(save, SAVE_BACKUP_REPLACED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE);
+   put(save, "g3");
+   set_time(15, 0, 2);
+   CHECK(save_backups_copy_file_at(save, SAVE_BACKUP_BLANKED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE);
+   put(ROOT "/ls/Other.srm", "o1");
+   CHECK(save_backups_copy_file_at(ROOT "/ls/Other.srm",
+         SAVE_BACKUP_CORE_CHANGED, true, NULL, NULL) == SAVE_BACKUP_MADE);
+   set_time(15, 0, 3);
+   CHECK(save_backups_recovery_folder(rec, sizeof(rec), save, false));
+   CHECK(save_backups_copy_to(rec, save, "Snes9x", SAVE_BACKUP_CUT, "c4",
+         2, true) == SAVE_BACKUP_MADE);
+   CHECK(save_backups_changes() - changes >= 4);
+
+   CHECK(save_backups_list_file(save, &copies, &unsaved));
+   CHECK(copies.num == 4 && unsaved.num == 0);
+   for (i = 0; i < copies.num; i++)
+   {
+      CHECK(!strstr(copies.list[i].path, "Other"));
+      CHECK(copies.list[i].size == 2 && copies.list[i].mtime > 0);
+      if (i)
+         CHECK(strcmp(copies.list[i - 1].name.time,
+                  copies.list[i].name.time) > 0);
+   }
+   if (copies.num == 4)
+   {
+      CHECK(string_starts_with(copies.list[0].path, rec));
+      CHECK(copies.list[0].name.reason == SAVE_BACKUP_CUT);
+      CHECK(copies.list[3].name.reason == SAVE_BACKUP_CORE_CHANGED);
+   }
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   CHECK(!copies.list && !copies.num && !unsaved.list);
+   roots();
+}
+
+/* Unsaved: the game's recovery files in the three places, not a legacy
+ * name nor another file's */
+static void list_file_unsaved(void)
+{
+   size_t i;
+   struct save_backups_entries copies, unsaved;
+   static char s[PATH_MAX_LENGTH];
+   const char *save = ROOT "/lu/Game.srm";
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_set_roots(ROOT "/lu", NULL, NULL, NULL, ROOT "/lucfg",
+         ROOT "/luapp", "Snes9x");
+   set_time(15, 10, 0);
+   CHECK(save_backups_recover(s, sizeof(s), save, "u1", 2, true));
+   CHECK(strstr(s, "backups") != NULL);
+   set_time(15, 10, 1);
+   CHECK(save_backups_recover_away(s, sizeof(s), save, "u2", 2, true));
+   CHECK(strstr(s, "lucfg") != NULL);
+   put(ROOT "/luapp/recovery/Game - 2026-11-03 15-10-02 - 0001-kqmz"
+         " - Snes9x - unsaved.srm", "u3");
+   put(ROOT "/lucfg/recovery/RetroArch-recovery-srm-2026-11-03-15-10-03",
+         "l1");
+   put(ROOT "/lucfg/recovery/Game - 2026-11-03 15-10-04 - 0001-kqmz"
+         " - Snes9x - unsaved.rtc", "r1");
+
+   CHECK(save_backups_list_file(save, &copies, &unsaved));
+   CHECK(unsaved.num == 3 && copies.num == 0);
+   for (i = 0; i < unsaved.num; i++)
+   {
+      const char *name = path_basename(unsaved.list[i].path);
+      CHECK(!string_starts_with(name, "RetroArch-recovery"));
+      CHECK(!string_ends_with(name, ".rtc"));
+      CHECK(unsaved.list[i].name.reason == SAVE_BACKUP_UNSAVED);
+      if (i)
+         CHECK(strcmp(unsaved.list[i - 1].name.time,
+                  unsaved.list[i].name.time) > 0);
+   }
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   roots();
+}
+
+/* The flat recovery folders cannot tell two saves of one name apart:
+ * the file is listed for both */
+static void list_file_other_saves(void)
+{
+   struct save_backups_entries copies, unsaved;
+   static char a[PATH_MAX_LENGTH];
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_set_roots(ROOT "/lo", NULL, NULL, NULL, ROOT "/locfg",
+         NULL, "Snes9x");
+   put(ROOT "/locfg/recovery/Game - 2026-11-03 15-20-00 - 0001-kqmz"
+         " - Snes9x - unsaved.srm", "u1");
+   CHECK(save_backups_list_file(ROOT "/lo/a/Game.srm", &copies, &unsaved));
+   CHECK(unsaved.num == 1 && copies.num == 0);
+   if (unsaved.num)
+      strlcpy(a, unsaved.list[0].path, sizeof(a));
+   save_backups_entries_free(&unsaved);
+   CHECK(save_backups_list_file(ROOT "/lo/b/Game.srm", &copies, &unsaved));
+   CHECK(unsaved.num == 1 && copies.num == 0);
+   if (unsaved.num)
+      CHECK(string_is_equal(unsaved.list[0].path, a));
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   roots();
+}
+
+/* App data the config folder: its recovery folders are listed once */
+static void list_file_one_recovery_root(void)
+{
+   struct save_backups_entries copies, unsaved;
+   static char rec[PATH_MAX_LENGTH];
+   const char *save = ROOT "/l1/Game.srm";
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_set_roots(ROOT "/l1", NULL, NULL, NULL, ROOT "/l1cfg",
+         ROOT "/l1cfg/", "Snes9x");
+   set_time(15, 30, 0);
+   CHECK(save_backups_recovery_folder(rec, sizeof(rec), save, false));
+   CHECK(save_backups_copy_to(rec, save, "Snes9x", SAVE_BACKUP_CUT, "c1",
+         2, true) == SAVE_BACKUP_MADE);
+   put(ROOT "/l1cfg/recovery/Game - 2026-11-03 15-30-01 - 0001-kqmz"
+         " - Snes9x - unsaved.srm", "u1");
+   CHECK(save_backups_list_file(save, &copies, &unsaved));
+   CHECK(copies.num == 1 && unsaved.num == 1);
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   roots();
+}
+
 int main(void)
 {
 #ifdef SAVE_BACKUPS_PATH_MAX
@@ -4009,6 +4157,10 @@ int main(void)
    record_unknown_keys();
    record_unreadable();
    record_path_too_long();
+   list_file_copies();
+   list_file_unsaved();
+   list_file_other_saves();
+   list_file_one_recovery_root();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    rm_tree(ROOT);
    puts(failures ? "FAIL save_backups_test" : "PASS save_backups_test");
