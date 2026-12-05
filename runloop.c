@@ -12906,7 +12906,7 @@ static bool runloop_save_dir_same_kind(const char *s, const char *dir)
    struct string_list *olds, *news;
    const char *name = path_basename_nocompression(
          runloop_state.runtime_content_path_basename);
-   if (runloop_save_dir_has_ext(s, name, FILE_PATH_SRM_EXTENSION + 1))
+   if (runloop_save_dir_has_ext(s, name, &FILE_PATH_SRM_EXTENSION[1]))
       return true;
    if (!(olds = dir_list_new(dir, NULL, false, true, false, false)))
       return false;
@@ -12922,7 +12922,7 @@ static bool runloop_save_dir_same_kind(const char *s, const char *dir)
             name, _len);
       /* Any .srm left is a spelling that is never opened */
       if (!ext || string_is_equal_case_insensitive(ext,
-               FILE_PATH_SRM_EXTENSION + 1))
+               &FILE_PATH_SRM_EXTENSION[1]))
          continue;
       for (j = 0; j < olds->size && !same; j++)
       {
