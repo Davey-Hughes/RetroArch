@@ -43,8 +43,8 @@ HDR_MENU_CASES with them: in gamescope with its HDR on, or on an Xvfb
 of depth 30 through samples/gfx/vulkan_hdr_ui_pass's fake HDR10 layer.
 The 16-bit PQ screenshots are decoded back to the SDR colours the
 points name; on Xvfb a screen window's pixels are read as the 10-bit
-codes its swapchain holds. A case fails on any validation error or an
-HDR pass it should not take.
+codes its swapchain holds. A case fails on an HDR pass it should not
+take, and every vulkan case on any validation error or warning.
 
 Usage: run.py <retroarch binary> <output dir> <driver> [driver ...]
 """
@@ -2765,28 +2765,34 @@ VALIDATION_INFO_RE = re.compile(
     r'Validation Information|\[Vulkan\] (INFO|VERBOSE) ')
 
 
+def validation_errors(text):
+    """Each validation error or warning in text (a line with its ID, not
+    an INFO one), counted by ID."""
+    vuids = {}
+    for line in text.splitlines():
+        m = VALIDATION_ID_RE.search(line)
+        if m and not VALIDATION_INFO_RE.search(line):
+            vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
+    if not vuids:
+        return []
+    return (['%d validation error(s) or warning(s)' % sum(vuids.values())]
+            + ['  %s x%d' % (v, vuids[v]) for v in sorted(vuids)])
+
+
 def hdr_errors(d, game, composite, surface=None):
     """A run with HDR10 output must have it (on Xvfb the fake layer logs
     its HDR10 swapchain, or its scRGB one when surface is 'scrgb'), log
-    no validation error or warning (a line with its ID, not an INFO one)
-    and log each pass's mode once, not per frame (no case changes it
-    mid-run). game and composite say whether it takes the HDR game pass
-    and composite; None checks neither way."""
+    no validation error or warning and log each pass's mode once, not
+    per frame (no case changes it mid-run). game and composite say
+    whether it takes the HDR game pass and composite; None checks
+    neither way."""
     text = log_text(d)
     errors = []
     swapchain = 'scRGB' if surface == 'scrgb' else 'HDR10'
     if XVFB and 'fake-hdr: %s swapchain' % swapchain not in text:
         errors.append('no %s swapchain was created (fell back to SDR?)'
                       % swapchain)
-    vuids = {}
-    for line in text.splitlines():
-        m = VALIDATION_ID_RE.search(line)
-        if m and not VALIDATION_INFO_RE.search(line):
-            vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
-    if vuids:
-        errors.append('%d validation error(s) or warning(s)'
-                      % sum(vuids.values()))
-        errors += ['  %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
+    errors += validation_errors(text)
     for line, want, what in ((GAME_PASS, game, 'game pass'),
                              (COMPOSITE_PASS, composite, 'composite')):
         if want is not None and (line in text) != want:
@@ -3659,6 +3665,8 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     if hdr:
         errors += hdr_errors(d, *(passes or hdr_passes(name)),
                              surface=surface)
+    elif driver == 'vulkan':
+        errors += validation_errors(log_text(d))
     if not screenshot:
         return errors
     if not shot:
@@ -4467,13 +4475,6 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     if loads is not None and found != loads:
         errors.append('%d lines /%s/, want %d'
                       % (found, SCREEN_A_LOAD_RE.pattern, loads))
-    if image:
-        vuids = {}
-        for line in log_text(d).splitlines():
-            m = VALIDATION_ID_RE.search(line)
-            if m and not VALIDATION_INFO_RE.search(line):
-                vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
-        errors += ['validation: %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
     return errors
 
 
