@@ -18,6 +18,9 @@
  *          and its sublabel.
  *  list_shrinks_while_open  the open list loses a deleted copy's row
  *          within 60 frames; the selection stays inside it.
+ *  apply_held_deletions  Cloud Sync's Resolve Kept Files row only while
+ *          the last sync kept files on the server, their count its
+ *          value; its OK asks first even with confirms off.
  *  use_this_save*  CMD_EVENT_SAVE_USE on a selected row: the save
  *          backed up as "replaced", the old .state.auto moved to its
  *          backups (kept, not listed) before the chosen bytes are
@@ -81,6 +84,9 @@
 #include "../../../network/netplay/netplay.h"
 #endif
 #include "../../../tasks/task_content.h"
+#ifdef HAVE_CLOUDSYNC
+#include "../../../tasks/tasks_internal.h"
+#endif
 #include "../../../msg_hash.h"
 
 #if defined(_WIN32)
@@ -210,6 +216,21 @@ void __wrap_save_find_use_select(const char *path)
    use_selects++;
    __real_save_find_use_select(path);
 }
+
+#ifdef HAVE_CLOUDSYNC
+/* -Wl,--wrap=task_cloud_sync_held: held_value while held_set */
+static bool held_set;
+static unsigned held_value;
+
+unsigned __real_task_cloud_sync_held(void);
+
+unsigned __wrap_task_cloud_sync_held(void)
+{
+   if (held_set)
+      return held_value;
+   return __real_task_cloud_sync_held();
+}
+#endif
 
 /* File calls the main thread made since the count was zeroed */
 static unsigned vfs_calls;
@@ -933,6 +954,68 @@ static void lane_list_shrinks_while_open(void)
    printf("[%s] list_shrinks_while_open\n",
          failures == before ? "ok" : "FAIL");
 }
+
+#ifdef HAVE_CLOUDSYNC
+/* With cloud sync on: no Resolve Kept Files row at a count of 0; at 20
+ * the row, valued "20", whose OK with confirms off still asks */
+static void lane_apply_held_deletions(void)
+{
+   int at;
+   unsigned w;
+   char value[64];
+   char path[64];
+   file_list_t *list;
+   menu_file_list_cbs_t *cbs  = NULL;
+   unsigned before            = failures;
+   settings_t *settings       = config_get_ptr();
+   bool enable                = settings->bools.cloud_sync_enable;
+   bool confirm               = settings->bools.menu_show_confirm;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const char *label          = msg_hash_to_str(
+         MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING);
+   const char *list_label     = msg_hash_to_str(
+         MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST);
+
+   settings->bools.cloud_sync_enable = true;
+   held_set   = true;
+   held_value = 0;
+   list       = build(DISPLAYLIST_CLOUD_SYNC_SETTINGS_LIST, list_label);
+   check(list && list->size > 0 && row_of(list, label) < 0, __LINE__,
+         "apply_held_deletions: at 0 the row is %s",
+         row_of(list, label) < 0 ? "missing, as is the list" : "there");
+   file_list_free(list);
+
+   held_value = 20;
+   list       = build(DISPLAYLIST_CLOUD_SYNC_SETTINGS_LIST, list_label);
+   at         = row_of(list, label);
+   check(at >= 0, __LINE__, "apply_held_deletions: at 20 no row");
+   if (at >= 0)
+      cbs = (menu_file_list_cbs_t*)list->list[at].actiondata;
+   value[0] = '\0';
+   if (cbs && cbs->action_get_value)
+      cbs->action_get_value(list, &w, list->list[at].type, (unsigned)at,
+            label, value, sizeof(value), list->list[at].path, path,
+            sizeof(path));
+   check(string_is_equal(value, "20"), __LINE__,
+         "apply_held_deletions: the value is \"%s\"", value);
+   settings->bools.menu_show_confirm = false;
+   if (cbs && cbs->action_ok)
+      cbs->action_ok(list->list[at].path, label, list->list[at].type,
+            (size_t)at, list->list[at].entry_idx);
+   settings->bools.menu_show_confirm = confirm;
+   check(   menu_st->dialog_st.confirm_cmd
+               == CMD_EVENT_CLOUD_SYNC_DELETE_MISSING
+         && !task_cloud_sync_in_progress(), __LINE__,
+         "apply_held_deletions: confirm_cmd %u, sync %s",
+         (unsigned)menu_st->dialog_st.confirm_cmd,
+         task_cloud_sync_in_progress() ? "pushed" : "not pushed");
+   menu_dialog_confirm_clear(menu_st);
+   file_list_free(list);
+   held_set                          = false;
+   settings->bools.cloud_sync_enable = enable;
+   printf("[%s] apply_held_deletions\n", failures == before ? "ok" : "FAIL");
+}
+#endif
 
 /* Use This Save's lanes */
 static struct
@@ -2604,6 +2687,9 @@ static const struct
    LANE(entry_after_copy),
    LANE(sections_and_rows),
    LANE(list_shrinks_while_open),
+#ifdef HAVE_CLOUDSYNC
+   LANE(apply_held_deletions),
+#endif
    LANE(use_this_save),
    LANE(use_this_save_cancel),
    LANE(use_this_save_no_confirm),

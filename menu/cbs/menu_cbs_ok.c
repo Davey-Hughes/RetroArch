@@ -6920,17 +6920,12 @@ static int action_ok_cloud_sync_upload_all(const char *path, const char *label, 
    return generic_action_ok_command(CMD_EVENT_CLOUD_SYNC_UPLOAD_ALL);
 }
 
+/* Asks whatever menu_show_confirm says: it deletes server data */
 static int action_ok_cloud_sync_delete_missing(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   settings_t *settings       = config_get_ptr();
-
-   if (settings->bools.menu_show_confirm)
-   {
-      struct menu_state *menu_st = menu_state_get_ptr();
-      menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_DELETE_MISSING, CMD_EVENT_CLOUD_SYNC_DELETE_MISSING);
-      return action_ok_dialog_init(menu_st);
-   }
-   return generic_action_ok_command(CMD_EVENT_CLOUD_SYNC_DELETE_MISSING);
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_DELETE_MISSING, CMD_EVENT_CLOUD_SYNC_DELETE_MISSING);
+   return action_ok_dialog_init(menu_st);
 }
 #endif
 
