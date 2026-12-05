@@ -118,6 +118,9 @@ static bool save_backups_device_kept;
  * and SAVE_BACKUPS_RETENTION_SET. 0 until set. */
 static retro_atomic_int_t save_backups_policy;
 #define SAVE_BACKUPS_RETENTION_SET (1 << 24)
+/* save_backups_changed() calls */
+static retro_atomic_int_t save_backups_change_count
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* @t starts with a device's tag */
 static bool save_backups_is_tag(const char *t)
@@ -1086,11 +1089,14 @@ static bool save_backups_prune(struct save_backups_copies *c, size_t i,
    union string_list_elem_attr attr;
    attr.i     = 0;
    c->mine[i] = false;
-   if (     (   !due
-            || (!*due && !(*due = string_list_new()))
-            || !string_list_append(*due, c->list->elems[i].data, attr))
-         && filestream_delete(c->list->elems[i].data) != 0)
-      return false;
+   if (     !due
+         || (!*due && !(*due = string_list_new()))
+         || !string_list_append(*due, c->list->elems[i].data, attr))
+   {
+      if (filestream_delete(c->list->elems[i].data) != 0)
+         return false;
+      save_backups_changed();
+   }
    return true;
 }
 
@@ -1363,6 +1369,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       goto end;
    }
    result = SAVE_BACKUP_MADE;
+   save_backups_changed();
 
    if (     save_backups_retained(&c, reason)
          && !save_backups_retain(&c, reason, keep, c.stamp, NULL, due)
@@ -1511,6 +1518,7 @@ bool save_backups_retain_made(const char *dir, const char *path,
    size_t i;
    struct save_backups_copies c;
    bool ok = save_backups_list_copies(&c, dir, path, core);
+   save_backups_changed();
    if (ok && save_backups_retained(&c, reason))
    {
       struct save_backup_name made_name;
@@ -1895,8 +1903,12 @@ static void save_backups_retain_recovery(const char *dir, const char *path,
             guard < c.list->size ? c.list->elems[guard].data : NULL, &due);
    }
    for (i = 0; due && i < due->size; i++)
-      if (filestream_delete(due->elems[i].data) == 0 && told)
-         told(due->elems[i].data, false, prune_data);
+      if (filestream_delete(due->elems[i].data) == 0)
+      {
+         save_backups_changed();
+         if (told)
+            told(due->elems[i].data, false, prune_data);
+      }
    if (due)
       string_list_free(due);
    save_backups_free_copies(&c);
@@ -2060,6 +2072,149 @@ size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime)
 {
    return save_backups_find_mine(s, len, path, mtime, NULL, NULL);
+}
+
+void save_backups_changed(void)
+{
+   retro_atomic_fetch_add_int(&save_backups_change_count, 1);
+}
+
+int save_backups_changes(void)
+{
+   return retro_atomic_load_acquire_int(&save_backups_change_count);
+}
+
+static bool save_backups_entry_add(struct save_backups_entries *e,
+      const char *file, const struct save_backup_name *name)
+{
+   struct save_backups_entry *it;
+   if (e->num == e->cap)
+   {
+      size_t cap = e->cap ? e->cap * 2 : 8;
+      struct save_backups_entry *list = (struct save_backups_entry*)
+         realloc(e->list, cap * sizeof(*list));
+      if (!list)
+         return false;
+      e->list = list;
+      e->cap  = cap;
+   }
+   it = &e->list[e->num];
+   if (!(it->path = strdup(file)))
+      return false;
+   it->size = path_get_size(file);
+   if (!path_get_mtime(file, &it->mtime))
+      it->mtime = 0;
+   it->name = *name;
+   e->num++;
+   return true;
+}
+
+/* Newest first */
+static int save_backups_entry_cmp(const void *a, const void *b)
+{
+   return save_backups_cmp(&((const struct save_backups_entry*)b)->name,
+         &((const struct save_backups_entry*)a)->name);
+}
+
+/* @path's files in @dir: its unsaved ones to @unsaved, with @all its
+ * other copies to @copies */
+static bool save_backups_list_in(const char *dir, const char *path,
+      const char *core, bool all, struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved)
+{
+   size_t i;
+   struct save_backups_copies c;
+   bool ok = true;
+   if (save_backups_list_copies(&c, dir, path, core) && c.names)
+      for (i = 0; ok && i < c.list->size; i++)
+      {
+         bool is_unsaved = c.names[i].reason == SAVE_BACKUP_UNSAVED;
+         if (c.mine[i] && (is_unsaved || all))
+            ok = save_backups_entry_add(is_unsaved ? unsaved : copies,
+                  c.list->elems[i].data, &c.names[i]);
+      }
+   save_backups_free_copies(&c);
+   return ok;
+}
+
+bool save_backups_places_of(const char *path, struct save_backups_places *p)
+{
+   unsigned i;
+   const char *core = save_backups_roots[SAVE_BACKUPS_ROOT_CORE];
+   char *s          = (char*)malloc(PATH_MAX_LENGTH);
+   bool ok          = s != NULL;
+   memset(p, 0, sizeof(*p));
+   /* The copy folder, the no-room folders, the recovery folders */
+   if (ok && save_backups_dir(s, PATH_MAX_LENGTH, path))
+      ok = (p->dirs[0] = strdup(s)) != NULL;
+   for (i = SAVE_BACKUPS_ROOT_CONFIG;
+         ok && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
+   {
+      unsigned k = i - SAVE_BACKUPS_ROOT_CONFIG;
+      if (!save_backups_roots[i])
+         continue;
+      save_backups_recovery_at(s, PATH_MAX_LENGTH, i, path);
+      if ((p->dirs[1 + k] = strdup(s)))
+      {
+         fill_pathname_join(s, save_backups_roots[i],
+               SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
+         p->dirs[3 + k] = strdup(s);
+      }
+      ok = p->dirs[3 + k] != NULL;
+   }
+   free(s);
+   return ok && (p->core = strdup(core ? core : "")) != NULL;
+}
+
+void save_backups_places_free(struct save_backups_places *p)
+{
+   unsigned i;
+   for (i = 0; i < SAVE_BACKUPS_PLACES; i++)
+      free(p->dirs[i]);
+   free(p->core);
+   memset(p, 0, sizeof(*p));
+}
+
+bool save_backups_list_at(const char *path,
+      const struct save_backups_places *p,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved)
+{
+   unsigned i;
+   size_t num_copies  = copies->num;
+   size_t num_unsaved = unsaved->num;
+   bool ok            = p->core != NULL;
+   for (i = 0; ok && i < SAVE_BACKUPS_PLACES; i++)
+      if (p->dirs[i])
+         ok = save_backups_list_in(p->dirs[i], path, p->core, i < 3,
+               copies, unsaved);
+   if (copies->num > num_copies)
+      qsort(copies->list + num_copies, copies->num - num_copies,
+            sizeof(*copies->list), save_backups_entry_cmp);
+   if (unsaved->num > num_unsaved)
+      qsort(unsaved->list + num_unsaved, unsaved->num - num_unsaved,
+            sizeof(*unsaved->list), save_backups_entry_cmp);
+   return ok;
+}
+
+bool save_backups_list_file(const char *path,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved)
+{
+   struct save_backups_places p;
+   bool ok =    save_backups_places_of(path, &p)
+             && save_backups_list_at(path, &p, copies, unsaved);
+   save_backups_places_free(&p);
+   return ok;
+}
+
+void save_backups_entries_free(struct save_backups_entries *e)
+{
+   size_t i;
+   for (i = 0; i < e->num; i++)
+      free(e->list[i].path);
+   free(e->list);
+   memset(e, 0, sizeof(*e));
 }
 
 /* Recovery files of games @a and @b in @dir begin alike */

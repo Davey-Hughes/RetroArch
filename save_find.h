@@ -48,6 +48,7 @@ struct save_found
    int64_t mtime;   /* what declined stores */
    unsigned row;    /* 1-8 as spec 5.16; 9: C3 */
    unsigned flags;  /* enum save_found_flags */
+   char time[20];   /* its mtime, "YYYY-MM-DD HH:MM:SS" local */
 };
 
 /* What discovery found for a content load. Main thread only; valid
@@ -61,8 +62,59 @@ struct save_found_list
 
 /* NULL when nothing was found */
 const struct save_found_list *save_find_found(void);
-/* Drops the list and cancels a discovery under way */
+/* Drops the lists and cancels a discovery or listing under way */
 void save_find_clear(void);
+
+enum save_listed_kind
+{
+   SAVE_LISTED_BACKUP = 0, /* a copy, or part 1's state_undo copy */
+   SAVE_LISTED_UNSAVED     /* a recovery file */
+};
+
+struct save_listed
+{
+   char *path;      /* absolute */
+   char *expected;  /* the session file it is a copy of */
+   char *core;      /* from its name; NULL when it names none */
+   int64_t size;
+   int64_t mtime;
+   char time[20];   /* "YYYY-MM-DD HH:MM:SS": its name's, else its mtime's */
+   int reason;      /* enum save_backup_reason; -1 when it has none */
+   unsigned kind;   /* enum save_listed_kind */
+};
+
+/* This content's copies and recovery files: written by the listing
+ * task on its own heap, moved here by its callback. Main thread only;
+ * valid until the next listing's callback or save_find_clear(). */
+struct save_listed_list
+{
+   struct save_listed *rows; /* backups newest first, then unsaved newest first */
+   size_t num;
+   size_t num_backups;
+   unsigned gen;    /* the content load it belongs to */
+};
+
+/* Built on the main thread; every string owned by the input */
+struct save_list_input
+{
+   unsigned gen;
+   int changes;     /* save_backups_changes() read before the push */
+   char **files;    /* the session's save files, absolute */
+   size_t num_files;
+   char *state_undo; /* <core assets>/state_undo/<core>/<content>/, or NULL */
+};
+
+/* NULL when nothing is listed */
+const struct save_listed_list *save_find_listed(void);
+/* Rows Save Backups shows: C2's offered rows (not SAVE_FOUND_COPIED)
+ * plus the listing's. Main thread; no I/O. */
+size_t save_find_count(void);
+/* Takes @in, also when it fails */
+bool task_push_save_list(struct save_list_input *in);
+/* Main thread: a listing was pushed for this load, none is in flight,
+ * and save_backups_changes() moved since the last push. True once a
+ * move. */
+bool save_find_listing_stale(void);
 
 struct save_find_file
 {

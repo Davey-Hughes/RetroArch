@@ -1905,7 +1905,10 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
       return;
    save_file_making(f, 1);
    if (filestream_delete(*rec) == 0)
+   {
       save_file_session_drop(f, *rec);
+      save_backups_changed();
+   }
    save_file_lent_end(f, *rec);
    save_file_making(f, -1);
    free(*rec);
@@ -5870,6 +5873,7 @@ static void save_item_aside_retire(unsigned i)
    if (filestream_delete(r->handed_rec) == 0)
    {
       save_file_session_drop(r->file, r->handed_rec);
+      save_backups_changed();
       RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
             r->handed_rec);
    }
@@ -5908,6 +5912,7 @@ static bool save_item_aside_handed(const save_items_set_t *set,
          && filestream_delete(r->handed_rec) == 0)
    {
       save_file_session_drop(r->file, r->handed_rec);
+      save_backups_changed();
       RARCH_LOG("[SRAM] Removed \"%s\": a newer one holds it.\n",
             r->handed_rec);
    }
@@ -8705,6 +8710,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
                   && filestream_delete(rec) == 0)
             {
                save_file_session_drop(r->file, rec);
+               save_backups_changed();
                RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
                      rec);
                r->aside_made = 0;

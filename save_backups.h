@@ -317,6 +317,57 @@ size_t save_backups_recover_mine(char *s, size_t len, const char *path,
 size_t save_backups_find_recovery(char *s, size_t len, const char *path,
       int64_t mtime);
 
+/* A file save_backups_list_file() found */
+struct save_backups_entry
+{
+   char *path;                   /* absolute */
+   int64_t size;
+   int64_t mtime;
+   struct save_backup_name name; /* reason SAVE_BACKUP_REASON_LAST: none parsed */
+};
+
+struct save_backups_entries
+{
+   struct save_backups_entry *list;
+   size_t num;
+   size_t cap;
+};
+
+/* Appends to @copies every copy of save @path in save_backups_dir() and
+ * in the no-room folders (<config|app data>/recovery/<crc32>/), and to
+ * @unsaved every unsaved recovery file of @path's game and extension
+ * beside it and in the recovery folders. Any thread; one listing per
+ * folder. False when out of memory. */
+bool save_backups_list_file(const char *path,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved);
+void save_backups_entries_free(struct save_backups_entries *e);
+
+#define SAVE_BACKUPS_PLACES 5
+
+/* The folders save_backups_list_file() lists for a save, read from the
+ * roots, so a task lists them without: the roots change at a load */
+struct save_backups_places
+{
+   char *dirs[SAVE_BACKUPS_PLACES]; /* NULL where none */
+   char *core;
+};
+
+/* Main thread. False when out of memory; save_backups_places_free()
+ * after, whatever it returns. */
+bool save_backups_places_of(const char *path, struct save_backups_places *p);
+void save_backups_places_free(struct save_backups_places *p);
+/* save_backups_list_file() in @p's folders; reads no roots */
+bool save_backups_list_at(const char *path,
+      const struct save_backups_places *p,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved);
+
+/* A copy or recovery file was made or removed. Any thread. */
+void save_backups_changed(void);
+/* How often save_backups_changed() ran. Any thread. */
+int save_backups_changes(void);
+
 /* As save_backups_find_recovery(), of the files @mine takes */
 size_t save_backups_find_mine(char *s, size_t len, const char *path,
       int64_t mtime, save_backups_mine_t mine, void *mine_data);
