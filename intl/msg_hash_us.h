@@ -25543,6 +25543,10 @@ MSG_HASH(
    "Don't offer these saves again."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH,
+   "Search Another Folder..."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    "Shaders"
    )

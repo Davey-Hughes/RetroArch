@@ -1340,6 +1340,10 @@ MSG_HASH(
    "save_backups_start_fresh"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,
+   "save_backups_search"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DISK_INDEX,
    "core_disk_index"
    )
