@@ -14953,11 +14953,18 @@ unsigned menu_displaylist_build_list(
                      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL, PARSE_ACTION, false },
                      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER, PARSE_ACTION, false },
                      { MENU_ENUM_LABEL_CLOUD_SYNC_UPLOAD_ALL, PARSE_ACTION, false },
-                     { MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING, PARSE_ACTION, false },
                   };
                   count += menu_displaylist_parse_settings_rows(list, settings,
                         dl_rows_16, (unsigned)ARRAY_SIZE(dl_rows_16));
                }
+#ifdef HAVE_CLOUDSYNC
+               /* Only while the last sync kept files on the server */
+               if (     task_cloud_sync_held() > 0
+                     && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                        MENU_ENUM_LABEL_CLOUD_SYNC_DELETE_MISSING,
+                        PARSE_ACTION, false) == 0)
+                  count++;
+#endif
             }
          }
          break;

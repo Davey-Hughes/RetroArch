@@ -39,6 +39,9 @@
 #include "../save_backups.h"
 #include "../tasks/tasks_internal.h"
 #include "../verbosity.h"
+#ifdef HAVE_MENU
+#include "../menu/menu_driver.h"
+#endif
 #include <compat/strl.h>
 
 #include "task_cloudsync_path.h"
@@ -189,6 +192,9 @@ typedef struct
     * short when out of memory. */
    struct string_list *held;
    unsigned held_count;
+   /* The roots file took the held list: held_count is what the server
+    * keeps now */
+   bool held_written;
    /* Folders whose missing files are held, as "saves/Snes9x/" */
    struct string_list *held_dirs;
    /* task_cloud_sync_find_shadowed() */
@@ -852,6 +858,8 @@ static void task_cloud_sync_write_roots(task_cloud_sync_state_t *sync_state)
       RARCH_ERR(CSPFX "Failed to write \"%s\".\n", path);
       sync_state->failures = true;
    }
+   else
+      sync_state->held_written = true;
    if (writer)
       rjsonwriter_free(writer);
 }
@@ -4076,6 +4084,9 @@ static int tcs_followup_mode = -1;
  * queue, where a content load runs. Frame thread only. */
 static unsigned tcs_in_flight = 0;
 
+/* task_cloud_sync_held(). Frame thread only. */
+static unsigned tcs_held = 0;
+
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       retro_task_callback_t cb, void *cb_data);
 
@@ -4089,6 +4100,17 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       if (!error && (sync_state->failures || sync_state->conflicts))
          error = task->title ? task->title : "Cloud Sync failed";
       sync_state->cb(task, NULL, sync_state->cb_data, error);
+   }
+
+   /* A sync that did not write its roots file leaves the last count */
+   if (     sync_state && sync_state->held_written
+         && tcs_held != sync_state->held_count)
+   {
+      tcs_held = sync_state->held_count;
+#ifdef HAVE_MENU
+      menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                   | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
    }
 
    /* Whatever the result: the content's saves load from what is here,
@@ -4362,6 +4384,11 @@ static bool task_push_cloud_sync_with_mode(int conflict_resolution,
 bool task_cloud_sync_in_progress(void)
 {
    return tcs_in_flight > 0;
+}
+
+unsigned task_cloud_sync_held(void)
+{
+   return tcs_held;
 }
 
 void task_cloud_sync_sweep_backup_temps(const char *dir_core_assets,
