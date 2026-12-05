@@ -311,7 +311,7 @@ struct clock_lane
    unsigned step;
    time_t t0;
 };
-static struct clock_lane clock_lanes[4];
+static struct clock_lane clock_lanes[8];
 static unsigned clock_used;
 /* 0: the real clock; 1 + 2 * lane: its t0; one more: a second later */
 static retro_atomic_int_t clock_state;
@@ -1568,6 +1568,56 @@ static void lane_typelost_off(void)
    filestream_delete(bin);
    filestream_delete(off);
    printf("[%s] typelost_off\n", failures == before ? "ok" : "FAIL");
+}
+
+/* typelost_off with the type changed after a synced recovery of the
+ * old item's image, the image unchanged: the copy-only image adopts
+ * that file, which then stands in for its copy too. */
+static void lane_typelate(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   char off[PATH_MAX_LENGTH];
+   char b[PATH_MAX_LENGTH];
+   char conf[DIR_MAX_LENGTH];
+   unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
+   char *dir_conf  = dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED);
+   bool sync       = true;
+   unsigned before = failures;
+
+   /* A file: no folder can be made under it. */
+   lane_file(off, "typelate", "dir");
+   filestream_write_file(off, "x", 1);
+   strlcpy(conf, dir_conf, sizeof(conf));
+   fill_pathname_join(dir_conf, off, "saves", DIR_MAX_LENGTH);
+   fill_pathname_join(b, dir_conf, "typelate.srm", sizeof(b));
+   l = clock_arm(b, "typelate", 1);
+   mode_start("typelate", bin);
+   core_wram()[1] = 0x44;
+   memcpy(conv, core_wram(), SRM_SIZE);
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelate: the old item's image not recovered");
+   core_again();
+   settle_word = "moved\nloaded 0 ";
+   run_until(settled);
+   CHECK(settled(), "typelate: no \"%s\"", settle_word);
+   core_wram()[2] = 0x77;
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   core_wram()[3] = 0x66;
+   command_event(CMD_EVENT_SAVE_FILES, &sync);
+   CHECK(l && clock_files(l, NULL, 0, false) == 3, "typelate: files");
+   CHECK(l && clock_files(l, conv, SRM_SIZE, false) == 1,
+         "typelate: the taken image is gone");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   strlcpy(dir_conf, conf, DIR_MAX_LENGTH);
+   clock_arm(b, "typelate", 0);
+   if (l)
+      clock_files(l, NULL, 0, true);
+   filestream_delete(bin);
+   filestream_delete(off);
+   printf("[%s] typelate\n", failures == before ? "ok" : "FAIL");
 }
 
 /* typeretire waits for the old item's last image in its file, then for
@@ -6927,6 +6977,7 @@ int main(int argc, char *argv[])
    lane_typelost();
    lane_typelost_job();
    lane_typelost_off();
+   lane_typelate();
    lane_typeretire();
    lane_snapshot();
    lane_cap();

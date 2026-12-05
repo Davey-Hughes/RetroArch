@@ -284,7 +284,7 @@ static void register_items(unsigned n)
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
          || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire")
          || !strcmp(mode, "roots") || !strcmp(mode, "initname")
-         || !strcmp(mode, "typeboot"))
+         || !strcmp(mode, "typeboot") || !strcmp(mode, "typelate"))
    {
       items[0].format       = moved ? "save_core:b" : "save_core:a";
       items[0].id           = moved ? "srm2" : "srm";
@@ -488,6 +488,14 @@ void retro_run(void)
       register_items(2);
       no_version  = 0;
       log_line("dropped");
+   }
+   /* typelate, once asked: the move, the image as it is */
+   if (again && !strcmp(mode, "typelate"))
+   {
+      again = 0;
+      moved = 1;
+      register_items(2);
+      log_line("moved");
    }
    if (again)
    {

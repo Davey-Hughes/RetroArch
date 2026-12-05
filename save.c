@@ -8419,13 +8419,15 @@ static void save_file_seed_slot(struct save_file *f, const void *data,
 }
 
 /* False when @data, of checksum @crc and changed since the last call,
- * is in no file. @timeline as save_file_recover_own_in()'s. */
+ * is in no file. @timeline as save_file_recover_own_in()'s: without
+ * it, a recovery file already holding @data leaves the timeline too. */
 static bool save_file_recover_crc(struct save_file *f, const char *path,
       const void *data, size_t len, uint32_t crc, bool sync, bool timeline)
 {
    char *rec;
    bool made    = false;
-   if (     (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
+   if (     (timeline || !(f->rec_flags & SAVE_FILE_REC_KEPT))
+         && (f->rec_flags & SAVE_FILE_REC_CRC) && crc == f->rec_crc
          && (!sync || !(f->rec_flags & SAVE_FILE_REC_UNSYNCED)))
       return true;
    if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
@@ -8571,8 +8573,11 @@ static void save_item_orphans_recover(bool sync)
          continue;
       }
       crc = encoding_crc32(0, (const uint8_t*)o->data, o->len);
-      /* Safe now: a live item's image moves rec_crc on later */
-      if (     (o->file->rec_flags & SAVE_FILE_REC_CRC)
+      /* Safe now: a live item's image moves rec_crc on later. A
+       * copy-only one's recovery file leaves the timeline below. */
+      if (     (   !o->copy_only
+               || !(o->file->rec_flags & SAVE_FILE_REC_KEPT))
+            && (o->file->rec_flags & SAVE_FILE_REC_CRC)
             && !(o->file->rec_flags & SAVE_FILE_REC_UNSYNCED)
             && crc == o->file->rec_crc)
       {
