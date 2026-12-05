@@ -97,6 +97,8 @@
 #define ENTRY_LABEL "save_backups"
 /* Start Fresh's */
 #define START_FRESH_LABEL "save_backups_start_fresh"
+/* Search Another Folder...'s */
+#define SEARCH_LABEL "save_backups_search"
 
 static unsigned failures;
 static unsigned char pattern[SRM_SIZE];
@@ -708,9 +710,10 @@ static void lane_sections_and_rows(void)
    unsaved_put(rec, exp, "rows");
    session_start("rows", bin);
    list = backups_list();
-   check(list && list->size == 9, __LINE__,
-         "sections_and_rows: %u rows, want 9", list ? (unsigned)list->size : 0);
-   if (list && list->size == 9)
+   check(list && list->size == 10, __LINE__,
+         "sections_and_rows: %u rows, want 10",
+         list ? (unsigned)list->size : 0);
+   if (list && list->size == 10)
    {
       const struct save_listed_list *l = save_find_listed();
       check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
@@ -734,7 +737,12 @@ static void lane_sections_and_rows(void)
             __LINE__, "sections_and_rows: row 3 is \"%s\" (%s), sublabel "
             "\"%s\"; want Start Fresh", list->list[3].path,
             list->list[3].label, sub);
-      check_header(list, 4, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+      check(   string_is_equal(list->list[4].label, SEARCH_LABEL)
+            && string_is_equal(list->list[4].path,
+               "Search Another Folder..."),
+            __LINE__, "sections_and_rows: row 4 is \"%s\" (%s); want the "
+            "Search row", list->list[4].path, list->list[4].label);
+      check_header(list, 5, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
       check(l && l->num_backups == 2, __LINE__,
             "sections_and_rows: %u backups listed",
             l ? (unsigned)l->num_backups : 0);
@@ -742,13 +750,13 @@ static void lane_sections_and_rows(void)
       {
          /* Spec 5.17: a backup's sublabel is its path, size and core;
           * a recovery file's its path and size */
-         check_row(list, 5, l->rows[0].path, "8192 B, save_e2e",
+         check_row(list, 6, l->rows[0].path, "8192 B, save_e2e",
                " - replaced");
-         check_row(list, 6, l->rows[1].path, "8192 B, save_e2e",
+         check_row(list, 7, l->rows[1].path, "8192 B, save_e2e",
                " - core-changed");
       }
-      check_header(list, 7, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
-      check_row(list, 8, rec, "8192 B", "");
+      check_header(list, 8, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
+      check_row(list, 9, rec, "8192 B", "");
       for (i = 0; i < list->size; i++)
          check(   !strchr(list->list[i].path, '/')
                && !strchr(list->list[i].path, '\\'), __LINE__,
@@ -759,16 +767,22 @@ static void lane_sections_and_rows(void)
    session_close();
    filestream_delete(rec);
 
-   /* Copies alone: no Found Elsewhere */
+   /* Copies alone: Found Elsewhere holds the Search row alone */
    file_put(exp, saves_dir, "copies", "srm");
    copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
    session_start("copies", bin);
    list = backups_list();
-   check(list && list->size == 2, __LINE__,
-         "sections_and_rows: copies alone: %u rows, want 2",
+   check(list && list->size == 4, __LINE__,
+         "sections_and_rows: copies alone: %u rows, want 4",
          list ? (unsigned)list->size : 0);
-   if (list && list->size == 2)
-      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+   if (list && list->size == 4)
+   {
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
+      check(string_is_equal(list->list[1].label, SEARCH_LABEL), __LINE__,
+            "sections_and_rows: copies alone: row 1 is \"%s\" (%s); want "
+            "the Search row", list->list[1].path, list->list[1].label);
+      check_header(list, 2, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+   }
    file_list_free(list);
    session_close();
 
@@ -2111,9 +2125,9 @@ static bool start_fresh_ok(const char *lane, size_t rows)
    return true;
 }
 
-/* After Start Fresh, the open list: no Start Fresh, no Found
- * Elsewhere, nothing offered; fresh's rows gone, or with @listed still
- * shown, under Backups */
+/* After Start Fresh, the open list: no Start Fresh, Found Elsewhere
+ * the header and the Search row alone, nothing offered; fresh's rows
+ * gone, or with @listed still shown, under Backups */
 static void fresh_gone_check(const char *lane, bool listed)
 {
    size_t i, j;
@@ -2124,7 +2138,12 @@ static void fresh_gone_check(const char *lane, bool listed)
    menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
    check(string_is_equal(label, "deferred_save_backups_list"), __LINE__,
          "%s: Save Backups closed (%s)", lane, label ? label : "");
-   for (i = 0; list && i < list->size; i++)
+   check(   list && list->size >= 2
+         && string_is_equal(list->list[0].path,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND))
+         && string_is_equal(list->list[1].label, SEARCH_LABEL), __LINE__,
+         "%s: Found Elsewhere is not its header and the Search row", lane);
+   for (i = 2; list && i < list->size; i++)
    {
       bool found = string_is_equal(list->list[i].label, START_FRESH_LABEL)
          || string_is_equal(list->list[i].path,
@@ -2388,6 +2407,276 @@ static void lane_start_fresh_survives_record_write(void)
 #endif
 }
 
+/* Search Another Folder... */
+
+/* The menu's list */
+static file_list_t *menu_list_now(void)
+{
+   return MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+}
+
+/* The menu's row of type @type, shown as @shown unless NULL; -1 */
+static int menu_row(unsigned type, const char *shown)
+{
+   size_t i;
+   file_list_t *list = menu_list_now();
+   for (i = 0; list && i < list->size; i++)
+      if (     list->list[i].type == type
+            && (!shown || string_is_equal(list->list[i].path, shown)))
+         return (int)i;
+   return -1;
+}
+
+/* OK on the menu's row @at, as the menu runs it */
+static void menu_ok(int at)
+{
+   file_list_t *list         = menu_list_now();
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+      list->list[at].actiondata;
+   menu_state_get_ptr()->selection_ptr = (size_t)at;
+   if (cbs && cbs->action_ok)
+      cbs->action_ok(list->list[at].path, list->list[at].label,
+            list->list[at].type, (size_t)at, list->list[at].entry_idx);
+}
+
+/* The folder search_run() enters */
+static char search_name[64];
+
+/* The browser lists search_name */
+static bool search_listed(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   return    string_is_equal(label, SEARCH_LABEL)
+          && menu_row(FILE_TYPE_DIRECTORY, search_name) >= 0;
+}
+
+/* The browser is inside search_name */
+static bool search_inside(void)
+{
+   const char *path  = NULL;
+   const char *label = NULL;
+   menu_entries_get_last_stack(&path, &label, NULL, NULL, NULL);
+   return    string_is_equal(label, SEARCH_LABEL) && path
+          && strstr(path, search_name)
+          && menu_row(FILE_TYPE_SAVE_SEARCH_DIRECTORY, NULL) >= 0;
+}
+
+/* Save Backups' Search row, then the folder @name in the content's
+ * folder the browser opens at, then Use This Directory there; frames
+ * until Save Backups is back with @cand's row and the search is done.
+ * Frames with a save load hold into *@held, notices into *@told. */
+static bool search_run(const char *lane, const char *name, const char *cand,
+      unsigned *held, unsigned *told)
+{
+   int at;
+   unsigned i;
+   unsigned before = notices;
+   *held           = 0;
+   *told           = 0;
+   if (!row_ok(lane, SEARCH_LABEL))
+      return false;
+   strlcpy(search_name, name, sizeof(search_name));
+   run_until(search_listed);
+   at = menu_row(FILE_TYPE_DIRECTORY, name);
+   check(at >= 0, __LINE__, "%s: the browser lists no %s", lane, name);
+   if (at < 0)
+      return false;
+   menu_ok(at);
+   run_until(search_inside);
+   at = menu_row(FILE_TYPE_SAVE_SEARCH_DIRECTORY, NULL);
+   check(at >= 0 && search_inside(), __LINE__,
+         "%s: no Use This Directory in %s", lane, name);
+   if (at < 0)
+      return false;
+   menu_ok(at);
+   for (i = 0; i < 10000 && !(list_open() && queue_empty()
+            && row_of(menu_list_now(), cand) >= 0); i++)
+   {
+      iterate_once();
+      if (runloop_state_get_ptr()->save_load_hold)
+         (*held)++;
+      retro_sleep(1);
+   }
+   /* The callback and the rebuild after the task left the queue */
+   for (i = 0; i < 5; i++)
+   {
+      iterate_once();
+      if (runloop_state_get_ptr()->save_load_hold)
+         (*held)++;
+   }
+   *told = notices - before;
+   check(list_open() && row_of(menu_list_now(), cand) >= 0, __LINE__,
+         "%s: Save Backups is not back with %s", lane, cand);
+   return list_open();
+}
+
+/* The open list's found rows: one, @cand, offered as searched */
+static void search_found_check(const char *lane, const char *cand)
+{
+   size_t i;
+   unsigned rows                       = 0;
+   file_list_t *list                   = menu_list_now();
+   const struct save_found_list *found = save_find_found();
+   for (i = 0; list && i < list->size; i++)
+      if (list->list[i].type == MENU_SETTING_ITEM_SAVE_BACKUP)
+         rows++;
+   check(rows == 1 && row_of(list, cand) >= 0, __LINE__,
+         "%s: %u rows, want 1 for %s", lane, rows, cand);
+   check(   found && found->num == 1
+         && string_is_equal(found->found[0].path, cand)
+         && (found->found[0].flags & SAVE_FOUND_SEARCHED), __LINE__,
+         "%s: %u found (%s, flags %u), want %s searched", lane,
+         found ? (unsigned)found->num : 0,
+         found && found->num ? found->found[0].path : "",
+         found && found->num ? found->found[0].flags : 0, cand);
+}
+
+/* The save missing, nothing found: the entry, and in its list Found
+ * Elsewhere's header and the Search row alone */
+static void lane_search_entry_when_missing(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   file_list_t *list;
+   unsigned before = failures;
+
+   session_start("search_entry", bin);
+   check(!save_find_count(), __LINE__,
+         "search_entry_when_missing: %u rows counted",
+         (unsigned)save_find_count());
+   check(entry_shown("search_entry_when_missing"), __LINE__,
+         "search_entry_when_missing: no Save Backups row with the save "
+         "missing");
+   list = backups_list();
+   check(list && list->size == 2, __LINE__,
+         "search_entry_when_missing: %u rows, want 2",
+         list ? (unsigned)list->size : 0);
+   if (list && list->size == 2)
+   {
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
+      check(   string_is_equal(list->list[1].label, SEARCH_LABEL)
+            && string_is_equal(list->list[1].path,
+               "Search Another Folder..."), __LINE__,
+            "search_entry_when_missing: row 1 is \"%s\" (%s); want the "
+            "Search row", list->list[1].path, list->list[1].label);
+   }
+   file_list_free(list);
+   session_close();
+   printf("[%s] search_entry_when_missing\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The save missing at the load; X/<stem>.srm found by searching X:
+ * one row, offered; nothing copied, told or held, E (the fresh image the
+ * load wrote) and X's file as they were */
+static void lane_search_another_folder(void)
+{
+   unsigned held, told;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char cand[PATH_MAX_LENGTH];
+   int64_t exp_size;
+   int64_t mtime         = 0;
+   int64_t mtime_now     = 0;
+   int64_t exp_mtime     = 0;
+   int64_t exp_mtime_now = 0;
+   unsigned found        = found_told;
+   unsigned before       = failures;
+
+   fill_pathname_join(exp, saves_dir, "search.srm", sizeof(exp));
+   fill_pathname_join(dir, lane_dir, "picked", sizeof(dir));
+   file_put(cand, dir, "search", "srm");
+   path_get_mtime(cand, &mtime);
+   session_start("search", bin);
+   check(!save_find_found(), __LINE__,
+         "search_another_folder: %s found at the load", cand);
+   exp_size = path_get_size(exp);
+   path_get_mtime(exp, &exp_mtime);
+   if (search_run("search_another_folder", "picked", cand, &held, &told))
+      search_found_check("search_another_folder", cand);
+   path_get_mtime(cand, &mtime_now);
+   path_get_mtime(exp, &exp_mtime_now);
+   check(   path_get_size(exp) == exp_size && exp_mtime_now == exp_mtime
+         && !file_holds(exp, pattern), __LINE__,
+         "search_another_folder: %s was written", exp);
+   check(file_holds(cand, pattern) && mtime_now == mtime, __LINE__,
+         "search_another_folder: %s changed", cand);
+   check(!held && !told && found_told == found, __LINE__,
+         "search_another_folder: %u frames held, %u notices", held, told);
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   printf("[%s] search_another_folder\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* As search_another_folder, the save written before the search: still
+ * searched for, left as written */
+static void lane_search_after_progress(void)
+{
+   unsigned i, held, told;
+   unsigned char *sram;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char cand[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(exp, saves_dir, "progress.srm", sizeof(exp));
+   fill_pathname_join(dir, lane_dir, "picked", sizeof(dir));
+   file_put(cand, dir, "progress", "srm");
+   session_start("progress", bin);
+   sram = (unsigned char*)runloop_state_get_ptr()->current_core
+      .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   if (sram)
+      memcpy(sram, changed, SRM_SIZE);
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   for (i = 0; i < 10000 && !file_holds(exp, changed); i++)
+   {
+      iterate_once();
+      retro_sleep(1);
+   }
+   check(file_holds(exp, changed), __LINE__,
+         "search_after_progress: %s not written", exp);
+   if (search_run("search_after_progress", "picked", cand, &held, &told))
+      search_found_check("search_after_progress", cand);
+   /* Its own folder: E is no candidate of itself */
+   check(runloop_save_find_extra(saves_dir), __LINE__,
+         "search_after_progress: no search of %s", saves_dir);
+   queue_wait();
+   for (i = 0; i < 5; i++)
+      iterate_once();
+   search_found_check("search_after_progress", cand);
+   check(file_holds(exp, changed) && file_holds(cand, pattern), __LINE__,
+         "search_after_progress: %s or %s changed", exp, cand);
+   check(!held && !told, __LINE__,
+         "search_after_progress: %u frames held, %u notices", held, told);
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   printf("[%s] search_after_progress\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* X searched twice: one row */
+static void lane_search_twice(void)
+{
+   unsigned held, told;
+   char bin[PATH_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   char cand[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(dir, lane_dir, "picked", sizeof(dir));
+   file_put(cand, dir, "twice", "srm");
+   session_start("twice", bin);
+   if (     search_run("search_twice", "picked", cand, &held, &told)
+         && search_run("search_twice", "picked", cand, &held, &told))
+      search_found_check("search_twice", cand);
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   printf("[%s] search_twice\n", failures == before ? "ok" : "FAIL");
+}
+
 #define LANE(name) { #name, lane_##name }
 
 static const struct
@@ -2435,7 +2724,11 @@ static const struct
    LANE(start_fresh_no_save_file),
    LANE(start_fresh_blank_save),
    LANE(start_fresh_copies_only),
-   LANE(start_fresh_survives_record_write)
+   LANE(start_fresh_survives_record_write),
+   LANE(search_entry_when_missing),
+   LANE(search_another_folder),
+   LANE(search_after_progress),
+   LANE(search_twice)
 };
 
 /* @path's file copied to @to */

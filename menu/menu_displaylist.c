@@ -484,6 +484,7 @@ static bool menu_file_browser_entry_is_file(
          && type != FILE_TYPE_USE_DIRECTORY
          && type != FILE_TYPE_SCAN_DIRECTORY
          && type != FILE_TYPE_MANUAL_SCAN_DIRECTORY
+         && type != FILE_TYPE_SAVE_SEARCH_DIRECTORY
          && type != MENU_SETTING_NO_ITEM
          && list->list[i].actiondata
          && list->list[i].path && *list->list[i].path;
@@ -739,6 +740,13 @@ static int filebrowser_parse(
                MENU_ENUM_LABEL_USE_THIS_DIRECTORY,
                FILE_TYPE_USE_DIRECTORY, 0, 0);
          break;
+      case FILEBROWSER_SAVE_SEARCH_DIR:
+         menu_entries_prepend(info_list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_USE_THIS_DIRECTORY),
+               MENU_ENUM_LABEL_USE_THIS_DIRECTORY_STR,
+               MENU_ENUM_LABEL_USE_THIS_DIRECTORY,
+               FILE_TYPE_SAVE_SEARCH_DIRECTORY, 0, 0);
+         break;
       default:
          if (exts && memchr(exts, '/', strlen(exts) + 1))
             menu_entries_prepend(info_list,
@@ -792,7 +800,8 @@ static int filebrowser_parse(
          continue;
 
       dir_only_mode      = (   filebrowser_type == FILEBROWSER_SELECT_DIR
-                            || filebrowser_type == FILEBROWSER_SCAN_DIR);
+                            || filebrowser_type == FILEBROWSER_SCAN_DIR
+                            || filebrowser_type == FILEBROWSER_SAVE_SEARCH_DIR);
 
       if (dir_only_mode && attr != RARCH_DIRECTORY)
          continue;
@@ -1796,7 +1805,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
          count++;
    }
    /* Start Fresh declines every offered row, also those shown under
-    * Backups or Unsaved: then it is the section's only row */
+    * Backups or Unsaved: then no found row is above it */
    if (offered)
    {
       if (!count && menu_entries_append(list,
@@ -1811,6 +1820,17 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
          count++;
    }
+   if (!count && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
+            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+            0, 0, NULL))
+      count++;
+   if (menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH),
+            MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR,
+            MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,
+            MENU_SETTING_ACTION, 0, 0, NULL))
+      count++;
 
    for (i = 0; alt && i < num_listed; i++)
    {
@@ -5206,7 +5226,7 @@ static int menu_displaylist_parse_load_content_settings(
             count++;
 
       if (     !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
-            && save_find_count())
+            && (save_find_count() || save_find_missing()))
          if (menu_entries_append(list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS),
                MENU_ENUM_LABEL_SAVE_BACKUPS_STR,
