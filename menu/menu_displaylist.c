@@ -1714,7 +1714,7 @@ static unsigned menu_displaylist_parse_core_backup_list(
 }
 
 /* Row @path, shown as @shown, its sublabel in 'alt' from @alt's
- * buffer: "<path>\n<size> B, <time>[, <core>][, Likely match]" */
+ * buffer: "<path>\n<size> B[, <time>][, <core>][, Likely match]" */
 static bool menu_displaylist_parse_save_row(file_list_t *list,
       char *alt, size_t len, const char *shown, const char *path,
       unsigned type, int64_t size, const char *time, const char *core,
@@ -1811,9 +1811,10 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                   (enum save_backup_reason)row->reason));
       else
          strlcpy(shown, row->time, sizeof(shown));
+      /* The time is in the label; a recovery file names no core */
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               MENU_SETTING_ITEM_SAVE_BACKUP, row->size, row->time,
-               row->core, false))
+               MENU_SETTING_ITEM_SAVE_BACKUP, row->size, NULL,
+               row->kind == SAVE_LISTED_BACKUP ? row->core : NULL, false))
          count++;
    }
    free(alt);
@@ -17420,12 +17421,19 @@ static bool menu_displaylist_ctl_internal(
                                  | MD_FLAG_NEED_NAVIGATION_CLEAR;
             break;
          case DISPLAYLIST_SAVE_BACKUPS:
-            menu_entries_clear(info->list);
-            count                = menu_displaylist_parse_save_backups(
-                  info->list);
-            info->flags         |= MD_FLAG_NEED_REFRESH
-                                 | MD_FLAG_NEED_PUSH
-                                 | MD_FLAG_NEED_NAVIGATION_CLEAR;
+            {
+               /* Rebuilt as its rows change behind the user: the
+                * selection stays, on the last row when the list got
+                * shorter */
+               size_t selection = menu_st->selection_ptr;
+               menu_entries_clear(info->list);
+               count            = menu_displaylist_parse_save_backups(
+                     info->list);
+               if (count && selection >= count)
+                  menu_st->selection_ptr = count - 1;
+               info->flags     |= MD_FLAG_NEED_REFRESH
+                                | MD_FLAG_NEED_PUSH;
+            }
             break;
          case DISPLAYLIST_CORE_MANAGER_LIST:
             {

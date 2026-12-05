@@ -528,9 +528,10 @@ static void check_header(file_list_t *list, size_t i, enum msg_hash_enums text)
 }
 
 /* Row @i names @path in its label slot and on the sublabel's first
- * line; its shown label ends with @end */
+ * line, @line2 on its second unless NULL; its shown label ends with
+ * @end */
 static void check_row(file_list_t *list, size_t i, const char *path,
-      const char *end)
+      const char *line2, const char *end)
 {
    char sub[1024];
    const char *shown = list->list[i].path;
@@ -539,11 +540,13 @@ static void check_row(file_list_t *list, size_t i, const char *path,
    sublabel_of(list, i, sub, sizeof(sub));
    check(   string_is_equal(list->list[i].label, path)
          && !strncmp(sub, path, len) && sub[len] == '\n'
+         && (!line2 || string_is_equal(sub + len + 1, line2))
          && strlen(shown) >= end_len
          && string_is_equal(shown + strlen(shown) - end_len, end),
          __LINE__, "sections_and_rows: row %u \"%s\" (%s), sublabel "
-         "\"%s\"; want %s, ending \"%s\"", (unsigned)i, shown,
-         list->list[i].label, sub, path, end);
+         "\"%s\"; want %s%s%s, ending \"%s\"", (unsigned)i, shown,
+         list->list[i].label, sub, path, line2 ? "\\n" : "",
+         line2 ? line2 : "", end);
 }
 
 /* A candidate and a state found elsewhere, two copies and a recovery
@@ -579,7 +582,7 @@ static void lane_sections_and_rows(void)
    {
       const struct save_listed_list *l = save_find_listed();
       check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
-      check_row(list, 1, cand, "Other Core");
+      check_row(list, 1, cand, NULL, "Other Core");
       check(string_is_equal(list->list[1].path, "Other Core")
             && list->list[1].type == MENU_SETTING_ITEM_SAVE_BACKUP,
             __LINE__, "sections_and_rows: the candidate shown as \"%s\", "
@@ -588,7 +591,7 @@ static void lane_sections_and_rows(void)
       snprintf(size, sizeof(size), "%u B", (unsigned)SRM_SIZE);
       check(strstr(strchr(sub, '\n') ? strchr(sub, '\n') : "", size) != NULL,
             __LINE__, "sections_and_rows: no size in \"%s\"", sub);
-      check_row(list, 2, state, "Other Core");
+      check_row(list, 2, state, NULL, "Other Core");
       check(list->list[2].type == 0, __LINE__,
             "sections_and_rows: the state row has type %u",
             list->list[2].type);
@@ -598,11 +601,15 @@ static void lane_sections_and_rows(void)
             l ? (unsigned)l->num_backups : 0);
       if (l && l->num_backups == 2)
       {
-         check_row(list, 4, l->rows[0].path, " - replaced");
-         check_row(list, 5, l->rows[1].path, " - core-changed");
+         /* Spec 5.17: a backup's sublabel is its path, size and core;
+          * a recovery file's its path and size */
+         check_row(list, 4, l->rows[0].path, "8192 B, save_e2e",
+               " - replaced");
+         check_row(list, 5, l->rows[1].path, "8192 B, save_e2e",
+               " - core-changed");
       }
       check_header(list, 6, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
-      check_row(list, 7, rec, "");
+      check_row(list, 7, rec, "8192 B", "");
       for (i = 0; i < list->size; i++)
          check(   !strchr(list->list[i].path, '/')
                && !strchr(list->list[i].path, '\\'), __LINE__,
@@ -643,8 +650,10 @@ static bool list_open(void)
       && cbs && cbs->enum_idx == MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY;
 }
 
-/* Opened from the Quick Menu, its last row selected: deleting the
- * newest copy takes a row away within 60 frames */
+/* Left on the Quick Menu entry scrolls. Opened from it, its last row
+ * selected: a refresh that changes nothing keeps the selection, and
+ * deleting the newest copy takes a row away within 60 frames and puts
+ * the selection on the new last row. */
 static void lane_list_shrinks_while_open(void)
 {
    int at;
@@ -655,9 +664,12 @@ static void lane_list_shrinks_while_open(void)
    char newest[PATH_MAX_LENGTH];
    menu_file_list_cbs_t cbs;
    struct menu_state *menu_st = menu_state_get_ptr();
+   const char *qm_label       = msg_hash_to_str(
+         MENU_ENUM_LABEL_CONTENT_SETTINGS);
    file_list_t *quick;
    file_list_t *selection;
    const struct save_listed_list *l;
+   const struct save_listed *rows;
    unsigned before = failures;
 
    file_put(exp, saves_dir, "shrink", "srm");
@@ -672,6 +684,16 @@ static void lane_list_shrinks_while_open(void)
    if (at >= 0)
    {
       const char *label = quick->list[at].label;
+      memset(&cbs, 0, sizeof(cbs));
+      menu_cbs_init_bind_left(&cbs, quick->list[at].path, label,
+            strlen(label), quick->list[at].type, (size_t)at, qm_label,
+            strlen(qm_label));
+      menu_st->selection_ptr = 1;
+      if (cbs.action_left)
+         cbs.action_left(quick->list[at].type, label, false);
+      check(menu_st->selection_ptr == 0, __LINE__,
+            "list_shrinks_while_open: Left on the entry left the "
+            "selection on %u", (unsigned)menu_st->selection_ptr);
       memset(&cbs, 0, sizeof(cbs));
       menu_cbs_init_bind_ok(&cbs, quick->list[at].path, label,
             strlen(label), quick->list[at].type, (size_t)at, "", 0);
@@ -690,6 +712,23 @@ static void lane_list_shrinks_while_open(void)
    {
       size                   = selection->size;
       menu_st->selection_ptr = size - 1;
+      /* Listed again, the same rows */
+      rows                   = l->rows;
+      save_backups_changed();
+      for (i = 0; i < 60 && l->rows == rows; i++)
+      {
+         iterate_once();
+         queue_wait();
+      }
+      for (i = 0; i < 5; i++)
+         iterate_once();
+      selection = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      check(   l->rows != rows && selection->size == size
+            && menu_st->selection_ptr == size - 1, __LINE__,
+            "list_shrinks_while_open: listed again: %u rows (want %u), "
+            "selection %u (want %u)", (unsigned)selection->size,
+            (unsigned)size, (unsigned)menu_st->selection_ptr,
+            (unsigned)size - 1);
       strlcpy(newest, l->rows[0].path, sizeof(newest));
       check(filestream_delete(newest) == 0, __LINE__,
             "list_shrinks_while_open: %s not deleted", newest);
@@ -701,10 +740,11 @@ static void lane_list_shrinks_while_open(void)
          selection = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       }
       check(   selection->size == size - 1
-            && menu_st->selection_ptr < selection->size, __LINE__,
+            && menu_st->selection_ptr == size - 2, __LINE__,
             "list_shrinks_while_open: %u rows after %u frames (want %u), "
-            "selection %u", (unsigned)selection->size, i,
-            (unsigned)size - 1, (unsigned)menu_st->selection_ptr);
+            "selection %u (want %u)", (unsigned)selection->size, i,
+            (unsigned)size - 1, (unsigned)menu_st->selection_ptr,
+            (unsigned)size - 2);
    }
    else
       check(false, __LINE__, "list_shrinks_while_open: %u backups listed",
@@ -849,10 +889,13 @@ int main(int argc, char *argv[])
    fprintf(f, "savestate_auto_load = \"false\"\n");
    fprintf(f, "autosave_interval = \"0\"\n");
    fprintf(f, "core_assets_directory = \"%s/assets\"\n", run_dir);
-   fclose(f);
-   /* The recovery folder under the run dir, not the user's */
    fill_pathname_join(path, run_dir, "config", sizeof(path));
+   fprintf(f, "rgui_config_directory = \"%s\"\n", path);
+   fclose(f);
+   /* The recovery folders under the run dir, not the user's:
+    * <config> by the setting above, <app data> by these */
    env_set("XDG_CONFIG_HOME", path);
+   env_set("APPDATA", path);
 
    config_file_set_io_default(config_file_io_filestream());
    rtime_init();
