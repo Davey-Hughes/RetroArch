@@ -25890,6 +25890,10 @@ MSG_HASH(
    "Don't offer these saves again."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH,
+   "Search Another Folder..."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    "Shaders"
    )
@@ -35384,6 +35388,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_SAVE_FALLBACK_OFFER,
    "Saves made while %s was missing are in Save Backups."
+   )
+MSG_HASH(
+   MSG_SAVE_SEARCH_NONE,
+   "No other save for this game was found in that folder."
    )
 MSG_HASH(
    MSG_SAVE_USE_FAILED,

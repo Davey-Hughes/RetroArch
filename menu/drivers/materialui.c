@@ -15827,6 +15827,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_DIRECTORY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_FOLDER;
