@@ -784,9 +784,12 @@ def lane_changed_elsewhere(args, n):
     failures = []
     mark = r.dir / 'touched'
     check(failures, r.wait_for(Path('%s-72' % mark)), 'no touch 72')
+    # The worker writes the save's record after the save: the other,
+    # loading the save without it, would owe a core-changed copy.
+    rec = r.saves / 'backups' / 'records' / 'game.srm.json'
     deadline = time.time() + 5
-    while not (r.srm.exists() and r.srm.read_bytes() == pattern(72)) \
-            and time.time() < deadline:
+    while not (r.srm.exists() and r.srm.read_bytes() == pattern(72)
+               and rec.exists()) and time.time() < deadline:
         time.sleep(0.05)
     worker = r.srm.exists() and r.srm.read_bytes() == pattern(72)
     other.start(args, cfg2, 100, other.env(SAVE_E2E_TOUCHES='30:73',
