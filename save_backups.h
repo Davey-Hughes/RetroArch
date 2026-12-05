@@ -37,7 +37,8 @@ RETRO_BEGIN_DECLS
 #define SAVE_BACKUPS_SYSTEM_DIR      "system"
 /* The core field of cloud sync's own backups. */
 #define SAVE_BACKUPS_CORE_CLOUD_SYNC "cloud-sync"
-/* Copies kept per file for each repeating reason. */
+/* Copies kept per file until save_backups_set_retention() runs, and of
+ * cloud sync's for each reason. */
 #define SAVE_BACKUPS_KEEP            10
 /* Held names a not-loaded automatic state has beside itself. */
 #define SAVE_BACKUPS_HELD_MAX        9
@@ -102,6 +103,19 @@ void save_backups_set_roots(const char *savefile_dir,
  * @config_dir's: copies made before any content load are named with
  * it too. Main thread. */
 void save_backups_device_load(const char *config_dir);
+
+enum save_backups_retention
+{
+   SAVE_BACKUPS_RETAIN_ALL = 0,
+   SAVE_BACKUPS_RETAIN_NEWEST,
+   SAVE_BACKUPS_RETAIN_THIN
+};
+
+/* How each save's timelines are kept from the next file made: every
+ * file, the newest @keep, or thinned with age, none older than
+ * @max_age_days (0: forever). Any thread may be making a copy. */
+void save_backups_set_retention(enum save_backups_retention mode,
+      unsigned keep, unsigned max_age_days);
 
 /* The folder copies of the file at @path go to. Returns its length,
  * 0 when there is none. */

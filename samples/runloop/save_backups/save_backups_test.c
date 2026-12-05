@@ -207,15 +207,21 @@ static void use_device(const char *t)
    save_backups_device_kept = false;
 }
 
-static void set_time(int hour, int minute, int sec)
+static void set_date(int year, int mon, int day, int hour, int minute,
+      int sec)
 {
    memset(&test_tm, 0, sizeof(test_tm));
-   test_tm.tm_year = 126;
-   test_tm.tm_mon  = 10;
-   test_tm.tm_mday = 3;
+   test_tm.tm_year = year - 1900;
+   test_tm.tm_mon  = mon - 1;
+   test_tm.tm_mday = day;
    test_tm.tm_hour = hour;
    test_tm.tm_min  = minute;
    test_tm.tm_sec  = sec;
+}
+
+static void set_time(int hour, int minute, int sec)
+{
+   set_date(2026, 11, 3, hour, minute, sec);
 }
 
 /* Equal but for which slash separates folders. */
@@ -704,23 +710,23 @@ static void backup_retention(void)
       CHECK(save_backups_copy_image(ROOT "/keep/Game.srm",
             SAVE_BACKUP_UNREADABLE, text, strlen(text), true, NULL) == SAVE_BACKUP_MADE);
    }
-   CHECK(count_files(dir) == 10 + 10 + 3 + 8);
+   CHECK(count_files(dir) == 10 + 3 + 8);
    for (k = 0; k < sizeof(never) / sizeof(never[0]); k++)
       CHECK(holds(never[k], "never"));
    CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-00 - 0001-kqmz - Snes9x - before-state-load.srm"));
-   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-01 - 0003-kqmz - Snes9x - before-state-load.srm"));
-   CHECK(holds(ROOT "/keep/backups/Game - 2026-11-03 13-00-02 - 0005-kqmz - Snes9x - before-state-load.srm", "b2"));
+   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-06 - 0013-kqmz - Snes9x - before-state-load.srm"));
+   CHECK(holds(ROOT "/keep/backups/Game - 2026-11-03 13-00-07 - 0015-kqmz - Snes9x - before-state-load.srm", "b7"));
    CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-00 - 0002-kqmz - Snes9x - changed-elsewhere.srm"));
-   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-01 - 0004-kqmz - Snes9x - changed-elsewhere.srm"));
-   CHECK(holds(ROOT "/keep/backups/Game - 2026-11-03 13-00-02 - 0006-kqmz - Snes9x - changed-elsewhere.srm", "c2"));
+   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-06 - 0014-kqmz - Snes9x - changed-elsewhere.srm"));
+   CHECK(holds(ROOT "/keep/backups/Game - 2026-11-03 13-00-07 - 0016-kqmz - Snes9x - changed-elsewhere.srm", "c7"));
 
    /* the copy just made is kept even when its clock reads older */
    set_time(9, 0, 0);
    CHECK(save_backups_copy_image(ROOT "/keep/Game.srm",
          SAVE_BACKUP_BEFORE_STATE_LOAD, "old", 3, true, NULL) == SAVE_BACKUP_MADE);
    CHECK(holds(ROOT "/keep/backups/Game - 2026-11-03 09-00-00 - 0028-kqmz - Snes9x - before-state-load.srm", "old"));
-   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-02 - 0005-kqmz - Snes9x - before-state-load.srm"));
-   CHECK(count_files(dir) == 10 + 10 + 3 + 8);
+   CHECK(!path_is_valid(ROOT "/keep/backups/Game - 2026-11-03 13-00-07 - 0015-kqmz - Snes9x - before-state-load.srm"));
+   CHECK(count_files(dir) == 10 + 3 + 8);
 }
 
 /* not-loaded keeps the newest copies of an automatic state, every copy
@@ -1141,7 +1147,7 @@ static void retention_keeps_first_of_session(void)
          == SAVE_BACKUP_MADE);
    CHECK(!path_is_valid(first_name));
    CHECK(count_tagged(dir, 'b') == 9);
-   CHECK(count_files(dir) == 11);
+   CHECK(count_files(dir) == 10);
 }
 
 /* A clock set back: the numbers keep the newest copies. */
@@ -1220,6 +1226,299 @@ static void retention_mixed_names(void)
    CHECK(save_backups_cmp(&b, &a) < 0 && save_backups_cmp(&a, &b) > 0);
    CHECK(save_backups_parse("G - 2026-11-03 23-00-00 - 0001-abcd - S - cut.srm", &b));
    CHECK(save_backups_cmp(&b, &a) < 0 && save_backups_cmp(&a, &b) > 0);
+}
+
+/* The roots at ROOT/ret, emptied: Game.srm's copies go in RET. */
+#define RET ROOT "/ret/backups"
+
+static void ret_roots(void)
+{
+   rm_tree(ROOT "/ret");
+   save_backups_set_roots(ROOT "/ret", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+}
+
+/* Game.srm's copy numbered @seq, made at 10-00-<seq>, into @s */
+static void ret_put(char *s, size_t len, unsigned seq, const char *reason,
+      const char *text)
+{
+   snprintf(s, len, RET "/Game - 2026-11-03 10-00-%02u - %04u-kqmz"
+         " - Snes9x - %s.srm", seq, seq, reason);
+   put(s, text);
+}
+
+/* Game.srm's copies 1 to 12, before-state-load and mid-save by turns */
+static void ret_timeline(void)
+{
+   unsigned k;
+   char s[PATH_MAX_LENGTH];
+   for (k = 1; k <= 12; k++)
+      ret_put(s, sizeof(s), k, (k & 1) ? "before-state-load" : "mid-save",
+            "t");
+}
+
+/* A before-state-load copy of Game.srm made at 11-00-@sec */
+static void ret_make(int sec, const char *text)
+{
+   set_time(11, 0, sec);
+   CHECK(save_backups_copy_image(ROOT "/ret/Game.srm",
+         SAVE_BACKUP_BEFORE_STATE_LOAD, text, strlen(text), true, NULL)
+         == SAVE_BACKUP_MADE);
+}
+
+/* How many files in @dir are named "... - <reason>.srm" */
+static size_t count_reason(const char *dir, const char *reason)
+{
+   size_t i, n = 0;
+   char end[32];
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false, false);
+   snprintf(end, sizeof(end), " - %s.srm", reason);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->elems[i].data, end))
+         n++;
+   if (l)
+      string_list_free(l);
+   return n;
+}
+
+/* How many files in @dir are named "<game> - ..." */
+static size_t count_game(const char *dir, const char *game)
+{
+   size_t i, n = 0;
+   char start[64];
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false, false);
+   snprintf(start, sizeof(start), "%s - ", game);
+   for (i = 0; l && i < l->size; i++)
+      if (string_starts_with(
+               path_basename_nocompression(l->elems[i].data), start))
+         n++;
+   if (l)
+      string_list_free(l);
+   return n;
+}
+
+static bool all_valid(const char *const *paths, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+      if (!path_is_valid(paths[i]))
+         return false;
+   return true;
+}
+
+static bool none_valid(const char *const *paths, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+      if (path_is_valid(paths[i]))
+         return false;
+   return true;
+}
+
+/* Until the setter runs: Keep Newest SAVE_BACKUPS_KEEP. */
+static void retention_default(void)
+{
+   unsigned k;
+   char text[8];
+   ret_roots();
+   for (k = 0; k < 12; k++)
+   {
+      snprintf(text, sizeof(text), "b%u", k);
+      ret_make((int)k, text);
+   }
+   CHECK(count_files(RET) == SAVE_BACKUPS_KEEP);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Keep Newest counts a save's repeating reasons as one timeline. */
+static void retention_keep_newest_timeline(void)
+{
+   const char *oldest[] = {
+      RET "/Game - 2026-11-03 10-00-01 - 0001-kqmz - Snes9x - before-state-load.srm",
+      RET "/Game - 2026-11-03 10-00-02 - 0002-kqmz - Snes9x - mid-save.srm",
+      RET "/Game - 2026-11-03 10-00-03 - 0003-kqmz - Snes9x - before-state-load.srm"
+   };
+   ret_roots();
+   ret_timeline();
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 10, 0);
+   ret_make(0, "made");
+   CHECK(count_files(RET) == 10);
+   CHECK(none_valid(oldest, 3));
+   CHECK(holds(RET "/Game - 2026-11-03 10-00-04 - 0004-kqmz - Snes9x - mid-save.srm", "t"));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+static void retention_keep_everything(void)
+{
+   const char *oldest[] = {
+      RET "/Game - 2026-11-03 10-00-01 - 0001-kqmz - Snes9x - before-state-load.srm",
+      RET "/Game - 2026-11-03 10-00-02 - 0002-kqmz - Snes9x - mid-save.srm"
+   };
+   ret_roots();
+   ret_timeline();
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_ALL, 10, 0);
+   ret_make(0, "made");
+   CHECK(count_files(RET) == 13);
+   CHECK(all_valid(oldest, 2));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* The one-off reasons are in no timeline. */
+static void retention_one_off_never(void)
+{
+   unsigned k;
+   const char *one_off[] = {
+      RET "/Game - 2026-11-03 09-00-00 - 0001-kqmz - Snes9x - unreadable.srm",
+      RET "/Game - 2026-11-03 09-00-01 - 0002-kqmz - Snes9x - cut.srm",
+      RET "/Game - 2026-11-03 09-00-02 - 0003-kqmz - Snes9x - core-changed.srm",
+      RET "/Game - 2026-11-03 09-00-03 - 0004-kqmz - Snes9x - other-content.srm",
+      RET "/Game - 2026-11-03 09-00-04 - 0005-kqmz - Snes9x - blanked.srm",
+      RET "/Game - 2026-11-03 09-00-05 - 0006-kqmz - Snes9x - unsaved.srm",
+      RET "/Game - 2026-11-03 09-00-06 - 0007-kqmz - Snes9x - not-loaded.srm"
+   };
+   const char *timeline[] = {
+      RET "/Game - 2026-11-03 09-00-07 - 0008-kqmz - Snes9x - before-state-load.srm",
+      RET "/Game - 2026-11-03 09-00-08 - 0009-kqmz - Snes9x - previous-session.srm"
+   };
+   ret_roots();
+   for (k = 0; k < 7; k++)
+      put(one_off[k], "never");
+   for (k = 0; k < 2; k++)
+      put(timeline[k], "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   ret_make(0, "made");
+   for (k = 0; k < 7; k++)
+      CHECK(holds(one_off[k], "never"));
+   CHECK(none_valid(timeline, 2));
+   CHECK(count_files(RET) == 8);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Outside the timeline: the held copy, a copy near its name's limit, a
+ * cut-marked game's copy and another game's. */
+static void retention_exemptions(void)
+{
+   unsigned k, seq;
+   char core[127], near_limit[PATH_MAX_LENGTH];
+   const char *exempt[4];
+   const char *pruned[] = {
+      RET "/Game - 2026-11-03 10-00-03 - 0003-kqmz - Snes9x - before-state-load.srm",
+      RET "/Game - 2026-11-03 10-00-04 - 0004-kqmz - Snes9x - mid-save.srm"
+   };
+   /* 126 bytes leave a 4-byte game no room, in 42 UTF-16 units */
+   for (k = 0; k < 42; k++)
+      memcpy(core + 3 * k, "\xE3\x81\x82", 3);
+   core[126] = '\0';
+   snprintf(near_limit, sizeof(near_limit), RET "/Game - 2026-11-03 10-00-02"
+         " - 0002-kqmz - %s - before-state-load.srm", core);
+   exempt[0] = RET "/Game - 2026-11-03 10-00-01 - 0001-kqmz - Snes9x - before-state-load.srm";
+   exempt[1] = near_limit;
+   exempt[2] = RET "/Mark~ - 2026-11-03 10-00-05 - 0001-kqmz - Snes9x - before-state-load.srm";
+   exempt[3] = RET "/Other - 2026-11-03 10-00-06 - 0001-kqmz - Snes9x - before-state-load.srm";
+   ret_roots();
+   for (k = 0; k < 4; k++)
+      put(exempt[k], "never");
+   for (k = 0; k < 2; k++)
+      put(pruned[k], "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   set_time(11, 0, 0);
+   seq = 1;
+   CHECK(save_backups_copy_image(ROOT "/ret/Game.srm",
+         SAVE_BACKUP_BEFORE_STATE_LOAD, "made", 4, true, &seq)
+         == SAVE_BACKUP_MADE);
+   CHECK(save_backups_copy_image(ROOT "/ret/Mark~.srm",
+         SAVE_BACKUP_BEFORE_STATE_LOAD, "made", 4, true, NULL)
+         == SAVE_BACKUP_MADE);
+   for (k = 0; k < 4; k++)
+      CHECK(holds(exempt[k], "never"));
+   CHECK(none_valid(pruned, 2));
+   CHECK(count_game(RET, "Game") == 3 && count_game(RET, "Mark~") == 2);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Cloud sync's own copies: the newest SAVE_BACKUPS_KEEP of each reason,
+ * whatever the mode. */
+static void retention_cloud_sync_fixed(void)
+{
+   unsigned k, half;
+   char text[8];
+   char dir[] = RET "/" SAVE_BACKUPS_CORE_CLOUD_SYNC "/saves";
+   ret_roots();
+   for (half = 0; half < 2; half++)
+   {
+      save_backups_set_retention(
+            half ? SAVE_BACKUPS_RETAIN_THIN : SAVE_BACKUPS_RETAIN_ALL, 1, 0);
+      for (k = 0; k < 12; k++)
+      {
+         set_time(12 + (int)half, 0, (int)k);
+         snprintf(text, sizeof(text), "r%u", k);
+         put(ROOT "/ret/Game.srm", text);
+         CHECK(save_backups_move_to(dir, ROOT "/ret/Game.srm",
+               SAVE_BACKUPS_CORE_CLOUD_SYNC, SAVE_BACKUP_REPLACED, NULL)
+               == SAVE_BACKUP_MADE);
+         snprintf(text, sizeof(text), "d%u", k);
+         put(ROOT "/ret/Game.srm", text);
+         CHECK(save_backups_move_to(dir, ROOT "/ret/Game.srm",
+               SAVE_BACKUPS_CORE_CLOUD_SYNC, SAVE_BACKUP_DELETED, NULL)
+               == SAVE_BACKUP_MADE);
+      }
+      CHECK(  count_reason(dir, "replaced") == 10
+            && count_reason(dir, "deleted") == 10);
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* With @due, the copy that goes is handed back, still there. */
+static void retention_due(void)
+{
+   unsigned k;
+   char text[8], s[PATH_MAX_LENGTH];
+   struct string_list *due = NULL;
+   char dir[] = RET "/" SAVE_BACKUPS_CORE_CLOUD_SYNC "/saves";
+   ret_roots();
+   for (k = 0; k <= 10; k++)
+   {
+      set_time(12, 0, (int)k);
+      snprintf(text, sizeof(text), "r%u", k);
+      put(ROOT "/ret/Game.srm", text);
+      if (k < 10)
+         CHECK(save_backups_move_to(dir, ROOT "/ret/Game.srm",
+               SAVE_BACKUPS_CORE_CLOUD_SYNC, SAVE_BACKUP_REPLACED, NULL)
+               == SAVE_BACKUP_MADE);
+   }
+   CHECK(save_backups_move_begin(dir, ROOT "/ret/Game.srm",
+         SAVE_BACKUPS_CORE_CLOUD_SYNC, SAVE_BACKUP_REPLACED, s, sizeof(s),
+         &due, NULL) == SAVE_BACKUP_MADE);
+   CHECK(due && due->size == 1 && path_is_valid(due->elems[0].data)
+         && holds(due->elems[0].data, "r0"));
+   CHECK(count_files(dir) == 11);
+   if (due)
+      string_list_free(due);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* A changed setting applies from the next copy made; keep is at
+ * least 1. */
+static void retention_setter_applies(void)
+{
+   unsigned k;
+   char s[PATH_MAX_LENGTH];
+   ret_roots();
+   for (k = 1; k <= 5; k++)
+      ret_put(s, sizeof(s), k, (k & 1) ? "before-state-load" : "mid-save",
+            "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_ALL, 3, 0);
+   ret_make(0, "a");
+   CHECK(count_files(RET) == 6);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 3, 0);
+   ret_make(1, "b");
+   CHECK(count_files(RET) == 3);
+   CHECK(holds(RET "/Game - 2026-11-03 10-00-05 - 0005-kqmz - Snes9x - before-state-load.srm", "t"));
+   CHECK(holds(RET "/Game - 2026-11-03 11-00-01 - 0007-kqmz - Snes9x - before-state-load.srm", "b"));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 0, 0);
+   ret_make(2, "c");
+   CHECK(count_files(RET) == 1);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
 
 /* Two devices' copies in one folder (a sync tool): one that was
@@ -2903,6 +3202,7 @@ int main(void)
    put(ROOT "/device/" SAVE_BACKUPS_FOLDERS_FILE,
          "[\n  {\"device\": \"kqmz\"}\n]\n");
    save_backups_set_roots(NULL, NULL, NULL, NULL, ROOT "/device", NULL, NULL);
+   retention_default();
    backup_folders();
    backup_system_fallback();
    backup_names();
@@ -2921,6 +3221,13 @@ int main(void)
    retention_keeps_first_of_session();
    retention_clock_back();
    retention_mixed_names();
+   retention_keep_newest_timeline();
+   retention_keep_everything();
+   retention_one_off_never();
+   retention_exemptions();
+   retention_cloud_sync_fixed();
+   retention_due();
+   retention_setter_applies();
    retention_two_devices();
    retention_cycle();
    retention_cycle_reasons();
