@@ -84,7 +84,7 @@ class Run:
             'config_save_on_exit': 'false', 'history_list_enable': 'false',
             'core_info_cache_enable': 'false', 'cheevos_enable': 'false',
             'cloud_sync_enable': 'false', 'network_cmd_enable': 'false',
-            'confirm_quit': 'false', 'menu_show_start_screen': 'false',
+            'confirm_quit': 'false', 'rgui_show_start_screen': 'false',
             'savestate_auto_save': 'false', 'savestate_auto_load': 'false',
             'sort_savefiles_enable': 'false',
             'sort_savefiles_by_content_enable': 'false',
