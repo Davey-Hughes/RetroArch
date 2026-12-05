@@ -1441,7 +1441,11 @@ static void save_find_callback(retro_task_t *task, void *task_data,
       if (row->flags & SAVE_FOUND_FALLBACK)
          fallback = true;
       else if (!(row->flags & SAVE_FOUND_COPIED))
-         offered = true;
+      {
+         /* States alone are listed, not told */
+         if (!(row->flags & SAVE_FOUND_STATE))
+            offered = true;
+      }
       /* Its .srm names a copy, not the .rtc that came with it */
       else if (!told && !in->files[st->cands[i].file].rtc)
       {

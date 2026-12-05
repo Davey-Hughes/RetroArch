@@ -5709,8 +5709,8 @@ static void lane_find_netplay_subsystem_listed(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* A state in another core's state folder: listed, never adopted; this
- * session's own, not offered, also kept beside the content */
+/* A state in another core's state folder: listed, never adopted or
+ * told; this session's own, not offered, also kept beside the content */
 static void lane_find_states_listed(void)
 {
    char bin[PATH_MAX_LENGTH];
@@ -5745,6 +5745,7 @@ static void lane_find_states_listed(void)
    c2_file(exp, c2_dir, "a", "srm");
    c2_start("a", "game a", bin);
    c2_offered_once("find_states_listed", src, exp, 1, SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0, "find_states_listed: told");
    c2_close();
 
    /* An auto state alone */
@@ -5756,6 +5757,8 @@ static void lane_find_states_listed(void)
    c2_start("a", "game a", bin);
    c2_offered_once("find_states_listed: auto", src, exp, 1,
          SAVE_FOUND_STATE);
+   CHECK(log_count("were found elsewhere") == 0,
+         "find_states_listed: auto, told");
    c2_close();
    strlcpy(conf, states, DIR_MAX_LENGTH);
 
@@ -5788,12 +5791,88 @@ static void lane_find_states_listed(void)
          c2_start("a", "game a", bin);
       c2_offered_once(i ? "find_states_listed: beside, member"
             : "find_states_listed: beside", src, exp, 1, SAVE_FOUND_STATE);
+      CHECK(log_count("were found elsewhere") == 0,
+            "find_states_listed: beside %u, told", i);
       c2_close();
    }
    settings->bools.savestates_in_content_dir = in_content;
    settings->bools.sort_savestates_enable    = by_core;
    c2_siblings_done();
    printf("[%s] find_states_listed\n", failures == before ? "ok" : "FAIL");
+}
+
+/* A core with no save RAM never writes its .srm, so it is missing at
+ * every load: a state found for it is listed each time, never told */
+static void lane_nosram_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   const struct save_found_list *l;
+   unsigned i, n[3], listed[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   c2_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, c2_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   /* The plain state root, as before 1.16 */
+   c2_file(src, p, "ns", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      c2_start("ns", "mode:nosram", bin);
+      l         = save_find_found();
+      listed[i] =    l && l->num == 1
+                  && (l->found[0].flags & SAVE_FOUND_STATE)
+                  && string_is_equal(l->found[0].path, src);
+      n[i]      = log_count("were found elsewhere");
+      c2_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   c2_done();
+   CHECK(   !n[0] && !n[1] && !n[2] && listed[0] && listed[1] && listed[2],
+         "nosram_repeat: notices %u %u %u, state listed %u %u %u",
+         n[0], n[1], n[2], listed[0], listed[1], listed[2]);
+   printf("[%s] nosram_repeat\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Its control: a core with save RAM, never saved, its .srm offered
+ * from the content's folder beside a state; told at the first load
+ * only, as the close writes the .srm */
+static void lane_unsaved_repeat(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char states[PATH_MAX_LENGTH];
+   unsigned i, n[3];
+   char *conf      = dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED);
+   unsigned before = failures;
+
+   c2_setup();
+   strlcpy(states, conf, sizeof(states));
+   fill_pathname_join(p, c2_root, "states", sizeof(p));
+   strlcpy(conf, p, DIR_MAX_LENGTH);
+   path_mkdir(p);
+   c2_file(src, p, "us", "state");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_file(src, c2_roms, "us", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   for (i = 0; i < 3; i++)
+   {
+      c2_start("us", "game us", bin);
+      n[i] = log_count("were found elsewhere");
+      c2_close();
+   }
+   strlcpy(conf, states, DIR_MAX_LENGTH);
+   c2_done();
+   CHECK(n[0] == 1 && !n[1] && !n[2], "unsaved_repeat: notices %u %u %u",
+         n[0], n[1], n[2]);
+   printf("[%s] unsaved_repeat\n", failures == before ? "ok" : "FAIL");
 }
 
 /* C3's lanes: the configured save folder is <dir>/c3/card/saves, its
@@ -6375,6 +6454,8 @@ int main(int argc, char *argv[])
    lane_find_cut_name_not_offered();
    lane_find_netplay_subsystem_listed();
    lane_find_states_listed();
+   lane_nosram_repeat();
+   lane_unsaved_repeat();
    lane_fallback_return_offer();
    lane_fallback_offer_same_file();
    lane_fallback_note_dropped();
