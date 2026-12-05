@@ -282,7 +282,7 @@ static void register_items(unsigned n)
       items[1].id           = "srm";
    /* Another id at item 0's file: another tag, or a cart moving port. */
    if (     !strcmp(mode, "typechange") || !strcmp(mode, "typewait")
-         || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
+         || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire")
          || !strcmp(mode, "roots") || !strcmp(mode, "initname")
          || !strcmp(mode, "typeboot"))
    {
@@ -451,13 +451,13 @@ void retro_run(void)
       conflicting = 0;
    }
    if (!ran && (!strcmp(mode, "typechange") || !strcmp(mode, "typewait")
-            || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire")
+            || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire")
             || !strcmp(mode, "tpakmove") || !strcmp(mode, "grow")))
    {
       /* tpakmove, typewait, typelost, typeretire: a change the move
        * must not read over. */
       if (     !strcmp(mode, "tpakmove") || !strcmp(mode, "typewait")
-            || !strcmp(mode, "typelost") || !strcmp(mode, "typeretire"))
+            || !strncmp(mode, "typelost", 8) || !strcmp(mode, "typeretire"))
          wram[1] = 0x44;
       moved = 1;
       register_items(2);

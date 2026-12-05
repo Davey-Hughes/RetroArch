@@ -837,10 +837,11 @@ static size_t save_file_recover_found(struct save_file *f, char *s,
 
 /* save_backups_recover(), or with @away save_backups_recover_away(),
  * past @f's live lent files, in a file of @f's own when another save's
- * may be replaced. */
-static size_t save_file_recover_own(struct save_file *f, char *rec,
+ * may be replaced. Without @timeline it stands in for a copy retention
+ * never prunes: no file made this session, so never pruned either. */
+static size_t save_file_recover_own_in(struct save_file *f, char *rec,
       size_t rec_len, const char *path, const void *data, size_t len,
-      bool sync, bool away)
+      bool sync, bool away, bool timeline)
 {
    size_t made;
    save_file_making(f, 1);
@@ -853,10 +854,22 @@ static size_t save_file_recover_own(struct save_file *f, char *rec,
    else
       made = save_backups_recover(rec, rec_len, path, data, len, sync);
    if (made && f)
+   {
       retro_atomic_store_release_int(&f->rec_name,
             save_file_held_name(rec));
+      if (!timeline)
+         save_file_session_drop(f, rec);
+   }
    save_file_making(f, -1);
    return made;
+}
+
+static size_t save_file_recover_own(struct save_file *f, char *rec,
+      size_t rec_len, const char *path, const void *data, size_t len,
+      bool sync, bool away)
+{
+   return save_file_recover_own_in(f, rec, rec_len, path, data, len, sync,
+         away, true);
 }
 
 /* @data in a recovery file no hold replaces, the held one being another
@@ -1945,10 +1958,11 @@ static bool save_file_lent_fits(char **lent, size_t len)
  * *@lent holds more (the end a cut drops), a file of its own is made;
  * else the lent file, if any, is the recovery file. Any other lent file
  * goes. The main thread shows the flag; a worker neither logs nor
- * notifies. A failed copy is told only when the image is lost. False
- * when no recovery file holds it. */
+ * notifies. A failed copy is told only when the image is lost.
+ * @timeline as save_file_recover_own_in()'s. False when no recovery
+ * file holds it. */
 static bool autosave_recover(autosave_t *save, char **lent,
-      const void *image, size_t len, bool copy_failed)
+      const void *image, size_t len, bool copy_failed, bool timeline)
 {
    char *rec  = NULL;
    bool made  = false;
@@ -1966,8 +1980,8 @@ static bool autosave_recover(autosave_t *save, char **lent,
       save_file_making(save->file, -1);
    }
    else if (rec)
-      made = save_file_recover_own(save->file, rec, PATH_MAX_LENGTH,
-            save->path, image, len, true, false) != 0;
+      made = save_file_recover_own_in(save->file, rec, PATH_MAX_LENGTH,
+            save->path, image, len, true, false, timeline) != 0;
    /* With the end a cut drops too, it beats no file */
    if (!made && lent && *lent)
    {
@@ -2040,7 +2054,7 @@ static void autosave_job_hold(autosave_t *h, bool closing)
    /* A lent file is on disk: kept, it beats only memory */
    if (closing || !kept || (rec && *rec))
    {
-      autosave_recover(h, rec, image, len, true);
+      autosave_recover(h, rec, image, len, true, true);
       return;
    }
    retro_atomic_fetch_or_int(&h->file->flags, SAVE_FILE_BACKUP_FAILED);
@@ -2221,7 +2235,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
          save->job_held = true;
       else if (!(hold && !paid && save->file
             && autosave_hold(save, rec, image, len, era)))
-         autosave_recover(save, rec, image, len, !paid);
+         autosave_recover(save, rec, image, len, !paid, true);
    }
    /* An item's pay that only met a copy under way failed none */
    else if (     !paid && save->file
@@ -2287,7 +2301,7 @@ static void autosave_take_copy(autosave_t *save)
    if (res == SAVE_BACKUP_FAILED)
    {
       save->copy_nowhere = !autosave_recover(save, NULL, save->copy,
-            save->copy_size, true);
+            save->copy_size, true, false);
       save_file_owe(save->file, why);
    }
    else
@@ -3954,16 +3968,17 @@ static void save_file_rec_made(struct save_file *f, const char *path,
 
 /* The image a close or flush write could not put in @path goes to a
  * recovery file, uncompressed; either way the user is told. An erase
- * leaves nothing to recover. False when it is lost. */
-static bool save_file_recover(struct save_file *f, const char *path,
-      const void *data, size_t len, bool sync)
+ * leaves nothing to recover. @timeline as save_file_recover_own_in()'s.
+ * False when it is lost. */
+static bool save_file_recover_in(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync, bool timeline)
 {
    bool made  = false;
    char *rec  = NULL;
    if (     len
          && (rec = (char*)malloc(PATH_MAX_LENGTH))
-         && save_file_recover_own(f, rec, PATH_MAX_LENGTH, path, data, len,
-               sync, false))
+         && save_file_recover_own_in(f, rec, PATH_MAX_LENGTH, path, data,
+               len, sync, false, timeline))
    {
       save_file_rec_made(f, path, rec);
       made = true;
@@ -3972,6 +3987,12 @@ static bool save_file_recover(struct save_file *f, const char *path,
       save_file_notice(MSG_SAVE_WRITE_FAILED, path, true);
    free(rec);
    return made;
+}
+
+static bool save_file_recover(struct save_file *f, const char *path,
+      const void *data, size_t len, bool sync)
+{
+   return save_file_recover_in(f, path, data, len, sync, true);
 }
 
 #ifdef HAVE_THREADS
@@ -6636,7 +6657,8 @@ static bool content_save_item_file(const save_items_set_t *set,
 /* @o's image, taken by an item that changed its file's type, is
  * copied for that change (one a fill refused: unreadable) and never
  * written there; when no copy can be made, it goes to a recovery file
- * and the file stays owed one. False when it went nowhere. */
+ * standing in for the copy, and the file stays owed one. False when it
+ * went nowhere. */
 static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
 {
    enum save_backups_place place = SAVE_BACKUPS_PLACE_COPIES;
@@ -6647,8 +6669,8 @@ static bool save_item_copy_taken(struct save_item_orphan *o, bool sync)
    save_file_copied(o->file, res);
    if (res == SAVE_BACKUP_FAILED)
    {
-      bool made = save_file_recover(o->file, o->path, o->data, o->len,
-            sync);
+      bool made = save_file_recover_in(o->file, o->path, o->data, o->len,
+            sync, false);
       save_file_owe(o->file, why);
       return made;
    }
@@ -8397,9 +8419,9 @@ static void save_file_seed_slot(struct save_file *f, const void *data,
 }
 
 /* False when @data, of checksum @crc and changed since the last call,
- * is in no file */
+ * is in no file. @timeline as save_file_recover_own_in()'s. */
 static bool save_file_recover_crc(struct save_file *f, const char *path,
-      const void *data, size_t len, uint32_t crc, bool sync)
+      const void *data, size_t len, uint32_t crc, bool sync, bool timeline)
 {
    char *rec;
    bool made    = false;
@@ -8408,8 +8430,8 @@ static bool save_file_recover_crc(struct save_file *f, const char *path,
       return true;
    if (!(rec = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
-   if (save_file_recover_own(f, rec, PATH_MAX_LENGTH, path, data, len,
-            sync, true))
+   if (save_file_recover_own_in(f, rec, PATH_MAX_LENGTH, path, data, len,
+            sync, true, timeline))
    {
       made = true;
       save_file_unhold(f, rec);
@@ -8432,7 +8454,7 @@ static bool save_file_recover_away(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
    return save_file_recover_crc(f, path, data, len,
-         encoding_crc32(0, (const uint8_t*)data, len), sync);
+         encoding_crc32(0, (const uint8_t*)data, len), sync, true);
 }
 
 /* Save RAM, compared with its own last image: compared with rec_crc,
@@ -8444,7 +8466,7 @@ static void save_file_recover_slot(struct save_file *f, const char *path,
    if (     (f->rec_flags & SAVE_FILE_REC_SLOT) && crc == f->rec_slot_crc
          && (!sync || !(f->rec_flags & SAVE_FILE_REC_SLOT_UNSYNCED)))
       return;
-   if (!save_file_recover_crc(f, path, data, len, crc, sync))
+   if (!save_file_recover_crc(f, path, data, len, crc, sync, true))
       return;
    f->rec_slot_crc = crc;
    f->rec_flags   |= SAVE_FILE_REC_SLOT;
@@ -8558,7 +8580,9 @@ static void save_item_orphans_recover(bool sync)
          save_item_orphan_give_back(o);
          continue;
       }
-      if (save_file_recover_crc(o->file, o->path, o->data, o->len, crc, sync))
+      /* A copy-only image stands in for its copy */
+      if (save_file_recover_crc(o->file, o->path, o->data, o->len, crc, sync,
+               !o->copy_only))
          save_item_orphan_give_back(o);
       o->rec_kept   = (o->file->rec_flags & SAVE_FILE_REC_KEPT) != 0;
       o->rec_synced = o->rec_kept && sync;
