@@ -2297,6 +2297,7 @@ bool save_find_use(void)
    u->chosen         = path;
    u->gen            = runloop_st->save_load_gen;
    save_find_use_due = u;
+   content_savefile_set_replacing(u->expected);
    runloop_flush_save_files();
    runloop_st->save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
    save_find_use_check();
@@ -2383,6 +2384,7 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
 #endif
    (void)task_data; (void)user_data; (void)err;
    save_find_use_out = false;
+   content_savefile_set_replacing(NULL);
    /* Closed meanwhile: the close let the hold go */
    if (     u->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
@@ -2446,6 +2448,7 @@ void save_find_use_check(void)
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
    {
       save_find_use_due = NULL;
+      content_savefile_set_replacing(NULL);
       save_find_use_free(u);
       return;
    }
@@ -2455,6 +2458,7 @@ void save_find_use_check(void)
    if (     !save_backups_places_of(u->expected, &u->places)
          || !(task = task_init()))
    {
+      content_savefile_set_replacing(NULL);
       save_find_use_failed(u);
       save_find_use_free(u);
       return;

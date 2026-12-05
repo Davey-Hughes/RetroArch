@@ -602,6 +602,9 @@ int64_t event_save_session_start(void);
 
 bool content_savefile_is_live(const char *path);
 
+/* @path (NULL: none) is a Use This Save job's: live until its callback */
+void content_savefile_set_replacing(const char *path);
+
 /* Changes whenever content is loaded or unloaded, so a check made
  * across a gap can tell that ownership may have changed meanwhile. */
 unsigned content_savefile_lifetime(void);

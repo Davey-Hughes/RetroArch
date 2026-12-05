@@ -9321,6 +9321,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    return ret;
 }
 
+/* The file a Use This Save job writes; main thread only */
+static char content_savefile_replacing[PATH_MAX_LENGTH];
+
 /**
  * content_savefile_is_live:
  * @path             : absolute path to a file on disk
@@ -9349,6 +9352,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
  * The session's auto state (<state name>.auto) is owned in the same
  * window: the auto save at unload writes over it.
  *
+ * A Use This Save job's file is owned from the command to the job's
+ * callback, across a close meanwhile.
+ *
  * Returns: true if a loaded core owns @path.
  **/
 bool content_savefile_is_live(const char *path)
@@ -9358,6 +9364,8 @@ bool content_savefile_is_live(const char *path)
 
    if (string_is_empty(path))
       return false;
+   if (string_is_equal_noncase(content_savefile_replacing, path))
+      return true;
    /* Held (save_load_hold): nothing was loaded, nothing writes them
     * but the core its own files, and discovery or Use This Save the
     * session's. */
@@ -9396,6 +9404,15 @@ bool content_savefile_is_live(const char *path)
    return   _len
          && string_starts_with_case_insensitive(path, state)
          && string_is_equal_noncase(path + _len, ".auto");
+}
+
+void content_savefile_set_replacing(const char *path)
+{
+   if (path)
+      strlcpy(content_savefile_replacing, path,
+            sizeof(content_savefile_replacing));
+   else
+      content_savefile_replacing[0] = '\0';
 }
 
 void path_init_savefile_rtc(const char *savefile_path)

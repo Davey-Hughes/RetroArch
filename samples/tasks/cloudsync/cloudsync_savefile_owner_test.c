@@ -37,7 +37,8 @@
  *      reads as owned.  A false negative here is the data loss.  Save
  *      items' files are owned too, and a departed item's until its
  *      last image is written; while the load is held for a sync, only
- *      the files a core writes itself are.
+ *      the files a core writes itself are.  A Use This Save job's file
+ *      is owned until its callback, with or without content.
  *
  *   2. file_list_search() resolves a full portable manifest key to its
  *      own entry even where a longer key shares it as a prefix.  The
@@ -76,6 +77,8 @@ static const char *item_file   = NULL;
 static const char *core_file   = NULL;
 static const char *orphan_file = NULL;
 static const char *writer_file = NULL;
+/* Stands in for save.c's content_savefile_replacing. */
+static const char *replacing_file = NULL;
 
 static bool save_items_core_written_live(const char *path)
 {
@@ -97,6 +100,8 @@ static bool content_savefile_is_live(const char *path)
 
    if (string_is_empty(path))
       return false;
+   if (replacing_file && string_is_equal_noncase(replacing_file, path))
+      return true;
    if (save_load_hold)
       return save_items_core_written_live(path);
    if (save_items_path_is_live(path))
@@ -229,6 +234,17 @@ static void test_items_and_hold(void)
    core_file       = NULL;
    orphan_file     = NULL;
    writer_file     = NULL;
+
+   replacing_file  = "/home/u/saves/foo.srm";
+   check(content_savefile_is_live("/home/u/SAVES/foo.srm"),
+         "a Use This Save job's file is owned with no content");
+   save_load_hold  = true;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "held: a Use This Save job's file is owned");
+   save_load_hold  = false;
+   replacing_file  = NULL;
+   check(!content_savefile_is_live("/home/u/saves/foo.srm"),
+         "the job's file is released at its callback");
 }
 
 static void append_entry(file_list_t *list, size_t idx,
