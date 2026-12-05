@@ -3852,8 +3852,9 @@ static bool autosave_flush_refused(struct save_file *f, const char *path,
          *lent = NULL;
          save_file_lent_end(f, rec);
       }
-      retro_atomic_store_release_int(&f->rec_name,
-            save_file_held_name(rec));
+      if (f)
+         retro_atomic_store_release_int(&f->rec_name,
+               save_file_held_name(rec));
       save_file_making(f, -1);
       save_file_rec_made(f, path, rec);
       free(rec);
