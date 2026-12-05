@@ -462,7 +462,22 @@ void save_find_input_free(struct save_find_input *in)
 }
 bool task_push_save_find(struct save_find_input *in)
 { save_find_input_free(in); return false; }
+bool task_push_save_list(struct save_list_input *in)
+{
+   size_t i;
+   if (!in)
+      return false;
+   for (i = 0; i < in->num_files; i++)
+      free(in->files[i]);
+   free(in->files);
+   free(in->state_undo);
+   free(in);
+   return false;
+}
+int save_backups_changes(void) { return 0; }
 void save_find_clear(void) { }
+bool save_find_use_reload(void) { return false; }
+bool save_find_use_running(void) { return false; }
 unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
 { strlcpy(rest, stem, len); return 0; }
 bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,

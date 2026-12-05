@@ -152,7 +152,7 @@ enum save_file_held
 /* save_file.record_due */
 enum save_record_due
 {
-   SAVE_RECORD_DUE     = (1 << 0), /* the main thread wrote the file since */
+   SAVE_RECORD_DUE     = (1 << 0), /* a record the close owes */
    SAVE_RECORD_WRITING = (1 << 1), /* claimed by the thread writing it */
    SAVE_RECORD_WRITTEN = (1 << 2), /* written this session */
    SAVE_RECORD_AGAIN   = (1 << 3)  /* rewrite once more */
@@ -1220,12 +1220,21 @@ static void save_file_image_paid(struct save_file *f,
    retro_atomic_fetch_and_int(&f->owed, ~(1 << why));
 }
 
+/* @msg's text names the folder, a second %s; the others say Save
+ * Backups */
+static bool save_file_notice_shows_dir(enum msg_hash_enums msg)
+{
+   return msg == MSG_SAVE_RAM_CUT_COPIED || msg == MSG_SAVE_ITEM_TYPE_CHANGED;
+}
+
 /* On screen with the file's name, and @dir for a second %s; with
- * @log, also in the log with its path (never from autosave_check()). */
+ * @log, also in the log with its path, and @dir when the text names
+ * Save Backups instead (never from autosave_check()). */
 static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
       const char *dir, bool log)
 {
    char s[256];
+   bool dir_shown = save_file_notice_shows_dir(msg);
    int _len = snprintf(s, sizeof(s), msg_hash_to_str(msg),
          path_basename_nocompression(path), dir);
    if (_len < 0)
@@ -1234,7 +1243,9 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
       _len = (int)sizeof(s) - 1;
    runloop_msg_queue_push(s, (size_t)_len, 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
-   if (log)
+   if (log && *dir && !dir_shown)
+      RARCH_WARN("[SRAM] %s (\"%s\" -> \"%s\")\n", s, path, dir);
+   else if (log)
    {
       size_t len = 2 * PATH_MAX_LENGTH + sizeof(s);
       char *full = (char*)malloc(len);
@@ -1266,11 +1277,18 @@ static const char *save_file_place_dir(char *dir, const char *path,
       ? SAVE_BACKUPS_DIR : SAVE_BACKUPS_RECOVERY_DIR;
 }
 
-/* Names the folder at @place its file is in */
+/* Names the folder at @place its file is in, when the text or the log
+ * reads it */
 static void save_file_place_notice(enum msg_hash_enums msg,
       const char *path, int place, bool own, bool log)
 {
-   char *dir = (char*)malloc(PATH_MAX_LENGTH);
+   char *dir;
+   if (!log && !save_file_notice_shows_dir(msg))
+   {
+      save_file_notice_in(msg, path, "", false);
+      return;
+   }
+   dir = (char*)malloc(PATH_MAX_LENGTH);
    save_file_notice_in(msg, path,
          save_file_place_dir(dir, path, place, own), log);
    free(dir);
@@ -1918,7 +1936,10 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
       return;
    save_file_making(f, 1);
    if (filestream_delete(*rec) == 0)
+   {
       save_file_session_drop(f, *rec);
+      save_backups_changed();
+   }
    save_file_lent_end(f, *rec);
    save_file_making(f, -1);
    free(*rec);
@@ -3236,9 +3257,11 @@ void autosave_check(void)
       }
       save_file_settle_held(handle->file);
       /* The worker asked and is waiting: the snapshot is ours to fill
-       * until the flag clears. None while a restart waits, so each
-       * worker comes to wait idle. */
+       * until the flag clears. None while a restart waits or Use This
+       * Save holds the saves, so each worker comes to wait idle. */
       if (     autosave_state.restart
+            || (runloop_state_get_ptr()->save_load_hold
+               & SAVE_LOAD_HOLD_REPLACED)
             || !retro_atomic_load_acquire_int(&handle->snapshot_requested)
             || (task_save_files && save_item_slot_held(i)))
          continue;
@@ -3779,6 +3802,22 @@ static bool autosave_file_changed(autosave_t *list, struct save_file *f,
 }
 
 #endif
+
+bool autosave_quiet(const char *path)
+{
+#ifdef HAVE_THREADS
+   unsigned i;
+   if (autosave_items_writing())
+      return false;
+   for (i = 0; i < autosave_state.num; i++)
+      if (     autosave_state.list[i]
+            && autosave_writing(autosave_state.list[i])
+            && string_is_equal_noncase(autosave_state.list[i]->path, path))
+         return false;
+#endif
+   (void)path;
+   return true;
+}
 
 static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
       struct ram_type *ram, unsigned slot)
@@ -5891,6 +5930,7 @@ static void save_item_aside_retire(unsigned i)
    if (filestream_delete(r->handed_rec) == 0)
    {
       save_file_session_drop(r->file, r->handed_rec);
+      save_backups_changed();
       RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
             r->handed_rec);
    }
@@ -5929,6 +5969,7 @@ static bool save_item_aside_handed(const save_items_set_t *set,
          && filestream_delete(r->handed_rec) == 0)
    {
       save_file_session_drop(r->file, r->handed_rec);
+      save_backups_changed();
       RARCH_LOG("[SRAM] Removed \"%s\": a newer one holds it.\n",
             r->handed_rec);
    }
@@ -7169,6 +7210,8 @@ static void autosave_items_check(void)
       save_file_check_notices(h->file, h->path, false);
       save_item_show_type(h->file, h->path, false);
       if (     autosave_state.restart
+            || (runloop_state_get_ptr()->save_load_hold
+               & SAVE_LOAD_HOLD_REPLACED)
             || !retro_atomic_load_acquire_int(&h->snapshot_requested)
             || autosave_flush_waiting(h)
             || !autosave_fill_item(h))
@@ -8736,6 +8779,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
                   && filestream_delete(rec) == 0)
             {
                save_file_session_drop(r->file, rec);
+               save_backups_changed();
                RARCH_LOG("[SRAM] Removed \"%s\": the save holds it.\n",
                      rec);
                r->aside_made = 0;
@@ -8895,6 +8939,58 @@ void event_save_records_crc(uint32_t crc, unsigned gen)
       r->record.has_crc = true;
       save_file_record_republish(f, r);
    }
+}
+
+bool event_save_records_decline(const char *expected,
+      const struct save_record_declined *d, size_t num)
+{
+   size_t i, j;
+   struct save_file *f;
+   struct save_file_record *r;
+   struct save_record_declined *all;
+   const struct save_record *cur = NULL;
+   for (f = save_file_list; f; f = f->next)
+      if (SAVE_PATH_EQUAL(f->path, expected))
+         break;
+   if (     !num || !f || !f->record_path
+         || !(cur = (const struct save_record*)
+               retro_atomic_load_acquire_ptr(&f->record))
+         || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
+      return false;
+   if (     !save_backups_record_copy(&r->record, cur)
+         || !(all = (struct save_record_declined*)realloc(
+               r->record.declined,
+               (r->record.num_declined + num) * sizeof(*all))))
+   {
+      save_backups_record_free(&r->record);
+      free(r);
+      return false;
+   }
+   r->record.declined = all;
+   for (i = 0; i < num; i++)
+   {
+      char *path = strdup(d[i].path);
+      if (!path)
+      {
+         save_backups_record_free(&r->record);
+         free(r);
+         return false;
+      }
+      for (j = 0; j < r->record.num_declined; j++)
+         if (SAVE_PATH_EQUAL(all[j].path, d[i].path))
+            break;
+      if (j < r->record.num_declined)
+         free(all[j].path);
+      else
+         r->record.num_declined++;
+      all[j].path  = path;
+      all[j].size  = d[i].size;
+      all[j].mtime = d[i].mtime;
+   }
+   save_file_record_republish(f, r);
+   /* The close writes it, also for a file this session never wrote */
+   retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_DUE);
+   return true;
 }
 
 /* Two record strings alike; absent reads as "" */
@@ -9146,7 +9242,7 @@ bool event_save_find_files(struct save_find_input *in)
       f->rtc       = type == RETRO_MEMORY_RTC;
       if (mem.size)
          f->mem_size = (int64_t)mem.size;
-      if (mem.size && mem.data)
+      if (mem.size && mem.data && !in->paths_only)
       {
          f->fresh_crc = encoding_crc32(0, (const uint8_t*)mem.data,
                mem.size);
@@ -9164,7 +9260,7 @@ bool event_save_find_files(struct save_find_input *in)
             || !save_files_find_set(f, it->path, name, rec))
          continue;
       n++;
-      if (save_item_crc(set, i, &len, &crc))
+      if (!in->paths_only && save_item_crc(set, i, &len, &crc))
       {
          f->mem_size  = (int64_t)len;
          f->fresh_crc = crc;
@@ -9256,6 +9352,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    return ret;
 }
 
+/* The file a Use This Save job writes; main thread only */
+static char content_savefile_replacing[PATH_MAX_LENGTH];
+
 /**
  * content_savefile_is_live:
  * @path             : absolute path to a file on disk
@@ -9284,6 +9383,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
  * The session's auto state (<state name>.auto) is owned in the same
  * window: the auto save at unload writes over it.
  *
+ * A Use This Save job's file is owned from the command to the job's
+ * callback, across a close meanwhile.
+ *
  * Returns: true if a loaded core owns @path.
  **/
 bool content_savefile_is_live(const char *path)
@@ -9293,11 +9395,15 @@ bool content_savefile_is_live(const char *path)
 
    if (string_is_empty(path))
       return false;
+   if (string_is_equal_noncase(content_savefile_replacing, path))
+      return true;
    /* Held (save_load_hold): nothing was loaded, nothing writes them
-    * but the core its own files, and discovery the session's. */
+    * but the core its own files, and discovery or Use This Save the
+    * session's. */
    if (runloop_state_get_ptr()->save_load_hold)
    {
-      if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+      if (runloop_state_get_ptr()->save_load_hold
+            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED))
       {
          if (save_items_path_is_live(path))
             return true;
@@ -9329,6 +9435,15 @@ bool content_savefile_is_live(const char *path)
    return   _len
          && string_starts_with_case_insensitive(path, state)
          && string_is_equal_noncase(path + _len, ".auto");
+}
+
+void content_savefile_set_replacing(const char *path)
+{
+   if (path)
+      strlcpy(content_savefile_replacing, path,
+            sizeof(content_savefile_replacing));
+   else
+      content_savefile_replacing[0] = '\0';
 }
 
 void path_init_savefile_rtc(const char *savefile_path)

@@ -59,6 +59,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -132,6 +133,7 @@ on:
       - 'samples/menu/resolution_reset/**'
       - 'samples/menu/setting_command/**'
       - 'samples/menu/core_info_page/**'
+      - 'samples/menu/save_backups/**'
       - 'samples/menu/load_content_filter/**'
       - 'samples/menu/core_warning/**'
       - 'samples/tasks/core_load_paths/**'
@@ -380,6 +382,8 @@ jobs:
           # answers commands and the core waits, and offered once; the
           # only one, in another core's folder of the system with a
           # record of this content, is copied before the core runs.
+          # Use This Save in the Quick Menu's Save Backups asks first,
+          # then puts the backup back and relaunches the game.
           # The kill-mid-write lane and its runs under load stay local.
           # The harness builds above removed the binary to read its link
           # line.
@@ -415,7 +419,8 @@ jobs:
              --lane auto_load_ignored --lane auto_state_same \
              --lane content_switch_auto_save --lane symlink_save_kept \
              --lane owed_copy_fails_then_kill \
-             --lane find_hold_main_loop --lane find_sibling_core
+             --lane find_hold_main_loop --lane find_sibling_core \
+             --lane use_this_save
           make -C samples/runloop/save_e2e clean
 
       - name: Build and run save_paths_test
@@ -763,6 +768,16 @@ jobs:
           samples/menu/core_info_page/build.sh
           ./samples/menu/core_info_page/core_info_page_test
           make -C samples/menu/core_info_page clean
+
+      - name: Build and run save_backups_menu_test
+        shell: bash
+        run: |
+          set -eu
+          # Save Backups: the Quick Menu entry, its list, Use This Save
+          # and Start Fresh.
+          samples/menu/save_backups/build.sh
+          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
+          make -C samples/menu/save_backups clean
 
       - name: Build and run load_content_filter_test
         shell: bash

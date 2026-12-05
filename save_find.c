@@ -15,6 +15,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <compat/strl.h>
 #include <encodings/crc32.h>
@@ -31,17 +32,35 @@
 #include <streams/rzip_stream.h>
 #endif
 #include <string/stdstring.h>
+#include <time/rtime.h>
+#include <vfs/vfs_implementation.h>
 
+#include "autosave.h"
+#include "command.h"
 #include "content.h"
 #include "core_info.h"
 #include "file_path_special.h"
 #include "msg_hash.h"
+#include "paths.h"
 #include "playlist.h"
 #include "runloop.h"
 #include "save_backups.h"
 #include "save_find.h"
 #include "verbosity.h"
+#include "tasks/task_content.h"
 #include "tasks/tasks_internal.h"
+#ifdef HAVE_MENU
+#include "menu/menu_driver.h"
+#endif
+#ifdef HAVE_CHEEVOS
+#include "cheevos/cheevos.h"
+#endif
+#ifdef HAVE_NETWORKING
+#include "network/netplay/netplay.h"
+#endif
+#ifdef HAVE_BSV_MOVIE
+#include "input/input_driver.h"
+#endif
 
 #ifdef __MACH__
 #include <TargetConditionals.h>
@@ -63,6 +82,16 @@
 
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
+/* The last listing's, moved here by its callback */
+static struct save_listed_list save_find_listed_rows;
+/* save_find_count() */
+static size_t save_find_num_rows;
+/* Listings pushed whose callback has not run */
+static unsigned save_find_listings_out;
+/* A listing was pushed since the last save_find_clear() */
+static bool save_find_listing_armed;
+/* save_backups_changes() at the last push or stale check */
+static int save_find_listing_changes;
 /* save_find_clear()s so far: a task pushed before one is for content
  * that is gone */
 static retro_atomic_int_t save_find_clears
@@ -70,6 +99,37 @@ static retro_atomic_int_t save_find_clears
 
 /* A harness's platform; NULL: the running one */
 static const struct save_find_platform *save_find_platform_set;
+
+/* Use This Save: the row its confirm is for */
+static char *save_find_use_path;
+struct save_find_use
+{
+   /* Where the copies of @expected go, read at the push: a load while
+    * the job runs sets the roots again */
+   struct save_backups_places places;
+   struct save_backups_places state_places; /* and of @state */
+   char *chosen;      /* the row's file */
+   char *expected;    /* the session file it replaces */
+   char *core;
+   char *content;
+   char *state;       /* its .state.auto ("" for none) */
+   char *state_kept;  /* where the job set it aside */
+   void *data;        /* the chosen bytes */
+   void *old;         /* the bytes @expected holds, until copied */
+   char *kept;        /* a recovery file holding the chosen bytes */
+   const char *error; /* the step that failed */
+   int64_t len;
+   int64_t old_len;
+   unsigned gen;      /* the content load it is for */
+   unsigned step;
+   bool ok;
+};
+/* The command, waiting for its file's writers */
+static struct save_find_use *save_find_use_due;
+/* A job pushed whose callback has not run */
+static bool save_find_use_out;
+/* The relaunch's content: its load takes no entry state */
+static char *save_find_relaunch;
 
 enum save_find_phase
 {
@@ -267,10 +327,82 @@ const struct save_found_list *save_find_found(void)
    return save_find_list.num ? &save_find_list : NULL;
 }
 
+static void save_find_listed_free(struct save_listed_list *l)
+{
+   size_t i;
+   for (i = 0; i < l->num; i++)
+   {
+      free(l->rows[i].path);
+      free(l->rows[i].expected);
+      free(l->rows[i].core);
+   }
+   free(l->rows);
+   memset(l, 0, sizeof(*l));
+}
+
+/* Discovery's offered rows not in the listing, and the listing's */
+static void save_find_recount(void)
+{
+   size_t i, j;
+   size_t n = save_find_listed_rows.num;
+   for (i = 0; i < save_find_list.num; i++)
+   {
+      const struct save_found *row = &save_find_list.found[i];
+      if (row->flags & SAVE_FOUND_COPIED)
+         continue;
+      for (j = 0; j < save_find_listed_rows.num; j++)
+         if (save_files_path_equal(row->path,
+                  save_find_listed_rows.rows[j].path))
+            break;
+      if (j == save_find_listed_rows.num)
+         n++;
+   }
+   save_find_num_rows = n;
+}
+
+/* Save Backups' rows changed. Menu flags are a plain read-modify-write:
+ * set here, in a task callback on the main thread. */
+static void save_find_menu_refresh(void)
+{
+#ifdef HAVE_MENU
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (menu_st)
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+}
+
+const struct save_listed_list *save_find_listed(void)
+{
+   return save_find_listed_rows.num ? &save_find_listed_rows : NULL;
+}
+
+size_t save_find_count(void)
+{
+   return save_find_num_rows;
+}
+
 void save_find_clear(void)
 {
    retro_atomic_fetch_add_int(&save_find_clears, 1);
    save_find_rows_free(&save_find_list);
+   save_find_listed_free(&save_find_listed_rows);
+   save_find_num_rows      = 0;
+   save_find_listing_armed = false;
+   free(save_find_use_path);
+   save_find_use_path      = NULL;
+}
+
+/* @mtime as local time into @s, "" when it has none */
+static void save_find_time(char *s, int64_t mtime)
+{
+   struct tm tm_;
+   time_t t = (time_t)mtime;
+   /* rtime_localtime leaves tm_ unwritten when localtime() fails */
+   memset(&tm_, 0, sizeof(tm_));
+   rtime_localtime(&t, &tm_);
+   if (!strftime(s, 20, "%Y-%m-%d %H:%M:%S", &tm_))
+      s[0] = '\0';
 }
 
 void save_find_input_free(struct save_find_input *in)
@@ -644,7 +776,7 @@ static bool save_find_file_missing(const struct save_find_file *f,
 }
 
 /* *@at: the file at @path, size -1 when there is none */
-static bool save_find_listed(const struct save_find_state *st,
+static bool save_find_known(const struct save_find_state *st,
       const char *path, struct save_find_stat *at)
 {
    size_t i;
@@ -752,6 +884,7 @@ static void save_find_add(struct save_find_state *st, size_t file,
    row->mtime    = at->mtime;
    row->row      = d->row;
    row->flags    = flags;
+   save_find_time(row->time, at->mtime);
    if (!row->path || !row->expected)
    {
       free(row->path);
@@ -827,7 +960,7 @@ static void save_find_stat_add(struct save_find_state *st, size_t file,
       const struct save_find_dir *d, unsigned flags)
 {
    struct save_find_stat at;
-   if (save_find_listed(st, st->path, &at))
+   if (save_find_known(st, st->path, &at))
       return;
    at.mtime = 0;
    if ((at.size = path_get_size(st->path)) > 0)
@@ -946,7 +1079,7 @@ static bool save_find_fallback(struct save_find_state *st)
             path_basename(in->files[file].path), PATH_MAX_LENGTH);
       st->fallback++;
       at.mtime = 0;
-      if (     !save_find_listed(st, st->path, &at)
+      if (     !save_find_known(st, st->path, &at)
             && (at.size = path_get_size(st->path)) > 0
             && (   st->there[file].size < 0
                 || !save_find_same(st->path, in->files[file].path)))
@@ -1239,7 +1372,7 @@ static bool save_find_step(struct save_find_state *st)
                || st->own[dir] == SAVE_FIND_OWN
                || !save_find_candidate(st, file, dir, name, upper))
             continue;
-         if (save_find_listed(st, st->path, &at))
+         if (save_find_known(st, st->path, &at))
          {
             if (!upper)
                st->plain = at;
@@ -1374,7 +1507,7 @@ static void save_find_handler(retro_task_t *task)
 static void save_find_notice(enum msg_hash_enums msg, const char *name,
       const char *path)
 {
-   char s[NAME_MAX_LENGTH + 64];
+   char s[DIR_MAX_LENGTH + 64];
    int _len;
    char *full;
    const char *fmt = msg_hash_to_str(msg);
@@ -1402,17 +1535,12 @@ static void save_find_copied_notice(const char *path)
    save_find_notice(MSG_SAVE_FOUND_COPIED, dir, path);
 }
 
-/* The configured save folder @dir by its own name */
+/* The configured save folder @dir, as its fallback notice shows it */
 static void save_find_fallback_notice(const char *dir)
 {
-   char *s     = strdup(dir ? dir : "");
-   size_t _len = s ? strlen(s) : 0;
-   if (!s)
-      return;
-   while (_len > 1 && PATH_CHAR_IS_SLASH(s[_len - 1]))
-      s[--_len] = '\0';
-   save_find_notice(MSG_SAVE_FALLBACK_OFFER, path_basename(s), s);
-   free(s);
+   if (!dir)
+      dir = "";
+   save_find_notice(MSG_SAVE_FALLBACK_OFFER, dir, dir);
 }
 
 /* Main thread. A load other than the one it was pushed for, or none,
@@ -1448,6 +1576,8 @@ static void save_find_callback(retro_task_t *task, void *task_data,
       save_find_list.gen = st->in->gen;
       memset(&st->list, 0, sizeof(st->list));
    }
+   save_find_recount();
+   save_find_menu_refresh();
    for (i = 0; i < save_find_list.num; i++)
    {
       const struct save_found *row = &save_find_list.found[i];
@@ -1541,4 +1671,780 @@ bool task_push_save_find(struct save_find_input *in)
    runloop_save_load_hold(SAVE_LOAD_HOLD_DISCOVERY);
    task_queue_push(task);
    return true;
+}
+
+/* The listing: each session file's copies and recovery files, then
+ * the old state_undo folder; as discovery's listing, one folder listed
+ * a call, then one file found there stat'ed a call */
+struct save_find_list_state
+{
+   struct save_list_input *in;
+   struct save_backups_places *places; /* by file, read at the push */
+   struct save_listed_list list;
+   /* The folder listed: its copies and unsaved files, or the
+    * state_undo folder's names; the next of them */
+   struct save_backups_entries copies;
+   struct save_backups_entries unsaved;
+   struct string_list *undo;
+   size_t entry;
+   size_t room;
+   /* The next file x place; past them, the state_undo folder */
+   size_t next;
+   int clears;      /* save_find_clears at the push */
+   bool done;
+};
+
+static struct save_listed *save_find_listed_add(
+      struct save_find_list_state *st, const char *path, size_t file)
+{
+   struct save_listed *row;
+   if (st->list.num == st->room)
+   {
+      size_t room = st->room ? st->room * 2 : 8;
+      struct save_listed *rows = (struct save_listed*)realloc(
+            st->list.rows, room * sizeof(*rows));
+      if (!rows)
+         return NULL;
+      st->list.rows = rows;
+      st->room      = room;
+   }
+   row = &st->list.rows[st->list.num];
+   memset(row, 0, sizeof(*row));
+   row->path     = strdup(path);
+   row->expected = strdup(st->in->files[file]);
+   if (!row->path || !row->expected)
+   {
+      free(row->path);
+      free(row->expected);
+      return NULL;
+   }
+   st->list.num++;
+   return row;
+}
+
+/* @e, found for file @file, stat'ed, as a row of @kind */
+static void save_find_listed_take(struct save_find_list_state *st,
+      size_t file, struct save_backups_entry *e, unsigned kind)
+{
+   struct save_listed *row;
+   const struct save_backup_name *name = &e->name;
+   const char *base = path_basename_nocompression(e->path);
+   save_backups_entry_stat(e);
+   if (!(row = save_find_listed_add(st, e->path, file)))
+      return;
+   row->size   = e->size;
+   row->mtime  = e->mtime;
+   row->kind   = kind;
+   row->reason = name->reason < SAVE_BACKUP_REASON_LAST
+      ? (int)name->reason : -1;
+   if (name->reason == SAVE_BACKUP_REASON_LAST)
+      save_find_time(row->time, row->mtime);
+   else
+   {
+      memcpy(row->time, name->time, sizeof(row->time));
+      row->time[13] = ':';
+      row->time[16] = ':';
+   }
+   if (     name->reason < SAVE_BACKUP_REASON_LAST && name->core_len
+         && (row->core = (char*)malloc(name->core_len + 1)))
+   {
+      memcpy(row->core, base + name->core_off, name->core_len);
+      row->core[name->core_len] = '\0';
+   }
+}
+
+/* The session file of @file's extension; num_files when none has it */
+static size_t save_find_undo_file(const struct save_list_input *in,
+      const char *file)
+{
+   size_t k;
+   const char *ext = strrchr(path_basename(file), '.');
+   for (k = 0; ext && k < in->num_files; k++)
+   {
+      const char *e = strrchr(path_basename(in->files[k]), '.');
+      if (e && string_is_equal(e, ext))
+         return k;
+   }
+   return in->num_files;
+}
+
+/* Part 1's copy @file, "<name>[-<n>]<ext>", for session file @k */
+static void save_find_listed_undo(struct save_find_list_state *st,
+      const char *file, size_t k)
+{
+   struct save_listed *row = save_find_listed_add(st, file, k);
+   if (!row)
+      return;
+   row->size   = path_get_size(file);
+   if (!path_get_mtime(file, &row->mtime))
+      row->mtime = 0;
+   row->reason = -1;
+   row->kind   = SAVE_LISTED_BACKUP;
+   save_find_time(row->time, row->mtime);
+}
+
+/* Backups, then unsaved; each newest first */
+static int save_find_listed_cmp(const void *a, const void *b)
+{
+   int c;
+   const struct save_listed *x = (const struct save_listed*)a;
+   const struct save_listed *y = (const struct save_listed*)b;
+   if (x->kind != y->kind)
+      return x->kind < y->kind ? -1 : 1;
+   if ((c = strcmp(y->time, x->time)))
+      return c;
+   if (x->mtime != y->mtime)
+      return x->mtime > y->mtime ? -1 : 1;
+   return strcmp(y->path, x->path);
+}
+
+/* One listing or one stat; true when all are done */
+static bool save_find_list_step(struct save_find_list_state *st)
+{
+   size_t i;
+   const struct save_list_input *in = st->in;
+   size_t pairs = in->num_files * SAVE_BACKUPS_PLACES;
+   for (;;)
+   {
+      if (st->undo)
+      {
+         while (st->entry < st->undo->size)
+         {
+            const char *file = st->undo->elems[st->entry++].data;
+            size_t k         = save_find_undo_file(in, file);
+            if (k < in->num_files)
+            {
+               save_find_listed_undo(st, file, k);
+               return false;
+            }
+         }
+         string_list_free(st->undo);
+         st->undo = NULL;
+         break;
+      }
+      if (st->entry < st->copies.num + st->unsaved.num)
+      {
+         size_t file = (st->next - 1) / SAVE_BACKUPS_PLACES;
+         i           = st->entry++;
+         if (i < st->copies.num)
+            save_find_listed_take(st, file, &st->copies.list[i],
+                  SAVE_LISTED_BACKUP);
+         else
+            save_find_listed_take(st, file,
+                  &st->unsaved.list[i - st->copies.num],
+                  SAVE_LISTED_UNSAVED);
+         return false;
+      }
+      save_backups_entries_free(&st->copies);
+      save_backups_entries_free(&st->unsaved);
+      st->entry = 0;
+      if (st->next < pairs)
+      {
+         i = st->next++;
+         if (!st->places[i / SAVE_BACKUPS_PLACES].dirs[
+               i % SAVE_BACKUPS_PLACES])
+            continue;
+         save_backups_list_place(in->files[i / SAVE_BACKUPS_PLACES],
+               &st->places[i / SAVE_BACKUPS_PLACES],
+               (unsigned)(i % SAVE_BACKUPS_PLACES), &st->copies,
+               &st->unsaved);
+         return false;
+      }
+      if (     st->next++ == pairs && in->state_undo
+            && (st->undo = dir_list_new(in->state_undo, NULL, false, true,
+                  false, false)))
+         return false;
+      break;
+   }
+   if (st->list.num)
+      qsort(st->list.rows, st->list.num, sizeof(*st->list.rows),
+            save_find_listed_cmp);
+   for (i = 0; i < st->list.num; i++)
+      if (st->list.rows[i].kind == SAVE_LISTED_BACKUP)
+         st->list.num_backups++;
+   return true;
+}
+
+static void save_find_list_handler(retro_task_t *task)
+{
+   struct save_find_list_state *st = (struct save_find_list_state*)
+      task->state;
+   bool all                        = false;
+#ifdef HAVE_THREADS
+   all = task_queue_is_threaded();
+#endif
+   do
+   {
+      if (     (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+            || retro_atomic_load_acquire_int(&save_find_clears)
+               != st->clears)
+      {
+         task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+         return;
+      }
+      if (save_find_list_step(st))
+      {
+         st->done = true;
+         task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+         return;
+      }
+   } while (all);
+}
+
+/* Main thread. A load other than the one it was pushed for, or none,
+ * gets nothing. */
+static void save_find_list_callback(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   struct save_find_list_state *st = (struct save_find_list_state*)
+      task->state;
+   (void)task_data; (void)user_data; (void)err;
+   if (save_find_listings_out)
+      save_find_listings_out--;
+   if (     !st->done
+         || st->in->gen != runloop_state_get_ptr()->save_load_gen
+         || retro_atomic_load_acquire_int(&save_find_clears) != st->clears)
+      return;
+   save_find_listed_free(&save_find_listed_rows);
+   save_find_listed_rows     = st->list;
+   save_find_listed_rows.gen = st->in->gen;
+   memset(&st->list, 0, sizeof(st->list));
+   save_find_recount();
+   save_find_menu_refresh();
+}
+
+static void save_find_list_input_free(struct save_list_input *in)
+{
+   size_t i;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_files; i++)
+      free(in->files[i]);
+   free(in->files);
+   free(in->state_undo);
+   free(in);
+}
+
+static void save_find_list_state_free(struct save_find_list_state *st)
+{
+   size_t i;
+   if (!st)
+      return;
+   for (i = 0; st->places && i < st->in->num_files; i++)
+      save_backups_places_free(&st->places[i]);
+   free(st->places);
+   save_find_list_input_free(st->in);
+   save_find_listed_free(&st->list);
+   save_backups_entries_free(&st->copies);
+   save_backups_entries_free(&st->unsaved);
+   string_list_free(st->undo);
+   free(st);
+}
+
+static void save_find_list_cleanup(retro_task_t *task)
+{
+   save_find_list_state_free((struct save_find_list_state*)task->state);
+}
+
+bool task_push_save_list(struct save_list_input *in)
+{
+   size_t i;
+   retro_task_t *task              = NULL;
+   struct save_find_list_state *st = NULL;
+   if (     !in
+         || !(st = (struct save_find_list_state*)calloc(1, sizeof(*st))))
+   {
+      save_find_list_input_free(in);
+      return false;
+   }
+   st->in = in;
+   if (     !(st->places = (struct save_backups_places*)calloc(
+               in->num_files + 1, sizeof(*st->places)))
+         || !(task = task_init()))
+   {
+      save_find_list_state_free(st);
+      return false;
+   }
+   /* The roots, read here: the next load sets them while a task may
+    * still list */
+   for (i = 0; i < in->num_files; i++)
+      save_backups_places_of(in->files[i], &st->places[i]);
+   task->handler             = save_find_list_handler;
+   task->callback            = save_find_list_callback;
+   task->cleanup             = save_find_list_cleanup;
+   task->state               = st;
+   task->flags              |= RETRO_TASK_FLG_MUTE;
+   st->clears                = retro_atomic_load_acquire_int(
+         &save_find_clears);
+   save_find_listing_changes = in->changes;
+   save_find_listing_armed   = true;
+   save_find_listings_out++;
+   task_queue_push(task);
+   return true;
+}
+
+bool save_find_listing_stale(void)
+{
+   int changes;
+   if (!save_find_listing_armed || save_find_listings_out)
+      return false;
+   changes = save_backups_changes();
+   if (changes == save_find_listing_changes)
+      return false;
+   /* Once a move: a start that pushes nothing is not tried each frame */
+   save_find_listing_changes = changes;
+   return true;
+}
+
+bool save_find_row_of(const char *path, char *expected, size_t len,
+      unsigned *flags)
+{
+   size_t i;
+   for (i = 0; i < save_find_listed_rows.num; i++)
+      if (save_files_path_equal(save_find_listed_rows.rows[i].path, path))
+      {
+         strlcpy(expected, save_find_listed_rows.rows[i].expected, len);
+         *flags = 0;
+         return true;
+      }
+   for (i = 0; i < save_find_list.num; i++)
+   {
+      const struct save_found *row = &save_find_list.found[i];
+      if (     !(row->flags & SAVE_FOUND_COPIED)
+            && save_files_path_equal(row->path, path))
+      {
+         strlcpy(expected, row->expected, len);
+         *flags = row->flags;
+         return true;
+      }
+   }
+   return false;
+}
+
+void save_find_use_select(const char *path)
+{
+   free(save_find_use_path);
+   save_find_use_path = path ? strdup(path) : NULL;
+}
+
+bool save_find_start_fresh(void)
+{
+   size_t i, j, n;
+   bool stored                    = false;
+   struct save_found *rows        = save_find_list.found;
+   size_t num                     = save_find_list.num;
+   struct save_record_declined *d = NULL;
+   /* Per row: 1 its expected file tried, 2 declined */
+   unsigned char *done            = NULL;
+   if (     !num
+         || !(d = (struct save_record_declined*)malloc(num * sizeof(*d)))
+         || !(done = (unsigned char*)calloc(num, 1)))
+   {
+      free(d);
+      return false;
+   }
+   for (i = 0; i < num; i++)
+   {
+      if (done[i] || (rows[i].flags & SAVE_FOUND_COPIED))
+         continue;
+      for (n = 0, j = i; j < num; j++)
+         if (     !(rows[j].flags & SAVE_FOUND_COPIED)
+               && save_files_path_equal(rows[j].expected, rows[i].expected))
+         {
+            d[n].path  = rows[j].path;
+            d[n].size  = rows[j].size;
+            d[n].mtime = rows[j].mtime;
+            done[j]    = 1;
+            n++;
+         }
+      if (!event_save_records_decline(rows[i].expected, d, n))
+      {
+         RARCH_WARN("[SRAM] Could not decline the saves found for \"%s\".\n",
+               rows[i].expected);
+         continue;
+      }
+      stored = true;
+      for (j = i; j < num; j++)
+         if (     done[j] == 1
+               && save_files_path_equal(rows[j].expected, rows[i].expected))
+            done[j] = 2;
+   }
+   for (i = j = 0; i < num; i++)
+   {
+      if (done[i] == 2)
+      {
+         RARCH_LOG("[SRAM] Declined \"%s\" for \"%s\".\n", rows[i].path,
+               rows[i].expected);
+         free(rows[i].path);
+         free(rows[i].expected);
+         free(rows[i].core);
+      }
+      else
+         rows[j++] = rows[i];
+   }
+   save_find_list.num = j;
+   save_find_recount();
+   free(d);
+   free(done);
+   return stored;
+}
+
+static void save_find_use_free(struct save_find_use *u)
+{
+   if (!u)
+      return;
+   free(u->chosen);
+   free(u->expected);
+   free(u->core);
+   free(u->content);
+   free(u->data);
+   free(u->old);
+   free(u->kept);
+   free(u->state);
+   free(u->state_kept);
+   save_backups_places_free(&u->places);
+   save_backups_places_free(&u->state_places);
+   free(u);
+}
+
+/* MSG_SAVE_USE_FAILED on screen, or with @moved the folder the old
+ * auto state went to; both files in the log */
+static void save_find_use_notice(const char *why, const char *chosen,
+      const char *expected, const char *moved)
+{
+   char msg[256];
+   RARCH_ERR("[Save] Couldn't use \"%s\" for \"%s\": %s.\n",
+         chosen ? chosen : "", expected ? expected : "", why);
+   if (moved)
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_SAVE_USE_FAILED_STATE_MOVED), moved);
+   else
+      strlcpy(msg, msg_hash_to_str(MSG_SAVE_USE_FAILED), sizeof(msg));
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+/* Before the unload: the session runs on as it was, but for an auto
+ * state already set aside */
+static void save_find_use_failed(const struct save_find_use *u)
+{
+   char *name = NULL;
+   char *dir  = u->state_kept ? strdup(u->state_kept) : NULL;
+   runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
+   if (u->kept)
+      RARCH_LOG("[Save] \"%s\" kept as \"%s\".\n", u->chosen, u->kept);
+   if (dir && (name = (char*)path_basename_nocompression(dir)) > dir)
+      name[-1] = '\0';
+   save_find_use_notice(u->error ? u->error : "out of memory", u->chosen,
+         u->expected, dir ? dir : u->state_kept);
+   free(dir);
+}
+
+bool save_find_use(void)
+{
+   unsigned flags              = 0;
+   const char *why             = NULL;
+   bool busy                   = false;
+   bool relaunch               = false;
+   char *path                  = save_find_use_path;
+   char *expected              = (char*)malloc(PATH_MAX_LENGTH);
+   struct save_find_use *u     = NULL;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   save_find_use_path          = NULL;
+#ifdef HAVE_CHEEVOS
+   if (rcheevos_hardcore_active())
+   {
+      const char *_msg = msg_hash_to_str(
+            MSG_CHEEVOS_LOAD_SAVEFILE_PREVENTED_BY_HARDCORE_MODE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 0, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      free(expected);
+      free(path);
+      return false;
+   }
+#endif
+#ifdef HAVE_NETWORKING
+   busy = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
+#endif
+#ifdef HAVE_BSV_MOVIE
+   busy = busy || (input_state_get_ptr()->bsv_movie_state.flags
+         & (  BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK
+            | BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK)) != 0;
+#endif
+#ifdef HAVE_CLOUDSYNC
+   busy = busy || task_cloud_sync_in_progress();
+#endif
+#ifdef HAVE_MENU
+   relaunch =    !runloop_st->subsystem_current_count
+              && !string_is_empty(path_get(RARCH_PATH_CONTENT));
+#endif
+   if (expected)
+      expected[0] = '\0';
+   if (     !expected || !path
+         || !save_find_row_of(path, expected, PATH_MAX_LENGTH, &flags))
+      why = "no such row";
+   else if (flags & SAVE_FOUND_STATE)
+      why = "a state";
+   else if (runloop_st->save_load_hold || save_find_use_due
+         || save_find_use_out)
+      why = "its saves are held";
+   else if (busy)
+      why = "netplay, a replay or a cloud sync";
+   else if (runloop_save_files_off())
+      why = "saves are off";
+   else if (!relaunch)
+      why = "no relaunch";
+   else if (   !(u = (struct save_find_use*)calloc(1, sizeof(*u)))
+            || !(u->expected = strdup(expected))
+            || !(u->core     = strdup(path_get(RARCH_PATH_CORE)))
+            || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT)))
+            || !(u->state    = (char*)malloc(PATH_MAX_LENGTH)))
+      why = "out of memory";
+   if (why)
+   {
+      save_find_use_notice(why, path, expected, NULL);
+      save_find_use_free(u);
+      free(expected);
+      free(path);
+      return false;
+   }
+   /* A state kept in RAM goes to its slot at the close, after the job:
+    * there now, so an Auto one is set aside with the file */
+   if (     content_ram_state_pending()
+         && runloop_get_current_savestate_path(expected, PATH_MAX_LENGTH))
+      command_event_ram_state_to_file(expected, true);
+   free(expected);
+   if (!runloop_get_savestate_path(u->state, PATH_MAX_LENGTH, -1))
+      u->state[0]    = '\0';
+   u->chosen         = path;
+   u->gen            = runloop_st->save_load_gen;
+   save_find_use_due = u;
+   content_savefile_set_replacing(u->expected);
+   runloop_flush_save_files();
+   runloop_st->save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   save_find_use_check();
+   return true;
+}
+
+/* The content's .state.auto moved to its backups as a "replaced" copy
+ * (kept), as a not-loaded one is, before the chosen save lands: no
+ * state of the old save loads over it, after a crash or a quit too.
+ * True when none is left in its place. */
+static bool save_find_use_set_aside(struct save_find_use *u)
+{
+   unsigned i;
+   enum save_backup_result r = SAVE_BACKUP_FAILED;
+   char *s                   = NULL;
+   if (!*u->state || !path_is_valid(u->state))
+      return true;
+   if (!(s = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return false;
+   /* The backups, else where its recovery files go */
+   for (i = 0; r == SAVE_BACKUP_FAILED && i < 3; i++)
+   {
+      const char *dir = u->state_places.dirs[i];
+      if (string_is_empty(dir))
+         continue;
+      r = save_backups_move_begin(dir, u->state, u->state_places.core,
+            SAVE_BACKUP_REPLACED, s, PATH_MAX_LENGTH, NULL, NULL);
+      /* Across drives: copied synced, then it goes */
+      if (r == SAVE_BACKUP_COPY_OWED)
+         r = (  save_backups_copy_synced(u->state, s)
+             && save_backups_move_finish(u->state, s))
+            ? SAVE_BACKUP_MADE : SAVE_BACKUP_FAILED;
+      else if (r == SAVE_BACKUP_MADE)
+         retro_vfs_dir_sync_impl(dir);
+      else if (r == SAVE_BACKUP_FAILED && i)
+         path_rmdir(dir);
+   }
+   if (r == SAVE_BACKUP_MADE)
+   {
+      /* Gone from its folder on the disk before the save is written */
+      fill_pathname_basedir(s + PATH_MAX_LENGTH, u->state, PATH_MAX_LENGTH);
+      retro_vfs_dir_sync_impl(s + PATH_MAX_LENGTH);
+      u->state_kept = s;
+      return true;
+   }
+   free(s);
+   return r == SAVE_BACKUP_NO_FILE;
+}
+
+/* One read or one write a call: the chosen file, the save, the save's
+ * "replaced" copy, the old auto state aside, the chosen bytes over the
+ * save. A cancel ends it before the copy; after it, as a failed step,
+ * it keeps the chosen bytes in a recovery file, since the copy may have
+ * pruned their file. */
+static void save_find_use_handler(retro_task_t *task)
+{
+   enum save_backup_result r;
+   struct save_find_use *u = (struct save_find_use*)task->state;
+   bool cancelled          =
+      (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED) != 0;
+   bool end                = true;
+   if (cancelled && u->step < 3)
+      u->error = "cancelled";
+   else if (u->step == 0)
+   {
+      if (filestream_read_file(u->chosen, &u->data, &u->len))
+         end = false;
+      else
+         u->error = "unreadable";
+   }
+   else if (u->step == 1)
+   {
+      /* No save yet: nothing to copy */
+      if (     filestream_read_file(u->expected, &u->old, &u->old_len)
+            || !path_is_valid(u->expected))
+         end = false;
+      else
+         u->error = "its save is unreadable";
+   }
+   else if (u->step == 2)
+   {
+      r = u->old
+         ? save_backups_copy_image_places(u->expected, &u->places,
+               SAVE_BACKUP_REPLACED, u->old, (size_t)u->old_len, true)
+         : SAVE_BACKUP_NO_FILE;
+      free(u->old);
+      u->old = NULL;
+      if (r == SAVE_BACKUP_MADE || r == SAVE_BACKUP_NO_FILE)
+         end = false;
+      else
+         u->error = "no backup";
+   }
+   else if (u->step == 3 && !cancelled && save_find_use_set_aside(u))
+      end = false;
+   else if (u->step == 4 && !cancelled
+         && filestream_write_file_atomic_synced(u->expected, u->data,
+            u->len))
+      u->ok = true;
+   else
+   {
+      char *s = (char*)malloc(PATH_MAX_LENGTH);
+      if (s && save_backups_recover_places(s, PATH_MAX_LENGTH, u->expected,
+               &u->places, u->data, (size_t)u->len, true))
+         u->kept = s;
+      else
+         free(s);
+      u->error = cancelled ? "cancelled"
+         : u->step == 3   ? "its auto state could not be set aside"
+         : "unwritable";
+   }
+   u->step++;
+   if (end)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void save_find_use_callback(retro_task_t *task, void *task_data,
+      void *user_data, const char *err)
+{
+   struct save_find_use *u     = (struct save_find_use*)task->state;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#ifdef HAVE_MENU
+   content_ctx_info_t info;
+#endif
+   (void)task_data; (void)user_data; (void)err;
+   save_find_use_out = false;
+   content_savefile_set_replacing(NULL);
+   if (u->state_kept)
+      RARCH_LOG("[Save] \"%s\" set aside as \"%s\".\n", u->state,
+            u->state_kept);
+   /* Closed meanwhile: the close let the hold go; a load that waited
+    * for the file goes on */
+   if (     u->gen != runloop_st->save_load_gen
+         || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+   {
+      if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_USE_JOB)
+         runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+      return;
+   }
+   if (!u->ok)
+   {
+      save_find_use_failed(u);
+      return;
+   }
+   /* A quit's: the chosen bytes are in place, held until the close */
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+   {
+      RARCH_LOG("[Save] Used \"%s\" for \"%s\"; cancelled, not "
+            "relaunched.\n", u->chosen, u->expected);
+      return;
+   }
+#ifdef HAVE_MENU
+   memset(&info, 0, sizeof(info));
+   free(save_find_relaunch);
+   if (     (save_find_relaunch = strdup(u->content))
+         && task_push_load_content_with_new_core_from_menu(u->core,
+            u->content, &info, CORE_TYPE_PLAIN, NULL, NULL))
+      return;
+   free(save_find_relaunch);
+   save_find_relaunch = NULL;
+#endif
+   /* The chosen bytes are in place: held, nothing writes them until
+    * the close */
+   RARCH_ERR("[Save] Couldn't relaunch \"%s\" after using \"%s\".\n",
+         u->content, u->chosen);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+}
+
+static void save_find_use_cleanup(retro_task_t *task)
+{
+   save_find_use_free((struct save_find_use*)task->state);
+}
+
+void save_find_use_check(void)
+{
+   retro_task_t *task          = NULL;
+   struct save_find_use *u     = save_find_use_due;
+   runloop_state_t *runloop_st = NULL;
+   if (!u)
+      return;
+   runloop_st = runloop_state_get_ptr();
+   if (     u->gen != runloop_st->save_load_gen
+         || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+   {
+      save_find_use_due = NULL;
+      content_savefile_set_replacing(NULL);
+      save_find_use_free(u);
+      return;
+   }
+   /* A state task pushed before the hold may yet write the .state.auto
+    * (a save over a file loads the old one for undo first) */
+   if (     !autosave_quiet(u->expected)
+         || content_save_state_in_progress(NULL)
+         || content_load_state_in_progress(NULL))
+      return;
+   save_find_use_due = NULL;
+   if (     !save_backups_places_of(u->expected, &u->places)
+         || (   *u->state
+             && !save_backups_places_of(u->state, &u->state_places))
+         || !(task = task_init()))
+   {
+      content_savefile_set_replacing(NULL);
+      save_find_use_failed(u);
+      save_find_use_free(u);
+      return;
+   }
+   task->handler     = save_find_use_handler;
+   task->callback    = save_find_use_callback;
+   task->cleanup     = save_find_use_cleanup;
+   task->state       = u;
+   task->flags      |= RETRO_TASK_FLG_MUTE;
+   save_find_use_out = true;
+   task_queue_push(task);
+}
+
+bool save_find_use_running(void)
+{
+   return save_find_use_out;
+}
+
+bool save_find_use_reload(void)
+{
+   bool same =    save_find_relaunch
+               && string_is_equal(save_find_relaunch,
+                     path_get(RARCH_PATH_CONTENT));
+   free(save_find_relaunch);
+   save_find_relaunch = NULL;
+   return same;
 }
