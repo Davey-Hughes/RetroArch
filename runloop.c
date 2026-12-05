@@ -6752,13 +6752,32 @@ static bool runloop_save_find_off(runloop_state_t *runloop_st)
    return off;
 }
 
+/* N, the save file's name, without its player's tag into a new *@rest,
+ * and that tag into a new *@tag; false, *@rest NULL, when out of memory */
+static bool runloop_save_find_stem(runloop_state_t *runloop_st,
+      char **rest, char **tag)
+{
+   char *stem;
+   *rest = NULL;
+   if (!(stem = strdup(path_basename(runloop_st->name.savefile))))
+      return false;
+   path_remove_extension(stem);
+   if ((*rest = (char*)malloc(strlen(stem) + 1)))
+   {
+      save_find_player_tag(stem, *rest, strlen(stem) + 1);
+      *tag = strdup(stem + strlen(*rest));
+   }
+   free(stem);
+   return *rest != NULL;
+}
+
 /* Discovery for this content's save files, unless off. It takes the
  * content's lend; else the CRC task does.
  * True: it holds their load. */
 static bool runloop_save_find_start(runloop_state_t *runloop_st)
 {
    struct save_find_input *in = NULL;
-   char *stem;
+   char *rest;
    char *p;
    struct save_find_platform running;
    const struct save_find_platform *plat = save_find_get_platform();
@@ -6795,19 +6814,9 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
          && core_info->systemname)
       in->system  = strdup(core_info->systemname);
    /* N without its player's tag, which the task puts back on each name */
-   if ((stem = strdup(path_basename(runloop_st->name.savefile))))
-   {
-      char *rest;
-      path_remove_extension(stem);
-      if ((rest = (char*)malloc(strlen(stem) + 1)))
-      {
-         save_find_player_tag(stem, rest, strlen(stem) + 1);
-         in->player_tag = strdup(stem + strlen(rest));
-         runloop_save_find_names(in, rest, content);
-         free(rest);
-      }
-      free(stem);
-   }
+   if (runloop_save_find_stem(runloop_st, &rest, &in->player_tag))
+      runloop_save_find_names(in, rest, content);
+   free(rest);
    core_info_get_list(&cores);
    if (!plat && (strings = (char*)malloc(4 * DIR_MAX_LENGTH)))
    {
@@ -6965,7 +6974,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
 static bool runloop_save_listing_start(runloop_state_t *runloop_st)
 {
    size_t i;
-   char *stem;
+   char *rest;
    struct save_find_input *find = NULL;
    struct save_list_input *in   = NULL;
    settings_t *settings         = config_get_ptr();
@@ -6985,22 +6994,12 @@ static bool runloop_save_listing_start(runloop_state_t *runloop_st)
       free(find);
       return false;
    }
-   in->gen     = runloop_st->save_load_gen;
-   in->changes = save_backups_changes();
-   /* N without its player's tag, as discovery names it */
-   if ((stem = strdup(path_basename(runloop_st->name.savefile))))
-   {
-      char *rest;
-      path_remove_extension(stem);
-      if ((rest = (char*)malloc(strlen(stem) + 1)))
-      {
-         save_find_player_tag(stem, rest, strlen(stem) + 1);
-         find->player_tag = strdup(stem + strlen(rest));
-         save_find_name_add(find, rest, false, false);
-         free(rest);
-      }
-      free(stem);
-   }
+   in->gen          = runloop_st->save_load_gen;
+   in->changes      = save_backups_changes();
+   find->paths_only = true;
+   if (runloop_save_find_stem(runloop_st, &rest, &find->player_tag))
+      save_find_name_add(find, rest, false, false);
+   free(rest);
    if (     find->player_tag && find->num_names
          && event_save_find_files(find)
          && (in->files = (char**)calloc(find->num_files, sizeof(char*))))

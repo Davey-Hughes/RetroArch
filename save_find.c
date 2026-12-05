@@ -1615,15 +1615,23 @@ bool task_push_save_find(struct save_find_input *in)
    return true;
 }
 
-/* The listing: each session file's copies and recovery files, one file
- * a call, then part 1's state_undo folder */
+/* The listing: each session file's copies and recovery files, then
+ * part 1's state_undo folder; as C2's listing, one folder listed a
+ * call, then one file found there stat'ed a call */
 struct save_find_list_state
 {
    struct save_list_input *in;
    struct save_backups_places *places; /* by file, read at the push */
    struct save_listed_list list;
+   /* The folder listed: its copies and unsaved files, or the
+    * state_undo folder's names; the next of them */
+   struct save_backups_entries copies;
+   struct save_backups_entries unsaved;
+   struct string_list *undo;
+   size_t entry;
    size_t room;
-   size_t next;     /* the next file; num_files: the state_undo folder */
+   /* The next file x place; past them, the state_undo folder */
+   size_t next;
    int clears;      /* save_find_clears at the push */
    bool done;
 };
@@ -1656,70 +1664,65 @@ static struct save_listed *save_find_listed_add(
    return row;
 }
 
-/* @e's files, found for file @file, as rows of @kind */
+/* @e, found for file @file, stat'ed, as a row of @kind */
 static void save_find_listed_take(struct save_find_list_state *st,
-      size_t file, const struct save_backups_entries *e, unsigned kind)
+      size_t file, struct save_backups_entry *e, unsigned kind)
 {
-   size_t i;
-   for (i = 0; i < e->num; i++)
+   struct save_listed *row;
+   const struct save_backup_name *name = &e->name;
+   const char *base = path_basename_nocompression(e->path);
+   save_backups_entry_stat(e);
+   if (!(row = save_find_listed_add(st, e->path, file)))
+      return;
+   row->size   = e->size;
+   row->mtime  = e->mtime;
+   row->kind   = kind;
+   row->reason = name->reason < SAVE_BACKUP_REASON_LAST
+      ? (int)name->reason : -1;
+   if (name->reason == SAVE_BACKUP_REASON_LAST)
+      save_find_time(row->time, row->mtime);
+   else
    {
-      const struct save_backup_name *name = &e->list[i].name;
-      const char *base = path_basename_nocompression(e->list[i].path);
-      struct save_listed *row = save_find_listed_add(st, e->list[i].path,
-            file);
-      if (!row)
-         return;
-      row->size   = e->list[i].size;
-      row->mtime  = e->list[i].mtime;
-      row->kind   = kind;
-      row->reason = name->reason < SAVE_BACKUP_REASON_LAST
-         ? (int)name->reason : -1;
-      if (name->reason == SAVE_BACKUP_REASON_LAST)
-         save_find_time(row->time, row->mtime);
-      else
-      {
-         memcpy(row->time, name->time, sizeof(row->time));
-         row->time[13] = ':';
-         row->time[16] = ':';
-      }
-      if (     name->reason < SAVE_BACKUP_REASON_LAST && name->core_len
-            && (row->core = (char*)malloc(name->core_len + 1)))
-      {
-         memcpy(row->core, base + name->core_off, name->core_len);
-         row->core[name->core_len] = '\0';
-      }
+      memcpy(row->time, name->time, sizeof(row->time));
+      row->time[13] = ':';
+      row->time[16] = ':';
+   }
+   if (     name->reason < SAVE_BACKUP_REASON_LAST && name->core_len
+         && (row->core = (char*)malloc(name->core_len + 1)))
+   {
+      memcpy(row->core, base + name->core_off, name->core_len);
+      row->core[name->core_len] = '\0';
    }
 }
 
-/* Part 1's copies, "<name>[-<n>]<ext>": each for the session file of
- * its extension; none for an extension no file has */
-static void save_find_listed_undo(struct save_find_list_state *st)
+/* The session file of @file's extension; num_files when none has it */
+static size_t save_find_undo_file(const struct save_list_input *in,
+      const char *file)
 {
-   size_t i, k;
-   struct string_list *l = dir_list_new(st->in->state_undo, NULL, false,
-         true, false, false);
-   for (i = 0; l && i < l->size; i++)
+   size_t k;
+   const char *ext = strrchr(path_basename(file), '.');
+   for (k = 0; ext && k < in->num_files; k++)
    {
-      struct save_listed *row;
-      const char *file = l->elems[i].data;
-      const char *ext  = strrchr(path_basename(file), '.');
-      for (k = 0; ext && k < st->in->num_files; k++)
-      {
-         const char *e = strrchr(path_basename(st->in->files[k]), '.');
-         if (e && string_is_equal(e, ext))
-            break;
-      }
-      if (     !ext || k == st->in->num_files
-            || !(row = save_find_listed_add(st, file, k)))
-         continue;
-      row->size   = path_get_size(file);
-      if (!path_get_mtime(file, &row->mtime))
-         row->mtime = 0;
-      row->reason = -1;
-      row->kind   = SAVE_LISTED_BACKUP;
-      save_find_time(row->time, row->mtime);
+      const char *e = strrchr(path_basename(in->files[k]), '.');
+      if (e && string_is_equal(e, ext))
+         return k;
    }
-   string_list_free(l);
+   return in->num_files;
+}
+
+/* Part 1's copy @file, "<name>[-<n>]<ext>", for session file @k */
+static void save_find_listed_undo(struct save_find_list_state *st,
+      const char *file, size_t k)
+{
+   struct save_listed *row = save_find_listed_add(st, file, k);
+   if (!row)
+      return;
+   row->size   = path_get_size(file);
+   if (!path_get_mtime(file, &row->mtime))
+      row->mtime = 0;
+   row->reason = -1;
+   row->kind   = SAVE_LISTED_BACKUP;
+   save_find_time(row->time, row->mtime);
 }
 
 /* Backups, then unsaved; each newest first */
@@ -1737,28 +1740,63 @@ static int save_find_listed_cmp(const void *a, const void *b)
    return strcmp(y->path, x->path);
 }
 
-/* One listing; true when all are done */
+/* One listing or one stat; true when all are done */
 static bool save_find_list_step(struct save_find_list_state *st)
 {
    size_t i;
    const struct save_list_input *in = st->in;
-   if (st->next < in->num_files)
+   size_t pairs = in->num_files * SAVE_BACKUPS_PLACES;
+   for (;;)
    {
-      struct save_backups_entries copies, unsaved;
-      i = st->next++;
-      memset(&copies, 0, sizeof(copies));
-      memset(&unsaved, 0, sizeof(unsaved));
-      save_backups_list_at(in->files[i], &st->places[i], &copies, &unsaved);
-      save_find_listed_take(st, i, &copies, SAVE_LISTED_BACKUP);
-      save_find_listed_take(st, i, &unsaved, SAVE_LISTED_UNSAVED);
-      save_backups_entries_free(&copies);
-      save_backups_entries_free(&unsaved);
-      return false;
-   }
-   if (st->next++ == in->num_files && in->state_undo)
-   {
-      save_find_listed_undo(st);
-      return false;
+      if (st->undo)
+      {
+         while (st->entry < st->undo->size)
+         {
+            const char *file = st->undo->elems[st->entry++].data;
+            size_t k         = save_find_undo_file(in, file);
+            if (k < in->num_files)
+            {
+               save_find_listed_undo(st, file, k);
+               return false;
+            }
+         }
+         string_list_free(st->undo);
+         st->undo = NULL;
+         break;
+      }
+      if (st->entry < st->copies.num + st->unsaved.num)
+      {
+         size_t file = (st->next - 1) / SAVE_BACKUPS_PLACES;
+         i           = st->entry++;
+         if (i < st->copies.num)
+            save_find_listed_take(st, file, &st->copies.list[i],
+                  SAVE_LISTED_BACKUP);
+         else
+            save_find_listed_take(st, file,
+                  &st->unsaved.list[i - st->copies.num],
+                  SAVE_LISTED_UNSAVED);
+         return false;
+      }
+      save_backups_entries_free(&st->copies);
+      save_backups_entries_free(&st->unsaved);
+      st->entry = 0;
+      if (st->next < pairs)
+      {
+         i = st->next++;
+         if (!st->places[i / SAVE_BACKUPS_PLACES].dirs[
+               i % SAVE_BACKUPS_PLACES])
+            continue;
+         save_backups_list_place(in->files[i / SAVE_BACKUPS_PLACES],
+               &st->places[i / SAVE_BACKUPS_PLACES],
+               (unsigned)(i % SAVE_BACKUPS_PLACES), &st->copies,
+               &st->unsaved);
+         return false;
+      }
+      if (     st->next++ == pairs && in->state_undo
+            && (st->undo = dir_list_new(in->state_undo, NULL, false, true,
+                  false, false)))
+         return false;
+      break;
    }
    if (st->list.num)
       qsort(st->list.rows, st->list.num, sizeof(*st->list.rows),
@@ -1838,6 +1876,9 @@ static void save_find_list_state_free(struct save_find_list_state *st)
    free(st->places);
    save_find_list_input_free(st->in);
    save_find_listed_free(&st->list);
+   save_backups_entries_free(&st->copies);
+   save_backups_entries_free(&st->unsaved);
+   string_list_free(st->undo);
    free(st);
 }
 

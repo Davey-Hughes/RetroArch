@@ -9121,7 +9121,7 @@ bool event_save_find_files(struct save_find_input *in)
       f->rtc       = type == RETRO_MEMORY_RTC;
       if (mem.size)
          f->mem_size = (int64_t)mem.size;
-      if (mem.size && mem.data)
+      if (mem.size && mem.data && !in->paths_only)
       {
          f->fresh_crc = encoding_crc32(0, (const uint8_t*)mem.data,
                mem.size);
@@ -9139,7 +9139,7 @@ bool event_save_find_files(struct save_find_input *in)
             || !save_files_find_set(f, it->path, name, rec))
          continue;
       n++;
-      if (save_item_crc(set, i, &len, &crc))
+      if (!in->paths_only && save_item_crc(set, i, &len, &crc))
       {
          f->mem_size  = (int64_t)len;
          f->fresh_crc = crc;

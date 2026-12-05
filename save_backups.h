@@ -362,6 +362,15 @@ bool save_backups_list_at(const char *path,
       const struct save_backups_places *p,
       struct save_backups_entries *copies,
       struct save_backups_entries *unsaved);
+/* As save_backups_list_at(), in @p's folder @i alone (one listing), not
+ * sorted, each entry's size -1 and mtime 0 until
+ * save_backups_entry_stat() */
+bool save_backups_list_place(const char *path,
+      const struct save_backups_places *p, unsigned i,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved);
+/* Reads @e's size and mtime */
+void save_backups_entry_stat(struct save_backups_entry *e);
 
 /* A copy or recovery file was made or removed. Any thread. */
 void save_backups_changed(void);

@@ -184,6 +184,8 @@ struct save_find_input
    uint32_t got_crc;    /* the task's CRC of lend, when hashed */
    bool has_crc;
    bool hashed;
+   /* event_save_find_files(): the paths alone, no image read */
+   bool paths_only;
    /* C3: the folders that stood in for the configured save folder, as
     * save_backups_fallback_notes() lists them; each one's row 9 dir has
     * the current layout */

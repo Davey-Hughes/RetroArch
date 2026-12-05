@@ -2101,12 +2101,18 @@ static bool save_backups_entry_add(struct save_backups_entries *e,
    it = &e->list[e->num];
    if (!(it->path = strdup(file)))
       return false;
-   it->size = path_get_size(file);
-   if (!path_get_mtime(file, &it->mtime))
-      it->mtime = 0;
-   it->name = *name;
+   it->size  = -1;
+   it->mtime = 0;
+   it->name  = *name;
    e->num++;
    return true;
+}
+
+void save_backups_entry_stat(struct save_backups_entry *e)
+{
+   e->size = path_get_size(e->path);
+   if (!path_get_mtime(e->path, &e->mtime))
+      e->mtime = 0;
 }
 
 /* Newest first */
@@ -2175,19 +2181,33 @@ void save_backups_places_free(struct save_backups_places *p)
    memset(p, 0, sizeof(*p));
 }
 
+bool save_backups_list_place(const char *path,
+      const struct save_backups_places *p, unsigned i,
+      struct save_backups_entries *copies,
+      struct save_backups_entries *unsaved)
+{
+   if (!p->core || i >= SAVE_BACKUPS_PLACES)
+      return false;
+   return !p->dirs[i] || save_backups_list_in(p->dirs[i], path, p->core,
+         i < 3, copies, unsaved);
+}
+
 bool save_backups_list_at(const char *path,
       const struct save_backups_places *p,
       struct save_backups_entries *copies,
       struct save_backups_entries *unsaved)
 {
    unsigned i;
+   size_t k;
    size_t num_copies  = copies->num;
    size_t num_unsaved = unsaved->num;
-   bool ok            = p->core != NULL;
+   bool ok            = true;
    for (i = 0; ok && i < SAVE_BACKUPS_PLACES; i++)
-      if (p->dirs[i])
-         ok = save_backups_list_in(p->dirs[i], path, p->core, i < 3,
-               copies, unsaved);
+      ok = save_backups_list_place(path, p, i, copies, unsaved);
+   for (k = num_copies; k < copies->num; k++)
+      save_backups_entry_stat(&copies->list[k]);
+   for (k = num_unsaved; k < unsaved->num; k++)
+      save_backups_entry_stat(&unsaved->list[k]);
    if (copies->num > num_copies)
       qsort(copies->list + num_copies, copies->num - num_copies,
             sizeof(*copies->list), save_backups_entry_cmp);

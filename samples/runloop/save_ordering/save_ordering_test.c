@@ -3248,6 +3248,8 @@ static struct retro_vfs_interface stats_iface;
 static char stats_path[PATH_MAX_LENGTH];
 static retro_atomic_int_t stats_seen;
 static retro_atomic_int_t stats_watching;
+/* Every listing, of any folder */
+static retro_atomic_int_t stats_dirs;
 static char stall_prefix[PATH_MAX_LENGTH];
 static retro_atomic_int_t stall_ms;
 /* Storage that ignores case: a stat of "x.SRM" answers for "x.srm" */
@@ -3306,6 +3308,7 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 static struct retro_vfs_dir_handle *RETRO_CALLCONV stats_opendir(
       const char *dir, bool include_hidden)
 {
+   retro_atomic_fetch_add_int(&stats_dirs, 1);
    if (     retro_atomic_load_acquire_int(&stats_watching)
          && string_is_equal(dir, stats_path))
       retro_atomic_fetch_add_int(&stats_seen, 1);
@@ -6466,6 +6469,44 @@ static void lane_listing_state_undo(void)
    path_rmdir(config_get_ptr()->paths.directory_core_assets);
    printf("[%s] listing_state_undo\n", failures == before ? "ok" : "FAIL");
 }
+
+/* With no task thread a relist lists one folder a pass, never more */
+static void lane_listing_sliced(void)
+{
+   unsigned frames;
+   unsigned most  = 0;
+   unsigned total = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   bool threaded;
+   unsigned before = failures;
+
+   c2_setup();
+   threaded = tasks_threaded(false);
+   c2_file(exp, c2_saves, "sli", "srm");
+   save_plant(exp, pattern, SRM_SIZE);
+   c2_start("sli", "game sli", bin);
+   queue_wait();
+   CHECK(save_backups_copy_file_at(exp, SAVE_BACKUP_CORE_CHANGED, true,
+         NULL, NULL) == SAVE_BACKUP_MADE, "listing_sliced: no copy");
+   for (frames = 0; frames < 300 && save_find_count() != 1; frames++)
+   {
+      unsigned n;
+      int was = retro_atomic_load_acquire_int(&stats_dirs);
+      passes(1);
+      n      = (unsigned)(retro_atomic_load_acquire_int(&stats_dirs) - was);
+      total += n;
+      if (n > most)
+         most = n;
+   }
+   CHECK(save_find_count() == 1 && most == 1 && total >= 2
+         && frames > total,
+         "listing_sliced: %u listed in %u passes, %u listings, %u in one",
+         (unsigned)save_find_count(), frames, total, most);
+   tasks_threaded(threaded);
+   c2_done();
+   printf("[%s] listing_sliced\n", failures == before ? "ok" : "FAIL");
+}
 #endif
 
 /* What the lanes leave in the run dir besides their own files. */
@@ -6723,6 +6764,7 @@ int main(int argc, char *argv[])
    lane_listing_off_netplay();
 #endif
    lane_listing_state_undo();
+   lane_listing_sliced();
 #endif
    /* Last: it quits. */
    lane_quit();
