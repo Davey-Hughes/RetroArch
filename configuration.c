@@ -6770,8 +6770,10 @@ void config_set_defaults(settings_t *target)
 #endif
 }
 
-static void config_apply_save_backup_retention(const settings_t *settings)
+static void config_apply_save_backup_retention(settings_t *settings)
 {
+   if (settings->uints.save_backup_retention > SAVE_BACKUPS_RETAIN_THIN)
+      settings->uints.save_backup_retention = DEFAULT_SAVE_BACKUP_RETENTION;
    save_backups_set_retention(
          (enum save_backups_retention)settings->uints.save_backup_retention,
          settings->uints.save_backup_retention_keep,

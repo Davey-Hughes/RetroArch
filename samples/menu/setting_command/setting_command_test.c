@@ -721,6 +721,34 @@ static void lane_retention_reset_defaults(void)
          settings->uints.save_backup_retention_max_age);
 }
 
+/* A mode past Thin Over Time in a config file loads as Thin Over
+ * Time, the default, in the menu's row and the policy alike */
+static void lane_retention_out_of_range(const char *dir)
+{
+   char cfg[1024];
+   FILE *fp;
+   settings_t *settings = config_get_ptr();
+   unsigned before      = retention_calls;
+
+   snprintf(cfg, sizeof(cfg), "%s/retention.cfg", dir);
+   if (!(fp = fopen(cfg, "w")))
+   {
+      CHECK(false, "fixture: cannot write %s", cfg);
+      return;
+   }
+   fputs("save_backup_retention = \"4\"\n", fp);
+   fclose(fp);
+   path_set(RARCH_PATH_CONFIG, cfg);
+   config_load();
+   CHECK(   settings->uints.save_backup_retention == SAVE_BACKUPS_RETAIN_THIN
+         && retention_calls > before
+         && retention_set[0] == SAVE_BACKUPS_RETAIN_THIN,
+         "out of range mode: row %u, policy %u; want %u",
+         settings->uints.save_backup_retention, retention_set[0],
+         (unsigned)SAVE_BACKUPS_RETAIN_THIN);
+   remove(cfg);
+}
+
 /* With no config file read, the defaults' policy is applied. Leaves
  * the settings at their defaults: the last lane. */
 static void lane_retention_no_config(const char *dir)
@@ -1029,6 +1057,7 @@ int main(int argc, char *argv[])
    lane_retention_dropdown();
    lane_retention_override_save(dir);
    lane_retention_reset_defaults();
+   lane_retention_out_of_range(dir);
    lane_retention_no_config(dir);
 
    scratch_remove(dir);
