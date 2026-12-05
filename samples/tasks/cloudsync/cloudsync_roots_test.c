@@ -1345,6 +1345,57 @@ static void held_no_memory(bool threaded)
    CHECK(notices == 1);
    CHECK(notice_count == 20);
    CHECK(path_is_valid(srv_key("saves/f05.srm")));
+   CHECK(task_cloud_sync_held() == 20);
+}
+
+/* 20 of 21 files missing here: held. The count the menu reads is 20
+ * once the sync called back, and 0 after Resolve Kept Files deleted
+ * them on the server. */
+static void held_count_sync(bool threaded, const char *lane, char *root,
+      size_t len)
+{
+   char     name[32];
+   unsigned i;
+   lane_dirs(lane, threaded, root, len);
+   for (i = 0; i < 20; i++)
+   {
+      name_file(name, sizeof(name), i);
+      put(root, name, name);
+   }
+   put(root, "zz.srm", "zz");
+   CHECK(sync_saves(threaded, root));
+   for (i = 0; i < 20; i++)
+   {
+      name_file(name, sizeof(name), i);
+      drop(root, name);
+   }
+   CHECK(sync_saves(threaded, root));
+   CHECK(notices == 1);
+   CHECK(notice_count == 20);
+   CHECK(task_cloud_sync_held() == 20);
+}
+
+static void held_count_published(bool threaded)
+{
+   char root[256];
+   held_count_sync(threaded, "heldcount", root, sizeof(root));
+   conflict_mode = 4;
+   CHECK(sync_saves(threaded, root));
+   conflict_mode = 0;
+   CHECK(deletes == 20);
+   CHECK(roots_name("\"held_at\": []"));
+   CHECK(task_cloud_sync_held() == 0);
+}
+
+/* A sync that fails leaves the count the last one published */
+static void held_count_failed_sync(bool threaded)
+{
+   char root[256];
+   held_count_sync(threaded, "heldfail", root, sizeof(root));
+   fail_fetch = MANIFEST_FILENAME_SERVER;
+   CHECK(!sync_saves(threaded, root));
+   fail_fetch = NULL;
+   CHECK(task_cloud_sync_held() == 20);
 }
 
 /* In the manifest at @path: 0 when @key is absent, 1 when it is
@@ -3140,6 +3191,8 @@ static const struct lane lanes[] = {
    { "sync_main_folder_only",     main_folder_only },
    { "sync_mass_held",            mass_held },
    { "sync_held_no_memory",       held_no_memory },
+   { "sync_held_count_published", held_count_published },
+   { "sync_held_count_failed_sync", held_count_failed_sync },
    { "sync_subfolder_gone_held",  subfolder_gone },
    { "sync_ignored_not_missing",  ignored_not_missing },
    { "sync_in_use_backups_override", in_use_backups_override },
