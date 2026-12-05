@@ -171,6 +171,7 @@ void video_windows_host_reset(video_windows_host_t *host)
 {
    unsigned move_seq = host->move_seq;
    memset(host, 0, sizeof(*host));
+   host->menu_id     = -1;
    /* A failure still on its way names a move from before */
    host->move_seq    = move_seq;
 }
@@ -495,6 +496,22 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
    return true;
 }
 
+/* A list change moves no menu: it stays on display @id, else goes with
+ * RetroArch, so a display plugged back in does not take it */
+static void video_windows_place_hold_menu(const video_windows_place_in_t *in,
+      int id, video_windows_route_t *r)
+{
+   unsigned i;
+   for (i = 0; i < in->count; i++)
+      if (     in->displays[i].id == id
+            && in->displays[i].valid && !in->displays[i].is_private)
+      {
+         r->menu = in->displays[i].ordinal;
+         return;
+      }
+   r->menu = r->own;
+}
+
 /* A display the Presentation may go on, the main window being on @host */
 static bool video_windows_place_free(const video_windows_place_in_t *in,
       unsigned unable, unsigned host, unsigned d)
@@ -744,7 +761,7 @@ static void video_windows_placed_keep(video_windows_host_t *host,
 bool video_windows_place(video_windows_host_t *host,
       const video_windows_place_in_t *in, video_windows_route_t *out)
 {
-   unsigned names, settings, refused;
+   unsigned i, names, settings, refused;
    unsigned move = 0;
    bool event    = false;
    if (video_windows_placed_same(host, in))
@@ -757,6 +774,10 @@ bool video_windows_place(video_windows_host_t *host,
    refused  = video_windows_refusals(in);
    if (names != host->names)
    {
+      /* The first list is the app's start; a fixed host cannot move,
+       * so nothing is held */
+      if (host->names && !in->fixed)
+         host->listed   = true;
       host->names       = names;
       host->unable      = 0;
       host->refused     = 0;
@@ -767,6 +788,7 @@ bool video_windows_place(video_windows_host_t *host,
    if (settings != host->settings)
    {
       host->settings    = settings;
+      host->listed      = false;
       event             = true;
    }
    if (     in->num_screens != host->num_screens
@@ -783,6 +805,7 @@ bool video_windows_place(video_windows_host_t *host,
          {
             host->start_ends = in->num_screens
                ? in->now + VIDEO_WINDOWS_MOVE_USEC : 0;
+            host->listed     = false;
             event            = true;
          }
          else if (in->now < host->start_ends)
@@ -794,6 +817,11 @@ bool video_windows_place(video_windows_host_t *host,
       host->mapless     = in->mapless;
       host->switching   = in->switching;
    }
+   if (host->listed)
+      video_windows_place_hold_menu(in, host->menu_id, out);
+   for (i = 0; i < in->count; i++)
+      if (in->displays[i].ordinal == out->menu)
+         host->menu_id = in->displays[i].id;
    if (refused & ~host->refused)
       event             = true;
    host->refused       |= refused;
@@ -827,6 +855,11 @@ bool video_windows_place(video_windows_host_t *host,
       {
          d            = out->own;
          host->reason = VIDEO_WINDOWS_REASON_UNABLE;
+      }
+      else if (host->listed && d != out->own)
+      {
+         d            = out->own;
+         host->reason = VIDEO_WINDOWS_REASON_LISTED;
       }
       host->host = d;
       host->make = 0;
