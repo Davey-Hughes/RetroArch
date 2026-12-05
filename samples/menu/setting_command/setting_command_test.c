@@ -19,7 +19,7 @@
  *
  * And the save backup retention rows reach save_backups_set_retention()
  * (wrapped at link time) when picked from their lists, not when an
- * override is saved, and with no config file read.
+ * override is saved, with no config file read, and on Reset to Defaults.
  *
  * Requires a completed non-Qt build:
  *
@@ -691,6 +691,36 @@ static void lane_retention_override_save(const char *dir)
    rmdir(path);
 }
 
+/* Reset to Defaults applies the defaults' policy, as the menu then
+ * shows it. */
+static void lane_retention_reset_defaults(void)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *s   = menu_setting_find_enum(
+         MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG);
+   unsigned before;
+
+   CHECK(s != NULL, "fixture: no Reset to Defaults row");
+   if (!s)
+      return;
+   settings->uints.save_backup_retention = SAVE_BACKUPS_RETAIN_ALL;
+   command_event(CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, NULL);
+   before = retention_calls;
+   menu_action_handle_setting(s, 0, MENU_ACTION_OK, false);
+   CHECK(settings->uints.save_backup_retention != SAVE_BACKUPS_RETAIN_ALL,
+         "fixture: Reset to Defaults left the retention row");
+   CHECK(retention_calls > before
+         && retention_set[0] == settings->uints.save_backup_retention
+         && retention_set[1] == settings->uints.save_backup_retention_keep
+         && retention_set[2] == settings->uints.save_backup_retention_max_age,
+         "reset to defaults: %u calls, policy %u/%u/%u; want the settings'"
+         " %u/%u/%u", retention_calls - before, retention_set[0],
+         retention_set[1], retention_set[2],
+         settings->uints.save_backup_retention,
+         settings->uints.save_backup_retention_keep,
+         settings->uints.save_backup_retention_max_age);
+}
+
 /* With no config file read, the defaults' policy is applied. Leaves
  * the settings at their defaults: the last lane. */
 static void lane_retention_no_config(const char *dir)
@@ -998,6 +1028,7 @@ int main(int argc, char *argv[])
    lane_minimum_audio_latency();
    lane_retention_dropdown();
    lane_retention_override_save(dir);
+   lane_retention_reset_defaults();
    lane_retention_no_config(dir);
 
    scratch_remove(dir);

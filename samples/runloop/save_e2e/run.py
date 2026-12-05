@@ -1794,7 +1794,9 @@ def lane_auto_load_ignored(args, n):
     copied once a session, not when a copy already holds it."""
     r = Run(args.run_dir, 'auto_load_ignored-%d' % n)
     auto = r.dir / 'states' / 'game.state.auto'
-    cfg = r.config(savestate_automatic_interval='1', **AUTO_STATE_CFG)
+    # Its copies are seconds apart: thinning would keep one
+    cfg = r.config(savestate_automatic_interval='1',
+                   save_backup_retention='1', **AUTO_STATE_CFG)
     failures = []
 
     def session(seed, copies):

@@ -5805,6 +5805,7 @@ bool command_event(enum event_command cmd, void *data)
           * the built-in ones the oldest devices need. */
          android_apply_device_defaults(config_get_ptr());
 #endif
+         command_event(CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, NULL);
          /* a reset forgets the controllers too, which they get back
           * when the joypad driver next starts */
          input_config_forget_controllers();
