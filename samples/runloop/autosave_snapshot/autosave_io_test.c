@@ -7810,6 +7810,7 @@ static void lane_recovery_retention_this_session(void)
       lent = autosave_lend(f, SAVE, image, BIG, false);
       CHECK(lent && save_file_of_session(f, lent),
             "recovery_retention_this_session: a lent file not kept as made");
+      gone[0] = '\0';
       if (lent)
          strlcpy(gone, lent, sizeof(gone));
       autosave_lent_drop(f, &lent);
@@ -7819,6 +7820,29 @@ static void lane_recovery_retention_this_session(void)
 #endif
    path_deinit_savefile();
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   clean();
+}
+
+/* Two recovery files whose first keys collide: only the one made is
+ * kept as made, and the other is never prunable. */
+static void lane_recovery_session_hash_collision(void)
+{
+   const char *a       = "cfg/recovery/Game - x0a.srm";
+   const char *b       = "cfg/recovery/Game - x1@.srm";
+   struct save_file *f = rec_begin(SAVE);
+   CHECK(save_file_lent_key(a) == save_file_lent_key(b),
+         "recovery_session_hash_collision: the pair no longer collides");
+   save_file_session_add(f, a);
+   CHECK(save_file_of_session(f, a),
+         "recovery_session_hash_collision: a not kept as made");
+   CHECK(!save_file_of_session(f, b),
+         "recovery_session_hash_collision: another file kept as made");
+   CHECK(!save_file_prunable(b, f),
+         "recovery_session_hash_collision: another file prunable");
+   save_file_session_drop(f, a);
+   CHECK(!save_file_of_session(f, a),
+         "recovery_session_hash_collision: a dropped file kept as made");
+   path_deinit_savefile();
    clean();
 }
 
@@ -7877,6 +7901,7 @@ int main(int argc, char **argv)
    LANE(lane_recovery_retention_other_saves);
    LANE(lane_recovery_retention_earlier_session);
    LANE(lane_recovery_retention_this_session);
+   LANE(lane_recovery_session_hash_collision);
    LANE(lane_changed_no_mtime);
    LANE(lane_noload_save);
    LANE(lane_explicit_request);

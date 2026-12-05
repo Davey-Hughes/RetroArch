@@ -211,9 +211,11 @@ struct save_file
     * can exist until its name is kept above: while another is, none
     * is pruned (save_file_prunable()) */
    retro_atomic_int_t rec_making;
-   /* save_file_lent_key() of each recovery file made in a recovery
-    * folder this session, 0 when free: no other is pruned */
+   /* save_file_lent_key() and save_file_rec_key2() of each recovery
+    * file made in a recovery folder this session, slot for slot, 0
+    * when free: no other is pruned */
    retro_atomic_int_t session_recs[SAVE_FILE_SESSION_RECS];
+   retro_atomic_int_t session_recs2[SAVE_FILE_SESSION_RECS];
    char *held_path;
    retro_atomic_int_t copy_failed; /* its last copy failed */
    /* Save RAM at the first frame or in the last recovery file */
@@ -337,7 +339,10 @@ static struct save_file *save_file_at(const char *path)
       retro_atomic_int_init(&f->lent[i], 0);
    retro_atomic_int_init(&f->rec_making, 0);
    for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+   {
       retro_atomic_int_init(&f->session_recs[i], 0);
+      retro_atomic_int_init(&f->session_recs2[i], 0);
+   }
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -649,6 +654,18 @@ static int save_file_lent_key(const char *rec)
    return save_file_held_name(rec) | 1;
 }
 
+/* FNV-1a over what save_file_held_name() hashes; never 0 */
+static int save_file_rec_key2(const char *rec)
+{
+   uint32_t hash = 2166136261U;
+   for (; *rec; rec++)
+   {
+      hash ^= (unsigned char)(*rec == '\\' ? '/' : TOLOWER(*rec));
+      hash *= 16777619U;
+   }
+   return (int)(hash & 0x7fffffff) | 1;
+}
+
 /* save_backups_mine_t, any thread: @rec is no live lent file of save
  * file @data, nor may be one being made. A lent file is marked before
  * it exists and unmarked once deleted or adopted. */
@@ -680,37 +697,60 @@ static bool save_file_mine(const char *rec, void *data)
             || save_file_made(rec, f));
 }
 
+/* Slot @i of @f's made-list holds both keys. A slot is taken key 1
+ * first and freed key 2 first, so a pair torn by either reads as not
+ * made. */
+static bool save_file_session_is(struct save_file *f, unsigned i,
+      int key, int key2)
+{
+   return   retro_atomic_load_acquire_int(&f->session_recs[i]) == key
+         && retro_atomic_load_acquire_int(&f->session_recs2[i]) == key2;
+}
+
 /* Recovery file @rec of @f was made this session, by a maker counted */
 static void save_file_session_add(struct save_file *f, const char *rec)
 {
    unsigned i;
-   int key = save_file_lent_key(rec);
+   int key  = save_file_lent_key(rec);
+   int key2 = save_file_rec_key2(rec);
    if (!f)
       return;
    for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
-      if (retro_atomic_load_acquire_int(&f->session_recs[i]) == key)
+      if (save_file_session_is(f, i, key, key2))
          return;
    for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
       if (retro_atomic_cas_int(&f->session_recs[i], 0, key))
+      {
+         retro_atomic_store_release_int(&f->session_recs2[i], key2);
          return;
+      }
 }
 
 /* Recovery file @rec of @f is gone */
 static void save_file_session_drop(struct save_file *f, const char *rec)
 {
    unsigned i;
-   int key = rec ? save_file_lent_key(rec) : 0;
-   for (i = 0; f && key && i < SAVE_FILE_SESSION_RECS; i++)
-      if (retro_atomic_cas_int(&f->session_recs[i], key, 0))
+   int key, key2;
+   if (!f || !rec)
+      return;
+   key  = save_file_lent_key(rec);
+   key2 = save_file_rec_key2(rec);
+   for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
+      if (save_file_session_is(f, i, key, key2))
+      {
+         retro_atomic_store_release_int(&f->session_recs2[i], 0);
+         (void)retro_atomic_cas_int(&f->session_recs[i], key, 0);
          return;
+      }
 }
 
 static bool save_file_of_session(struct save_file *f, const char *rec)
 {
    unsigned i;
-   int key = save_file_lent_key(rec);
+   int key  = save_file_lent_key(rec);
+   int key2 = save_file_rec_key2(rec);
    for (i = 0; i < SAVE_FILE_SESSION_RECS; i++)
-      if (retro_atomic_load_acquire_int(&f->session_recs[i]) == key)
+      if (save_file_session_is(f, i, key, key2))
          return true;
    return false;
 }
