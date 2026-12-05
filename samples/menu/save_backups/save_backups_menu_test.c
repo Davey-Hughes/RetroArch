@@ -767,22 +767,20 @@ static void lane_sections_and_rows(void)
    session_close();
    filestream_delete(rec);
 
-   /* Copies alone: Found Elsewhere holds the Search row alone */
+   /* Copies alone: no Found Elsewhere */
    file_put(exp, saves_dir, "copies", "srm");
    copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
    session_start("copies", bin);
    list = backups_list();
-   check(list && list->size == 4, __LINE__,
-         "sections_and_rows: copies alone: %u rows, want 4",
+   check(list && list->size == 2, __LINE__,
+         "sections_and_rows: copies alone: %u rows, want 2",
          list ? (unsigned)list->size : 0);
-   if (list && list->size == 4)
-   {
-      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
-      check(string_is_equal(list->list[1].label, SEARCH_LABEL), __LINE__,
-            "sections_and_rows: copies alone: row 1 is \"%s\" (%s); want "
-            "the Search row", list->list[1].path, list->list[1].label);
-      check_header(list, 2, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
-   }
+   if (list && list->size == 2)
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+   /* Nothing missing at the load: nothing to search for */
+   check(row_of(list, SEARCH_LABEL) < 0, __LINE__,
+         "sections_and_rows: copies alone: a Search row with nothing "
+         "missing");
    file_list_free(list);
    session_close();
 

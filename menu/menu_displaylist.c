@@ -1820,17 +1820,20 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
          count++;
    }
-   if (!count && menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
-            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
-            0, 0, NULL))
-      count++;
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH),
-            MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR,
-            MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,
-            MENU_SETTING_ACTION, 0, 0, NULL))
-      count++;
+   if (save_find_missing())
+   {
+      if (!count && menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
+               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+               0, 0, NULL))
+         count++;
+      if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH),
+               MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR,
+               MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH,
+               MENU_SETTING_ACTION, 0, 0, NULL))
+         count++;
+   }
 
    for (i = 0; alt && i < num_listed; i++)
    {
