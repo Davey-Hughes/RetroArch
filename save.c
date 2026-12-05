@@ -1208,11 +1208,14 @@ static void save_file_image_paid(struct save_file *f,
 }
 
 /* On screen with the file's name, and @dir for a second %s; with
- * @log, also in the log with its path (never from autosave_check()). */
+ * @log, also in the log with its path, and @dir when the text names
+ * Save Backups instead (never from autosave_check()). */
 static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
       const char *dir, bool log)
 {
    char s[256];
+   bool dir_shown = msg == MSG_SAVE_RAM_CUT_COPIED
+      || msg == MSG_SAVE_ITEM_TYPE_CHANGED;
    int _len = snprintf(s, sizeof(s), msg_hash_to_str(msg),
          path_basename_nocompression(path), dir);
    if (_len < 0)
@@ -1221,7 +1224,9 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
       _len = (int)sizeof(s) - 1;
    runloop_msg_queue_push(s, (size_t)_len, 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
-   if (log)
+   if (log && *dir && !dir_shown)
+      RARCH_WARN("[SRAM] %s (\"%s\" -> \"%s\")\n", s, path, dir);
+   else if (log)
    {
       size_t len = 2 * PATH_MAX_LENGTH + sizeof(s);
       char *full = (char*)malloc(len);

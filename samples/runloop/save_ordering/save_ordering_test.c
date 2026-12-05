@@ -6112,6 +6112,47 @@ static void lane_fallback_return_offer(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* The offer names the configured save folder whole, as the fallback
+ * notice did */
+static void lane_fallback_offer_names_folder(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char want[PATH_MAX_LENGTH + 64];
+   unsigned char p1[SRM_SIZE];
+   msg_queue_entry_t e;
+   unsigned shown       = 0;
+   unsigned before      = failures;
+   runloop_state_t *rs  = runloop_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   bool font            = settings->bools.video_font_enable;
+
+   c3_setup(false);
+   c3_fallback_session("fallback_offer_names_folder", "n", p1);
+   snprintf(want, sizeof(want),
+         "Saves made while %s was missing are in Save Backups.", c3_saves);
+   /* rarch_main() sets the queue up; no frame takes notices off it. */
+   runloop_msg_queue_init();
+   settings->bools.video_font_enable = false;
+   c3_card_session("n", pattern, bin);
+   settings->bools.video_font_enable = font;
+   while (     msg_queue_size(&rs->msg_queue)
+         && msg_queue_extract(&rs->msg_queue, &e))
+   {
+      if (!strstr(e.msg, "Saves made while"))
+         continue;
+      shown++;
+      CHECK(string_is_equal(e.msg, want),
+            "fallback_offer_names_folder: told \"%s\"", e.msg);
+   }
+   runloop_msg_queue_deinit();
+   rs->msg_queue_size = 0;
+   CHECK(shown == 1, "fallback_offer_names_folder: told %u times", shown);
+   c3_close();
+   c3_done();
+   printf("[%s] fallback_offer_names_folder\n",
+         failures == before ? "ok" : "FAIL");
+}
+
 /* The stand-in's save the same as the card's, then the card's
  * compressed with the same bytes: nothing offered */
 static void lane_fallback_offer_same_file(void)
@@ -6754,6 +6795,7 @@ int main(int argc, char *argv[])
    lane_nosram_repeat();
    lane_unsaved_repeat();
    lane_fallback_return_offer();
+   lane_fallback_offer_names_folder();
    lane_fallback_offer_same_file();
    lane_fallback_note_dropped();
    lane_fallback_blocks_match();

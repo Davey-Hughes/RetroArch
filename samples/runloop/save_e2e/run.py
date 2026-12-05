@@ -810,8 +810,9 @@ def lane_changed_elsewhere(args, n):
         if backups.is_dir() else []
     check(failures, not extra, 'other copies or recovery files %s' % extra)
     check(failures, r.srm.read_bytes() == pattern(74), '.srm not written')
-    told = 'changed outside RetroArch; that version is in %s.' % (
-        copies[0].parent if copies else backups)
+    told = ('%s changed outside RetroArch; that version is in Save Backups.'
+            ' ("%s" -> "%s")' % (r.srm.name, r.srm,
+                                 copies[0].parent if copies else backups))
     check(failures, log.count(told) == (0 if worker else 1),
           'changed-elsewhere log lines')
     check(failures, 'changed outside RetroArch' not in
@@ -830,7 +831,8 @@ def lane_recovery_announced(args, n):
     old = time.time() - 120
     os.utime(r.srm, (old, old))
     cfg = r.config()
-    notice = 'Unsaved progress for %s is in %s.' % (r.srm, rec.parent)
+    notice = ('Unsaved progress for %s is in Save Backups. ("%s" -> "%s")'
+              % (r.srm.name, r.srm, rec.parent))
     failures = []
     for i, seed in enumerate((73, 74)):
         env = r.env(SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=seed,
@@ -888,8 +890,8 @@ def lane_recovery_announced_after_write(args, n):
     release.write_bytes(b'')
     rc = r.wait(60)
     recs = sorted(r.dir.rglob('game - * - unsaved.srm'))
-    notice = 'Unsaved progress for %s is in %s.' % (
-        r.srm, recs[0].parent if recs else '(no recovery file)')
+    notice = 'Unsaved progress for %s is in Save Backups. ("%s" -> "%s")' % (
+        r.srm.name, r.srm, recs[0].parent if recs else '(no recovery file)')
     check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
     check(failures, len(recs) == 1
           and recs[0].read_bytes() == pattern(102, 2048),
@@ -988,7 +990,8 @@ def lane_windows_locked_close(args, n):
               key=lambda t: t.count("Couldn't save"))
     recs = r.copies('unsaved')
     notices = [l for l in log.splitlines() if "Couldn't save" in l
-               and 'your progress is in %s.' % (r.saves / 'backups') in l]
+               and 'your progress is in Save Backups. ("%s" -> "%s")'
+               % (r.srm, r.saves / 'backups') in l]
     failures = []
     check(failures, (r.dir / 'touched').exists(), 'core never touched save RAM')
     check(failures, rc == 0, 'retroarch exit %s' % rc)
@@ -1273,8 +1276,8 @@ def lane_folder_off_recovers(args, n):
     check(failures, not gone.exists(), 'run 1: made %s' % gone)
 
     (gone / 'saves').mkdir(parents=True)
-    notice = 'Unsaved progress for %s is in %s.' % (
-        gone / 'saves' / 'game.srm', rec_dir)
+    notice = ('Unsaved progress for game.srm is in Save Backups.'
+              ' ("%s" -> "%s")' % (gone / 'saves' / 'game.srm', rec_dir))
     for i in (2, 3):
         r.start(args, cfg, 60, r.env())
         rc = r.wait(60)

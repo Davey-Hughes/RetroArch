@@ -33163,11 +33163,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_WRITE_RECOVERED,
-   "Couldn't save %s; your progress is in %s."
+   "Couldn't save %s; your progress is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVES_WRITE_RECOVERED,
-   "Couldn't save %s and other saves; your progress is in %s."
+   "Couldn't save %s and other saves; your progress is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVE_WRITE_FAILED,
@@ -33175,11 +33175,11 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_RECOVERY_NEWER,
-   "Unsaved progress for %s is in %s."
+   "Unsaved progress for %s is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVE_CHANGED_ELSEWHERE,
-   "%s changed outside RetroArch; that version is in %s."
+   "%s changed outside RetroArch; that version is in Save Backups."
    )
 MSG_HASH(
    MSG_NETPLAY_SAVES_OFF,
@@ -33899,7 +33899,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_OTHER_CONTENT,
-   "%s was written by another game; a copy is in %s."
+   "%s was written by another game; a copy is in Save Backups."
    )
 MSG_HASH(
    MSG_SAVES_FOUND_ELSEWHERE,

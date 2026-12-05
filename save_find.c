@@ -1511,7 +1511,7 @@ static void save_find_handler(retro_task_t *task)
 static void save_find_notice(enum msg_hash_enums msg, const char *name,
       const char *path)
 {
-   char s[NAME_MAX_LENGTH + 64];
+   char s[DIR_MAX_LENGTH + 64];
    int _len;
    char *full;
    const char *fmt = msg_hash_to_str(msg);
@@ -1539,17 +1539,12 @@ static void save_find_copied_notice(const char *path)
    save_find_notice(MSG_SAVE_FOUND_COPIED, dir, path);
 }
 
-/* The configured save folder @dir by its own name */
+/* The configured save folder @dir, as its fallback notice shows it */
 static void save_find_fallback_notice(const char *dir)
 {
-   char *s     = strdup(dir ? dir : "");
-   size_t _len = s ? strlen(s) : 0;
-   if (!s)
-      return;
-   while (_len > 1 && PATH_CHAR_IS_SLASH(s[_len - 1]))
-      s[--_len] = '\0';
-   save_find_notice(MSG_SAVE_FALLBACK_OFFER, path_basename(s), s);
-   free(s);
+   if (!dir)
+      dir = "";
+   save_find_notice(MSG_SAVE_FALLBACK_OFFER, dir, dir);
 }
 
 /* Main thread. A load other than the one it was pushed for, or none,
