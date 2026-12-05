@@ -230,6 +230,7 @@
 #include "paths.h"
 #include "file_path_special.h"
 #include "save_backups.h"
+#include "save_find.h"
 #include "ui/ui_companion_driver.h"
 #include "verbosity.h"
 
@@ -5315,6 +5316,9 @@ bool command_event(enum event_command cmd, void *data)
                (enum save_backups_retention)settings->uints.save_backup_retention,
                settings->uints.save_backup_retention_keep,
                settings->uints.save_backup_retention_max_age);
+         break;
+      case CMD_EVENT_SAVE_USE:
+         save_find_use();
          break;
       case CMD_EVENT_REWIND_DEINIT:
 #ifdef HAVE_REWIND
@@ -11458,6 +11462,7 @@ bool retroarch_main_deinit_begin(void)
    input_st->remote = NULL;
 #endif
    input_mapper_reset(&input_st->mapper);
+   save_find_use_close();
 
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
