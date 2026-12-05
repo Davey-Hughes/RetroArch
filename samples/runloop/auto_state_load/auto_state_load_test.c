@@ -378,6 +378,7 @@ int save_backups_changes(void) { return 0; }
 void save_find_clear(void) { }
 bool save_find_use_skip_auto_load(void) { return false; }
 bool save_find_use_reload(void) { return false; }
+bool save_find_use_running(void) { return false; }
 unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
 { strlcpy(rest, stem, len); return 0; }
 bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,

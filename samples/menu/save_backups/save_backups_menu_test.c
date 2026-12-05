@@ -68,6 +68,9 @@
 #include "../../../menu/menu_displaylist.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
+#ifdef HAVE_NETWORKING
+#include "../../../network/netplay/netplay.h"
+#endif
 #include "../../../tasks/task_content.h"
 #include "../../../msg_hash.h"
 
@@ -171,11 +174,13 @@ static uintptr_t vfs_main;
  * fail, on any thread; written only while it is off */
 static char vfs_refuse[3][PATH_MAX_LENGTH];
 static retro_atomic_int_t vfs_refuse_on = RETRO_ATOMIC_INT_INITIALIZER(0);
-/* While vfs_slow_on, the first read open of vfs_slow off the main
- * thread sets vfs_slow_entered and waits, 10 s at most, for
+/* While vfs_slow_on, the first open off the main thread of a path
+ * starting with vfs_slow, for writing with vfs_slow_write, else for
+ * reading, sets vfs_slow_entered and waits, 10 s at most, for
  * vfs_slow_release. Both relaxed: they order nothing for TSan that the
  * code under test does not order itself. */
 static char vfs_slow[PATH_MAX_LENGTH];
+static bool vfs_slow_write;
 static retro_atomic_int_t vfs_slow_on      = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t vfs_slow_entered = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t vfs_slow_release = RETRO_ATOMIC_INT_INITIALIZER(0);
@@ -204,10 +209,10 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV vfs_open(
 {
    vfs_count();
 #ifdef HAVE_THREADS
-   if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && retro_atomic_load_acquire_int(&vfs_slow_on)
+   if (     retro_atomic_load_acquire_int(&vfs_slow_on)
+         && !(mode & RETRO_VFS_FILE_ACCESS_WRITE) == !vfs_slow_write
          && sthread_get_current_thread_id() != vfs_main
-         && string_is_equal(path, vfs_slow)
+         && vfs_under(path, vfs_slow)
          && retro_atomic_cas_int(&vfs_slow_on, 1, 0))
    {
       unsigned i;
@@ -375,7 +380,8 @@ static bool content_running(void)
 static bool session_ready(void)
 {
    uint8_t hold = runloop_state_get_ptr()->save_load_hold;
-   return content_running() && !(hold & SAVE_LOAD_HOLD_DISCOVERY)
+   return content_running()
+      && !(hold & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_USE_JOB))
       && hold != SAVE_LOAD_HOLD_PENDING;
 }
 
@@ -941,6 +947,29 @@ static void folder_sig(const char *dir, char *s, size_t len)
    retro_closedir(d);
 }
 
+/* The job's next open of @path (or a temporary of it), for writing with
+ * @write, waits for vfs_slow_release */
+static void vfs_slow_arm(const char *path, bool write)
+{
+   strlcpy(vfs_slow, path, sizeof(vfs_slow));
+   vfs_slow_write = write;
+   retro_atomic_store_relaxed_int(&vfs_slow_entered, 0);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 0);
+   retro_atomic_store_release_int(&vfs_slow_on, 1);
+}
+
+/* The job reached the armed open; true at once without a task thread */
+static bool vfs_slow_wait(void)
+{
+   unsigned i;
+   if (!task_queue_is_threaded())
+      return true;
+   for (i = 0; i < 2000
+         && !retro_atomic_load_relaxed_int(&vfs_slow_entered); i++)
+      retro_sleep(1);
+   return retro_atomic_load_relaxed_int(&vfs_slow_entered) != 0;
+}
+
 /* Write opens refused under @a, @b and @c ("" for none) from here */
 static void vfs_refuse_set(const char *a, const char *b, const char *c)
 {
@@ -1473,47 +1502,87 @@ static void lane_use_this_save_cancelled(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* The content closed and loaded again while the job reads E: the job
- * reads nothing the load frees (run under ASan and TSan) */
+/* The content closed and loaded again while the job reads E: the new
+ * session's saves wait for the job, so it loads B with no state over
+ * it; the job reads nothing the load frees (run under ASan and TSan) */
 static void lane_use_this_save_reload_during_job(void)
 {
    content_ctx_info_t info;
-   unsigned before = failures;
+   unsigned i;
+   const unsigned char *sram = NULL;
+   unsigned before           = failures;
    use_start("use_reload", SAVE_BACKUP_CORE_CHANGED, NULL);
-   strlcpy(vfs_slow, use.exp, sizeof(vfs_slow));
-   retro_atomic_store_relaxed_int(&vfs_slow_entered, 0);
-   retro_atomic_store_relaxed_int(&vfs_slow_release, 0);
-   retro_atomic_store_release_int(&vfs_slow_on, 1);
+   /* Without threads the close's task checks also run the job to its end */
+   if (!task_queue_is_threaded())
+   {
+      use_end();
+      printf("[ok] use_this_save_reload_during_job (no task thread: the job "
+            "ends before a reload)\n");
+      return;
+   }
+   vfs_slow_arm(use.exp, false);
    save_find_use_select(use.chosen);
    use_command();
-#ifdef HAVE_THREADS
-   if (task_queue_is_threaded())
-   {
-      unsigned i;
-      for (i = 0; i < 2000
-            && !retro_atomic_load_relaxed_int(&vfs_slow_entered); i++)
-         retro_sleep(1);
-      check(retro_atomic_load_relaxed_int(&vfs_slow_entered), __LINE__,
-            "use_this_save_reload_during_job: the job never read E");
-   }
-#endif
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_reload_during_job: the job never read E");
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
-   /* Loaded, its roots set, while the job waits in its read of E */
    memset(&info, 0, sizeof(info));
    path_set(RARCH_PATH_CORE, core_path);
    check(task_push_load_content_with_core(use.bin, &info, CORE_TYPE_PLAIN,
          NULL, NULL), __LINE__, "use_this_save_reload_during_job: no load");
-   run_until(session_ready);
+   for (i = 0; i < 100 && !content_running(); i++)
+      runloop_iterate();
    retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   run_until(session_ready);
    queue_wait();
+   sram = (const unsigned char*)runloop_state_get_ptr()->current_core
+      .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
    check(calls_of("load") == use.loads + 1, __LINE__,
          "use_this_save_reload_during_job: %u loads (%u before)",
          calls_of("load"), use.loads);
-   check(file_holds(use.exp, pattern) || file_holds(use.exp, changed),
-         __LINE__, "use_this_save_reload_during_job: E is neither A nor B");
+   check(   file_holds(use.exp, changed) && sram
+         && !memcmp(sram, changed, SRM_SIZE), __LINE__,
+         "use_this_save_reload_during_job: E %s B, the session %s it",
+         file_holds(use.exp, changed) ? "holds" : "is not",
+         sram && !memcmp(sram, changed, SRM_SIZE) ? "loaded" : "did not load");
+   check(calls_of("unserialize") == use.unserializes, __LINE__,
+         "use_this_save_reload_during_job: %u state loads (%u before)",
+         calls_of("unserialize"), use.unserializes);
    use_end();
    printf("[%s] use_this_save_reload_during_job\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A quit's cancel landing while the job writes: it writes, and nothing
+ * is launched after */
+static void lane_use_this_save_cancel_in_write(void)
+{
+   unsigned before = failures;
+   use_start("use_cancel_write", SAVE_BACKUP_CORE_CHANGED, NULL);
+   if (!task_queue_is_threaded())
+   {
+      use_end();
+      printf("[ok] use_this_save_cancel_in_write (no task thread: "
+            "nothing to race)\n");
+      return;
+   }
+   vfs_slow_arm(use.exp, true);
+   save_find_use_select(use.chosen);
+   use_command();
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_cancel_in_write: the job never wrote E");
+   task_queue_reset();
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   queue_wait();
+   run_until(queue_empty);
+   check(calls_of("load") == use.loads && calls_of("unload") == 0, __LINE__,
+         "use_this_save_cancel_in_write: load %u, unload %u after the cancel",
+         calls_of("load"), calls_of("unload"));
+   check(file_holds(use.exp, changed), __LINE__,
+         "use_this_save_cancel_in_write: E does not hold B");
+   use_end();
+   printf("[%s] use_this_save_cancel_in_write\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -1594,6 +1663,22 @@ static void lane_use_this_save_replay(void)
 }
 #endif
 
+#ifdef HAVE_NETWORKING
+static void netplay_set(bool on)
+{
+   net_driver_state_t *net_st = networking_state_get_ptr();
+   if (on)
+      net_st->flags |= NET_DRIVER_ST_FLAG_NETPLAY_ENABLED;
+   else
+      net_st->flags &= ~NET_DRIVER_ST_FLAG_NETPLAY_ENABLED;
+}
+
+static void lane_use_this_save_netplay(void)
+{
+   use_refused("use_this_save_netplay", "use_netplay", netplay_set);
+}
+#endif
+
 /* The relaunch not pushed: the content closes, E keeps B and the hold
  * goes with the close */
 static void lane_use_this_save_relaunch_fails(void)
@@ -1656,6 +1741,10 @@ static const struct
 #ifdef HAVE_BSV_MOVIE
    LANE(use_this_save_replay),
 #endif
+#ifdef HAVE_NETWORKING
+   LANE(use_this_save_netplay),
+#endif
+   LANE(use_this_save_cancel_in_write),
    LANE(use_this_save_relaunch_fails)
 };
 

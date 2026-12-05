@@ -7207,6 +7207,11 @@ static bool event_init_content(
    }
 #endif
 
+   /* A Use This Save job, closed before it ended, still writes: the
+    * saves load once it has (save_find_use_callback) */
+   if (save_find_use_running())
+      runloop_save_load_hold(SAVE_LOAD_HOLD_USE_JOB);
+
    /* After the sync, which may bring the missing saves */
    if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
       runloop_st->save_find_due = true;

@@ -62,6 +62,7 @@
 #endif
 #ifndef HAVE_DYNAMIC
 #include "configuration.h"
+#include "retroarch.h"
 #include "frontend/frontend_driver.h"
 #endif
 
@@ -2109,9 +2110,12 @@ bool save_find_use(void)
               && !string_is_empty(path_get(RARCH_PATH_CONTENT));
 #endif
 #ifndef HAVE_DYNAMIC
-   /* A new process would lose the skip and load the old auto state */
-   execs    =    config_get_ptr()->bools.always_reload_core_on_run_content
-              && frontend_driver_has_fork();
+   /* A new process would lose the skip and load the old auto state
+    * (task_push_load_content_with_new_core_from_menu()'s exec) */
+   execs    =    (  config_get_ptr()->bools.always_reload_core_on_run_content
+                 && frontend_driver_has_fork())
+              || !retroarch_ctl(RARCH_CTL_IS_CORE_LOADED,
+                    (void*)path_get(RARCH_PATH_CORE));
 #endif
    if (expected)
       expected[0] = '\0';
@@ -2227,10 +2231,33 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
    /* Closed meanwhile: the close let the hold go */
    if (     u->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+   {
+      /* A load waited for the file: the same content gets the chosen
+       * save with no state over it */
+      if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_USE_JOB)
+      {
+         if (     u->ok
+               && string_is_equal(u->content, path_get(RARCH_PATH_CONTENT)))
+         {
+            free(save_find_skip_content);
+            save_find_skip_content       = strdup(u->content);
+            save_find_skip_gen           = runloop_st->save_load_gen;
+            runloop_st->entry_state_slot = -1;
+         }
+         runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+      }
       return;
+   }
    if (!u->ok)
    {
       save_find_use_failed(u);
+      return;
+   }
+   /* A quit's: the chosen bytes are in place, held until the close */
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+   {
+      RARCH_LOG("[Save] Used \"%s\" for \"%s\"; cancelled, not "
+            "relaunched.\n", u->chosen, u->expected);
       return;
    }
    free(save_find_skip_content);
@@ -2286,6 +2313,11 @@ void save_find_use_check(void)
    task->flags      |= RETRO_TASK_FLG_MUTE;
    save_find_use_out = true;
    task_queue_push(task);
+}
+
+bool save_find_use_running(void)
+{
+   return save_find_use_out;
 }
 
 bool save_find_use_reload(void)
