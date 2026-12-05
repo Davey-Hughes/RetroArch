@@ -277,6 +277,9 @@ typedef struct settings
       unsigned savestate_max_keep;
       unsigned save_compression_codec;
       unsigned save_file_compression;
+      unsigned save_backup_retention;
+      unsigned save_backup_retention_keep;
+      unsigned save_backup_retention_max_age;
       unsigned network_cmd_port;
       unsigned mcp_server_port;
       unsigned network_remote_base_port;

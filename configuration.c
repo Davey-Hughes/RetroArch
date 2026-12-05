@@ -60,6 +60,7 @@
 #include "core.h"
 #include "paths.h"
 #include "retroarch.h"
+#include "save_backups.h"
 #include "verbosity.h"
 
 #include "audio/audio_driver.h"
@@ -6840,6 +6841,16 @@ void config_set_defaults(settings_t *target)
 #endif
 }
 
+static void config_apply_save_backup_retention(settings_t *settings)
+{
+   if (settings->uints.save_backup_retention > SAVE_BACKUPS_RETAIN_THIN)
+      settings->uints.save_backup_retention = DEFAULT_SAVE_BACKUP_RETENTION;
+   save_backups_set_retention(
+         (enum save_backups_retention)settings->uints.save_backup_retention,
+         settings->uints.save_backup_retention_keep,
+         settings->uints.save_backup_retention_max_age);
+}
+
 /**
  * config_load:
  *
@@ -6859,6 +6870,8 @@ void config_load(void)
 #ifdef HAVE_CONFIGFILE
    config_parse_file();
 #endif
+   /* Also when no config file was read */
+   config_apply_save_backup_retention(config_st);
 }
 
 #ifdef HAVE_CONFIGFILE
@@ -9455,6 +9468,9 @@ static bool config_load_file(const char *path, settings_t *settings,
    rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
          ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
 #endif
+   /* Not from the base config that saving an override reads */
+   if (!without_overrides)
+      config_apply_save_backup_retention(settings);
 #ifdef ANDROID
    android_app_set_window_settings(
          settings->bools.video_notch_write_over_enable,
