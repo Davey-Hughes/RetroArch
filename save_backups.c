@@ -1832,9 +1832,53 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
    return save_backups_recovery_settle(s, sync, beside);
 }
 
+/* Prunes the timeline of recovery file @made in @dir of the files
+ * @prune takes, read once listed: never the newest @mine takes (a
+ * write may take it again) nor the newest @prune takes newer than the
+ * save, as save_file_check_recovery_at() tells of one. */
+static void save_backups_retain_recovery(const char *dir, const char *path,
+      const char *made, save_backups_mine_t mine, void *mine_data,
+      save_backups_mine_t prune, void *prune_data)
+{
+   size_t i;
+   struct save_backups_copies c;
+   struct save_backup_name made_name;
+   int64_t mtime    = INT64_MIN;
+   const char *name = path_basename_nocompression(made);
+   char *found      = prune ? (char*)malloc(2 * PATH_MAX_LENGTH) : NULL;
+   if (!found)
+      return;
+   if (save_backups_list_copies(&c, dir, path, NULL) && c.names)
+   {
+      for (i = 0; i < c.list->size; i++)
+         if (     c.mine[i]
+               && (   string_is_equal(name, path_basename_nocompression(
+                        c.list->elems[i].data))
+                   || !prune(c.list->elems[i].data, prune_data)))
+            c.mine[i] = false;
+      /* An empty save is as old as a missing one */
+      if (!path_get_mtime(path, &mtime) || !path_get_size(path))
+         mtime = INT64_MIN;
+      save_backups_find_mine(found, PATH_MAX_LENGTH, path, INT64_MIN, mine,
+            mine_data);
+      save_backups_find_mine(found + PATH_MAX_LENGTH, PATH_MAX_LENGTH, path,
+            mtime, prune, prune_data);
+      for (i = 0; *found && i < c.list->size; i++)
+         if (string_is_equal(path_basename_nocompression(found),
+                  path_basename_nocompression(c.list->elems[i].data)))
+            c.mine[i] = false;
+      save_backups_retain(&c, SAVE_BACKUP_UNSAVED, 0,
+            save_backups_parse(name, &made_name) ? made_name.time : c.stamp,
+            found[PATH_MAX_LENGTH] ? found + PATH_MAX_LENGTH : NULL, NULL);
+   }
+   save_backups_free_copies(&c);
+   free(found);
+}
+
 static size_t save_backups_recover_in(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside, bool fresh,
-      bool *existing, save_backups_mine_t mine, void *mine_data)
+      bool *existing, save_backups_mine_t mine, void *mine_data,
+      save_backups_mine_t prune, void *prune_data)
 {
    unsigned i;
    char *dir;
@@ -1862,10 +1906,12 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
          continue;
       fill_pathname_join(dir, save_backups_roots[i],
             SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
-      made = save_backups_write_copy(s, len, dir, path, NULL,
+      if ((made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
             NULL, NULL, NULL, NULL)
-         == SAVE_BACKUP_MADE;
+         == SAVE_BACKUP_MADE))
+         save_backups_retain_recovery(dir, path, s, mine, mine_data, prune,
+               prune_data);
    }
    free(dir);
    return made ? strlen(s) : 0;
@@ -1875,38 +1921,40 @@ size_t save_backups_recover(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, true,
-         false, NULL, NULL, NULL);
+         false, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_away(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, NULL, NULL, NULL);
+         false, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_found(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool *existing,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      void *prune_data)
 {
    *existing = false;
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         false, existing, mine, mine_data);
+         false, existing, mine, mine_data, prune, prune_data);
 }
 
 size_t save_backups_recover_new(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, false,
-         true, NULL, NULL, NULL);
+         true, NULL, NULL, NULL, NULL, NULL);
 }
 
 size_t save_backups_recover_mine(char *s, size_t len, const char *path,
       const void *data, size_t data_len, bool sync, bool beside,
-      save_backups_mine_t mine, void *mine_data)
+      save_backups_mine_t mine, void *mine_data, save_backups_mine_t prune,
+      void *prune_data)
 {
    return save_backups_recover_in(s, len, path, data, data_len, sync, beside,
-         false, NULL, mine, mine_data);
+         false, NULL, mine, mine_data, prune, prune_data);
 }
 
 /* The newest recovery file of @base in @dir changed after *@newest.

@@ -1689,7 +1689,7 @@ static void retention_same_second(void)
 static void retention_thin_exempt(void)
 {
    unsigned k, seq;
-   char core[127], cut_20[PATH_MAX_LENGTH];
+   char core[127], near_20[PATH_MAX_LENGTH];
    const char *ours_10 = RET "/Game - 2026-11-03 12-59-10 - 0001-kqmz - Snes9x - mid-save.srm";
    const char *ours_40 = RET "/Game - 2026-11-03 12-59-40 - 0003-kqmz - Snes9x - mid-save.srm";
    const char *held_50 = RET "/Game - 2026-11-03 12-59-50 - 0004-kqmz - Snes9x - mid-save.srm";
@@ -1697,11 +1697,11 @@ static void retention_thin_exempt(void)
    for (k = 0; k < 42; k++)
       memcpy(core + 3 * k, "\xE3\x81\x82", 3);
    core[126] = '\0';
-   snprintf(cut_20, sizeof(cut_20), RET "/Game - 2026-11-03 12-59-20"
+   snprintf(near_20, sizeof(near_20), RET "/Game - 2026-11-03 12-59-20"
          " - 0002-kqmz - %s - mid-save.srm", core);
    ret_roots();
    put(ours_10, "t");
-   put(cut_20, "t");
+   put(near_20, "t");
    put(ours_40, "t");
    put(held_50, "t");
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP, 0);
@@ -1711,7 +1711,335 @@ static void retention_thin_exempt(void)
          SAVE_BACKUP_BEFORE_STATE_LOAD, "made", 4, true, &seq)
          == SAVE_BACKUP_MADE);
    CHECK(  path_is_valid(ours_40) && path_is_valid(held_50)
-         && path_is_valid(ours_10) && path_is_valid(cut_20));
+         && path_is_valid(ours_10) && path_is_valid(near_20));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Weeks run Thursday to Wednesday */
+static void retention_thin_week_thursday(void)
+{
+   const char *wed = RET "/Game - 2026-09-23 23-59-59 - 0001-kqmz - Snes9x - mid-save.srm";
+   const char *thu = RET "/Game - 2026-09-24 00-00-00 - 0002-kqmz - Snes9x - mid-save.srm";
+   const char *end = RET "/Game - 2026-09-30 23-59-59 - 0003-kqmz - Snes9x - mid-save.srm";
+   ret_roots();
+   put(wed, "t");
+   put(thu, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP, 0);
+   thin_make(11, 3, 13, 0, 0, "a");
+   CHECK(path_is_valid(wed) && path_is_valid(thu));
+   ret_roots();
+   put(thu, "t");
+   put(end, "t");
+   thin_make(11, 3, 13, 0, 0, "b");
+   CHECK(!path_is_valid(thu) && path_is_valid(end));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Thin Over Time hands what it prunes to a caller's deferred list, the
+ * file left on disk */
+static void retention_thin_due(void)
+{
+   char s[PATH_MAX_LENGTH];
+   struct string_list *due = NULL;
+   const char *a = RET "/Game - 2026-11-03 12-59-40 - 0001-kqmz - Snes9x - mid-save.srm";
+   const char *b = RET "/Game - 2026-11-03 12-59-50 - 0002-kqmz - Snes9x - mid-save.srm";
+   ret_roots();
+   put(a, "t");
+   put(b, "t");
+   put(ROOT "/ret/Game.srm", "g");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP, 0);
+   set_time(13, 0, 0);
+   CHECK(save_backups_move_begin(RET, ROOT "/ret/Game.srm", NULL,
+         SAVE_BACKUP_REPLACED, s, sizeof(s), &due, NULL)
+         == SAVE_BACKUP_MADE);
+   CHECK(due && due->size == 1 && same_path(due->elems[0].data, a));
+   CHECK(path_is_valid(a) && path_is_valid(b));
+   if (due)
+      string_list_free(due);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+#define REC ROOT "/rr/cfg/recovery"
+
+static void rr_roots(void)
+{
+   rm_tree(ROOT "/rr");
+   save_backups_set_roots(ROOT "/rr", NULL, NULL, NULL, ROOT "/rr/cfg",
+         NULL, "Snes9x");
+}
+
+/* @game's recovery file numbered @seq, named at 2026-11-03
+ * 10-00-<seq>, into @s */
+static void rr_put(char *s, size_t len, const char *game, unsigned seq,
+      const char *text)
+{
+   snprintf(s, len, REC "/%s - 2026-11-03 10-00-%02u - %04u-kqmz"
+         " - Snes9x - unsaved.srm", game, seq, seq);
+   put(s, text);
+}
+
+/* As rr_put(), named at @time */
+static void rr_put_at(char *s, size_t len, const char *time, unsigned seq,
+      const char *text)
+{
+   snprintf(s, len, REC "/Game - %s - %04u-kqmz - Snes9x - unsaved.srm",
+         time, seq);
+   put(s, text);
+}
+
+/* A prune predicate: every file but the one named @data */
+static bool rr_prune(const char *file, void *data)
+{
+   return !data || !string_is_equal(path_basename_nocompression(file),
+         path_basename_nocompression((const char*)data));
+}
+
+/* A recovery file of Game.srm made in REC at 11-00-00, pruning there
+ * what rr_prune() takes but @refused */
+static void rr_make(const char *text, const char *refused)
+{
+   char s[PATH_MAX_LENGTH];
+   set_time(11, 0, 0);
+   CHECK(save_backups_recover_mine(s, sizeof(s), ROOT "/rr/Game.srm", text,
+         strlen(text), false, false, NULL, NULL, rr_prune, (void*)refused));
+}
+
+/* A file made in a recovery folder prunes its save's there; another
+ * game's stay. */
+static void retention_recovery_newest(void)
+{
+   unsigned k;
+   static char game[4][PATH_MAX_LENGTH];
+   char s[PATH_MAX_LENGTH];
+   rr_roots();
+   for (k = 0; k < 4; k++)
+      rr_put(game[k], sizeof(game[k]), "Game", k + 1, "t");
+   rr_put(s, sizeof(s), "Other", 1, "t");
+   rr_put(s, sizeof(s), "Other", 2, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 2, 0);
+   rr_make("made", NULL);
+   CHECK(count_game(REC, "Game") == 2 && count_game(REC, "Other") == 2);
+   CHECK(path_is_valid(game[3]));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* A file the predicate refuses is in no timeline */
+static void retention_recovery_refused(void)
+{
+   char a[PATH_MAX_LENGTH], b[PATH_MAX_LENGTH], c[PATH_MAX_LENGTH];
+   rr_roots();
+   rr_put(a, sizeof(a), "Game", 1, "t");
+   rr_put(b, sizeof(b), "Game", 2, "t");
+   rr_put(c, sizeof(c), "Game", 3, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   rr_make("made", a);
+   CHECK(path_is_valid(a) && !path_is_valid(b) && !path_is_valid(c));
+   CHECK(count_game(REC, "Game") == 2);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Without a predicate no recovery file is pruned */
+static void retention_recovery_no_predicate(void)
+{
+   unsigned k;
+   char s[PATH_MAX_LENGTH];
+   rr_roots();
+   for (k = 1; k <= 3; k++)
+      rr_put(s, sizeof(s), "Game", k, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   set_time(11, 0, 0);
+   CHECK(save_backups_recover_away(s, sizeof(s), ROOT "/rr/Game.srm", "a",
+         1, false));
+   CHECK(save_backups_recover_new(s, sizeof(s), ROOT "/rr/Game.srm", "b", 1,
+         false));
+   CHECK(save_backups_recover_mine(s, sizeof(s), ROOT "/rr/Game.srm", "c", 1,
+         false, false, NULL, NULL, NULL, NULL));
+   CHECK(count_game(REC, "Game") == 6);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* The newest recovery file newer than the save stays: counted under
+ * Keep Newest; under Thin Over Time kept in a newer one's bucket, and
+ * holding its own. A refused file has the newest time, so the newest
+ * a write may reuse is not the guard. */
+static void retention_recovery_guard(void)
+{
+   unsigned pass;
+   static char guarded[PATH_MAX_LENGTH], refused[PATH_MAX_LENGTH];
+   static char older[PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   int64_t t = (int64_t)time(NULL) + 1000;
+   rr_roots();
+   put(ROOT "/rr/Game.srm", "save");
+   CHECK(path_set_mtime(ROOT "/rr/Game.srm", t));
+   rr_put(guarded, sizeof(guarded), "Game", 1, "g");
+   CHECK(path_set_mtime(guarded, t + 100));
+   rr_put(refused, sizeof(refused), "Game", 2, "r");
+   CHECK(path_set_mtime(refused, t + 200));
+   rr_put(s, sizeof(s), "Game", 3, "t");
+   rr_put(s, sizeof(s), "Game", 4, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   rr_make("made", refused);
+   CHECK(path_is_valid(guarded) && count_game(REC, "Game") == 3);
+   for (pass = 0; pass < 2; pass++)
+   {
+      rr_roots();
+      put(ROOT "/rr/Game.srm", "save");
+      CHECK(path_set_mtime(ROOT "/rr/Game.srm", t));
+      rr_put_at(older, sizeof(older), "2026-10-29 08-00-00", 1, "t");
+      rr_put_at(guarded, sizeof(guarded), "2026-10-29 09-00-00", 2, "g");
+      CHECK(path_set_mtime(guarded, t + 100));
+      rr_put_at(refused, sizeof(refused), "2026-10-20 08-00-00", 3, "r");
+      CHECK(path_set_mtime(refused, t + 200));
+      /* A newer one holds the day */
+      if (!pass)
+         rr_put_at(s, sizeof(s), "2026-10-29 10-00-00", 4, "t");
+      save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP,
+            10);
+      rr_make("made", refused);
+      CHECK(path_is_valid(guarded) && !path_is_valid(older));
+      CHECK(count_game(REC, "Game") == (pass ? 3u : 4u));
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* The newest file a write may take again stays, though older than the
+ * save */
+static void retention_recovery_reuse_kept(void)
+{
+   char newest[PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   int64_t t = (int64_t)time(NULL) + 1000;
+   rr_roots();
+   put(ROOT "/rr/Game.srm", "save");
+   CHECK(path_set_mtime(ROOT "/rr/Game.srm", t));
+   rr_put(newest, sizeof(newest), "Game", 1, "n");
+   CHECK(path_set_mtime(newest, t - 500));
+   rr_put(s, sizeof(s), "Game", 2, "t");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   rr_make("made", NULL);
+   CHECK(path_is_valid(newest) && !path_is_valid(s));
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* With the save missing or empty the newest recovery file stays past
+ * the maximum age; older ones go. */
+static void retention_guard_missing_save(void)
+{
+   unsigned pass;
+   static char guarded[PATH_MAX_LENGTH], refused[PATH_MAX_LENGTH];
+   static char a[PATH_MAX_LENGTH], b[PATH_MAX_LENGTH];
+   int64_t t = (int64_t)time(NULL) + 1000;
+   for (pass = 0; pass < 2; pass++)
+   {
+      rr_roots();
+      if (pass)
+         put(ROOT "/rr/Game.srm", "");
+      rr_put_at(guarded, sizeof(guarded), "2026-10-29 10-00-00", 1, "g");
+      CHECK(path_set_mtime(guarded, t + 100));
+      rr_put_at(refused, sizeof(refused), "2026-10-29 10-00-01", 2, "r");
+      CHECK(path_set_mtime(refused, t + 200));
+      rr_put_at(a, sizeof(a), "2026-10-29 10-00-02", 3, "t");
+      rr_put_at(b, sizeof(b), "2026-10-29 10-00-03", 4, "t");
+      save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP,
+            1);
+      rr_make("made", refused);
+      CHECK(path_is_valid(guarded) && !path_is_valid(a) && !path_is_valid(b));
+      CHECK(count_game(REC, "Game") == 3);
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* A recovery file made beside the save prunes none there */
+static void retention_beside_unsaved_never(void)
+{
+   const char *older = ROOT "/rr/backups/Game - 2026-11-03 10-00-01 - 0001-kqmz - Snes9x - unsaved.srm";
+   char s[PATH_MAX_LENGTH];
+   rr_roots();
+   put(older, "never");
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   set_time(11, 0, 0);
+   CHECK(save_backups_recover_mine(s, sizeof(s), ROOT "/rr/Game.srm", "b", 1,
+         false, true, NULL, NULL, rr_prune, NULL));
+   CHECK(holds(older, "never") && count_game(ROOT "/rr/backups", "Game") == 2);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* Keep Newest 1 at each maker: the older file of the made one's
+ * timeline goes, in a recovery folder only with a predicate. */
+static void retention_call_sites(void)
+{
+   unsigned k;
+   bool existing;
+   enum save_backups_place place;
+   static char older[PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   const char *game = ROOT "/ret/Game.srm";
+   const char *rr   = ROOT "/rr/Game.srm";
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   for (k = 0; k < 6; k++)
+   {
+      ret_roots();
+      ret_put(older, sizeof(older), 1, "before-state-load", "t");
+      put(game, "g");
+      set_time(11, 0, 0);
+      switch (k)
+      {
+         case 0:
+            CHECK(save_backups_copy_image(game, SAVE_BACKUP_BEFORE_STATE_LOAD,
+                  "m", 1, true, NULL) == SAVE_BACKUP_MADE);
+            break;
+         case 1:
+            CHECK(save_backups_copy_image_at(game,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, "m", 1, true, NULL, &place)
+                  == SAVE_BACKUP_MADE);
+            break;
+         case 2:
+            CHECK(save_backups_copy_file_at(game,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, true, NULL, &place)
+                  == SAVE_BACKUP_MADE);
+            break;
+         case 3:
+            CHECK(save_backups_copy_to(RET, game, NULL,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, NULL, 0, true)
+                  == SAVE_BACKUP_MADE);
+            break;
+         case 4:
+            CHECK(save_backups_move_to(RET, game, NULL, SAVE_BACKUP_REPLACED,
+                  NULL) == SAVE_BACKUP_MADE);
+            break;
+         default:
+            /* As task_save.c's copy job: named, written, then retained */
+            CHECK(name_copy(s, sizeof(s), RET, game, NULL,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD) == SAVE_BACKUP_MADE);
+            put(s, "m");
+            CHECK(save_backups_retain_made(RET, game, NULL,
+                  SAVE_BACKUP_BEFORE_STATE_LOAD, s));
+            break;
+      }
+      CHECK(!path_is_valid(older));
+   }
+   for (k = 0; k < 4; k++)
+   {
+      rr_roots();
+      rr_put(older, sizeof(older), "Game", 1, "t");
+      set_time(11, 0, 0);
+      switch (k)
+      {
+         case 0:
+            CHECK(save_backups_recover_away(s, sizeof(s), rr, "m", 1, false));
+            break;
+         case 1:
+            CHECK(save_backups_recover_new(s, sizeof(s), rr, "m", 1, false));
+            break;
+         case 2:
+            CHECK(save_backups_recover_found(s, sizeof(s), rr, "m", 1, false,
+                  &existing, NULL, NULL, rr_prune, NULL));
+            break;
+         default:
+            CHECK(save_backups_recover_mine(s, sizeof(s), rr, "m", 1, false,
+                  false, NULL, NULL, rr_prune, NULL));
+            break;
+      }
+      CHECK(path_is_valid(older) == (k < 2));
+   }
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
 
@@ -2423,6 +2751,26 @@ static void backup_no_room_own_folder(void)
    CHECK(count_tagged(s, 'a') == SAVE_BACKUPS_KEEP);
    CHECK(count_files(t) == SAVE_BACKUPS_KEEP);
    CHECK(count_tagged(t, 'b') == SAVE_BACKUPS_KEEP);
+}
+
+/* Keep Newest 1 in a save's own recovery folder, no name fitting
+ * beside it */
+static void retention_call_site_own_folder(void)
+{
+   static char dir[512], a[PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   roots();
+   CHECK(deep_dir(dir, sizeof(dir), "noroomC", SAVE_BACKUPS_PATH_MAX - 29));
+   fill_pathname_join(a, dir, "Game.srm", sizeof(a));
+   set_time(23, 2, 0);
+   CHECK(save_backups_copy_image(a, SAVE_BACKUP_BEFORE_STATE_LOAD, "a0", 2,
+         true, NULL) == SAVE_BACKUP_MADE);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   set_time(23, 2, 1);
+   CHECK(save_backups_copy_image(a, SAVE_BACKUP_BEFORE_STATE_LOAD, "a1", 2,
+         true, NULL) == SAVE_BACKUP_MADE);
+   recovery_folder(s, sizeof(s), a);
+   CHECK(count_files(s) == 1);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
 
 /* Copies cut in a deep folder, the folder moved somewhere roomier: a
@@ -3430,6 +3778,16 @@ int main(void)
    retention_dst_fall_back();
    retention_same_second();
    retention_thin_exempt();
+   retention_thin_week_thursday();
+   retention_thin_due();
+   retention_recovery_newest();
+   retention_recovery_refused();
+   retention_recovery_no_predicate();
+   retention_recovery_guard();
+   retention_recovery_reuse_kept();
+   retention_guard_missing_save();
+   retention_beside_unsaved_never();
+   retention_call_sites();
    retention_two_devices();
    retention_cycle();
    retention_cycle_reasons();
@@ -3447,6 +3805,7 @@ int main(void)
    backup_no_room();
    backup_no_room_recovery_dir();
    backup_no_room_own_folder();
+   retention_call_site_own_folder();
    backup_no_room_recovery_fallbacks();
    backup_moved();
    backup_dir_units();

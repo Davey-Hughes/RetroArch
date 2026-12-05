@@ -205,6 +205,10 @@ struct save_file
    /* save_file_lent_key() of each live lent file, 0 when free: no find
     * takes one for a recovery or held file */
    retro_atomic_int_t lent[SAVE_FILE_LENT_MAX];
+   /* Recovery file makers at work, each counted from before its file
+    * can exist until its name is kept above: while another is, none
+    * is pruned (save_file_prunable()) */
+   retro_atomic_int_t rec_making;
    char *held_path;
    retro_atomic_int_t copy_failed; /* its last copy failed */
    /* Save RAM at the first frame or in the last recovery file */
@@ -326,6 +330,7 @@ static struct save_file *save_file_at(const char *path)
    retro_atomic_ptr_init(&f->record, NULL);
    for (i = 0; i < SAVE_FILE_LENT_MAX; i++)
       retro_atomic_int_init(&f->lent[i], 0);
+   retro_atomic_int_init(&f->rec_making, 0);
    f->held_path   = NULL;
    f->rec_crc     = 0;
    f->rec_slot_crc = 0;
@@ -668,6 +673,29 @@ static bool save_file_mine(const char *rec, void *data)
             || save_file_made(rec, f));
 }
 
+/* A maker of @f's recovery files starts (1) or ends (-1) */
+static void save_file_making(struct save_file *f, int n)
+{
+   if (f)
+      retro_atomic_fetch_add_int(&f->rec_making, n);
+}
+
+/* save_backups_mine_t, any thread, read once the folder is listed, by
+ * a maker counted once: whether recovery file @rec of save file @data
+ * may be pruned. Not while another maker is counted, nor a file it
+ * lent, holds, set aside or was kept in, nor any when another save
+ * goes by its name. */
+static bool save_file_prunable(const char *rec, void *data)
+{
+   struct save_file *f = (struct save_file*)data;
+   return   f
+         && retro_atomic_load_acquire_int(&f->rec_making) <= 1
+         && !(retro_atomic_load_acquire_int(&f->flags)
+            & SAVE_FILE_NAME_SHARED)
+         && save_file_not_lent(rec, f)
+         && !save_file_made(rec, f);
+}
+
 /* Lent file @rec of @f is not lent now: deleted, or adopted */
 static void save_file_lent_end(struct save_file *f, const char *rec)
 {
@@ -700,7 +728,7 @@ static size_t save_file_recover_found(struct save_file *f, char *s,
 {
    if (!lent || !*lent)
       return save_backups_recover_found(s, len, path, data, data_len,
-            sync, existing, save_file_not_lent, f);
+            sync, existing, save_file_not_lent, f, save_file_prunable, f);
    if ((*existing = save_backups_recovered(s, len, path, data, data_len,
                sync, false, save_file_not_lent, f)))
       return strlen(s);
@@ -716,9 +744,10 @@ static size_t save_file_recover_own(struct save_file *f, char *rec,
       bool sync, bool away)
 {
    size_t made;
+   save_file_making(f, 1);
    if (f)
       made = save_backups_recover_mine(rec, rec_len, path, data, len, sync,
-            !away, save_file_mine, f);
+            !away, save_file_mine, f, save_file_prunable, f);
    else if (away)
       made = save_backups_recover_away(rec, rec_len, path, data, len, sync);
    else
@@ -726,6 +755,7 @@ static size_t save_file_recover_own(struct save_file *f, char *rec,
    if (made && f)
       retro_atomic_store_release_int(&f->rec_name,
             save_file_held_name(rec));
+   save_file_making(f, -1);
    return made;
 }
 
@@ -737,6 +767,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
    bool ok       = false;
    bool existing = false;
    char *rec     = len ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   save_file_making(f, 1);
    if (     rec
          && save_file_recover_found(f, rec, PATH_MAX_LENGTH, path, data,
             len, sync, &existing, NULL)
@@ -754,6 +785,7 @@ static bool save_file_hold_aside(struct save_file *f, const char *path,
       retro_atomic_fetch_or_int(&f->flags,
             SAVE_FILE_FLUSH_RECOVERED | SAVE_FILE_RECOVERY_MADE);
    }
+   save_file_making(f, -1);
    free(rec);
    return ok;
 }
@@ -788,6 +820,7 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
       retro_atomic_store_release_int(&f->held, was);
       return make && save_file_hold_aside(f, path, data, len, sync);
    }
+   save_file_making(f, 1);
    /* A shorter image would cut the held one: it goes elsewhere */
    if (was == SAVE_FILE_HELD_MADE)
       ok =     path_get_size(f->held_path) <= (int64_t)len
@@ -823,6 +856,7 @@ static bool save_file_hold_named(struct save_file *f, const char *path,
                save_file_held_name(f->held_path));
       }
    }
+   save_file_making(f, -1);
    if (ok && rec)
       strlcpy(rec, f->held_path, rec_len);
    retro_atomic_store_release_int(&f->held, was);
@@ -1741,20 +1775,23 @@ static char *autosave_lend(struct save_file *f, const char *path,
          || !(rec = (char*)malloc(PATH_MAX_LENGTH)))
       return NULL;
    /* Marked before it exists: a writer's find may run meanwhile */
+   save_file_making(f, 1);
    for (i = 0; i < SAVE_FILE_LENT_MAX; i++)
       if (retro_atomic_cas_int(&f->lent[i], 0, SAVE_FILE_LENT_MAKING))
          break;
    if (     i < SAVE_FILE_LENT_MAX
          && save_backups_recover_new(rec, PATH_MAX_LENGTH, path, data, len,
             sync))
-   {
       retro_atomic_store_release_int(&f->lent[i], save_file_lent_key(rec));
-      return rec;
+   else
+   {
+      if (i < SAVE_FILE_LENT_MAX)
+         retro_atomic_store_release_int(&f->lent[i], 0);
+      free(rec);
+      rec = NULL;
    }
-   if (i < SAVE_FILE_LENT_MAX)
-      retro_atomic_store_release_int(&f->lent[i], 0);
-   free(rec);
-   return NULL;
+   save_file_making(f, -1);
+   return rec;
 }
 
 /* Lent file @rec's image was written, or a newer one took its place.
@@ -1763,8 +1800,10 @@ static void autosave_lent_drop(struct save_file *f, char **rec)
 {
    if (!rec || !*rec)
       return;
+   save_file_making(f, 1);
    filestream_delete(*rec);
    save_file_lent_end(f, *rec);
+   save_file_making(f, -1);
    free(*rec);
    *rec = NULL;
 }
@@ -1794,10 +1833,12 @@ static bool autosave_recover(autosave_t *save, char **lent,
    /* Named once: the held file, say, may hold it already */
    if (rec && save_file_lent_fits(lent, len))
    {
+      save_file_making(save->file, 1);
       if ((made = save_backups_recovered(rec, PATH_MAX_LENGTH, save->path,
                image, len, true, true, save_file_mine, save->file)))
          retro_atomic_store_release_int(&save->file->rec_name,
                save_file_held_name(rec));
+      save_file_making(save->file, -1);
    }
    else if (rec)
       made = save_file_recover_own(save->file, rec, PATH_MAX_LENGTH,
@@ -1808,12 +1849,14 @@ static bool autosave_recover(autosave_t *save, char **lent,
       free(rec);
       rec   = *lent;
       *lent = NULL;
+      save_file_making(save->file, 1);
       /* Maybe lent unsynced: as the file it stands in for, kept if the
        * sync fails */
       save_backups_recovery_settle(rec, true, true);
       retro_atomic_store_release_int(&save->file->rec_name,
             save_file_held_name(rec));
       save_file_lent_end(save->file, rec);
+      save_file_making(save->file, -1);
       made  = true;
    }
    autosave_lent_drop(save->file, lent);
@@ -2762,8 +2805,10 @@ static void autosave_free(autosave_t *handle, bool log, bool *carry)
    free(handle->final);
    free(handle->later);
    /* Left on disk, recovery files now */
+   save_file_making(handle->file, 1);
    save_file_lent_end(handle->file, handle->flush_rec[0]);
    save_file_lent_end(handle->file, handle->flush_rec[1]);
+   save_file_making(handle->file, -1);
    free(handle->final_rec);
    free(handle->flush_rec[0]);
    free(handle->flush_rec[1]);
@@ -3796,6 +3841,7 @@ static bool autosave_flush_refused(struct save_file *f, const char *path,
    char *rec = lent && *lent ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (rec)
    {
+      save_file_making(f, 1);
       if (save_backups_recovered(rec, PATH_MAX_LENGTH, path, data, len,
                true, true, save_file_mine, f))
          autosave_lent_drop(f, lent);
@@ -3808,6 +3854,7 @@ static bool autosave_flush_refused(struct save_file *f, const char *path,
       }
       retro_atomic_store_release_int(&f->rec_name,
             save_file_held_name(rec));
+      save_file_making(f, -1);
       save_file_rec_made(f, path, rec);
       free(rec);
    }
