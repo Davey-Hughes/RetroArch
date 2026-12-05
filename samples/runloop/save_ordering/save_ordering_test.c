@@ -3745,75 +3745,6 @@ static bool hold_done(void)
           && !runloop_state_get_ptr()->save_load_hold;
 }
 
-/* Content switched while discovery holds it: the old task's result
- * reaches neither the next content's list nor its hold */
-static void lane_find_unload_while_held(void)
-{
-   char bin[PATH_MAX_LENGTH];
-   char p[PATH_MAX_LENGTH];
-   char bait[PATH_MAX_LENGTH];
-   char last[PATH_MAX_LENGTH];
-   bool threaded;
-   unsigned i;
-   unsigned before = failures;
-
-   c2_setup();
-   /* The search's last step: the old cloud sync's listing (row 7) */
-   c2_cloud_dir(last, sizeof(last));
-   fill_pathname_join(last, last, "saves", sizeof(last));
-   c2_file(bait, c2_roms, "ua", "srm");
-   filestream_write_file(bait, pattern, SRM_SIZE);
-   c2_file(p, c2_saves, "ub", "srm");
-   save_plant(p, pattern, SRM_SIZE);
-   c2_file(p, c2_saves, "ub", "eep");
-   save_plant(p, pattern, EEP_SIZE);
-   c2_file(p, c2_roms, "ub", "bin");
-   filestream_write_file(p, "game ub", 7);
-#ifdef HAVE_THREADS
-   stall(bait, 2000);
-#else
-   stall(bait, 1);
-#endif
-   c2_push("ua", "game ua", bin);
-   run_until_ms(discovery_held, 10000);
-   CHECK(discovery_held(), "find_unload_while_held: not held");
-   ra_log_start();
-   switch_to(p);
-   queue_wait();
-   run_until_ms(hold_done, 10000);
-   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
-         "find_unload_while_held: %u found, %u told", found_num(),
-         log_count("were found elsewhere"));
-   CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
-         "find_unload_while_held: the next content held");
-
-   /* Closed with one handler call of the task left, on the unthreaded
-    * queue: the task ends in the check that closes the content, before
-    * the next load (the dummy core's) starts. The list and notice stay
-    * out. */
-   threaded = tasks_threaded(false);
-   c2_push("ua", "game ua", bin);
-   c2_file(p, c2_saves, "ua", "eep");
-   run_until_ms(discovery_held, 10000);
-   /* After the last listing, the match ends the task */
-   stats_watch(last);
-   for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
-      task_queue_check();
-   CHECK(discovery_held() && stats_of(last),
-         "find_unload_while_held: held %d before the close, %u stats",
-         discovery_held(), stats_of(last));
-   ra_log_start();
-   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
-   run_until(closed);
-   queue_wait();
-   tasks_threaded(threaded);
-   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
-         "find_unload_while_held: closed: %u found, %u told", found_num(),
-         log_count("were found elsewhere"));
-   c2_done();
-   printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
-}
-
 /* 64 MiB in memory, hashed by discovery before the save load, a step a
  * pass on an unthreaded task queue. Left to finish, it gives the
  * record its CRC. Closed while discovery hashes, its CRC reaches
@@ -4200,6 +4131,104 @@ static void loaded_line(char *s, size_t len, const unsigned char *data)
    for (i = 0; i < SRM_SIZE; i++)
       sum += data[i];
    snprintf(s, len, "loaded 0 %u\n", sum);
+}
+
+/* Content switched while discovery holds it: the old task's result
+ * reaches neither the next content's list nor its hold, and its sure
+ * candidate is not copied after the close; the next load copies it
+ * and tells */
+static void lane_find_unload_while_held(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char p[PATH_MAX_LENGTH];
+   char bait[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char src[PATH_MAX_LENGTH];
+   bool threaded;
+   unsigned i;
+   unsigned before = failures;
+
+   c2_siblings();
+   /* The search's last step: the old cloud sync's listing (row 7) */
+   c2_cloud_dir(last, sizeof(last));
+   fill_pathname_join(last, last, "saves/save_core", sizeof(last));
+   /* The one sure candidate: Other Core's, with this content's record */
+   c2_file(exp, c2_dir, "ua", "srm");
+   c2_file(src, c2_other, "ua", "srm");
+   filestream_write_file(src, pattern, SRM_SIZE);
+   c2_record(src, c2_saves, "game ua", NULL);
+   /* Its stats wait; nothing there */
+   c2_file(bait, c2_roms, "ua", "srm");
+   c2_file(p, c2_dir, "ub", "srm");
+   save_plant(p, pattern, SRM_SIZE);
+   c2_file(p, c2_dir, "ub", "eep");
+   save_plant(p, pattern, EEP_SIZE);
+   c2_file(p, c2_roms, "ub", "bin");
+   filestream_write_file(p, "game ub", 7);
+#ifdef HAVE_THREADS
+   stall(bait, 2000);
+#else
+   stall(bait, 1);
+#endif
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held(), "find_unload_while_held: not held");
+   ra_log_start();
+   switch_to(p);
+   queue_wait();
+   run_until_ms(hold_done, 10000);
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
+   CHECK(content_running() && !runloop_state_get_ptr()->save_load_hold,
+         "find_unload_while_held: the next content held");
+   CHECK(!path_is_valid(exp), "find_unload_while_held: copied after the close");
+   filestream_delete(exp);
+
+   /* Closed after the search's last step, on the unthreaded queue, with
+    * the CRC left and nothing to copy: the task ends in the check that
+    * closes the content, before the next load (the dummy core's)
+    * starts. The list and notice stay out. */
+   c2_record_delete(src, c2_saves);
+   threaded = tasks_threaded(false);
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   stats_watch(last);
+   for (i = 0; i < 200 && discovery_held() && !stats_of(last); i++)
+      task_queue_check();
+   CHECK(discovery_held() && stats_of(last),
+         "find_unload_while_held: held %d before the close, %u stats",
+         discovery_held(), stats_of(last));
+   ra_log_start();
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   CHECK(!save_find_found() && log_count("were found elsewhere") == 0,
+         "find_unload_while_held: closed: %u found, %u told", found_num(),
+         log_count("were found elsewhere"));
+
+   /* Closed in the search with the sure candidate back: the old task
+    * stops beside the next load's */
+   c2_record(src, c2_saves, "game ua", NULL);
+   c2_push("ua", "game ua", bin);
+   run_until_ms(discovery_held, 10000);
+   CHECK(discovery_held(), "find_unload_while_held: unthreaded, not held");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   queue_wait();
+   tasks_threaded(threaded);
+   CHECK(!path_is_valid(exp),
+         "find_unload_while_held: unthreaded: copied after the close");
+   filestream_delete(exp);
+
+   c2_start("ua", "game ua", bin);
+   CHECK(   file_holds(exp, pattern, SRM_SIZE)
+         && log_count("(copied)") == 1,
+         "find_unload_while_held: the next load copied %d, told %u",
+         file_holds(exp, pattern, SRM_SIZE), log_count("(copied)"));
+   c2_siblings_done();
+   printf("[%s] find_unload_while_held\n", failures == before ? "ok" : "FAIL");
 }
 
 /* The only save, in Other Core's folder with a record of this content:

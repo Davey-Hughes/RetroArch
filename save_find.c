@@ -24,6 +24,7 @@
 #include <lists/dir_list.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #if defined(HAVE_COMPRESSION)
@@ -62,6 +63,10 @@
 
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
+/* save_find_clear()s so far: a task pushed before one is for content
+ * that is gone */
+static retro_atomic_int_t save_find_clears
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* A harness's platform; NULL: the running one */
 static const struct save_find_platform *save_find_platform_set;
@@ -92,6 +97,7 @@ struct save_find_cand
 struct save_find_state
 {
    struct save_find_input *in;
+   int clears; /* save_find_clears at the push */
    struct save_found_list list;
    struct save_find_cand *cands; /* by row */
    size_t room;
@@ -263,6 +269,7 @@ const struct save_found_list *save_find_found(void)
 
 void save_find_clear(void)
 {
+   retro_atomic_fetch_add_int(&save_find_clears, 1);
    save_find_rows_free(&save_find_list);
 }
 
@@ -1030,6 +1037,12 @@ static bool save_find_stem_equal(const char *a, const char *b)
           && !strncmp(a, b, len);
 }
 
+/* Closed, or other content loaded, since the push */
+static bool save_find_gone_content(const struct save_find_state *st)
+{
+   return retro_atomic_load_acquire_int(&save_find_clears) != st->clears;
+}
+
 /* Row @r's file to its expected path, unless something usable is
  * there now. An .srm brings the .rtc beside it when the expected .rtc
  * is missing; an .rtc never comes alone. */
@@ -1039,6 +1052,7 @@ static void save_find_copy(struct save_find_state *st, size_t r)
    const struct save_find_input *in = st->in;
    const struct save_find_file *f   = &in->files[st->cands[r].file];
    if (     !save_find_file_missing(f, NULL)
+         || save_find_gone_content(st)
          || !save_backups_copy_synced(st->list.found[r].path, f->path))
       return;
    st->list.found[r].flags |= SAVE_FOUND_COPIED;
@@ -1341,7 +1355,8 @@ static void save_find_handler(retro_task_t *task)
    st->all = all;
    do
    {
-      if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      if (     (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+            || save_find_gone_content(st))
       {
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
          return;
@@ -1416,7 +1431,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
    if (     in->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
       return;
-   save_find_clear();
+   save_find_rows_free(&save_find_list);
    for (i = 0; i < in->num_gone; i++)
       save_backups_drop_notes(in->gone[i]);
    /* Before the release: the save load compares records with it */
@@ -1522,6 +1537,7 @@ bool task_push_save_find(struct save_find_input *in)
    task->cleanup   = save_find_cleanup;
    task->state     = st;
    task->flags    |= RETRO_TASK_FLG_MUTE;
+   st->clears      = retro_atomic_load_acquire_int(&save_find_clears);
    runloop_save_load_hold(SAVE_LOAD_HOLD_DISCOVERY);
    task_queue_push(task);
    return true;

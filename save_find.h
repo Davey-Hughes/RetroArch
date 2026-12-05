@@ -61,6 +61,7 @@ struct save_found_list
 
 /* NULL when nothing was found */
 const struct save_found_list *save_find_found(void);
+/* Drops the list and cancels a discovery under way */
 void save_find_clear(void);
 
 struct save_find_file
