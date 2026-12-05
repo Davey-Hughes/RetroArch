@@ -63,7 +63,7 @@
 #include "../../../verbosity.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
-#include "../../../gfx/video_driver.h"
+#include "../../../input/input_driver.h"
 #include "../../../menu/menu_cbs.h"
 #include "../../../menu/menu_displaylist.h"
 #include "../../../menu/menu_driver.h"
@@ -140,6 +140,26 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
          icon, category);
 }
 
+/* -Wl,--wrap=task_push_load_content_with_new_core_from_menu: refused
+ * while set */
+static bool relaunch_refused;
+
+bool __real_task_push_load_content_with_new_core_from_menu(
+      const char *core_path, const char *fullpath,
+      content_ctx_info_t *content_info, enum rarch_core_type type,
+      retro_task_callback_t cb, void *user_data);
+
+bool __wrap_task_push_load_content_with_new_core_from_menu(
+      const char *core_path, const char *fullpath,
+      content_ctx_info_t *content_info, enum rarch_core_type type,
+      retro_task_callback_t cb, void *user_data)
+{
+   if (relaunch_refused)
+      return false;
+   return __real_task_push_load_content_with_new_core_from_menu(core_path,
+         fullpath, content_info, type, cb, user_data);
+}
+
 /* File calls the main thread made since the count was zeroed */
 static unsigned vfs_calls;
 static struct retro_vfs_interface vfs_iface;
@@ -147,8 +167,18 @@ static struct retro_vfs_interface vfs_iface;
 static uintptr_t vfs_main;
 #endif
 
-/* Write opens of paths starting with one of these fail, on any thread */
+/* While vfs_refuse_on, write opens of paths starting with one of these
+ * fail, on any thread; written only while it is off */
 static char vfs_refuse[3][PATH_MAX_LENGTH];
+static retro_atomic_int_t vfs_refuse_on = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* While vfs_slow_on, the first read open of vfs_slow off the main
+ * thread sets vfs_slow_entered and waits, 10 s at most, for
+ * vfs_slow_release. Both relaxed: they order nothing for TSan that the
+ * code under test does not order itself. */
+static char vfs_slow[PATH_MAX_LENGTH];
+static retro_atomic_int_t vfs_slow_on      = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t vfs_slow_entered = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t vfs_slow_release = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* Once on, write opens of paths starting with vfs_watch (the file and
  * its temporaries) are counted, on any thread */
 static char vfs_watch[PATH_MAX_LENGTH];
@@ -173,10 +203,25 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV vfs_open(
       const char *path, unsigned mode, unsigned hints)
 {
    vfs_count();
+#ifdef HAVE_THREADS
+   if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
+         && retro_atomic_load_acquire_int(&vfs_slow_on)
+         && sthread_get_current_thread_id() != vfs_main
+         && string_is_equal(path, vfs_slow)
+         && retro_atomic_cas_int(&vfs_slow_on, 1, 0))
+   {
+      unsigned i;
+      retro_atomic_store_relaxed_int(&vfs_slow_entered, 1);
+      for (i = 0; i < 10000
+            && !retro_atomic_load_relaxed_int(&vfs_slow_release); i++)
+         retro_sleep(1);
+   }
+#endif
    if (mode & RETRO_VFS_FILE_ACCESS_WRITE)
    {
       unsigned i;
-      for (i = 0; i < 3; i++)
+      for (i = 0; retro_atomic_load_acquire_int(&vfs_refuse_on) && i < 3;
+            i++)
          if (vfs_under(path, vfs_refuse[i]))
             return NULL;
       if (     retro_atomic_load_acquire_int(&vfs_watch_on)
@@ -797,20 +842,11 @@ static struct
    char calls[PATH_MAX_LENGTH];  /* SAVE_E2E_CALLS */
    unsigned loads;               /* the core's calls before the command */
    unsigned unserializes;
+   unsigned frames;              /* core_frames at the command */
+   unsigned frames_seen;         /* and at the last pass before the unload */
 } use;
 /* Names and sizes in the folders a lane refuses writes in */
 static char use_sigs[2][3][4096];
-
-/* save_e2e_core's fill() */
-static void core_fill(unsigned char *p, size_t len, unsigned s)
-{
-   size_t i;
-   for (i = 0; i < len; i++)
-   {
-      s    = s * 1103515245u + 12345u;
-      p[i] = (unsigned char)(s >> 16);
-   }
-}
 
 /* @path holds the @len bytes at @data */
 static bool file_is(const char *path, const void *data, int64_t len)
@@ -905,11 +941,47 @@ static void folder_sig(const char *dir, char *s, size_t len)
    retro_closedir(d);
 }
 
+/* Write opens refused under @a, @b and @c ("" for none) from here */
+static void vfs_refuse_set(const char *a, const char *b, const char *c)
+{
+   strlcpy(vfs_refuse[0], a, sizeof(vfs_refuse[0]));
+   strlcpy(vfs_refuse[1], b, sizeof(vfs_refuse[1]));
+   strlcpy(vfs_refuse[2], c, sizeof(vfs_refuse[2]));
+   retro_atomic_store_release_int(&vfs_refuse_on, 1);
+}
+
+/* The core runs frames with the menu off */
+static void menu_off(void)
+{
+   if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+}
+
+/* The task queue threaded or not from here, through the setting each
+ * load applies; what the setting was */
+static bool tasks_threaded(bool on)
+{
+   settings_t *settings = config_get_ptr();
+   bool was             = settings->bools.threaded_data_runloop_enable;
+   queue_wait();
+   settings->bools.threaded_data_runloop_enable = on;
+   retroarch_task_queue_configure();
+   task_queue_check();
+   return was;
+}
+
+static void use_command(void)
+{
+   use.frames      = runloop_state_get_ptr()->core_frames;
+   use.frames_seen = use.frames;
+   command_event(CMD_EVENT_SAVE_USE, NULL);
+}
+
 /* E holding A, its copy C for @reason holding B made before the load,
  * a .state.auto from a first session; then the session, the auto-load
- * on, the core's calls counted and @touches (SAVE_E2E_TOUCHES) */
+ * on, the core's calls counted and @every (SAVE_E2E_TOUCH_EVERY) */
 static void use_start(const char *stem, enum save_backup_reason reason,
-      const char *touches)
+      const char *every)
 {
    size_t i;
    settings_t *settings             = config_get_ptr();
@@ -926,8 +998,8 @@ static void use_start(const char *stem, enum save_backup_reason reason,
    settings->bools.savestate_auto_load = true;
    fill_pathname_join(use.calls, lane_dir, "calls", sizeof(use.calls));
    env_set("SAVE_E2E_CALLS", use.calls);
-   if (touches)
-      env_set("SAVE_E2E_TOUCHES", touches);
+   if (every)
+      env_set("SAVE_E2E_TOUCH_EVERY", every);
    session_start(stem, use.bin);
    strlcpy(use.state, runloop_state_get_ptr()->name.savestate,
          sizeof(use.state));
@@ -942,7 +1014,8 @@ static void use_start(const char *stem, enum save_backup_reason reason,
    use.unserializes = calls_of("unserialize");
    check(*use.chosen != '\0', __LINE__, "%s: no %s copy listed", stem,
          save_backups_reason_name(reason));
-   check(   file_holds(use.exp, pattern) && path_is_valid(use.state)
+   /* A core touching save RAM each frame has it written at the menu */
+   check(   (every || file_holds(use.exp, pattern)) && path_is_valid(use.state)
          && use.loads == 1 && use.unserializes == 1, __LINE__,
          "%s: setup: E %s, %s %s, %u loads, %u state loads", stem,
          file_holds(use.exp, pattern) ? "holds A" : "changed", use.state,
@@ -957,16 +1030,14 @@ static void use_start(const char *stem, enum save_backup_reason reason,
 static void use_end(void)
 {
    settings_t *settings = config_get_ptr();
-   vfs_refuse[0][0]     = '\0';
-   vfs_refuse[1][0]     = '\0';
-   vfs_refuse[2][0]     = '\0';
+   retro_atomic_store_release_int(&vfs_refuse_on, 0);
+   retro_atomic_store_release_int(&vfs_slow_on, 0);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
    retro_atomic_store_release_int(&vfs_watch_on, 0);
    if (content_running())
       session_close();
    env_set("SAVE_E2E_CALLS", "");
-   env_set("SAVE_E2E_TOUCHES", "");
-   env_set("SAVE_E2E_MARK", "");
-   env_set("SAVE_E2E_TOUCH_ONCE", "");
+   env_set("SAVE_E2E_TOUCH_EVERY", "");
    settings->bools.savestate_auto_save = false;
    settings->bools.savestate_auto_load = false;
    command_event(CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, NULL);
@@ -974,14 +1045,21 @@ static void use_end(void)
 
 /* Passes until the core loaded @loads times in all or a Use This Save
  * failed: 600 at most, not counting those that wait on a task; write
- * opens of E counted from the first pass E holds B */
+ * opens of E counted from the first pass E holds B, core frames until
+ * the unload */
 static void use_run(unsigned loads)
 {
-   unsigned passes = 0;
-   unsigned waits  = 0;
+   unsigned passes             = 0;
+   unsigned waits              = 0;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
    while (calls_of("load") < loads && !use_failed && passes < 600)
    {
-      iterate_once();
+      /* Only a task callback unloads */
+      bool unloaded = calls_of("unload") > 0;
+      runloop_iterate();
+      if (!unloaded)
+         use.frames_seen = runloop_st->core_frames;
+      task_queue_check();
       if (     !retro_atomic_load_acquire_int(&vfs_watch_on)
             && file_holds(use.exp, changed))
          retro_atomic_store_release_int(&vfs_watch_on, 1);
@@ -1019,6 +1097,9 @@ static void use_done_check(const char *lane, unsigned copies_before,
          "%s: load %u, unload %u, reset %u, unserialize %u (%u before)",
          lane, calls_of("load"), calls_of("unload"), calls_of("reset"),
          calls_of("unserialize"), use.unserializes);
+   check(use.frames_seen == use.frames, __LINE__,
+         "%s: %u core frames ran between the command and the unload", lane,
+         use.frames_seen - use.frames);
    check(   retro_atomic_load_acquire_int(&vfs_watch_on)
          && !retro_atomic_load_acquire_int(&vfs_watch_writes), __LINE__,
          "%s: E written %d times once it held B (watched: %d)", lane,
@@ -1027,15 +1108,16 @@ static void use_done_check(const char *lane, unsigned copies_before,
 }
 
 /* A Use This Save refused or failed: one notice, E as it was (the @len
- * bytes at @want; NULL: missing), nothing unloaded, no hold, and 30
- * more frames run */
+ * bytes at @want; NULL: missing), nothing unloaded, no hold, and with
+ * the menu off the core runs again */
 static void use_failed_check(const char *lane, const void *want,
       int64_t len)
 {
-   unsigned i;
-   uint64_t frames;
+   unsigned i, frames;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
    queue_wait();
-   frames = video_driver_get_frame_count();
+   menu_off();
+   frames = runloop_st->core_frames;
    for (i = 0; i < 30; i++)
       iterate_once();
    check(use_failed == 1, __LINE__, "%s: %u Use This Save notices", lane,
@@ -1047,8 +1129,8 @@ static void use_failed_check(const char *lane, const void *want,
          calls_of("unload"));
    check(!runloop_state_get_ptr()->save_load_hold, __LINE__,
          "%s: hold %u", lane, runloop_state_get_ptr()->save_load_hold);
-   check(video_driver_get_frame_count() > frames, __LINE__,
-         "%s: no frame ran after it", lane);
+   check(runloop_st->core_frames > frames, __LINE__,
+         "%s: no core frame ran after it", lane);
 }
 
 /* Use This Save on C, a listing refresh between the select and the
@@ -1070,7 +1152,7 @@ static void lane_use_this_save(void)
    copies = copies_of(use.exp, "replaced", pattern, &holding);
    filestream_read_file(use.state, &state, &len);
    path_get_mtime(use.state, &mtime);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_done_check("use_this_save", copies, pattern);
    check(   state && file_is(use.state, state, len)
@@ -1086,9 +1168,9 @@ static void lane_use_this_save_fails(void)
 {
    unsigned before = failures;
    use_start("use_fails", SAVE_BACKUP_CORE_CHANGED, NULL);
-   strlcpy(vfs_refuse[0], use.exp, sizeof(vfs_refuse[0]));
+   vfs_refuse_set(use.exp, "", "");
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_fails", pattern, SRM_SIZE);
    use_end();
@@ -1099,26 +1181,26 @@ static void lane_use_this_save_fails(void)
 static void lane_use_this_save_backup_fails(void)
 {
    unsigned i;
+   static char dirs[3][PATH_MAX_LENGTH];
    unsigned before = failures;
    use_start("use_backup_fails", SAVE_BACKUP_CORE_CHANGED, NULL);
-   save_backups_place_dir(vfs_refuse[0], PATH_MAX_LENGTH, use.exp,
+   save_backups_place_dir(dirs[0], PATH_MAX_LENGTH, use.exp,
          SAVE_BACKUPS_PLACE_COPIES, true);
-   save_backups_recovery_folder(vfs_refuse[1], PATH_MAX_LENGTH, use.exp,
-         false);
-   save_backups_recovery_folder(vfs_refuse[2], PATH_MAX_LENGTH, use.exp,
-         true);
+   save_backups_recovery_folder(dirs[1], PATH_MAX_LENGTH, use.exp, false);
+   save_backups_recovery_folder(dirs[2], PATH_MAX_LENGTH, use.exp, true);
+   vfs_refuse_set(dirs[0], dirs[1], dirs[2]);
    for (i = 0; i < 3; i++)
-      folder_sig(vfs_refuse[i], use_sigs[0][i], sizeof(use_sigs[0][i]));
+      folder_sig(dirs[i], use_sigs[0][i], sizeof(use_sigs[0][i]));
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_backup_fails", pattern, SRM_SIZE);
    for (i = 0; i < 3; i++)
    {
-      folder_sig(vfs_refuse[i], use_sigs[1][i], sizeof(use_sigs[1][i]));
+      folder_sig(dirs[i], use_sigs[1][i], sizeof(use_sigs[1][i]));
       check(string_is_equal(use_sigs[0][i], use_sigs[1][i]), __LINE__,
             "use_this_save_backup_fails: %s changed: \"%s\" -> \"%s\"",
-            vfs_refuse[i], use_sigs[0][i], use_sigs[1][i]);
+            dirs[i], use_sigs[0][i], use_sigs[1][i]);
    }
    use_end();
    printf("[%s] use_this_save_backup_fails\n",
@@ -1131,7 +1213,7 @@ static void lane_use_this_save_chosen_gone(void)
    use_start("use_gone", SAVE_BACKUP_CORE_CHANGED, NULL);
    save_find_use_select(use.chosen);
    filestream_delete(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_chosen_gone", pattern, SRM_SIZE);
    use_end();
@@ -1146,7 +1228,7 @@ static void lane_use_this_save_chosen_pruned(void)
    use_start("use_pruned", SAVE_BACKUP_PREVIOUS_SESSION, NULL);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    check(calls_of("load") == use.loads + 1 && file_holds(use.exp, changed),
          __LINE__, "use_this_save_chosen_pruned: %u loads, E %s B",
@@ -1163,9 +1245,9 @@ static void lane_use_this_save_pruned_write_fails(void)
    unsigned before = failures;
    use_start("use_pruned_fails", SAVE_BACKUP_PREVIOUS_SESSION, NULL);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
-   strlcpy(vfs_refuse[0], use.exp, sizeof(vfs_refuse[0]));
+   vfs_refuse_set(use.exp, "", "");
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_pruned_write_fails", pattern, SRM_SIZE);
    check(   save_backups_find_recovery(rec, sizeof(rec), use.exp, INT64_MIN)
@@ -1203,7 +1285,7 @@ static void lane_use_this_save_state_refused(void)
          listed = true;
    check(listed, __LINE__, "use_this_save_state_refused: no state row");
    save_find_use_select(state);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_state_refused", was, was_len);
    free(was);
@@ -1220,8 +1302,10 @@ static void lane_use_this_save_twice(void)
    use_start("use_twice", SAVE_BACKUP_CORE_CHANGED, NULL);
    copies = copies_of(use.exp, "replaced", pattern, &holding);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
+   /* Refused by the hold, not by a missing selection */
+   save_find_use_select(use.chosen);
+   use_command();
    check(use_failed == 1, __LINE__, "use_this_save_twice: %u notices",
          use_failed);
    use_failed = 0;
@@ -1232,44 +1316,33 @@ static void lane_use_this_save_twice(void)
    printf("[%s] use_this_save_twice\n", failures == before ? "ok" : "FAIL");
 }
 
-/* The core runs and changed save RAM since its load: the replaced copy
- * holds that image. With @interval, autosave writers of E run too */
+/* The core touches save RAM every frame until the command: the replaced
+ * copy holds its image at the command. With @interval, autosave writers
+ * of E run too */
 static void use_unpaused(const char *lane, const char *stem,
       unsigned interval)
 {
    unsigned i, copies, holding;
-   char mark[PATH_MAX_LENGTH];
-   char seen[PATH_MAX_LENGTH];
    const unsigned char *sram = NULL;
    static unsigned char image[SRM_SIZE];
    unsigned before = failures;
    config_get_ptr()->uints.autosave_interval = interval;
-   path_mkdir(lane_dir);
-   fill_pathname_join(mark, lane_dir, "mark", sizeof(mark));
-   strlcpy(seen, mark, sizeof(seen));
-   strlcat(seen, "-77", sizeof(seen));
-   env_set("SAVE_E2E_MARK", mark);
-   env_set("SAVE_E2E_TOUCH_ONCE", "1");
-   /* Late enough to come after the load's auto state load */
-   use_start(stem, SAVE_BACKUP_CORE_CHANGED, "120:77");
-   /* The core runs with the menu off */
-   if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
-      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
-   for (i = 0; i < 600 && !path_is_valid(seen); i++)
+   use_start(stem, SAVE_BACKUP_CORE_CHANGED, "1");
+   menu_off();
+   for (i = 0; i < 30; i++)
       iterate_once();
-   env_set("SAVE_E2E_TOUCHES", "");
-   env_set("SAVE_E2E_MARK", "");
-   core_fill(image, SRM_SIZE, 77);
+   /* The reload reads it again: it touches nothing */
+   env_set("SAVE_E2E_TOUCH_EVERY", "");
    sram = (const unsigned char*)runloop_state_get_ptr()->current_core
       .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-   check(sram && !memcmp(sram, image, SRM_SIZE) && !file_holds(use.exp, image),
-         __LINE__, "%s: touched %d after %u passes, save "
-         "RAM %s, E %s", lane, path_is_valid(seen), i,
-         sram && !memcmp(sram, image, SRM_SIZE) ? "touched" : "not touched",
-         file_holds(use.exp, image) ? "touched" : "not touched");
+   if (sram)
+      memcpy(image, sram, SRM_SIZE);
+   check(   sram && memcmp(image, pattern, SRM_SIZE)
+         && memcmp(image, changed, SRM_SIZE), __LINE__,
+         "%s: the core did not touch its save RAM", lane);
    copies = copies_of(use.exp, "replaced", image, &holding);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    use_done_check(lane, copies, image);
    use_end();
@@ -1297,7 +1370,7 @@ static void lane_use_this_save_close_while_job(void)
    unsigned before = failures;
    use_start("use_close", SAVE_BACKUP_CORE_CHANGED, NULL);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    runloop_iterate();
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
@@ -1332,7 +1405,7 @@ static void lane_use_this_save_next_launch(void)
    unsigned before = failures;
    use_start("use_next", SAVE_BACKUP_CORE_CHANGED, NULL);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    use_run(use.loads + 1);
    check(calls_of("load") == use.loads + 1 && file_holds(use.exp, changed),
          __LINE__, "use_this_save_next_launch: no reload onto B");
@@ -1355,7 +1428,7 @@ static void lane_use_this_save_sync_held(void)
    unsigned before = failures;
    use_start("use_sync", SAVE_BACKUP_CORE_CHANGED, NULL);
    save_find_use_select(use.chosen);
-   command_event(CMD_EVENT_SAVE_USE, NULL);
+   use_command();
    check(content_savefile_is_live(use.exp), __LINE__,
          "use_this_save_sync_held: E not live under the hold");
    use_run(use.loads + 1);
@@ -1363,6 +1436,193 @@ static void lane_use_this_save_sync_held(void)
          "use_this_save_sync_held: E does not hold B");
    use_end();
    printf("[%s] use_this_save_sync_held\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Cancelled once its replaced copy is made (a quit's drain), Keep Newest
+ * 1 having pruned C: B is in E or in a recovery file */
+static void lane_use_this_save_cancelled(void)
+{
+   bool was;
+   char rec[PATH_MAX_LENGTH];
+   unsigned i;
+   unsigned holding = 0;
+   unsigned before  = failures;
+   use_start("use_cancel", SAVE_BACKUP_PREVIOUS_SESSION, NULL);
+   was = tasks_threaded(false);
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   save_find_use_select(use.chosen);
+   use_command();
+   /* One step a check on the unthreaded queue */
+   for (i = 0; i < 20
+         && !copies_of(use.exp, "replaced", pattern, &holding); i++)
+      task_queue_check();
+   check(holding == 1 && !path_is_valid(use.chosen), __LINE__,
+         "use_this_save_cancelled: %u replaced copies hold A, C %s", holding,
+         path_is_valid(use.chosen) ? "kept" : "pruned");
+   task_queue_reset();
+   for (i = 0; i < 20 && !queue_empty(); i++)
+      task_queue_check();
+   check(   file_holds(use.exp, changed)
+         || (   save_backups_find_recovery(rec, sizeof(rec), use.exp,
+                  INT64_MIN)
+             && file_holds(rec, changed)), __LINE__,
+         "use_this_save_cancelled: B is nowhere");
+   tasks_threaded(was);
+   use_end();
+   printf("[%s] use_this_save_cancelled\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* The content closed and loaded again while the job reads E: the job
+ * reads nothing the load frees (run under ASan and TSan) */
+static void lane_use_this_save_reload_during_job(void)
+{
+   content_ctx_info_t info;
+   unsigned before = failures;
+   use_start("use_reload", SAVE_BACKUP_CORE_CHANGED, NULL);
+   strlcpy(vfs_slow, use.exp, sizeof(vfs_slow));
+   retro_atomic_store_relaxed_int(&vfs_slow_entered, 0);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 0);
+   retro_atomic_store_release_int(&vfs_slow_on, 1);
+   save_find_use_select(use.chosen);
+   use_command();
+#ifdef HAVE_THREADS
+   if (task_queue_is_threaded())
+   {
+      unsigned i;
+      for (i = 0; i < 2000
+            && !retro_atomic_load_relaxed_int(&vfs_slow_entered); i++)
+         retro_sleep(1);
+      check(retro_atomic_load_relaxed_int(&vfs_slow_entered), __LINE__,
+            "use_this_save_reload_during_job: the job never read E");
+   }
+#endif
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   /* Loaded, its roots set, while the job waits in its read of E */
+   memset(&info, 0, sizeof(info));
+   path_set(RARCH_PATH_CORE, core_path);
+   check(task_push_load_content_with_core(use.bin, &info, CORE_TYPE_PLAIN,
+         NULL, NULL), __LINE__, "use_this_save_reload_during_job: no load");
+   run_until(session_ready);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   queue_wait();
+   check(calls_of("load") == use.loads + 1, __LINE__,
+         "use_this_save_reload_during_job: %u loads (%u before)",
+         calls_of("load"), use.loads);
+   check(file_holds(use.exp, pattern) || file_holds(use.exp, changed),
+         __LINE__, "use_this_save_reload_during_job: E is neither A nor B");
+   use_end();
+   printf("[%s] use_this_save_reload_during_job\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A state slot asked for the relaunch's load is not loaded over B */
+static void lane_use_this_save_entry_state(void)
+{
+   char slot[PATH_MAX_LENGTH];
+   unsigned copies, holding;
+   settings_t *settings = config_get_ptr();
+   menu_handle_t *menu  = NULL;
+   unsigned before      = failures;
+   use_start("use_entry", SAVE_BACKUP_CORE_CHANGED, NULL);
+   settings->ints.state_slot = 1;
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   queue_wait();
+   settings->ints.state_slot = 0;
+   strlcpy(slot, runloop_state_get_ptr()->name.savestate, sizeof(slot));
+   strlcat(slot, "1", sizeof(slot));
+   check(path_is_valid(slot), __LINE__,
+         "use_this_save_entry_state: no state in slot 1");
+   copies = copies_of(use.exp, "replaced", pattern, &holding);
+   menu   = (menu_handle_t*)menu_state_get_ptr()->driver_data;
+   if (menu)
+   {
+      menu->state_slot_run         = 1;
+      menu->state_slot_run_pending = true;
+   }
+   save_find_use_select(use.chosen);
+   use_command();
+   use_run(use.loads + 1);
+   use_done_check("use_this_save_entry_state", copies, pattern);
+   if (menu)
+      menu->state_slot_run_pending = false;
+   use_end();
+   printf("[%s] use_this_save_entry_state\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* @set(true) around the command: refused, the session as it was */
+static void use_refused(const char *lane, const char *stem,
+      void (*set)(bool on))
+{
+   unsigned before = failures;
+   use_start(stem, SAVE_BACKUP_CORE_CHANGED, NULL);
+   save_find_use_select(use.chosen);
+   set(true);
+   use_command();
+   set(false);
+   use_run(use.loads + 1);
+   use_failed_check(lane, pattern, SRM_SIZE);
+   use_end();
+   printf("[%s] %s\n", failures == before ? "ok" : "FAIL", lane);
+}
+
+static void subsystem_set(bool on)
+{
+   runloop_state_get_ptr()->subsystem_current_count = on ? 1 : 0;
+}
+
+static void lane_use_this_save_subsystem(void)
+{
+   use_refused("use_this_save_subsystem", "use_subsystem", subsystem_set);
+}
+
+#ifdef HAVE_BSV_MOVIE
+static void replay_set(bool on)
+{
+   input_driver_state_t *input_st = input_state_get_ptr();
+   if (on)
+      input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_RECORDING;
+   else
+      input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_RECORDING;
+}
+
+static void lane_use_this_save_replay(void)
+{
+   use_refused("use_this_save_replay", "use_replay", replay_set);
+}
+#endif
+
+/* The relaunch not pushed: the content closes, E keeps B and the hold
+ * goes with the close */
+static void lane_use_this_save_relaunch_fails(void)
+{
+   unsigned copies, holding;
+   unsigned before = failures;
+   use_start("use_relaunch", SAVE_BACKUP_CORE_CHANGED, NULL);
+   copies           = copies_of(use.exp, "replaced", pattern, &holding);
+   relaunch_refused = true;
+   save_find_use_select(use.chosen);
+   use_command();
+   run_until(closed);
+   queue_wait();
+   relaunch_refused = false;
+   check(   closed() && calls_of("load") == use.loads
+         && calls_of("unload") == 1, __LINE__,
+         "use_this_save_relaunch_fails: closed %d, load %u, unload %u",
+         closed(), calls_of("load"), calls_of("unload"));
+   check(file_holds(use.exp, changed), __LINE__,
+         "use_this_save_relaunch_fails: E does not hold B");
+   check(   copies_of(use.exp, "replaced", pattern, &holding) == copies + 1
+         && holding == 1, __LINE__,
+         "use_this_save_relaunch_fails: no replaced copy holding A");
+   check(!runloop_state_get_ptr()->save_load_hold, __LINE__,
+         "use_this_save_relaunch_fails: hold %u",
+         runloop_state_get_ptr()->save_load_hold);
+   use_end();
+   printf("[%s] use_this_save_relaunch_fails\n",
+         failures == before ? "ok" : "FAIL");
 }
 
 #define LANE(name) { #name, lane_##name }
@@ -1388,7 +1648,15 @@ static const struct
    LANE(use_this_save_autosave),
    LANE(use_this_save_close_while_job),
    LANE(use_this_save_next_launch),
-   LANE(use_this_save_sync_held)
+   LANE(use_this_save_sync_held),
+   LANE(use_this_save_cancelled),
+   LANE(use_this_save_reload_during_job),
+   LANE(use_this_save_entry_state),
+   LANE(use_this_save_subsystem),
+#ifdef HAVE_BSV_MOVIE
+   LANE(use_this_save_replay),
+#endif
+   LANE(use_this_save_relaunch_fails)
 };
 
 /* @path's file copied to @to */

@@ -5,6 +5,8 @@
  *    run.py expects (seed SAVE_E2E_SEED) and creates SAVE_E2E_MARK.
  * SAVE_E2E_TOUCH_ONCE=1: a touch whose mark is there already is
  *    skipped, so a reload in the same run touches nothing.
+ * SAVE_E2E_TOUCH_EVERY=1: every frame fills save RAM from seed
+ *    SAVE_E2E_SEED plus the frame number.
  * SAVE_E2E_FRAME_MS: sleeps that long each frame, so frames take time
  *    with the null drivers.
  * SAVE_E2E_LATE=n: reports no save RAM before frame n.
@@ -28,7 +30,7 @@ static retro_video_refresh_t video_cb;
 static retro_input_poll_t poll_cb;
 static unsigned char *sram, *rtc;
 static size_t sram_size, rtc_size;
-static long frame, touch_frame = -1, late_frame, ignore_load;
+static long frame, touch_frame = -1, late_frame, ignore_load, touch_every;
 static unsigned frame_ms, seed;
 static unsigned fb[16 * 16];
 /* SAVE_E2E_TOUCHES: "frame:seed,..."; each makes <mark>-<seed> */
@@ -169,6 +171,8 @@ RETRO_API void retro_run(void)
             fclose(f);
       }
    }
+   if (touch_every)
+      fill(sram, sram_size, seed + (unsigned)frame);
    frame++;
    poll_cb();
    video_cb(fb, 16, 16, 16 * sizeof(*fb));
@@ -215,6 +219,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    seed        = (unsigned)env_long("SAVE_E2E_SEED", 1);
    late_frame  = env_long("SAVE_E2E_LATE", 0);
    ignore_load = env_long("SAVE_E2E_IGNORE_LOAD", 0);
+   touch_every = env_long("SAVE_E2E_TOUCH_EVERY", 0);
    rtc_size    = (size_t)env_long("SAVE_E2E_RTC", 0);
    if (rtc_size)
    {

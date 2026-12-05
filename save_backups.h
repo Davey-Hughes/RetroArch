@@ -357,6 +357,16 @@ struct save_backups_places
  * after, whatever it returns. */
 bool save_backups_places_of(const char *path, struct save_backups_places *p);
 void save_backups_places_free(struct save_backups_places *p);
+/* save_backups_copy_image_at() into @p's folders, named with @p's core;
+ * reads no roots */
+enum save_backup_result save_backups_copy_image_places(const char *path,
+      const struct save_backups_places *p, enum save_backup_reason reason,
+      const void *data, size_t len, bool sync);
+/* As save_backups_recover(), always into a file of its own in @p's
+ * folders, pruning none; reads no roots */
+size_t save_backups_recover_places(char *s, size_t len, const char *path,
+      const struct save_backups_places *p, const void *data,
+      size_t data_len, bool sync);
 /* save_backups_list_file() in @p's folders; reads no roots */
 bool save_backups_list_at(const char *path,
       const struct save_backups_places *p,

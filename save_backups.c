@@ -2181,6 +2181,52 @@ void save_backups_places_free(struct save_backups_places *p)
    memset(p, 0, sizeof(*p));
 }
 
+enum save_backup_result save_backups_copy_image_places(const char *path,
+      const struct save_backups_places *p, enum save_backup_reason reason,
+      const void *data, size_t len, bool sync)
+{
+   unsigned i;
+   bool no_room                   = false;
+   enum save_backup_result result = SAVE_BACKUP_FAILED;
+   if (!data)
+   {
+      data = "";
+      len  = 0;
+   }
+   if (!string_is_empty(p->dirs[0]))
+      result = save_backups_copy_seq(p->dirs[0], path, p->core, reason,
+            data, len, sync, NULL, &no_room);
+   else
+      no_room = !string_is_empty(path);
+   /* The no-room folders, as save_backups_copy_any() */
+   for (i = 1; no_room && result == SAVE_BACKUP_FAILED && i <= 2; i++)
+      if (     !string_is_empty(p->dirs[i])
+            && (result = save_backups_copy_seq(p->dirs[i], path, p->core,
+                  reason, data, len, sync, NULL, NULL)) == SAVE_BACKUP_FAILED)
+         path_rmdir(p->dirs[i]);
+   return result;
+}
+
+size_t save_backups_recover_places(char *s, size_t len, const char *path,
+      const struct save_backups_places *p, const void *data,
+      size_t data_len, bool sync)
+{
+   unsigned i;
+   const char *dirs[3];
+   dirs[0] = p->dirs[0];
+   dirs[1] = p->dirs[3];
+   dirs[2] = p->dirs[4];
+   for (i = 0; i < 3; i++)
+      if (     !string_is_empty(dirs[i])
+            && save_backups_write_copy(s, len, dirs[i], path, p->core,
+               SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
+               NULL, NULL, NULL, NULL) == SAVE_BACKUP_MADE)
+         return strlen(s);
+   if (len)
+      s[0] = '\0';
+   return 0;
+}
+
 bool save_backups_list_place(const char *path,
       const struct save_backups_places *p, unsigned i,
       struct save_backups_entries *copies,

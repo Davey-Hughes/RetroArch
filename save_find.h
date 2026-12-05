@@ -127,6 +127,8 @@ void save_find_use_select(const char *path);
 bool save_find_use(void);
 /* Once a frame: the job, once no writer of its file writes */
 void save_find_use_check(void);
+/* This content load follows a Use This Save */
+bool save_find_use_reload(void);
 /* command_event_load_auto_state(): this load follows a Use This Save;
  * true once, for that load only */
 bool save_find_use_skip_auto_load(void);

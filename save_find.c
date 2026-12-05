@@ -60,6 +60,10 @@
 #ifdef HAVE_BSV_MOVIE
 #include "input/input_driver.h"
 #endif
+#ifndef HAVE_DYNAMIC
+#include "configuration.h"
+#include "frontend/frontend_driver.h"
+#endif
 
 #ifdef __MACH__
 #include <TargetConditionals.h>
@@ -103,14 +107,19 @@ static const struct save_find_platform *save_find_platform_set;
 static char *save_find_use_path;
 struct save_find_use
 {
+   /* Where the copies of @expected go, read at the push: a load while
+    * the job runs sets the roots again */
+   struct save_backups_places places;
    char *chosen;      /* the row's file */
    char *expected;    /* the session file it replaces */
    char *core;
    char *content;
    void *data;        /* the chosen bytes */
-   char *kept;        /* a recovery file holding them, after a failed write */
+   void *old;         /* the bytes @expected holds, until copied */
+   char *kept;        /* a recovery file holding the chosen bytes */
    const char *error; /* the step that failed */
    int64_t len;
+   int64_t old_len;
    unsigned gen;      /* the content load it is for */
    unsigned step;
    bool ok;
@@ -2033,7 +2042,9 @@ static void save_find_use_free(struct save_find_use *u)
    free(u->core);
    free(u->content);
    free(u->data);
+   free(u->old);
    free(u->kept);
+   save_backups_places_free(&u->places);
    free(u);
 }
 
@@ -2064,6 +2075,7 @@ bool save_find_use(void)
    const char *why             = NULL;
    bool busy                   = false;
    bool relaunch               = false;
+   bool execs                  = false;
    char *path                  = save_find_use_path;
    char *expected              = (char*)malloc(PATH_MAX_LENGTH);
    struct save_find_use *u     = NULL;
@@ -2096,6 +2108,11 @@ bool save_find_use(void)
    relaunch =    !runloop_st->subsystem_current_count
               && !string_is_empty(path_get(RARCH_PATH_CONTENT));
 #endif
+#ifndef HAVE_DYNAMIC
+   /* A new process would lose the skip and load the old auto state */
+   execs    =    config_get_ptr()->bools.always_reload_core_on_run_content
+              && frontend_driver_has_fork();
+#endif
    if (expected)
       expected[0] = '\0';
    if (     !expected || !path
@@ -2112,6 +2129,8 @@ bool save_find_use(void)
       why = "saves are off";
    else if (!relaunch)
       why = "no relaunch";
+   else if (execs)
+      why = "its relaunch starts a new process";
    else if (   !(u = (struct save_find_use*)calloc(1, sizeof(*u)))
             || !(u->expected = strdup(expected))
             || !(u->core     = strdup(path_get(RARCH_PATH_CORE)))
@@ -2135,14 +2154,18 @@ bool save_find_use(void)
    return true;
 }
 
-/* One step a call: read the chosen file, copy the save as "replaced",
- * write the chosen bytes over it */
+/* One read or one write a call: the chosen file, the save, the save's
+ * "replaced" copy, the chosen bytes over the save. A cancel ends it
+ * before the copy; after it, as a failed write, it keeps the chosen
+ * bytes in a recovery file, since the copy may have pruned their file. */
 static void save_find_use_handler(retro_task_t *task)
 {
    enum save_backup_result r;
    struct save_find_use *u = (struct save_find_use*)task->state;
+   bool cancelled          =
+      (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED) != 0;
    bool end                = true;
-   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+   if (cancelled && u->step < 3)
       u->error = "cancelled";
    else if (u->step == 0)
    {
@@ -2153,26 +2176,38 @@ static void save_find_use_handler(retro_task_t *task)
    }
    else if (u->step == 1)
    {
-      r = save_backups_copy_file_at(u->expected, SAVE_BACKUP_REPLACED,
-            true, NULL, NULL);
+      /* No save yet: nothing to copy */
+      if (     filestream_read_file(u->expected, &u->old, &u->old_len)
+            || !path_is_valid(u->expected))
+         end = false;
+      else
+         u->error = "its save is unreadable";
+   }
+   else if (u->step == 2)
+   {
+      r = u->old
+         ? save_backups_copy_image_places(u->expected, &u->places,
+               SAVE_BACKUP_REPLACED, u->old, (size_t)u->old_len, true)
+         : SAVE_BACKUP_NO_FILE;
+      free(u->old);
+      u->old = NULL;
       if (r == SAVE_BACKUP_MADE || r == SAVE_BACKUP_NO_FILE)
          end = false;
       else
          u->error = "no backup";
    }
-   else if (filestream_write_file_atomic_synced(u->expected, u->data,
-            u->len))
+   else if (!cancelled && filestream_write_file_atomic_synced(u->expected,
+            u->data, u->len))
       u->ok = true;
    else
    {
-      /* The copy may have pruned the chosen file */
       char *s = (char*)malloc(PATH_MAX_LENGTH);
-      if (s && save_backups_recover(s, PATH_MAX_LENGTH, u->expected,
-               u->data, (size_t)u->len, true))
+      if (s && save_backups_recover_places(s, PATH_MAX_LENGTH, u->expected,
+               &u->places, u->data, (size_t)u->len, true))
          u->kept = s;
       else
          free(s);
-      u->error = "unwritable";
+      u->error = cancelled ? "cancelled" : "unwritable";
    }
    u->step++;
    if (end)
@@ -2237,7 +2272,8 @@ void save_find_use_check(void)
    if (!autosave_quiet(u->expected))
       return;
    save_find_use_due = NULL;
-   if (!(task = task_init()))
+   if (     !save_backups_places_of(u->expected, &u->places)
+         || !(task = task_init()))
    {
       save_find_use_failed(u);
       save_find_use_free(u);
@@ -2252,12 +2288,17 @@ void save_find_use_check(void)
    task_queue_push(task);
 }
 
+bool save_find_use_reload(void)
+{
+   return    save_find_skip_content
+          && save_find_skip_gen == runloop_state_get_ptr()->save_load_gen
+          && string_is_equal(save_find_skip_content,
+                path_get(RARCH_PATH_CONTENT));
+}
+
 bool save_find_use_skip_auto_load(void)
 {
-   bool skip =    save_find_skip_content
-               && save_find_skip_gen == runloop_state_get_ptr()->save_load_gen
-               && string_is_equal(save_find_skip_content,
-                     path_get(RARCH_PATH_CONTENT));
+   bool skip = save_find_use_reload();
    free(save_find_skip_content);
    save_find_skip_content = NULL;
    return skip;

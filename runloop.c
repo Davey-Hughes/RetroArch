@@ -7185,6 +7185,9 @@ static bool event_init_content(
          menu->state_slot_run_pending      = false;
       }
 #endif
+      /* Use This Save's reload: no state over the save it chose */
+      if (save_find_use_reload())
+         runloop_st->entry_state_slot = -1;
 
       /* Set current active state slot */
       if (runloop_st->entry_state_slot > -1)
