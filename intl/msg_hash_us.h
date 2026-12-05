@@ -25276,6 +25276,14 @@ MSG_HASH(
    "Likely match"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH,
+   "Start Fresh"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_SAVE_BACKUPS_START_FRESH,
+   "Don't offer these saves again."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
    "Shaders"
    )

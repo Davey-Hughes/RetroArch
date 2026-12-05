@@ -21,6 +21,9 @@
  *          backed up as "replaced", the chosen bytes written, nothing
  *          else writing it until the relaunch, or on a refusal or a
  *          failure the session as it was with one notice.
+ *  start_fresh*  Start Fresh after the found rows: each declined in
+ *          the expected file's record, which the session's own record
+ *          writes keep, and offered again only once it changed.
  *
  * Usage: save_backups_menu_test <empty run dir> [--lane <name>]
  * Prints "[ok] <lane>" or "[FAIL] <lane>"; exits non-zero on a failure.
@@ -86,6 +89,8 @@
 #define SRM_SIZE 8192
 /* The Quick Menu entry's label, spelled out */
 #define ENTRY_LABEL "save_backups"
+/* Start Fresh's */
+#define START_FRESH_LABEL "save_backups_start_fresh"
 
 static unsigned failures;
 static unsigned char pattern[SRM_SIZE];
@@ -127,6 +132,7 @@ static void env_set(const char *name, const char *value)
 /* -Wl,--wrap=runloop_msg_queue_push (build.sh): notices counted */
 static unsigned notices;
 static unsigned use_failed;
+static unsigned found_told;
 
 void __real_runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -139,6 +145,9 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
    notices++;
    if (msg && string_is_equal(msg, msg_hash_to_str(MSG_SAVE_USE_FAILED)))
       use_failed++;
+   if (msg && string_is_equal(msg,
+            msg_hash_to_str(MSG_SAVES_FOUND_ELSEWHERE)))
+      found_told++;
    __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
          icon, category);
 }
@@ -200,6 +209,8 @@ static retro_atomic_int_t vfs_slow_release = RETRO_ATOMIC_INT_INITIALIZER(0);
 static char vfs_watch[PATH_MAX_LENGTH];
 static retro_atomic_int_t vfs_watch_on = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t vfs_watch_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* and renames onto vfs_watch itself, counted once they landed */
+static retro_atomic_int_t vfs_watch_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 static bool vfs_under(const char *path, const char *prefix)
 {
@@ -256,8 +267,13 @@ static int RETRO_CALLCONV vfs_remove(const char *path)
 static int RETRO_CALLCONV vfs_rename(const char *old_path,
       const char *new_path)
 {
+   int ret;
    vfs_count();
-   return retro_vfs_file_rename_impl(old_path, new_path);
+   ret = retro_vfs_file_rename_impl(old_path, new_path);
+   if (     !ret && retro_atomic_load_acquire_int(&vfs_watch_on)
+         && string_is_equal(new_path, vfs_watch))
+      retro_atomic_fetch_add_int(&vfs_watch_renames, 1);
+   return ret;
 }
 
 static int RETRO_CALLCONV vfs_stat(const char *path, int32_t *size)
@@ -644,7 +660,8 @@ static void check_row(file_list_t *list, size_t i, const char *path,
 }
 
 /* A candidate and a state found elsewhere, two copies and a recovery
- * file: three sections in order; with copies alone, one */
+ * file: three sections in order, Start Fresh after the found rows;
+ * with copies alone, one */
 static void lane_sections_and_rows(void)
 {
    size_t i;
@@ -670,9 +687,9 @@ static void lane_sections_and_rows(void)
    unsaved_put(rec, exp, "rows");
    session_start("rows", bin);
    list = backups_list();
-   check(list && list->size == 8, __LINE__,
-         "sections_and_rows: %u rows, want 8", list ? (unsigned)list->size : 0);
-   if (list && list->size == 8)
+   check(list && list->size == 9, __LINE__,
+         "sections_and_rows: %u rows, want 9", list ? (unsigned)list->size : 0);
+   if (list && list->size == 9)
    {
       const struct save_listed_list *l = save_find_listed();
       check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND);
@@ -689,7 +706,14 @@ static void lane_sections_and_rows(void)
       check(list->list[2].type == 0, __LINE__,
             "sections_and_rows: the state row has type %u",
             list->list[2].type);
-      check_header(list, 3, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
+      sublabel_of(list, 3, sub, sizeof(sub));
+      check(   string_is_equal(list->list[3].label, START_FRESH_LABEL)
+            && string_is_equal(list->list[3].path, "Start Fresh")
+            && string_is_equal(sub, "Don't offer these saves again."),
+            __LINE__, "sections_and_rows: row 3 is \"%s\" (%s), sublabel "
+            "\"%s\"; want Start Fresh", list->list[3].path,
+            list->list[3].label, sub);
+      check_header(list, 4, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_BACKUPS);
       check(l && l->num_backups == 2, __LINE__,
             "sections_and_rows: %u backups listed",
             l ? (unsigned)l->num_backups : 0);
@@ -697,13 +721,13 @@ static void lane_sections_and_rows(void)
       {
          /* Spec 5.17: a backup's sublabel is its path, size and core;
           * a recovery file's its path and size */
-         check_row(list, 4, l->rows[0].path, "8192 B, save_e2e",
+         check_row(list, 5, l->rows[0].path, "8192 B, save_e2e",
                " - replaced");
-         check_row(list, 5, l->rows[1].path, "8192 B, save_e2e",
+         check_row(list, 6, l->rows[1].path, "8192 B, save_e2e",
                " - core-changed");
       }
-      check_header(list, 6, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
-      check_row(list, 7, rec, "8192 B", "");
+      check_header(list, 7, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
+      check_row(list, 8, rec, "8192 B", "");
       for (i = 0; i < list->size; i++)
          check(   !strchr(list->list[i].path, '/')
                && !strchr(list->list[i].path, '\\'), __LINE__,
@@ -1921,6 +1945,311 @@ static void lane_use_this_save_relaunch_fails(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* C2's offered rows at Start Fresh, the first FRESH_MAX of them */
+#define FRESH_MAX 4
+static struct
+{
+   char path[FRESH_MAX][PATH_MAX_LENGTH];
+   int64_t size[FRESH_MAX];
+   int64_t mtime[FRESH_MAX];
+   size_t num;
+} fresh;
+
+/* The offered rows now, kept in fresh */
+static size_t fresh_offered(void)
+{
+   size_t i;
+   const struct save_found_list *found = save_find_found();
+   fresh.num                           = 0;
+   for (i = 0; found && i < found->num; i++)
+   {
+      const struct save_found *row = &found->found[i];
+      if (row->flags & SAVE_FOUND_COPIED)
+         continue;
+      if (fresh.num < FRESH_MAX)
+      {
+         strlcpy(fresh.path[fresh.num], row->path, PATH_MAX_LENGTH);
+         fresh.size[fresh.num]  = row->size;
+         fresh.mtime[fresh.num] = row->mtime;
+      }
+      fresh.num++;
+   }
+   return fresh.num;
+}
+
+/* Record @rec on disk declines fresh's rows and no other; its number
+ * of declined entries in *@num */
+static bool fresh_declined(const char *rec, unsigned *num)
+{
+   size_t i, j;
+   struct save_record r;
+   bool all = fresh.num <= FRESH_MAX;
+   *num     = 0;
+   if (!save_backups_record_read(rec, &r))
+      return false;
+   *num = (unsigned)r.num_declined;
+   for (i = 0; i < fresh.num && i < FRESH_MAX; i++)
+   {
+      for (j = 0; j < r.num_declined; j++)
+         if (     r.declined[j].path
+               && string_is_equal(r.declined[j].path, fresh.path[i])
+               && r.declined[j].size  == fresh.size[i]
+               && r.declined[j].mtime == fresh.mtime[i])
+            break;
+      if (j == r.num_declined)
+         all = false;
+   }
+   save_backups_record_free(&r);
+   return all && *num == fresh.num;
+}
+
+/* Start Fresh's row right after the @rows found rows, with its
+ * sublabel; OK on it as the menu bound it, then passes to rebuild the
+ * list. False when it is not listed. */
+static bool start_fresh_ok(const char *lane, size_t rows)
+{
+   unsigned i;
+   char sub[1024];
+   file_list_t *list = backups_list();
+   int at            = row_of(list, START_FRESH_LABEL);
+   sub[0]            = '\0';
+   if (at >= 0)
+      sublabel_of(list, (size_t)at, sub, sizeof(sub));
+   check(   at == (int)rows + 1
+         && string_is_equal(list->list[at].path, "Start Fresh")
+         && string_is_equal(sub, "Don't offer these saves again."),
+         __LINE__, "%s: no Start Fresh row after the %u found rows (at %d, "
+         "sublabel \"%s\")", lane, (unsigned)rows, at, sub);
+   file_list_free(list);
+   if (at < 0 || !row_ok(lane, START_FRESH_LABEL))
+      return false;
+   for (i = 0; i < 5; i++)
+      iterate_once();
+   return true;
+}
+
+/* After Start Fresh, the open list: no found row, no Start Fresh, no
+ * Found Elsewhere; nothing offered */
+static void fresh_gone_check(const char *lane)
+{
+   size_t i, j;
+   const char *label          = NULL;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list          = MENU_LIST_GET_SELECTION(
+         menu_st->entries.list, 0);
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   check(string_is_equal(label, "deferred_save_backups_list"), __LINE__,
+         "%s: Save Backups closed (%s)", lane, label ? label : "");
+   for (i = 0; list && i < list->size; i++)
+   {
+      bool found = string_is_equal(list->list[i].label, START_FRESH_LABEL)
+         || string_is_equal(list->list[i].path,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND));
+      for (j = 0; j < fresh.num && j < FRESH_MAX; j++)
+         if (string_is_equal(list->list[i].label, fresh.path[j]))
+            found = true;
+      check(!found, __LINE__, "%s: row %u \"%s\" (%s) still listed", lane,
+            (unsigned)i, list->list[i].path, list->list[i].label);
+   }
+   check(!save_find_found() && !save_find_count(), __LINE__,
+         "%s: %u found, %u rows counted", lane,
+         save_find_found() ? (unsigned)save_find_found()->num : 0,
+         (unsigned)save_find_count());
+}
+
+/* Saves in another core's folder and beside the content, E missing:
+ * Start Fresh declines both in E's record; the next launch offers
+ * none, and one changed is offered again */
+static void lane_start_fresh_row(void)
+{
+   bool declined;
+   unsigned num = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char cand[2][PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(exp, saves_dir, "fresh.srm", sizeof(exp));
+   file_put(cand[0], other_saves, "fresh", "srm");
+   file_put(cand[1], lane_dir, "fresh", "srm");
+   session_start("fresh", bin);
+   check(save_backups_record_path(rec, sizeof(rec), exp) > 0, __LINE__,
+         "start_fresh_row: no record path for %s", exp);
+   check(fresh_offered() == 2, __LINE__, "start_fresh_row: %u offered",
+         (unsigned)fresh.num);
+   if (start_fresh_ok("start_fresh_row", 2))
+      fresh_gone_check("start_fresh_row");
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   declined = fresh_declined(rec, &num);
+   check(declined, __LINE__,
+         "start_fresh_row: the record declines %u, want the 2 rows", num);
+   /* The close wrote E; missing, the next launch searches */
+   filestream_delete(exp);
+
+   session_start("fresh", bin);
+   check(!save_find_found(), __LINE__, "start_fresh_row: %u found again",
+         save_find_found() ? (unsigned)save_find_found()->num : 0);
+   session_close();
+   filestream_delete(exp);
+
+   filestream_write_file(cand[1], pattern, SRM_SIZE - 1);
+   session_start("fresh", bin);
+   check(fresh_offered() == 1, __LINE__,
+         "start_fresh_row: %u offered after one changed, want 1",
+         (unsigned)fresh.num);
+   session_close();
+   printf("[%s] start_fresh_row\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Only a state found, the session writing no save: Start Fresh writes
+ * E's record all the same, and the next launch offers nothing */
+static void lane_start_fresh_no_save_file(void)
+{
+   bool declined;
+   unsigned num = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char state[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(exp, saves_dir, "fresh_none.srm", sizeof(exp));
+   file_put(state, other_states, "fresh_none", "state");
+   session_start("fresh_none", bin);
+   check(save_backups_record_path(rec, sizeof(rec), exp) > 0, __LINE__,
+         "start_fresh_no_save_file: no record path for %s", exp);
+   check(   fresh_offered() == 1
+         && string_is_equal(fresh.path[0], state), __LINE__,
+         "start_fresh_no_save_file: %u offered", (unsigned)fresh.num);
+   if (start_fresh_ok("start_fresh_no_save_file", 1))
+      fresh_gone_check("start_fresh_no_save_file");
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   declined = fresh_declined(rec, &num);
+   check(declined, __LINE__,
+         "start_fresh_no_save_file: the record declines %u, want the state",
+         num);
+   /* The close wrote E; missing, the next launch searches */
+   filestream_delete(exp);
+
+   found_told = 0;
+   session_start("fresh_none", bin);
+   check(!save_find_found() && !found_told, __LINE__,
+         "start_fresh_no_save_file: %u found, %u notices",
+         save_find_found() ? (unsigned)save_find_found()->num : 0,
+         found_told);
+   session_close();
+   printf("[%s] start_fresh_no_save_file\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* E blank, so missing to C2, and unchanged at the close, which writes
+ * no save then: Start Fresh's record is written all the same */
+static void lane_start_fresh_blank_save(void)
+{
+   bool declined;
+   unsigned num = 0;
+   static unsigned char blank[SRM_SIZE];
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char cand[PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   fill_pathname_join(exp, saves_dir, "fresh_blank.srm", sizeof(exp));
+   filestream_write_file(exp, blank, SRM_SIZE);
+   file_put(cand, other_saves, "fresh_blank", "srm");
+   session_start("fresh_blank", bin);
+   check(save_backups_record_path(rec, sizeof(rec), exp) > 0, __LINE__,
+         "start_fresh_blank_save: no record path for %s", exp);
+   check(fresh_offered() == 1, __LINE__,
+         "start_fresh_blank_save: %u offered", (unsigned)fresh.num);
+   if (start_fresh_ok("start_fresh_blank_save", 1))
+      fresh_gone_check("start_fresh_blank_save");
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   declined = fresh_declined(rec, &num);
+   check(declined && file_is(exp, blank, SRM_SIZE), __LINE__,
+         "start_fresh_blank_save: the record declines %u, want 1; E %s",
+         num, file_is(exp, blank, SRM_SIZE) ? "blank" : "changed");
+   printf("[%s] start_fresh_blank_save\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Start Fresh, then a save write, by E's autosave writer with threads:
+ * its record write keeps the declined rows, on disk and at the close */
+static void lane_start_fresh_survives_record_write(void)
+{
+   bool declined;
+   unsigned num = 0;
+   unsigned char *sram;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   char cand[2][PATH_MAX_LENGTH];
+   unsigned before = failures;
+
+   config_get_ptr()->uints.autosave_interval = 1;
+   fill_pathname_join(exp, saves_dir, "fresh_write.srm", sizeof(exp));
+   file_put(cand[0], other_saves, "fresh_write", "srm");
+   file_put(cand[1], lane_dir, "fresh_write", "srm");
+   session_start("fresh_write", bin);
+   check(save_backups_record_path(rec, sizeof(rec), exp) > 0, __LINE__,
+         "start_fresh_survives_record_write: no record path for %s", exp);
+   check(fresh_offered() == 2, __LINE__,
+         "start_fresh_survives_record_write: %u offered",
+         (unsigned)fresh.num);
+   if (start_fresh_ok("start_fresh_survives_record_write", 2))
+   {
+#ifdef HAVE_THREADS
+      strlcpy(vfs_watch, rec, sizeof(vfs_watch));
+      retro_atomic_store_release_int(&vfs_watch_renames, 0);
+      retro_atomic_store_release_int(&vfs_watch_on, 1);
+#endif
+      sram = (unsigned char*)runloop_state_get_ptr()->current_core
+         .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+      if (sram)
+         memcpy(sram, changed, SRM_SIZE);
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+#ifdef HAVE_THREADS
+      {
+         /* Read once the first record write since landed */
+         unsigned i;
+         int writes = 0;
+         for (i = 0; i < 10000
+               && !(writes = retro_atomic_load_acquire_int(
+                     &vfs_watch_renames)); i++)
+         {
+            iterate_once();
+            retro_sleep(1);
+         }
+         declined = fresh_declined(rec, &num);
+         check(writes && declined && file_holds(exp, changed), __LINE__,
+               "start_fresh_survives_record_write: %d record writes, the "
+               "record declines %u (want 2), E %s", writes, num,
+               file_holds(exp, changed) ? "written" : "not written");
+         retro_atomic_store_release_int(&vfs_watch_on, 0);
+      }
+#endif
+   }
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   config_get_ptr()->uints.autosave_interval = 0;
+   declined = fresh_declined(rec, &num);
+   check(declined, __LINE__,
+         "start_fresh_survives_record_write: after the close the record "
+         "declines %u, want 2", num);
+#ifdef HAVE_THREADS
+   printf("[%s] start_fresh_survives_record_write\n",
+         failures == before ? "ok" : "FAIL");
+#else
+   printf("[%s] start_fresh_survives_record_write (no threads: the close "
+         "writes the record)\n", failures == before ? "ok" : "FAIL");
+#endif
+}
+
 #define LANE(name) { #name, lane_##name }
 
 static const struct
@@ -1960,7 +2289,11 @@ static const struct
    LANE(use_this_save_netplay),
 #endif
    LANE(use_this_save_cancel_in_write),
-   LANE(use_this_save_relaunch_fails)
+   LANE(use_this_save_relaunch_fails),
+   LANE(start_fresh_row),
+   LANE(start_fresh_no_save_file),
+   LANE(start_fresh_blank_save),
+   LANE(start_fresh_survives_record_write)
 };
 
 /* @path's file copied to @to */

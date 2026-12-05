@@ -2036,6 +2036,68 @@ void save_find_use_select(const char *path)
    save_find_use_path = path ? strdup(path) : NULL;
 }
 
+bool save_find_start_fresh(void)
+{
+   size_t i, j, n;
+   bool stored                    = false;
+   struct save_found *rows        = save_find_list.found;
+   size_t num                     = save_find_list.num;
+   struct save_record_declined *d = NULL;
+   /* Per row: 1 its expected file tried, 2 declined */
+   unsigned char *done            = NULL;
+   if (     !num
+         || !(d = (struct save_record_declined*)malloc(num * sizeof(*d)))
+         || !(done = (unsigned char*)calloc(num, 1)))
+   {
+      free(d);
+      return false;
+   }
+   for (i = 0; i < num; i++)
+   {
+      if (done[i] || (rows[i].flags & SAVE_FOUND_COPIED))
+         continue;
+      for (n = 0, j = i; j < num; j++)
+         if (     !(rows[j].flags & SAVE_FOUND_COPIED)
+               && save_files_path_equal(rows[j].expected, rows[i].expected))
+         {
+            d[n].path  = rows[j].path;
+            d[n].size  = rows[j].size;
+            d[n].mtime = rows[j].mtime;
+            done[j]    = 1;
+            n++;
+         }
+      if (!event_save_records_decline(rows[i].expected, d, n))
+      {
+         RARCH_WARN("[SRAM] Could not decline the saves found for \"%s\".\n",
+               rows[i].expected);
+         continue;
+      }
+      stored = true;
+      for (j = i; j < num; j++)
+         if (     done[j] == 1
+               && save_files_path_equal(rows[j].expected, rows[i].expected))
+            done[j] = 2;
+   }
+   for (i = j = 0; i < num; i++)
+   {
+      if (done[i] == 2)
+      {
+         RARCH_LOG("[SRAM] Declined \"%s\" for \"%s\".\n", rows[i].path,
+               rows[i].expected);
+         free(rows[i].path);
+         free(rows[i].expected);
+         free(rows[i].core);
+      }
+      else
+         rows[j++] = rows[i];
+   }
+   save_find_list.num = j;
+   save_find_recount();
+   free(d);
+   free(done);
+   return stored;
+}
+
 static void save_find_use_free(struct save_find_use *u)
 {
    if (!u)

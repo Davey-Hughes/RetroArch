@@ -573,6 +573,14 @@ bool task_push_save_crc(struct content_lend *lend, unsigned gen);
 /* Main thread: the session's content CRC, for load @gen only */
 void event_save_records_crc(uint32_t crc, unsigned gen);
 
+struct save_record_declined;
+/* Main thread: adds @d (each replacing an entry of the same path) to
+ * session file @expected's record, republished and due as
+ * event_save_records_crc() does; false when @expected is no session
+ * file or has no record */
+bool event_save_records_decline(const char *expected,
+      const struct save_record_declined *d, size_t num);
+
 struct save_find_input;
 /* Main thread: @in's files, one per save file this session uses; false
  * when there is none */

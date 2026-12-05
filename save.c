@@ -8892,6 +8892,58 @@ void event_save_records_crc(uint32_t crc, unsigned gen)
    }
 }
 
+bool event_save_records_decline(const char *expected,
+      const struct save_record_declined *d, size_t num)
+{
+   size_t i, j;
+   struct save_file *f;
+   struct save_file_record *r;
+   struct save_record_declined *all;
+   const struct save_record *cur = NULL;
+   for (f = save_file_list; f; f = f->next)
+      if (SAVE_PATH_EQUAL(f->path, expected))
+         break;
+   if (     !num || !f || !f->record_path
+         || !(cur = (const struct save_record*)
+               retro_atomic_load_acquire_ptr(&f->record))
+         || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
+      return false;
+   if (     !save_backups_record_copy(&r->record, cur)
+         || !(all = (struct save_record_declined*)realloc(
+               r->record.declined,
+               (r->record.num_declined + num) * sizeof(*all))))
+   {
+      save_backups_record_free(&r->record);
+      free(r);
+      return false;
+   }
+   r->record.declined = all;
+   for (i = 0; i < num; i++)
+   {
+      char *path = strdup(d[i].path);
+      if (!path)
+      {
+         save_backups_record_free(&r->record);
+         free(r);
+         return false;
+      }
+      for (j = 0; j < r->record.num_declined; j++)
+         if (SAVE_PATH_EQUAL(all[j].path, d[i].path))
+            break;
+      if (j < r->record.num_declined)
+         free(all[j].path);
+      else
+         r->record.num_declined++;
+      all[j].path  = path;
+      all[j].size  = d[i].size;
+      all[j].mtime = d[i].mtime;
+   }
+   save_file_record_republish(f, r);
+   /* The close writes it, also for a file this session never wrote */
+   retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_DUE);
+   return true;
+}
+
 /* Two record strings alike; absent reads as "" */
 static bool save_file_record_same(const char *a, const char *b)
 {

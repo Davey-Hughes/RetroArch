@@ -1793,6 +1793,12 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                (row->flags & SAVE_FOUND_LIKELY) != 0))
          count++;
    }
+   if (count && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH),
+            MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH_STR,
+            MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH,
+            MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
+      count++;
 
    for (i = 0; alt && i < num_listed; i++)
    {
@@ -17421,19 +17427,13 @@ static bool menu_displaylist_ctl_internal(
                                  | MD_FLAG_NEED_NAVIGATION_CLEAR;
             break;
          case DISPLAYLIST_SAVE_BACKUPS:
-            {
-               /* Rebuilt as its rows change behind the user: the
-                * selection stays, on the last row when the list got
-                * shorter */
-               size_t selection = menu_st->selection_ptr;
-               menu_entries_clear(info->list);
-               count            = menu_displaylist_parse_save_backups(
-                     info->list);
-               if (count && selection >= count)
-                  menu_st->selection_ptr = count - 1;
-               info->flags     |= MD_FLAG_NEED_REFRESH
-                                | MD_FLAG_NEED_PUSH;
-            }
+            /* Rebuilt as its rows change behind the user: the selection
+             * stays, kept inside the list by menu_displaylist_refresh() */
+            menu_entries_clear(info->list);
+            count                = menu_displaylist_parse_save_backups(
+                  info->list);
+            info->flags         |= MD_FLAG_NEED_REFRESH
+                                 | MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_CORE_MANAGER_LIST:
             {

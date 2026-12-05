@@ -6673,6 +6673,16 @@ static int action_ok_save_backup_entry(const char *path,
    return generic_action_ok_command(CMD_EVENT_SAVE_USE);
 }
 
+static int action_ok_save_start_fresh(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   save_find_start_fresh();
+   menu_st->flags            |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                              | MENU_ST_FLAG_PREVENT_POPULATE;
+   return 0;
+}
+
 #ifdef HAVE_CLOUDSYNC
 static int action_ok_cloud_sync_upload_all(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11149,6 +11159,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_ITEM_SAVE_BACKUP:
             BIND_ACTION_OK(cbs, action_ok_save_backup_entry);
+            break;
+         case MENU_SETTING_ACTION_SAVE_START_FRESH:
+            BIND_ACTION_OK(cbs, action_ok_save_start_fresh);
             break;
          case MENU_SETTING_ACTION_CORE_LOCK:
             BIND_ACTION_OK(cbs, action_ok_core_lock);

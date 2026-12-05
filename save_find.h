@@ -136,6 +136,10 @@ bool save_find_use_reload(void);
 /* command_event_load_auto_state(): this load follows a Use This Save;
  * true once, for that load only */
 bool save_find_use_skip_auto_load(void);
+/* Start Fresh (main thread): the found rows offered (not
+ * SAVE_FOUND_COPIED) declined in their expected files' records and
+ * dropped; false when none was stored */
+bool save_find_start_fresh(void);
 
 struct save_find_file
 {
