@@ -53,6 +53,7 @@
 #include "core.h"
 #include "paths.h"
 #include "retroarch.h"
+#include "save_backups.h"
 #include "verbosity.h"
 
 #include "audio/audio_driver.h"
@@ -8320,6 +8321,10 @@ static bool config_load_file(const char *path, settings_t *settings,
    rzipstream_set_write_codec(settings->uints.save_compression_codec == 1
          ? RZIP_CODEC_ZSTD : RZIP_CODEC_DEFLATE);
 #endif
+   save_backups_set_retention(
+         (enum save_backups_retention)settings->uints.save_backup_retention,
+         settings->uints.save_backup_retention_keep,
+         settings->uints.save_backup_retention_max_age);
 #ifdef ANDROID
    android_app_set_window_settings(
          settings->bools.video_notch_write_over_enable,

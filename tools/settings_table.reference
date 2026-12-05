@@ -506,6 +506,9 @@ uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
 uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
+uint	save_backup_retention	1	2
+uint	save_backup_retention_keep	1	10
+uint	save_backup_retention_max_age	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0
 uint	video_msg_bgcolor_blue	1	0
@@ -1237,6 +1240,9 @@ uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
 uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
+uint	save_backup_retention	1	2
+uint	save_backup_retention_keep	1	10
+uint	save_backup_retention_max_age	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0
 uint	video_msg_bgcolor_blue	1	0
@@ -1977,6 +1983,9 @@ uint	replay_max_keep	1	0
 uint	replay_checkpoint_interval	1	0
 uint	save_file_compression	1	SAVE_FILE_COMPRESSION_OFF
 uint	save_compression_codec	1	0
+uint	save_backup_retention	1	2
+uint	save_backup_retention_keep	1	10
+uint	save_backup_retention_max_age	1	0
 uint	video_msg_bgcolor_red	1	0
 uint	video_msg_bgcolor_green	1	0
 uint	video_msg_bgcolor_blue	1	0

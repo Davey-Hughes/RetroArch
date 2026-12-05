@@ -125,6 +125,7 @@
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../save_backups.h"
 #include "../core.h"
 #include "../frontend/frontend_driver.h"
 #include <file/file_watch.h>
@@ -14226,6 +14227,7 @@ unsigned menu_displaylist_build_list(
          {
             bool savestate_auto_index = settings->bools.savestate_auto_index;
             bool replay_auto_index    = settings->bools.replay_auto_index;
+            unsigned retention        = settings->uints.save_backup_retention;
 
             static menu_displaylist_build_info_selective_t build_list[] = {
 #if HAVE_CLOUDSYNC
@@ -14239,6 +14241,9 @@ unsigned menu_displaylist_build_list(
 #endif
                {MENU_ENUM_LABEL_AUTOSAVE_INTERVAL,                  PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_BLOCK_SRAM_OVERWRITE,               PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION,              PARSE_ONLY_UINT, true},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_KEEP,         PARSE_ONLY_UINT, false},
+               {MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_MAX_AGE,      PARSE_ONLY_UINT, false},
                {MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE,             PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE,  PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE,   PARSE_ONLY_BOOL, true},
@@ -14274,6 +14279,14 @@ unsigned menu_displaylist_build_list(
                      break;
                   case MENU_ENUM_LABEL_REPLAY_MAX_KEEP:
                      build_list[i].checked = replay_auto_index;
+                     break;
+                  case MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_KEEP:
+                     build_list[i].checked =
+                           retention == SAVE_BACKUPS_RETAIN_NEWEST;
+                     break;
+                  case MENU_ENUM_LABEL_SAVE_BACKUP_RETENTION_MAX_AGE:
+                     build_list[i].checked =
+                           retention == SAVE_BACKUPS_RETAIN_THIN;
                      break;
                   case MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT:
                   {

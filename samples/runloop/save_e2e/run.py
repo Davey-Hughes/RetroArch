@@ -665,6 +665,60 @@ def lane_state_load_copy(args, n):
           '.srm is not the loaded state')
     return r, failures
 
+def lane_retention_setting(args, n):
+    """Save Backup Retention over four state loads 1.5 s apart (no two
+    copies in one second), each backed up as in state_load_copy, all
+    within a minute.  The session's first before-state-load copy is held
+    in every mode."""
+    failures = []
+    seeds = (62, 63, 64, 65)
+    touches = ','.join('%d:%d' % (300 + 150 * i, s)
+                       for i, s in enumerate(seeds))
+    passes = (('default', {}),
+              ('keep everything', {'save_backup_retention': '0'}),
+              ('keep newest 2', {'save_backup_retention': '1',
+                                 'save_backup_retention_keep': '2'}))
+    for name, extra in passes:
+        r = Run(args.run_dir, 'retention_setting-%d-%s'
+                % (n, name.replace(' ', '_')))
+        port = free_port()
+        cfg = r.config(autosave_interval='60', network_cmd_enable='true',
+                       network_cmd_port=str(port),
+                       sort_savestates_enable='false',
+                       sort_savestates_by_content_enable='false', **extra)
+        env = r.env(SAVE_E2E_TOUCHES='30:61,' + touches,
+                    SAVE_E2E_FRAME_MS=10)
+        r.start(args, cfg, 1350, env)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        state = r.dir / 'states' / 'game.state'
+        mark = r.dir / 'touched'
+        check(failures, r.wait_for(Path('%s-61' % mark)),
+              '%s: no first touch' % name)
+        sock.sendto(b'SAVE_STATE', ('127.0.0.1', port))
+        check(failures, r.wait_for(state, 10)
+              and not Path('%s-62' % mark).exists(),
+              '%s: state not saved before the second touch' % name)
+        for seed in seeds:
+            check(failures, r.wait_for(Path('%s-%d' % (mark, seed))),
+                  '%s: no touch %d' % (name, seed))
+            sock.sendto(b'LOAD_STATE', ('127.0.0.1', port))
+        sock.close()
+        rc = r.wait(60)
+        check(failures, rc == 0, '%s: retroarch exit %s' % (name, rc))
+        got = [c.read_bytes() for c in r.copies('before-state-load')]
+        held, newest = pattern(seeds[0]), pattern(seeds[-1])
+        if name == 'default':
+            check(failures, 2 <= len(got) <= 3 and got[0] == held
+                  and got[-1] == newest,
+                  'default: not thinned (%d copies)' % len(got))
+        elif name == 'keep everything':
+            check(failures, got == [pattern(s) for s in seeds],
+                  'keep everything: thinned (%d copies)' % len(got))
+        else:
+            check(failures, got == [held] + [pattern(s) for s in seeds[-2:]],
+                  'keep newest 2: not 2 (%d copies)' % len(got))
+    return r, failures
+
 
 def lane_flush_points(args, n):
     """Pausing and opening the menu write a changed save at once
@@ -2105,6 +2159,7 @@ LANES = {
     'recovery_announced': lane_recovery_announced,
     'recovery_announced_after_write': lane_recovery_announced_after_write,
     'state_load_copy': lane_state_load_copy,
+    'retention_setting': lane_retention_setting,
     'changed_elsewhere': lane_changed_elsewhere,
     'flush_points': lane_flush_points,
     'nosave_netplay_disconnect': lane_nosave_netplay_disconnect,

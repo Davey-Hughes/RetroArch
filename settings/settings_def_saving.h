@@ -120,3 +120,18 @@ S_UINT_EX(save_compression_codec, SAVE_COMPRESSION_CODEC,
       "Compression Codec",
       "The codec every compressed file is written with, including save files, save states, playlists, core backups and the core info cache. Zstandard loads several times faster than Deflate and saves somewhat faster, for files somewhat larger. Files written with either codec are read back; only new files change.")
 #endif
+S_UINT_EX(save_backup_retention, SAVE_BACKUP_RETENTION,
+      "save_backup_retention",
+      DEFAULT_SAVE_BACKUP_RETENTION, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 0, 2, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_save_backup_retention, NULL, NULL, setting_uint_action_left_with_refresh, setting_uint_action_right_with_refresh, ST_UI_TYPE_UINT_COMBOBOX,
+      "Save Backup Retention",
+      "How backups of each save and its recovery files are kept: every one, only the newest, or fewer as they age (one per 30 seconds for the last hour, one per hour for a day, one per day for 30 days, then one per week). A save's newest recovery file is kept while it is newer than the save.")
+S_UINT_EX(save_backup_retention_keep, SAVE_BACKUP_RETENTION_KEEP,
+      "save_backup_retention_keep",
+      DEFAULT_SAVE_BACKUP_RETENTION_KEEP, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 1, 1000, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Save Backups to Keep",
+      "With Keep Newest, how many files each save keeps in its backups folder, and in the recovery folder.")
+S_UINT_EX(save_backup_retention_max_age, SAVE_BACKUP_RETENTION_MAX_AGE,
+      "save_backup_retention_max_age",
+      DEFAULT_SAVE_BACKUP_RETENTION_MAX_AGE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_SAVE_BACKUP_RETENTION_APPLY, 0, 3650, 1, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      "Save Backup Maximum Age",
+      "With Thin Over Time, backups and recovery files older than this many days are deleted. 0 keeps them forever.")
