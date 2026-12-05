@@ -86,6 +86,7 @@
 #include "../../playlist.h"
 #include "../../retroarch.h"
 #include "../../runloop.h"
+#include "../../save_find.h"
 #include "../../verbosity.h"
 #include "../../os/lakka/lakka.h"
 #ifdef HAVE_BLUETOOTH
@@ -6657,6 +6658,21 @@ int action_ok_close_content(const char *path, const char *label, unsigned type, 
    return generic_action_ok_command(CMD_EVENT_CLOSE_CONTENT);
 }
 
+static int action_ok_save_backup_entry(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+
+   save_find_use_select(label);
+   if (settings->bools.menu_show_confirm)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_USE_SAVE, CMD_EVENT_SAVE_USE);
+      return action_ok_dialog_init(menu_st);
+   }
+   return generic_action_ok_command(CMD_EVENT_SAVE_USE);
+}
+
 #ifdef HAVE_CLOUDSYNC
 static int action_ok_cloud_sync_upload_all(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -11130,6 +11146,9 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case MENU_SETTING_ITEM_CORE_DELETE_BACKUP:
             BIND_ACTION_OK(cbs, action_ok_core_delete_backup);
+            break;
+         case MENU_SETTING_ITEM_SAVE_BACKUP:
+            BIND_ACTION_OK(cbs, action_ok_save_backup_entry);
             break;
          case MENU_SETTING_ACTION_CORE_LOCK:
             BIND_ACTION_OK(cbs, action_ok_core_lock);

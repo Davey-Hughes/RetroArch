@@ -163,6 +163,17 @@ bool __wrap_task_push_load_content_with_new_core_from_menu(
          fullpath, content_info, type, cb, user_data);
 }
 
+/* -Wl,--wrap=save_find_use_select: rows chosen */
+static unsigned use_selects;
+
+void __real_save_find_use_select(const char *path);
+
+void __wrap_save_find_use_select(const char *path)
+{
+   use_selects++;
+   __real_save_find_use_select(path);
+}
+
 /* File calls the main thread made since the count was zeroed */
 static unsigned vfs_calls;
 static struct retro_vfs_interface vfs_iface;
@@ -1173,35 +1184,141 @@ static void use_failed_check(const char *lane, const void *want,
          "%s: no core frame ran after it", lane);
 }
 
-/* Use This Save on C, a listing refresh between the select and the
- * command; the .state.auto as it was after the reload */
+/* Save Backups opened from the Quick Menu, its row @path selected and
+ * OK on it as the menu bound it; false when the row is not listed */
+static bool row_ok(const char *lane, const char *path)
+{
+   int at;
+   unsigned calls;
+   menu_file_list_cbs_t cbs;
+   menu_file_list_cbs_t *row;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *quick         = quick_menu(&calls);
+   file_list_t *list;
+   if ((at = row_of(quick, ENTRY_LABEL)) >= 0)
+   {
+      const char *label = quick->list[at].label;
+      memset(&cbs, 0, sizeof(cbs));
+      menu_cbs_init_bind_ok(&cbs, quick->list[at].path, label,
+            strlen(label), quick->list[at].type, (size_t)at, "", 0);
+      if (cbs.action_ok)
+         cbs.action_ok(quick->list[at].path, label, quick->list[at].type,
+               (size_t)at, 0);
+      run_until(list_open);
+   }
+   file_list_free(quick);
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   at   = list_open() ? row_of(list, path) : -1;
+   check(at >= 0, __LINE__, "%s: no row for %s", lane, path);
+   if (at < 0)
+      return false;
+   menu_st->selection_ptr = (size_t)at;
+   row = (menu_file_list_cbs_t*)list->list[at].actiondata;
+   /* The OK may run the command */
+   use.frames      = runloop_state_get_ptr()->core_frames;
+   use.frames_seen = use.frames;
+   if (row && row->action_ok)
+      row->action_ok(list->list[at].path, path, list->list[at].type,
+            (size_t)at, list->list[at].entry_idx);
+   return true;
+}
+
+/* Use This Save from C's row: it asks first and nothing runs while it
+ * asks (a listing refresh meanwhile); confirmed, it runs. The
+ * .state.auto as it was after the reload */
 static void lane_use_this_save(void)
 {
-   unsigned copies, holding;
-   int64_t mtime     = 0;
-   int64_t mtime_now = 0;
-   int64_t len       = 0;
-   void *state       = NULL;
-   unsigned before   = failures;
+   unsigned i, copies, holding;
+   int64_t mtime              = 0;
+   int64_t mtime_now          = 0;
+   int64_t len                = 0;
+   void *state                = NULL;
+   unsigned before            = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
    use_start("use", SAVE_BACKUP_CORE_CHANGED, NULL);
-   save_find_use_select(use.chosen);
-   save_backups_changed();
-   iterate_once();
-   iterate_once();
-   queue_wait();
    copies = copies_of(use.exp, "replaced", pattern, &holding);
    filestream_read_file(use.state, &state, &len);
    path_get_mtime(use.state, &mtime);
-   use_command();
-   use_run(use.loads + 1);
-   use_done_check("use_this_save", copies, pattern);
-   check(   state && file_is(use.state, state, len)
-         && path_get_mtime(use.state, &mtime_now) && mtime_now == mtime,
-         __LINE__, "use_this_save: the .state.auto changed in the reload");
-   check(!use_failed, __LINE__, "use_this_save: %u notices", use_failed);
+   row_ok("use_this_save", use.chosen);
+   if (menu_st->dialog_st.confirm_cmd == CMD_EVENT_SAVE_USE)
+   {
+      save_backups_changed();
+      for (i = 0; i < 30; i++)
+         iterate_once();
+      queue_wait();
+      check(file_holds(use.exp, pattern) && calls_of("load") == use.loads,
+            __LINE__, "use_this_save: ran while it asked: E %s, load %u",
+            file_holds(use.exp, pattern) ? "holds A" : "changed",
+            calls_of("load"));
+      use.frames      = runloop_state_get_ptr()->core_frames;
+      use.frames_seen = use.frames;
+      menu_dialog_confirm(menu_st);
+      use_run(use.loads + 1);
+      use_done_check("use_this_save", copies, pattern);
+      check(   state && file_is(use.state, state, len)
+            && path_get_mtime(use.state, &mtime_now) && mtime_now == mtime,
+            __LINE__, "use_this_save: the .state.auto changed in the reload");
+      check(!use_failed, __LINE__, "use_this_save: %u notices", use_failed);
+   }
+   else
+      check(false, __LINE__, "use_this_save: no confirm dialog");
    free(state);
+   menu_entries_flush_stack(NULL, 0);
    use_end();
    printf("[%s] use_this_save\n", failures == before ? "ok" : "FAIL");
+}
+
+/* OK on C's row, then the dialog left as Back leaves it: nothing runs */
+static void lane_use_this_save_cancel(void)
+{
+   unsigned i, holding;
+   unsigned before            = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   use_start("use_row_back", SAVE_BACKUP_CORE_CHANGED, NULL);
+   row_ok("use_this_save_cancel", use.chosen);
+   check(menu_st->dialog_st.confirm_cmd == CMD_EVENT_SAVE_USE, __LINE__,
+         "use_this_save_cancel: no confirm dialog");
+   menu_dialog_confirm_clear(menu_st);
+   for (i = 0; i < 60; i++)
+      iterate_once();
+   queue_wait();
+   check(file_holds(use.exp, pattern), __LINE__,
+         "use_this_save_cancel: E changed");
+   check(   calls_of("unload") == 0
+         && copies_of(use.exp, "replaced", pattern, &holding) == 0
+         && !runloop_state_get_ptr()->save_load_hold && !use_failed,
+         __LINE__, "use_this_save_cancel: unload %u, %u replaced copies, "
+         "hold %u, %u notices", calls_of("unload"),
+         copies_of(use.exp, "replaced", pattern, &holding),
+         runloop_state_get_ptr()->save_load_hold, use_failed);
+   menu_entries_flush_stack(NULL, 0);
+   use_end();
+   printf("[%s] use_this_save_cancel\n", failures == before ? "ok" : "FAIL");
+}
+
+/* menu_show_confirm off: one OK on C's row runs it */
+static void lane_use_this_save_no_confirm(void)
+{
+   unsigned copies, holding;
+   unsigned before            = failures;
+   settings_t *settings       = config_get_ptr();
+   bool was                   = settings->bools.menu_show_confirm;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   use_start("use_row_once", SAVE_BACKUP_CORE_CHANGED, NULL);
+   copies = copies_of(use.exp, "replaced", pattern, &holding);
+   settings->bools.menu_show_confirm = false;
+   row_ok("use_this_save_no_confirm", use.chosen);
+   settings->bools.menu_show_confirm = was;
+   check(menu_st->dialog_st.confirm_cmd == CMD_EVENT_NONE, __LINE__,
+         "use_this_save_no_confirm: a confirm dialog");
+   use_run(use.loads + 1);
+   use_done_check("use_this_save_no_confirm", copies, pattern);
+   check(!use_failed, __LINE__, "use_this_save_no_confirm: %u notices",
+         use_failed);
+   menu_entries_flush_stack(NULL, 0);
+   use_end();
+   printf("[%s] use_this_save_no_confirm\n",
+         failures == before ? "ok" : "FAIL");
 }
 
 static void lane_use_this_save_fails(void)
@@ -1331,6 +1448,50 @@ static void lane_use_this_save_state_refused(void)
    free(was);
    use_end();
    printf("[%s] use_this_save_state_refused\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* OK on a found state's row: no dialog, nothing chosen, E as it was
+ * [D-ND1 b] */
+static void lane_found_state_row_inert(void)
+{
+   unsigned i;
+   char cand[PATH_MAX_LENGTH];
+   char state[PATH_MAX_LENGTH];
+   void *was                  = NULL;
+   int64_t was_len            = 0;
+   unsigned before            = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   fill_pathname_join(use.exp, saves_dir, "inert.srm", sizeof(use.exp));
+   file_put(cand, other_saves, "inert", "srm");
+   file_put(state, other_states, "inert", "state");
+   fill_pathname_join(use.calls, lane_dir, "calls", sizeof(use.calls));
+   env_set("SAVE_E2E_CALLS", use.calls);
+   session_start("inert", use.bin);
+   filestream_read_file(use.exp, &was, &was_len);
+   use_failed  = 0;
+   use_selects = 0;
+   if (row_ok("found_state_row_inert", state))
+   {
+      check(   menu_st->dialog_st.confirm_cmd == CMD_EVENT_NONE
+            && menu_st->dialog_st.pending_cmd == CMD_EVENT_NONE, __LINE__,
+            "found_state_row_inert: a confirm dialog");
+      check(!use_selects, __LINE__, "found_state_row_inert: chosen");
+      for (i = 0; i < 30; i++)
+         iterate_once();
+      queue_wait();
+      check(was ? file_is(use.exp, was, was_len) : !path_is_valid(use.exp),
+            __LINE__, "found_state_row_inert: E changed");
+      check(   calls_of("unload") == 0 && !use_failed
+            && !runloop_state_get_ptr()->save_load_hold, __LINE__,
+            "found_state_row_inert: unload %u, %u notices, hold %u",
+            calls_of("unload"), use_failed,
+            runloop_state_get_ptr()->save_load_hold);
+   }
+   free(was);
+   menu_entries_flush_stack(NULL, 0);
+   use_end();
+   printf("[%s] found_state_row_inert\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -1772,12 +1933,15 @@ static const struct
    LANE(sections_and_rows),
    LANE(list_shrinks_while_open),
    LANE(use_this_save),
+   LANE(use_this_save_cancel),
+   LANE(use_this_save_no_confirm),
    LANE(use_this_save_fails),
    LANE(use_this_save_backup_fails),
    LANE(use_this_save_chosen_gone),
    LANE(use_this_save_chosen_pruned),
    LANE(use_this_save_pruned_write_fails),
    LANE(use_this_save_state_refused),
+   LANE(found_state_row_inert),
    LANE(use_this_save_twice),
    LANE(use_this_save_unpaused),
    LANE(use_this_save_autosave),
