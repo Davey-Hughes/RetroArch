@@ -958,6 +958,13 @@ static void vfs_slow_arm(const char *path, bool write)
    retro_atomic_store_release_int(&vfs_slow_on, 1);
 }
 
+/* A load waits for a Use This Save job */
+static bool load_waits(void)
+{
+   return (runloop_state_get_ptr()->save_load_hold
+         & SAVE_LOAD_HOLD_USE_JOB) != 0;
+}
+
 /* The job reached the armed open; true at once without a task thread */
 static bool vfs_slow_wait(void)
 {
@@ -1073,7 +1080,8 @@ static void use_end(void)
 }
 
 /* Passes until the core loaded @loads times in all or a Use This Save
- * failed: 600 at most, not counting those that wait on a task; write
+ * failed: 600 at most, not counting those that wait on a task or on
+ * the hold (10 s of those); write
  * opens of E counted from the first pass E holds B, core frames until
  * the unload */
 static void use_run(unsigned loads)
@@ -1092,7 +1100,10 @@ static void use_run(unsigned loads)
       if (     !retro_atomic_load_acquire_int(&vfs_watch_on)
             && file_holds(use.exp, changed))
          retro_atomic_store_release_int(&vfs_watch_on, 1);
-      if (!queue_empty() && waits < 10000)
+      /* Held, the job may wait for an autosave writer's interval */
+      if (     (   !queue_empty()
+                || (runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
+            && waits < 10000)
       {
          retro_sleep(1);
          waits++;
@@ -1390,8 +1401,9 @@ static void lane_use_this_save_autosave(void)
    use_unpaused("use_this_save_autosave", "use_autosave", 1);
 }
 
-/* Closed in the frame after the command: no relaunch, no hold, and the
- * next load's auto-load runs */
+/* Closed in the frame after the command: no relaunch, no hold; opened
+ * again, no state loads over B when the job wrote it, else the auto
+ * state loads */
 static void lane_use_this_save_close_while_job(void)
 {
    unsigned i, holding;
@@ -1420,11 +1432,47 @@ static void lane_use_this_save_close_while_job(void)
          "E %s B, %u replaced copies hold A", is_b ? "holds" : "is not",
          holding);
    session_start("use_close", use.bin);
-   check(calls_of("unserialize") == use.unserializes + 1, __LINE__,
+   check(calls_of("unserialize") == use.unserializes + (is_b ? 0 : 1),
+         __LINE__,
          "use_this_save_close_while_job: %u state loads (%u before)",
          calls_of("unserialize"), use.unserializes);
    use_end();
    printf("[%s] use_this_save_close_while_job\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Closed during the job, which then ends; the same content opened
+ * again: no old .state.auto over B, and its close keeps B */
+static void lane_use_this_save_reopen_after_job(void)
+{
+   const unsigned char *sram = NULL;
+   unsigned before           = failures;
+   use_start("use_reopen", SAVE_BACKUP_CORE_CHANGED, NULL);
+   vfs_slow_arm(use.exp, false);
+   save_find_use_select(use.chosen);
+   use_command();
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_reopen_after_job: the job never read E");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   queue_wait();
+   check(file_holds(use.exp, changed) && calls_of("load") == use.loads,
+         __LINE__, "use_this_save_reopen_after_job: E %s B, %u loads",
+         file_holds(use.exp, changed) ? "holds" : "is not", calls_of("load"));
+   session_start("use_reopen", use.bin);
+   sram = (const unsigned char*)runloop_state_get_ptr()->current_core
+      .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   check(calls_of("unserialize") == use.unserializes, __LINE__,
+         "use_this_save_reopen_after_job: %u state loads (%u before)",
+         calls_of("unserialize"), use.unserializes);
+   check(sram && !memcmp(sram, changed, SRM_SIZE), __LINE__,
+         "use_this_save_reopen_after_job: the session did not load B");
+   session_close();
+   check(file_holds(use.exp, changed), __LINE__,
+         "use_this_save_reopen_after_job: E does not hold B after its close");
+   use_end();
+   printf("[%s] use_this_save_reopen_after_job\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -1508,7 +1556,6 @@ static void lane_use_this_save_cancelled(void)
 static void lane_use_this_save_reload_during_job(void)
 {
    content_ctx_info_t info;
-   unsigned i;
    const unsigned char *sram = NULL;
    unsigned before           = failures;
    use_start("use_reload", SAVE_BACKUP_CORE_CHANGED, NULL);
@@ -1531,8 +1578,11 @@ static void lane_use_this_save_reload_during_job(void)
    path_set(RARCH_PATH_CORE, core_path);
    check(task_push_load_content_with_core(use.bin, &info, CORE_TYPE_PLAIN,
          NULL, NULL), __LINE__, "use_this_save_reload_during_job: no load");
-   for (i = 0; i < 100 && !content_running(); i++)
-      runloop_iterate();
+   run_until(load_waits);
+   check(load_waits() && runloop_state_get_ptr()->save_find_due, __LINE__,
+         "use_this_save_reload_during_job: the load does not wait (hold %u, "
+         "discovery due %d)", runloop_state_get_ptr()->save_load_hold,
+         runloop_state_get_ptr()->save_find_due);
    retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
    run_until(session_ready);
    queue_wait();
@@ -1732,6 +1782,7 @@ static const struct
    LANE(use_this_save_unpaused),
    LANE(use_this_save_autosave),
    LANE(use_this_save_close_while_job),
+   LANE(use_this_save_reopen_after_job),
    LANE(use_this_save_next_launch),
    LANE(use_this_save_sync_held),
    LANE(use_this_save_cancelled),

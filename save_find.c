@@ -129,9 +129,11 @@ struct save_find_use
 static struct save_find_use *save_find_use_due;
 /* A job pushed whose callback has not run */
 static bool save_find_use_out;
-/* The reload whose auto state load is skipped: its gen and content */
+/* Armed when a job wrote its file: the first content load after it
+ * takes it (gen), and when of this content loads no state over it */
 static char *save_find_skip_content;
 static unsigned save_find_skip_gen;
+static bool save_find_skip_taken;
 
 enum save_find_phase
 {
@@ -2218,6 +2220,16 @@ static void save_find_use_handler(retro_task_t *task)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+/* The first content load from here, or with @now the one running, gets
+ * the chosen save with no state over it when it is of @content */
+static void save_find_use_arm(const char *content, bool now)
+{
+   free(save_find_skip_content);
+   save_find_skip_content = strdup(content);
+   save_find_skip_taken   = now;
+   save_find_skip_gen     = runloop_state_get_ptr()->save_load_gen;
+}
+
 static void save_find_use_callback(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -2232,20 +2244,19 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
    if (     u->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
    {
-      /* A load waited for the file: the same content gets the chosen
-       * save with no state over it */
+      /* A load waited for the file: it is the next load */
       if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_USE_JOB)
       {
          if (     u->ok
                && string_is_equal(u->content, path_get(RARCH_PATH_CONTENT)))
          {
-            free(save_find_skip_content);
-            save_find_skip_content       = strdup(u->content);
-            save_find_skip_gen           = runloop_st->save_load_gen;
+            save_find_use_arm(u->content, true);
             runloop_st->entry_state_slot = -1;
          }
          runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
       }
+      else if (u->ok)
+         save_find_use_arm(u->content, false);
       return;
    }
    if (!u->ok)
@@ -2253,6 +2264,7 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
       save_find_use_failed(u);
       return;
    }
+   save_find_use_arm(u->content, false);
    /* A quit's: the chosen bytes are in place, held until the close */
    if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
    {
@@ -2260,11 +2272,9 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
             "relaunched.\n", u->chosen, u->expected);
       return;
    }
-   free(save_find_skip_content);
-   save_find_skip_gen = u->gen + 1;
 #ifdef HAVE_MENU
    memset(&info, 0, sizeof(info));
-   if (     (save_find_skip_content = strdup(u->content))
+   if (     save_find_skip_content
          && task_push_load_content_with_new_core_from_menu(u->core,
             u->content, &info, CORE_TYPE_PLAIN, NULL, NULL))
       return;
@@ -2322,10 +2332,22 @@ bool save_find_use_running(void)
 
 bool save_find_use_reload(void)
 {
-   return    save_find_skip_content
-          && save_find_skip_gen == runloop_state_get_ptr()->save_load_gen
-          && string_is_equal(save_find_skip_content,
-                path_get(RARCH_PATH_CONTENT));
+   unsigned gen = runloop_state_get_ptr()->save_load_gen;
+   if (!save_find_skip_content)
+      return false;
+   if (!save_find_skip_taken)
+   {
+      save_find_skip_taken = true;
+      save_find_skip_gen   = gen;
+   }
+   if (     save_find_skip_gen == gen
+         && string_is_equal(save_find_skip_content,
+               path_get(RARCH_PATH_CONTENT)))
+      return true;
+   /* Another content's load, or a later one */
+   free(save_find_skip_content);
+   save_find_skip_content = NULL;
+   return false;
 }
 
 bool save_find_use_skip_auto_load(void)

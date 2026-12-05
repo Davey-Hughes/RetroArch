@@ -7212,8 +7212,10 @@ static bool event_init_content(
    if (save_find_use_running())
       runloop_save_load_hold(SAVE_LOAD_HOLD_USE_JOB);
 
-   /* After the sync, which may bring the missing saves */
-   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC)
+   /* After the sync, which may bring the missing saves, or the job, so
+    * nothing found is copied over or under the save it writes */
+   if (runloop_st->save_load_hold
+         & (SAVE_LOAD_HOLD_CLOUD_SYNC | SAVE_LOAD_HOLD_USE_JOB))
       runloop_st->save_find_due = true;
    else
       runloop_save_find_start(runloop_st);

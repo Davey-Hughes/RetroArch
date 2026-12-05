@@ -129,7 +129,9 @@ bool save_find_use(void);
 void save_find_use_check(void);
 /* A Use This Save job is pushed and its callback has not run */
 bool save_find_use_running(void);
-/* This content load follows a Use This Save */
+/* Each content load's (event_init_content()): it is the first since a
+ * Use This Save wrote its file, and of that content. Any other load
+ * clears it. */
 bool save_find_use_reload(void);
 /* command_event_load_auto_state(): this load follows a Use This Save;
  * true once, for that load only */
