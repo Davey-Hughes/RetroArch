@@ -1756,6 +1756,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
    size_t i, j;
    char shown[128];
    unsigned count                   = 0;
+   bool offered                     = false;
    const struct save_found_list *f  = save_find_found();
    const struct save_listed_list *l = save_find_listed();
    size_t num_listed                = l ? l->num : 0;
@@ -1768,6 +1769,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
       const struct save_found *row = &f->found[i];
       if (row->flags & SAVE_FOUND_COPIED)
          continue;
+      offered = true;
       /* Shown once, under Backups or Unsaved */
       for (j = 0; j < num_listed; j++)
          if (save_files_path_equal(row->path, l->rows[j].path))
@@ -1793,12 +1795,22 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                (row->flags & SAVE_FOUND_LIKELY) != 0))
          count++;
    }
-   if (count && menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH),
-            MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH_STR,
-            MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH,
-            MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
-      count++;
+   /* Start Fresh declines every offered row, also those shown under
+    * Backups or Unsaved: then it is the section's only row */
+   if (offered)
+   {
+      if (!count && menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
+               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+               0, 0, NULL))
+         count++;
+      if (menu_entries_append(list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH),
+               MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH_STR,
+               MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH,
+               MENU_SETTING_ACTION_SAVE_START_FRESH, 0, 0, NULL))
+         count++;
+   }
 
    for (i = 0; alt && i < num_listed; i++)
    {

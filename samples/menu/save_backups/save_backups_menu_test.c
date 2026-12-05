@@ -2028,9 +2028,10 @@ static bool start_fresh_ok(const char *lane, size_t rows)
    return true;
 }
 
-/* After Start Fresh, the open list: no found row, no Start Fresh, no
- * Found Elsewhere; nothing offered */
-static void fresh_gone_check(const char *lane)
+/* After Start Fresh, the open list: no Start Fresh, no Found
+ * Elsewhere, nothing offered; fresh's rows gone, or with @listed still
+ * shown, under Backups */
+static void fresh_gone_check(const char *lane, bool listed)
 {
    size_t i, j;
    const char *label          = NULL;
@@ -2045,13 +2046,16 @@ static void fresh_gone_check(const char *lane)
       bool found = string_is_equal(list->list[i].label, START_FRESH_LABEL)
          || string_is_equal(list->list[i].path,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND));
-      for (j = 0; j < fresh.num && j < FRESH_MAX; j++)
+      for (j = 0; !listed && j < fresh.num && j < FRESH_MAX; j++)
          if (string_is_equal(list->list[i].label, fresh.path[j]))
             found = true;
       check(!found, __LINE__, "%s: row %u \"%s\" (%s) still listed", lane,
             (unsigned)i, list->list[i].path, list->list[i].label);
    }
-   check(!save_find_found() && !save_find_count(), __LINE__,
+   for (j = 0; listed && j < fresh.num && j < FRESH_MAX; j++)
+      check(row_of(list, fresh.path[j]) >= 0, __LINE__,
+            "%s: %s no longer listed", lane, fresh.path[j]);
+   check(!save_find_found() && (listed || !save_find_count()), __LINE__,
          "%s: %u found, %u rows counted", lane,
          save_find_found() ? (unsigned)save_find_found()->num : 0,
          (unsigned)save_find_count());
@@ -2079,7 +2083,7 @@ static void lane_start_fresh_row(void)
    check(fresh_offered() == 2, __LINE__, "start_fresh_row: %u offered",
          (unsigned)fresh.num);
    if (start_fresh_ok("start_fresh_row", 2))
-      fresh_gone_check("start_fresh_row");
+      fresh_gone_check("start_fresh_row", false);
    menu_entries_flush_stack(NULL, 0);
    session_close();
    declined = fresh_declined(rec, &num);
@@ -2124,7 +2128,7 @@ static void lane_start_fresh_no_save_file(void)
          && string_is_equal(fresh.path[0], state), __LINE__,
          "start_fresh_no_save_file: %u offered", (unsigned)fresh.num);
    if (start_fresh_ok("start_fresh_no_save_file", 1))
-      fresh_gone_check("start_fresh_no_save_file");
+      fresh_gone_check("start_fresh_no_save_file", false);
    menu_entries_flush_stack(NULL, 0);
    session_close();
    declined = fresh_declined(rec, &num);
@@ -2167,7 +2171,7 @@ static void lane_start_fresh_blank_save(void)
    check(fresh_offered() == 1, __LINE__,
          "start_fresh_blank_save: %u offered", (unsigned)fresh.num);
    if (start_fresh_ok("start_fresh_blank_save", 1))
-      fresh_gone_check("start_fresh_blank_save");
+      fresh_gone_check("start_fresh_blank_save", false);
    menu_entries_flush_stack(NULL, 0);
    session_close();
    declined = fresh_declined(rec, &num);
@@ -2175,6 +2179,57 @@ static void lane_start_fresh_blank_save(void)
          "start_fresh_blank_save: the record declines %u, want 1; E %s",
          num, file_is(exp, blank, SRM_SIZE) ? "blank" : "changed");
    printf("[%s] start_fresh_blank_save\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* E missing with only its copies, in its backups folder: they are
+ * found, so the notice, and shown under Backups; Start Fresh alone
+ * under Found Elsewhere. Declined, the next launch tells nothing and
+ * Backups still lists them. */
+static void lane_start_fresh_copies_only(void)
+{
+   size_t j;
+   bool declined;
+   unsigned num = 0;
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   file_list_t *list;
+   unsigned before = failures;
+
+   file_put(exp, saves_dir, "fresh_copies", "srm");
+   copy_make(exp, SAVE_BACKUP_CORE_CHANGED);
+   filestream_delete(exp);
+   found_told = 0;
+   session_start("fresh_copies", bin);
+   check(save_backups_record_path(rec, sizeof(rec), exp) > 0, __LINE__,
+         "start_fresh_copies_only: no record path for %s", exp);
+   check(fresh_offered() == 1 && found_told == 1, __LINE__,
+         "start_fresh_copies_only: %u offered, %u notices",
+         (unsigned)fresh.num, found_told);
+   if (start_fresh_ok("start_fresh_copies_only", 0))
+      fresh_gone_check("start_fresh_copies_only", true);
+   menu_entries_flush_stack(NULL, 0);
+   session_close();
+   declined = fresh_declined(rec, &num);
+   check(declined, __LINE__,
+         "start_fresh_copies_only: the record declines %u, want 1", num);
+   /* The close wrote E; missing, the next launch searches */
+   filestream_delete(exp);
+
+   found_told = 0;
+   session_start("fresh_copies", bin);
+   check(!save_find_found() && !found_told, __LINE__,
+         "start_fresh_copies_only: %u found, %u notices",
+         save_find_found() ? (unsigned)save_find_found()->num : 0,
+         found_told);
+   list = backups_list();
+   for (j = 0; j < fresh.num && j < FRESH_MAX; j++)
+      check(row_of(list, fresh.path[j]) >= 0, __LINE__,
+            "start_fresh_copies_only: %s not under Backups", fresh.path[j]);
+   file_list_free(list);
+   session_close();
+   printf("[%s] start_fresh_copies_only\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -2293,6 +2348,7 @@ static const struct
    LANE(start_fresh_row),
    LANE(start_fresh_no_save_file),
    LANE(start_fresh_blank_save),
+   LANE(start_fresh_copies_only),
    LANE(start_fresh_survives_record_write)
 };
 

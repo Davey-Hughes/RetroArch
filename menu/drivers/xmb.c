@@ -4886,6 +4886,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_SETTING_ACTION_CLOSE:
       case MENU_SETTING_ACTION_CLOSE_HORIZONTAL:
       case MENU_SETTING_ACTION_DELETE_ENTRY:
+      case MENU_SETTING_ACTION_SAVE_START_FRESH:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CLOSE]);
       case MENU_SETTING_ACTION_SAVESTATE:
       case MENU_SETTING_ITEM_SAVE_BACKUP:

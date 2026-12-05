@@ -152,7 +152,7 @@ enum save_file_held
 /* save_file.record_due */
 enum save_record_due
 {
-   SAVE_RECORD_DUE     = (1 << 0), /* the main thread wrote the file since */
+   SAVE_RECORD_DUE     = (1 << 0), /* a record the close owes */
    SAVE_RECORD_WRITING = (1 << 1), /* claimed by the thread writing it */
    SAVE_RECORD_WRITTEN = (1 << 2), /* written this session */
    SAVE_RECORD_AGAIN   = (1 << 3)  /* rewrite once more */
