@@ -2333,8 +2333,17 @@ HELD_LANES = ('autosave_kill_mid_write', 'quit_after_held_state',
               'quit_during_unload', 'quit_during_unload_override',
               'unload_override_after_held', 'unload_bypass_after_held',
               'recovery_announced_after_write', 'find_hold_main_loop')
-# Lanes a build without threads cannot pass.
-THREAD_LANES = {'find_hold_main_loop'}
+# Lanes a build without threads cannot pass: most wait for the interval
+# autosave, which only a build with threads has.
+THREAD_LANES = {'find_hold_main_loop',
+                'archive_member_old_folder_item', 'archive_member_same_name',
+                'archive_member_same_name_7z', 'auto_load_ignored',
+                'load_after_held_state', 'owed_copy_fails_then_kill',
+                'quit_after_held_state', 'quit_during_unload',
+                'quit_during_unload_override', 'relative_default_config',
+                'relative_paths', 'symlink_save_kept',
+                'unload_after_held_state', 'unload_bypass_after_held',
+                'unload_override_after_held'}
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',
