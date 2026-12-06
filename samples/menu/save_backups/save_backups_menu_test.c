@@ -660,6 +660,23 @@ static void check_header(file_list_t *list, size_t i, enum msg_hash_enums text)
          list->list[i].path, list->list[i].type, sub, msg_hash_to_str(text));
 }
 
+/* The first @n chars of @a and @b name one path: a listing joins with
+ * '/' on Windows too (dir_list) */
+static bool same_path_n(const char *a, const char *b, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+   {
+      bool slash_a = a[i] == '/' || a[i] == '\\';
+      bool slash_b = b[i] == '/' || b[i] == '\\';
+      if (slash_a != slash_b || (!slash_a && a[i] != b[i]))
+         return false;
+      if (!a[i])
+         break;
+   }
+   return true;
+}
+
 /* Row @i names @path in its label slot and on the sublabel's first
  * line, @line2 on its second unless NULL; its shown label ends with
  * @end */
@@ -671,8 +688,9 @@ static void check_row(file_list_t *list, size_t i, const char *path,
    size_t len        = strlen(path);
    size_t end_len    = strlen(end);
    sublabel_of(list, i, sub, sizeof(sub));
-   check(   string_is_equal(list->list[i].label, path)
-         && !strncmp(sub, path, len) && sub[len] == '\n'
+   check(   list->list[i].label && strlen(list->list[i].label) == len
+         && same_path_n(list->list[i].label, path, len)
+         && same_path_n(sub, path, len) && sub[len] == '\n'
          && (!line2 || string_is_equal(sub + len + 1, line2))
          && strlen(shown) >= end_len
          && string_is_equal(shown + strlen(shown) - end_len, end),
