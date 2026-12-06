@@ -1637,7 +1637,7 @@ static void test_target_hdr(void)
    CHECK(h.stock_rect_hdr != vk.pipelines.stock_rect_hdr);
    CHECK(vulkan_views_target_premult(&vk, ten) != VK_NULL_HANDLE);
    CHECK(vulkan_views_target_stock(&vk, ten) != VK_NULL_HANDLE);
-   CHECK(pipes_made == 5 && modules_live == 0);
+   CHECK(pipes_made == 6 && modules_live == 0);
 
    /* Asked again: the same, nothing made */
    memset(&h2, 0, sizeof(h2));
@@ -1645,7 +1645,7 @@ static void test_target_hdr(void)
    CHECK(h2.clear == h.clear && h2.keep == h.keep
          && h2.hdr_opaque == h.hdr_opaque && h2.hdr == h.hdr
          && h2.stock_rect_hdr == h.stock_rect_hdr);
-   CHECK(passes_made == 2 && pipes_made == 5);
+   CHECK(passes_made == 2 && pipes_made == 6);
 
    /* The main window's format: its own */
    CHECK(vulkan_views_target_hdr(&vk, context.swapchain_format, &h2));
@@ -1653,23 +1653,23 @@ static void test_target_hdr(void)
          && h2.hdr_opaque == vk.pipelines.hdr_opaque
          && h2.hdr == vk.pipelines.hdr
          && h2.stock_rect_hdr == vk.pipelines.stock_rect_hdr);
-   CHECK(passes_made == 2 && pipes_made == 5);
+   CHECK(passes_made == 2 && pipes_made == 6);
 
    /* Freed with the slot, LOAD twin included; made anew when asked */
    vulkan_views_targets_free(&vk);
-   CHECK(passes_destroyed == 2 && pipes_destroyed == 5);
+   CHECK(passes_destroyed == 2 && pipes_destroyed == 6);
    CHECK(vulkan_views_target_hdr(&vk, ten, &h2));
-   CHECK(passes_made == 4 && pipes_made == 10 && hdr_pipes_made == 6);
+   CHECK(passes_made == 4 && pipes_made == 12 && hdr_pipes_made == 6);
    CHECK(h2.keep != VK_NULL_HANDLE && h2.hdr_opaque != VK_NULL_HANDLE
          && h2.hdr != VK_NULL_HANDLE && h2.stock_rect_hdr != VK_NULL_HANDLE);
    vulkan_views_targets_free(&vk);
-   CHECK(passes_destroyed == 4 && pipes_destroyed == 10);
+   CHECK(passes_destroyed == 4 && pipes_destroyed == 12);
 
    /* Without HDR support */
    context.flags = 0;
    CHECK(!vulkan_views_target_hdr(&vk, ten, &h2));
    CHECK(!vulkan_views_target_hdr(&vk, context.swapchain_format, &h2));
-   CHECK(passes_made == 4 && pipes_made == 10);
+   CHECK(passes_made == 4 && pipes_made == 12);
 
    /* The second hdr.frag pipeline fails */
    context.flags  = VK_CTX_FLAG_HDR_SUPPORT;
@@ -1685,9 +1685,9 @@ static void test_target_hdr(void)
             && slot->hdr == VK_NULL_HANDLE
             && slot->stock_rect_hdr == VK_NULL_HANDLE);
    CHECK(passes_made == 6 && passes_destroyed == 5);
-   CHECK(pipes_made == 13 && pipes_destroyed == 11 && modules_live == 0);
+   CHECK(pipes_made == 16 && pipes_destroyed == 13 && modules_live == 0);
    vulkan_views_targets_free(&vk);
-   CHECK(passes_destroyed == 6 && pipes_destroyed == 13);
+   CHECK(passes_destroyed == 6 && pipes_destroyed == 16);
 
    /* stock_rect_hdr alone fails: the rest, and it is not tried again
     * until the slot is freed */
@@ -1697,13 +1697,13 @@ static void test_target_hdr(void)
    CHECK(h2.keep != VK_NULL_HANDLE && h2.hdr_opaque != VK_NULL_HANDLE
          && h2.hdr != VK_NULL_HANDLE
          && h2.stock_rect_hdr == VK_NULL_HANDLE);
-   CHECK(passes_made == 8 && pipes_made == 17 && modules_live == 0);
+   CHECK(passes_made == 8 && pipes_made == 21 && modules_live == 0);
    fail_stock_hdr = false;
    CHECK(vulkan_views_target_hdr(&vk, ten, &h2)
          && h2.stock_rect_hdr == VK_NULL_HANDLE);
-   CHECK(passes_made == 8 && pipes_made == 17);
+   CHECK(passes_made == 8 && pipes_made == 21);
    vulkan_views_targets_free(&vk);
-   CHECK(passes_destroyed == 8 && pipes_destroyed == 17);
+   CHECK(passes_destroyed == 8 && pipes_destroyed == 21);
 }
 
 /* stock_rect_hdr for an output in @format: the main window's in its
@@ -1734,11 +1734,11 @@ static void test_target_stock_hdr(void)
    /* A views slot whose HDR pass was not asked for */
    CHECK(vulkan_views_target_pass(&vk, fp16, true) != VK_NULL_HANDLE);
    CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == VK_NULL_HANDLE);
-   CHECK(passes_made == 1 && pipes_made == 2);
+   CHECK(passes_made == 1 && pipes_made == 3);
 
    memset(&h, 0, sizeof(h));
    CHECK(vulkan_views_target_hdr(&vk, fp16, &h));
-   CHECK(passes_made == 2 && pipes_made == 5);
+   CHECK(passes_made == 2 && pipes_made == 6);
    CHECK(h.stock_rect_hdr != VK_NULL_HANDLE
          && h.stock_rect_hdr != vk.pipelines.stock_rect_hdr);
    CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == h.stock_rect_hdr);
@@ -1746,11 +1746,11 @@ static void test_target_stock_hdr(void)
          == vk.pipelines.stock_rect_hdr);
    CHECK(vulkan_views_target_stock_hdr(&vk, VK_FORMAT_B8G8R8A8_UNORM)
          == VK_NULL_HANDLE);
-   CHECK(passes_made == 2 && pipes_made == 5 && modules_live == 0);
+   CHECK(passes_made == 2 && pipes_made == 6 && modules_live == 0);
 
    vulkan_views_targets_free(&vk);
    CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == VK_NULL_HANDLE);
-   CHECK(passes_made == 2 && pipes_made == 5);
+   CHECK(passes_made == 2 && pipes_made == 6);
 }
 
 /* A swapchain rebuild remakes a screen window's output, also when the
