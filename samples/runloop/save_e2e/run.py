@@ -2343,7 +2343,7 @@ THREAD_LANES = {'find_hold_main_loop',
                 'quit_during_unload_override', 'relative_default_config',
                 'relative_paths', 'symlink_save_kept',
                 'unload_after_held_state', 'unload_bypass_after_held',
-                'unload_override_after_held'}
+                'unload_override_after_held', 'use_this_save'}
 # Lanes that need Windows, and the ones Windows cannot run.
 WINDOWS_LANES = {'windows_locked_close'}
 POSIX_LANES = {'autosave_full_disk', 'autosave_kill_mid_write',

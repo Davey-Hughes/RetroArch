@@ -1723,7 +1723,8 @@ static unsigned menu_displaylist_parse_core_backup_list(
 }
 
 /* Row @path, shown as @shown, its sublabel in 'alt' from @alt's
- * buffer: "<path>\n<size> B[, <time>][, <core>][, Likely match]" */
+ * buffer: the path, then on a second line "<size> B, <time>, <core>,
+ * Likely match", each part only where it applies */
 static bool menu_displaylist_parse_save_row(file_list_t *list,
       char *alt, size_t len, const char *shown, const char *path,
       unsigned type, int64_t size, const char *time, const char *core,
@@ -1758,6 +1759,17 @@ static bool menu_displaylist_parse_save_row(file_list_t *list,
    return true;
 }
 
+/* Found Elsewhere's header, while the list has no row */
+static void menu_displaylist_parse_save_found_header(file_list_t *list,
+      unsigned *count)
+{
+   if (!*count && menu_entries_append(list,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
+            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
+            0, 0, NULL))
+      (*count)++;
+}
+
 /* Save Backups: a header for each section with rows, then its rows,
  * from the cached lists (no file I/O) */
 static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
@@ -1785,11 +1797,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
             break;
       if (j < num_listed)
          continue;
-      if (!count && menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
-               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
-               0, 0, NULL))
-         count++;
+      menu_displaylist_parse_save_found_header(list, &count);
       /* Its folder's name */
       end  = path_basename_nocompression(row->path);
       while (end > row->path && PATH_CHAR_IS_SLASH(end[-1]))
@@ -1808,11 +1816,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
     * Backups or Unsaved: then no found row is above it */
    if (offered)
    {
-      if (!count && menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
-               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
-               0, 0, NULL))
-         count++;
+      menu_displaylist_parse_save_found_header(list, &count);
       if (menu_entries_append(list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_START_FRESH),
                MENU_ENUM_LABEL_SAVE_BACKUPS_START_FRESH_STR,

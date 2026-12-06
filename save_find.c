@@ -347,7 +347,7 @@ static void save_find_listed_free(struct save_listed_list *l)
    memset(l, 0, sizeof(*l));
 }
 
-/* C2's offered rows not in the listing, and the listing's */
+/* Discovery's offered rows not in the listing, and the listing's */
 static void save_find_recount(void)
 {
    size_t i, j;
@@ -1760,8 +1760,8 @@ bool task_push_save_find(struct save_find_input *in)
 }
 
 /* The listing: each session file's copies and recovery files, then
- * part 1's state_undo folder; as C2's listing, one folder listed a
- * call, then one file found there stat'ed a call */
+ * the old state_undo folder; as discovery's listing, one folder listed
+ * a call, then one file found there stat'ed a call */
 struct save_find_list_state
 {
    struct save_list_input *in;
@@ -2193,25 +2193,37 @@ static void save_find_use_free(struct save_find_use *u)
    free(u);
 }
 
-/* MSG_SAVE_USE_FAILED on screen, both files in the log */
+/* MSG_SAVE_USE_FAILED on screen, or with @moved the folder the old
+ * auto state went to; both files in the log */
 static void save_find_use_notice(const char *why, const char *chosen,
-      const char *expected)
+      const char *expected, const char *moved)
 {
-   const char *_msg = msg_hash_to_str(MSG_SAVE_USE_FAILED);
+   char msg[256];
    RARCH_ERR("[Save] Couldn't use \"%s\" for \"%s\": %s.\n",
          chosen ? chosen : "", expected ? expected : "", why);
-   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+   if (moved)
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_SAVE_USE_FAILED_STATE_MOVED), moved);
+   else
+      strlcpy(msg, msg_hash_to_str(MSG_SAVE_USE_FAILED), sizeof(msg));
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
-/* Before the unload: the session runs on as it was */
+/* Before the unload: the session runs on as it was, but for an auto
+ * state already set aside */
 static void save_find_use_failed(const struct save_find_use *u)
 {
+   char *name = NULL;
+   char *dir  = u->state_kept ? strdup(u->state_kept) : NULL;
    runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
    if (u->kept)
       RARCH_LOG("[Save] \"%s\" kept as \"%s\".\n", u->chosen, u->kept);
+   if (dir && (name = (char*)path_basename_nocompression(dir)) > dir)
+      name[-1] = '\0';
    save_find_use_notice(u->error ? u->error : "out of memory", u->chosen,
-         u->expected);
+         u->expected, dir ? dir : u->state_kept);
+   free(dir);
 }
 
 bool save_find_use(void)
@@ -2276,7 +2288,7 @@ bool save_find_use(void)
       why = "out of memory";
    if (why)
    {
-      save_find_use_notice(why, path, expected);
+      save_find_use_notice(why, path, expected, NULL);
       save_find_use_free(u);
       free(expected);
       free(path);

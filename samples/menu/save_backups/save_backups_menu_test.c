@@ -4,7 +4,8 @@
  * boots the frontend on the null drivers from a config in the run dir,
  * with save_e2e_core and an "Other Core" of the same system installed.
  * Each lane keeps its content in a folder of its own, under names no
- * other lane uses. Every file call the main thread makes is counted.
+ * other lane uses. Every file call the main thread makes through the
+ * VFS is counted.
  *
  * Lanes:
  *  entry_shown_when_needed  the Quick Menu lists Save Backups for a
@@ -26,6 +27,8 @@
  *          written, nothing else writing the save until the relaunch,
  *          and no old state over it at any later load; or on a refusal
  *          or a failure the session as it was with one notice.
+ *  found_state_row_inert  OK on a state found elsewhere: no dialog,
+ *          nothing chosen, the save as it was.
  *  start_fresh*  Start Fresh after the found rows: each declined in
  *          the expected file's record, which the session's own record
  *          writes keep, and offered again only once it changed.
@@ -144,6 +147,23 @@ static void env_set(const char *name, const char *value)
 static unsigned notices;
 static unsigned use_failed;
 static unsigned found_told;
+/* The last Use This Save failure's text */
+static char use_notice[1024];
+
+/* @msg is MSG_SAVE_USE_FAILED_STATE_MOVED's, its folder copied to @dir */
+static bool use_notice_moved(const char *msg, char *dir, size_t len)
+{
+   const char *fmt = msg_hash_to_str(MSG_SAVE_USE_FAILED_STATE_MOVED);
+   const char *s   = strstr(fmt, "%s");
+   size_t pre      = s ? (size_t)(s - fmt) : 0;
+   size_t post     = s ? strlen(s + 2) : 0;
+   size_t _len     = strlen(msg);
+   if (     !s || _len <= pre + post || strncmp(msg, fmt, pre)
+         || !string_is_equal(msg + _len - post, s + 2))
+      return false;
+   strlcpy(dir, msg + pre, MIN(len, _len - pre - post + 1));
+   return true;
+}
 
 void __real_runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -153,9 +173,14 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category)
 {
+   char dir[PATH_MAX_LENGTH];
    notices++;
-   if (msg && string_is_equal(msg, msg_hash_to_str(MSG_SAVE_USE_FAILED)))
+   if (msg && (   string_is_equal(msg, msg_hash_to_str(MSG_SAVE_USE_FAILED))
+               || use_notice_moved(msg, dir, sizeof(dir))))
+   {
       use_failed++;
+      strlcpy(use_notice, msg, sizeof(use_notice));
+   }
    if (msg && string_is_equal(msg,
             msg_hash_to_str(MSG_SAVES_FOUND_ELSEWHERE)))
       found_told++;
@@ -680,8 +705,13 @@ static bool same_path_n(const char *a, const char *b, size_t n)
    size_t i;
    for (i = 0; i < n; i++)
    {
+#ifdef _WIN32
       bool slash_a = a[i] == '/' || a[i] == '\\';
       bool slash_b = b[i] == '/' || b[i] == '\\';
+#else
+      bool slash_a = a[i] == '/';
+      bool slash_b = b[i] == '/';
+#endif
       if (slash_a != slash_b || (!slash_a && a[i] != b[i]))
          return false;
       if (!a[i])
@@ -1513,8 +1543,13 @@ static void lane_use_this_save_no_confirm(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* E's write refused after the old .state.auto went aside: the notice
+ * names the folder it is in */
 static void lane_use_this_save_fails(void)
 {
+   unsigned kept;
+   char dir[PATH_MAX_LENGTH];
+   char told[PATH_MAX_LENGTH];
    unsigned before = failures;
    use_start("use_fails", SAVE_BACKUP_CORE_CHANGED, NULL);
    vfs_refuse_set(use.exp, "", "");
@@ -1522,6 +1557,15 @@ static void lane_use_this_save_fails(void)
    use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_fails", pattern, SRM_SIZE);
+   save_backups_place_dir(dir, sizeof(dir), use.state,
+         SAVE_BACKUPS_PLACE_COPIES, true);
+   check(   !path_is_valid(use.state)
+         && state_copies(use.state, NULL, 0, &kept) == 1
+         && use_notice_moved(use_notice, told, sizeof(told))
+         && save_files_path_equal(told, dir), __LINE__,
+         "use_this_save_fails: .state.auto %s, notice \"%s\"; want it "
+         "moved to %s", path_is_valid(use.state) ? "there" : "gone",
+         use_notice, dir);
    use_end();
    printf("[%s] use_this_save_fails\n", failures == before ? "ok" : "FAIL");
 }
@@ -1544,6 +1588,10 @@ static void lane_use_this_save_backup_fails(void)
    use_command();
    use_run(use.loads + 1);
    use_failed_check("use_this_save_backup_fails", pattern, SRM_SIZE);
+   check(   path_is_valid(use.state)
+         && string_is_equal(use_notice, msg_hash_to_str(MSG_SAVE_USE_FAILED)),
+         __LINE__, "use_this_save_backup_fails: .state.auto %s, notice "
+         "\"%s\"", path_is_valid(use.state) ? "there" : "gone", use_notice);
    for (i = 0; i < 3; i++)
    {
       folder_sig(dirs[i], use_sigs[1][i], sizeof(use_sigs[1][i]));

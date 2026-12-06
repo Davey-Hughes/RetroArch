@@ -37,8 +37,10 @@
  *      reads as owned.  A false negative here is the data loss.  Save
  *      items' files are owned too, and a departed item's until its
  *      last image is written; while the load is held for a sync, only
- *      the files a core writes itself are.  A Use This Save job's file
- *      is owned until its callback, with or without content.
+ *      the files a core writes itself are, and while discovery or a Use
+ *      This Save job holds it, the session's save files too.  A Use
+ *      This Save job's file is owned until its callback, with or
+ *      without content.
  *
  *   2. file_list_search() resolves a full portable manifest key to its
  *      own entry even where a longer key shares it as a prefix.  The
@@ -72,7 +74,8 @@ static char name_savestate[64] = "/home/u/states/foo.state";
 enum
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
-   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1)
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
+   SAVE_LOAD_HOLD_REPLACED   = (1 << 2)
 };
 static unsigned save_load_hold = 0;
 /* Stand in for a registered item's file, one the core writes itself,
@@ -109,7 +112,8 @@ static bool content_savefile_is_live(const char *path)
       return true;
    if (save_load_hold)
    {
-      if (save_load_hold & SAVE_LOAD_HOLD_DISCOVERY)
+      if (save_load_hold
+            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED))
       {
          if (save_items_path_is_live(path))
             return true;
@@ -246,6 +250,13 @@ static void test_items_and_hold(void)
          "discovery: a save item's file is owned");
    check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
          "discovery: the auto state is not owned");
+   save_load_hold = SAVE_LOAD_HOLD_REPLACED;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "Use This Save: save RAM is owned, the job writes it");
+   check(content_savefile_is_live(item_file),
+         "Use This Save: a save item's file is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "Use This Save: the auto state is not owned");
    save_load_hold = 0;
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "save RAM is owned once the hold ends");
@@ -260,10 +271,10 @@ static void test_items_and_hold(void)
    replacing_file  = "/home/u/saves/foo.srm";
    check(content_savefile_is_live("/home/u/SAVES/foo.srm"),
          "a Use This Save job's file is owned with no content");
-   save_load_hold  = true;
+   save_load_hold  = SAVE_LOAD_HOLD_CLOUD_SYNC;
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "held: a Use This Save job's file is owned");
-   save_load_hold  = false;
+   save_load_hold  = 0;
    replacing_file  = NULL;
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "the job's file is released at its callback");

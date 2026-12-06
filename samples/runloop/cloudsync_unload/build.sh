@@ -8,8 +8,9 @@
 # server; cloud_sync_begin, so a real sync task can be held in
 # flight; runloop_msg_queue_push, so a lane can read the notice a
 # command shows; and filestream_write_file_atomic_synced, so a Use
-# This Save job's write can be held.  The cores it loads are built here too: sram_core.so,
-# and save_ordering's save_core.so, whose saves are save items.
+# This Save job's write can be held.  The cores it loads are built
+# here too: sram_core.so, and save_ordering's save_core.so, whose
+# saves are save items.
 #
 # Requires a completed NON-Qt build, from the repo root:
 #

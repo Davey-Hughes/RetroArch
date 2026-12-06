@@ -336,8 +336,8 @@ struct save_backups_entries
 /* Appends to @copies every copy of save @path in save_backups_dir() and
  * in the no-room folders (<config|app data>/recovery/<crc32>/), and to
  * @unsaved every unsaved recovery file of @path's game and extension
- * beside it and in the recovery folders. Any thread; one listing per
- * folder. False when out of memory. */
+ * beside it and in the recovery folders. Main thread (it reads the
+ * roots); one listing per folder. False when out of memory. */
 bool save_backups_list_file(const char *path,
       struct save_backups_entries *copies,
       struct save_backups_entries *unsaved);
@@ -346,7 +346,8 @@ void save_backups_entries_free(struct save_backups_entries *e);
 #define SAVE_BACKUPS_PLACES 5
 
 /* The folders save_backups_list_file() lists for a save, read from the
- * roots, so a task lists them without: the roots change at a load */
+ * roots, so a task lists them without reading the roots, which change
+ * at a load */
 struct save_backups_places
 {
    char *dirs[SAVE_BACKUPS_PLACES]; /* NULL where none */

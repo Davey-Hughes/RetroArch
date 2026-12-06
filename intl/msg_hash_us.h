@@ -33926,6 +33926,10 @@ MSG_HASH(
    "Couldn't use that save; nothing was changed."
    )
 MSG_HASH(
+   MSG_SAVE_USE_FAILED_STATE_MOVED,
+   "Couldn't use that save; the auto state was moved to %s."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

@@ -221,9 +221,10 @@ void runloop_save_items_notice(const char *name)
    (void)name;
 }
 
-/* A copy of the file named @name for @reason below @dir */
+/* A copy of the file named @name for @reason below @dir, in a backups
+ * or recovery folder (@in: @dir is in one) */
 static bool copy_below(const char *dir, const char *name,
-      enum save_backup_reason reason)
+      enum save_backup_reason reason, bool in)
 {
    size_t i;
    bool found               = false;
@@ -234,9 +235,13 @@ static bool copy_below(const char *dir, const char *name,
       struct save_backup_name parsed;
       const char *p = list->elems[i].data;
       if (list->elems[i].attr.i == RARCH_DIRECTORY)
-         found = copy_below(p, name, reason);
+         found = copy_below(p, name, reason, in
+               || string_is_equal(path_basename(p), SAVE_BACKUPS_DIR)
+               || string_is_equal(path_basename(p),
+                  SAVE_BACKUPS_RECOVERY_DIR));
       else
-         found =    save_backups_parse(path_basename(p), &parsed)
+         found =    in
+                 && save_backups_parse(path_basename(p), &parsed)
                  && parsed.reason == reason
                  && save_backups_copy_of(path_basename(p), name);
    }
@@ -263,7 +268,8 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    if (     notice_names_dir(id) && !notice_dir_unchecked
          && !copy_below(".", strchr(msg, ' ') + 1,
                id == MSG_SAVE_CHANGED_ELSEWHERE
-               ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED))
+               ? SAVE_BACKUP_CHANGED_ELSEWHERE : SAVE_BACKUP_UNSAVED,
+               false))
    {
       fprintf(stderr, "notice without its copy: %s: %s\n", lane_now, msg);
       notice_dir_wrong++;

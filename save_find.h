@@ -71,7 +71,7 @@ void save_find_clear(void);
 
 enum save_listed_kind
 {
-   SAVE_LISTED_BACKUP = 0, /* a copy, or part 1's state_undo copy */
+   SAVE_LISTED_BACKUP = 0, /* a copy, or one in the old state_undo folder */
    SAVE_LISTED_UNSAVED     /* a recovery file */
 };
 
@@ -110,7 +110,7 @@ struct save_list_input
 
 /* NULL when nothing is listed */
 const struct save_listed_list *save_find_listed(void);
-/* Rows Save Backups shows: C2's offered rows (not SAVE_FOUND_COPIED)
+/* Rows Save Backups shows: discovery's offered rows (not SAVE_FOUND_COPIED)
  * plus the listing's. Main thread; no I/O. */
 size_t save_find_count(void);
 /* Takes @in, also when it fails */

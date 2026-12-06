@@ -1046,6 +1046,8 @@ static void lane_use_this_save(const char *core_path, const char *content_path)
    for (i = 0; threaded && i < 2000
          && !retro_atomic_load_acquire_int(&use_hold_entered); i++)
       retro_sleep(1);
+   CHECK(!threaded || retro_atomic_load_acquire_int(&use_hold_entered),
+         "the job's write was not held");
 
    task_push_cloud_sync(NULL, NULL);
    for (i = 0; i < 10 && server_begins < 1; i++)
