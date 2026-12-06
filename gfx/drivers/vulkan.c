@@ -498,6 +498,9 @@ struct vk_target_pass
  * (VIDEO_THREAD_FRAME_MEM_DRIVER), the menu pool, and resize headroom. */
 #define VK_FRAME_MEM_MAX 20
 
+#define VK_VIEWS_SETUP_MAX (RETRO_VIDEO_VIEWS_MAX * 2 \
+      + RETRO_VIDEO_SCREENS_MAX * 2 + 1)
+
 enum vulkan_texture_support
 {
    VULKAN_TEXTURE_SUPPORT_YUV420 = 1,
@@ -612,10 +615,8 @@ typedef struct vk
        * picture */
       vulkan_filter_chain_t *image_chains[2][RETRO_VIDEO_SCREENS_MAX];
       video_views_rect_t image_rects[2][RETRO_VIDEO_SCREENS_MAX];
-      vulkan_filter_chain_t *setup_chains[2][RETRO_VIDEO_VIEWS_MAX * 2
-         + RETRO_VIDEO_SCREENS_MAX * 2 + 1];
-      int setup_views[2][RETRO_VIDEO_VIEWS_MAX * 2
-         + RETRO_VIDEO_SCREENS_MAX * 2 + 1];
+      vulkan_filter_chain_t *setup_chains[2][VK_VIEWS_SETUP_MAX];
+      int setup_views[2][VK_VIEWS_SETUP_MAX];
    } views;
 #ifdef HAVE_VIDEO_WINDOWS
    /* The screens' own windows (video_windows.h), by window id; [0],
