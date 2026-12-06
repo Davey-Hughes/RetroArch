@@ -2165,7 +2165,7 @@ def lane_use_this_save(args, n):
           'session 1: exit %s, no save or .state.auto' % rc)
     if failures:
         return r, failures
-    kept = (auto.read_bytes(), auto.stat().st_mtime_ns)
+    kept = auto.read_bytes()
     # The relaunch runs in this process: its core touches nothing
     r.start(args, cfg, 1000000, r.env(
         SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=142, SAVE_E2E_TOUCH_ONCE=1,
@@ -2262,8 +2262,14 @@ def lane_use_this_save(args, n):
             check(failures, got == [2, 1, 0, 1],
                   'load, unload, reset, unserialize: %s, want [2, 1, 0, 1]'
                   % got)
-            check(failures, (auto.read_bytes(), auto.stat().st_mtime_ns)
-                  == kept, 'the .state.auto changed')
+            # Set aside, kept, so no old state loads over the chosen save
+            aside = sorted((r.dir / 'states' / 'backups').glob(
+                'game - * - replaced.state.auto'))
+            check(failures, not auto.exists() and len(aside) == 1
+                  and aside[0].read_bytes() == kept,
+                  '.state.auto %s, %d replaced copies of it, want 1 '
+                  'holding it' % ('still there' if auto.exists()
+                                  else 'gone', len(aside)))
     finally:
         c.sock.close()
         r.kill()

@@ -21,9 +21,11 @@
  *          the last sync kept files on the server, their count its
  *          value; its OK asks first even with confirms off.
  *  use_this_save*  CMD_EVENT_SAVE_USE on a selected row: the save
- *          backed up as "replaced", the chosen bytes written, nothing
- *          else writing it until the relaunch, or on a refusal or a
- *          failure the session as it was with one notice.
+ *          backed up as "replaced", the old .state.auto moved to its
+ *          backups (kept, not listed) before the chosen bytes are
+ *          written, nothing else writing the save until the relaunch,
+ *          and no old state over it at any later load; or on a refusal
+ *          or a failure the session as it was with one notice.
  *  start_fresh*  Start Fresh after the found rows: each declined in
  *          the expected file's record, which the session's own record
  *          writes keep, and offered again only once it changed.
@@ -44,6 +46,7 @@
 #include <compat/strl.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
+#include <lists/dir_list.h>
 #include <lists/file_list.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
@@ -234,6 +237,11 @@ static retro_atomic_int_t vfs_watch_on = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t vfs_watch_writes = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* and renames onto vfs_watch itself, counted once they landed */
 static retro_atomic_int_t vfs_watch_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* While vfs_state_on, each write open under vfs_watch records whether
+ * vfs_state was on the disk: 1 there, 2 not */
+static char vfs_state[PATH_MAX_LENGTH];
+static retro_atomic_int_t vfs_state_on   = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t vfs_state_seen = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 static bool vfs_under(const char *path, const char *prefix)
 {
@@ -277,6 +285,11 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV vfs_open(
       if (     retro_atomic_load_acquire_int(&vfs_watch_on)
             && vfs_under(path, vfs_watch))
          retro_atomic_fetch_add_int(&vfs_watch_writes, 1);
+      if (     retro_atomic_load_acquire_int(&vfs_state_on)
+            && vfs_under(path, vfs_watch))
+         retro_atomic_store_release_int(&vfs_state_seen,
+               (retro_vfs_stat_impl(vfs_state, NULL)
+                & RETRO_VFS_STAT_IS_VALID) ? 1 : 2);
    }
    return retro_vfs_file_open_impl(path, mode, hints);
 }
@@ -1206,6 +1219,8 @@ static void use_start(const char *stem, enum save_backup_reason reason,
          path_is_valid(use.state) ? "made" : "missing", use.loads,
          use.unserializes);
    strlcpy(vfs_watch, use.exp, sizeof(vfs_watch));
+   strlcpy(vfs_state, use.state, sizeof(vfs_state));
+   retro_atomic_store_release_int(&vfs_state_seen, 0);
    retro_atomic_store_release_int(&vfs_watch_on, 0);
    retro_atomic_store_release_int(&vfs_watch_writes, 0);
    use_failed = 0;
@@ -1218,6 +1233,7 @@ static void use_end(void)
    retro_atomic_store_release_int(&vfs_slow_on, 0);
    retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
    retro_atomic_store_release_int(&vfs_watch_on, 0);
+   retro_atomic_store_release_int(&vfs_state_on, 0);
    if (content_running())
       session_close();
    env_set("SAVE_E2E_CALLS", "");
@@ -1360,14 +1376,44 @@ static bool row_ok(const char *lane, const char *path)
    return true;
 }
 
+/* @state's "replaced" copies in its backups folder; those holding the
+ * @len bytes at @want into *@holding */
+static unsigned state_copies(const char *state, const void *want,
+      int64_t len, unsigned *holding)
+{
+   size_t i;
+   char dir[PATH_MAX_LENGTH];
+   struct save_backup_name name;
+   struct string_list *l = NULL;
+   unsigned n            = 0;
+   *holding              = 0;
+   if (     save_backups_place_dir(dir, sizeof(dir), state,
+               SAVE_BACKUPS_PLACE_COPIES, true)
+         && (l = dir_list_new(dir, NULL, false, true, false, false)))
+      for (i = 0; i < l->size; i++)
+      {
+         const char *base = path_basename(l->elems[i].data);
+         if (     !string_ends_with(base, ".state.auto")
+               || !save_backups_parse(base, &name)
+               || name.reason != SAVE_BACKUP_REPLACED)
+            continue;
+         n++;
+         if (want && file_is(l->elems[i].data, want, len))
+            (*holding)++;
+      }
+   string_list_free(l);
+   return n;
+}
+
 /* Use This Save from C's row: it asks first and nothing runs while it
- * asks (a listing refresh meanwhile); confirmed, it runs. The
- * .state.auto as it was after the reload */
+ * asks (a listing refresh meanwhile); confirmed, it runs. The old
+ * .state.auto is in its backups, as it was, and gone from its slot
+ * before the chosen save was written; not a Save Backups row */
 static void lane_use_this_save(void)
 {
-   unsigned i, copies, holding;
-   int64_t mtime              = 0;
-   int64_t mtime_now          = 0;
+   size_t k;
+   unsigned i, n, copies, holding, kept;
+   const struct save_listed_list *l = NULL;
    int64_t len                = 0;
    void *state                = NULL;
    unsigned before            = failures;
@@ -1375,7 +1421,7 @@ static void lane_use_this_save(void)
    use_start("use", SAVE_BACKUP_CORE_CHANGED, NULL);
    copies = copies_of(use.exp, "replaced", pattern, &holding);
    filestream_read_file(use.state, &state, &len);
-   path_get_mtime(use.state, &mtime);
+   retro_atomic_store_release_int(&vfs_state_on, 1);
    row_ok("use_this_save", use.chosen);
    if (menu_st->dialog_st.confirm_cmd == CMD_EVENT_SAVE_USE)
    {
@@ -1392,9 +1438,18 @@ static void lane_use_this_save(void)
       menu_dialog_confirm(menu_st);
       use_run(use.loads + 1);
       use_done_check("use_this_save", copies, pattern);
-      check(   state && file_is(use.state, state, len)
-            && path_get_mtime(use.state, &mtime_now) && mtime_now == mtime,
-            __LINE__, "use_this_save: the .state.auto changed in the reload");
+      n = state_copies(use.state, state, len, &kept);
+      check(state && !path_is_valid(use.state) && n == 1 && kept == 1,
+            __LINE__, "use_this_save: .state.auto %s, %u replaced copies "
+            "of it, %u hold it", path_is_valid(use.state) ? "still there"
+            : "gone", n, kept);
+      check(retro_atomic_load_acquire_int(&vfs_state_seen) == 2, __LINE__,
+            "use_this_save: the old .state.auto was there when E was "
+            "written (%d)", retro_atomic_load_acquire_int(&vfs_state_seen));
+      l = save_find_listed();
+      for (k = 0; l && k < l->num; k++)
+         check(!string_ends_with(l->rows[k].path, ".state.auto"), __LINE__,
+               "use_this_save: %s listed", l->rows[k].path);
       check(!use_failed, __LINE__, "use_this_save: %u notices", use_failed);
    }
    else
@@ -1774,6 +1829,65 @@ static void lane_use_this_save_reopen_after_job(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* Closed during the job, which then ends; other content loaded and
+ * closed, then this content again: no old .state.auto over B */
+static void lane_use_this_save_other_content(void)
+{
+   char other[PATH_MAX_LENGTH];
+   const unsigned char *sram = NULL;
+   unsigned before           = failures;
+   use_start("use_other", SAVE_BACKUP_CORE_CHANGED, NULL);
+   vfs_slow_arm(use.exp, false);
+   save_find_use_select(use.chosen);
+   use_command();
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_other_content: the job never read E");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   queue_wait();
+   session_start("use_other_b", other);
+   session_close();
+   session_start("use_other", use.bin);
+   sram = (const unsigned char*)runloop_state_get_ptr()->current_core
+      .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   check(calls_of("unserialize") == use.unserializes, __LINE__,
+         "use_this_save_other_content: %u state loads (%u before)",
+         calls_of("unserialize"), use.unserializes);
+   check(sram && !memcmp(sram, changed, SRM_SIZE), __LINE__,
+         "use_this_save_other_content: the session did not load B");
+   use_end();
+   printf("[%s] use_this_save_other_content\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* Auto-load on, auto-save off: after the relaunch's close the next
+ * launch loads B, no old state over it */
+static void lane_use_this_save_load_only(void)
+{
+   const unsigned char *sram = NULL;
+   unsigned before           = failures;
+   use_start("use_load_only", SAVE_BACKUP_CORE_CHANGED, NULL);
+   config_get_ptr()->bools.savestate_auto_save = false;
+   save_find_use_select(use.chosen);
+   use_command();
+   use_run(use.loads + 1);
+   check(calls_of("load") == use.loads + 1 && file_holds(use.exp, changed),
+         __LINE__, "use_this_save_load_only: no reload onto B");
+   session_close();
+   session_start("use_load_only", use.bin);
+   sram = (const unsigned char*)runloop_state_get_ptr()->current_core
+      .retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   check(calls_of("unserialize") == use.unserializes, __LINE__,
+         "use_this_save_load_only: %u state loads (%u before)",
+         calls_of("unserialize"), use.unserializes);
+   check(sram && !memcmp(sram, changed, SRM_SIZE), __LINE__,
+         "use_this_save_load_only: the session did not load B");
+   use_end();
+   printf("[%s] use_this_save_load_only\n",
+         failures == before ? "ok" : "FAIL");
+}
+
 /* The reloaded session's own .state.auto: the next launch keeps B */
 static void lane_use_this_save_next_launch(void)
 {
@@ -1929,6 +2043,9 @@ static void lane_use_this_save_cancel_in_write(void)
          calls_of("load"), calls_of("unload"));
    check(file_holds(use.exp, changed), __LINE__,
          "use_this_save_cancel_in_write: E does not hold B");
+   /* What a launch after the quit finds */
+   check(!path_is_valid(use.state), __LINE__,
+         "use_this_save_cancel_in_write: the old .state.auto is still there");
    use_end();
    printf("[%s] use_this_save_cancel_in_write\n",
          failures == before ? "ok" : "FAIL");
@@ -2723,6 +2840,8 @@ static const struct
    LANE(use_this_save_close_while_job),
    LANE(use_this_save_reopen_after_job),
    LANE(use_this_save_next_launch),
+   LANE(use_this_save_other_content),
+   LANE(use_this_save_load_only),
    LANE(use_this_save_sync_held),
    LANE(use_this_save_cancelled),
    LANE(use_this_save_reload_during_job),

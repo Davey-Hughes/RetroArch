@@ -41,7 +41,8 @@
  *  host held  netplay hosting is refused while held.
  *  use this save  a sync pushed after Use This Save, and one a close
  *            pushes while its job's write waits, land no server copy
- *            over the save; the reload loads the chosen save.
+ *            over the save and find its old auto state already gone;
+ *            the reload loads the chosen save.
  */
 
 #include <stdio.h>
@@ -152,6 +153,10 @@ static uint8_t  server_base[256];
 static uint8_t  server_copy[256];
 static unsigned server_begins;
 static unsigned server_lands;
+/* While server_on: the session's .state.auto, and the syncs that began
+ * with it on the disk */
+static char     server_auto[PATH_MAX_LENGTH];
+static unsigned server_auto_seen;
 
 static void write_save(const uint8_t *data);
 
@@ -188,6 +193,8 @@ bool __wrap_cloud_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
                             && file_holds_pattern_of(server_base);
    if (server_on)
       server_begins++;
+   if (server_on && path_is_valid(server_auto))
+      server_auto_seen++;
    begin_cb[n_begins]   = cb;
    begin_ud[n_begins++] = user_data;
    return true;
@@ -1019,6 +1026,12 @@ static void lane_use_this_save(const char *core_path, const char *content_path)
       goto done;
 
    memcpy(server_base, pre_sync, pattern_size);
+   /* An old auto state the job sets aside before its write */
+   snprintf(server_auto, sizeof(server_auto), "%s.auto",
+         runloop_state_get_ptr()->name.savestate);
+   CHECK(filestream_write_file(server_auto, "old", 3),
+         "no %s", server_auto);
+   server_auto_seen = 0;
    server_on     = true;
    server_begins = 0;
    server_lands  = 0;
@@ -1073,6 +1086,12 @@ static void lane_use_this_save(const char *core_path, const char *content_path)
          "the save is still the job's after its callback");
    CHECK(server_lands == 0, "the server's copy landed over the save %u times",
          server_lands);
+   /* Threaded, both began while the job's write waited: after the
+    * set-aside; it stays gone */
+   CHECK(   (!threaded || !server_auto_seen)
+         && !path_is_valid(server_auto),
+         "%u syncs began with the old auto state there, %s now",
+         server_auto_seen, path_is_valid(server_auto) ? "there" : "gone");
 
    server_on  = false;
    real_syncs = false;

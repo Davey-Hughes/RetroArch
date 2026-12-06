@@ -133,13 +133,9 @@ bool save_find_use(void);
 void save_find_use_check(void);
 /* A Use This Save job is pushed and its callback has not run */
 bool save_find_use_running(void);
-/* Each content load's (event_init_content()): it is the first since a
- * Use This Save wrote its file, and of that content. Any other load
- * clears it. */
+/* Each content load's (event_init_content()): it is the relaunch a
+ * Use This Save pushed; once, whatever it returns */
 bool save_find_use_reload(void);
-/* command_event_load_auto_state(): this load follows a Use This Save;
- * true once, for that load only */
-bool save_find_use_skip_auto_load(void);
 /* Start Fresh (main thread): the found rows offered (not
  * SAVE_FOUND_COPIED) declined in their expected files' records and
  * dropped; false when none was stored */

@@ -33,6 +33,7 @@
 #endif
 #include <string/stdstring.h>
 #include <time/rtime.h>
+#include <vfs/vfs_implementation.h>
 
 #include "autosave.h"
 #include "command.h"
@@ -59,11 +60,6 @@
 #endif
 #ifdef HAVE_BSV_MOVIE
 #include "input/input_driver.h"
-#endif
-#ifndef HAVE_DYNAMIC
-#include "configuration.h"
-#include "retroarch.h"
-#include "frontend/frontend_driver.h"
 #endif
 
 #ifdef __MACH__
@@ -113,10 +109,13 @@ struct save_find_use
    /* Where the copies of @expected go, read at the push: a load while
     * the job runs sets the roots again */
    struct save_backups_places places;
+   struct save_backups_places state_places; /* and of @state */
    char *chosen;      /* the row's file */
    char *expected;    /* the session file it replaces */
    char *core;
    char *content;
+   char *state;       /* its .state.auto ("" for none) */
+   char *state_kept;  /* where the job set it aside */
    void *data;        /* the chosen bytes */
    void *old;         /* the bytes @expected holds, until copied */
    char *kept;        /* a recovery file holding the chosen bytes */
@@ -131,11 +130,8 @@ struct save_find_use
 static struct save_find_use *save_find_use_due;
 /* A job pushed whose callback has not run */
 static bool save_find_use_out;
-/* Armed when a job wrote its file: the first content load after it
- * takes it (gen), and when of this content loads no state over it */
-static char *save_find_skip_content;
-static unsigned save_find_skip_gen;
-static bool save_find_skip_taken;
+/* The relaunch's content: its load takes no entry state */
+static char *save_find_relaunch;
 
 enum save_find_phase
 {
@@ -2190,7 +2186,10 @@ static void save_find_use_free(struct save_find_use *u)
    free(u->data);
    free(u->old);
    free(u->kept);
+   free(u->state);
+   free(u->state_kept);
    save_backups_places_free(&u->places);
+   save_backups_places_free(&u->state_places);
    free(u);
 }
 
@@ -2221,7 +2220,6 @@ bool save_find_use(void)
    const char *why             = NULL;
    bool busy                   = false;
    bool relaunch               = false;
-   bool execs                  = false;
    char *path                  = save_find_use_path;
    char *expected              = (char*)malloc(PATH_MAX_LENGTH);
    struct save_find_use *u     = NULL;
@@ -2254,14 +2252,6 @@ bool save_find_use(void)
    relaunch =    !runloop_st->subsystem_current_count
               && !string_is_empty(path_get(RARCH_PATH_CONTENT));
 #endif
-#ifndef HAVE_DYNAMIC
-   /* A new process would lose the skip and load the old auto state
-    * (task_push_load_content_with_new_core_from_menu()'s exec) */
-   execs    =    (  config_get_ptr()->bools.always_reload_core_on_run_content
-                 && frontend_driver_has_fork())
-              || !retroarch_ctl(RARCH_CTL_IS_CORE_LOADED,
-                    (void*)path_get(RARCH_PATH_CORE));
-#endif
    if (expected)
       expected[0] = '\0';
    if (     !expected || !path
@@ -2278,12 +2268,11 @@ bool save_find_use(void)
       why = "saves are off";
    else if (!relaunch)
       why = "no relaunch";
-   else if (execs)
-      why = "its relaunch starts a new process";
    else if (   !(u = (struct save_find_use*)calloc(1, sizeof(*u)))
             || !(u->expected = strdup(expected))
             || !(u->core     = strdup(path_get(RARCH_PATH_CORE)))
-            || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT))))
+            || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT)))
+            || !(u->state    = (char*)malloc(PATH_MAX_LENGTH)))
       why = "out of memory";
    if (why)
    {
@@ -2294,6 +2283,8 @@ bool save_find_use(void)
       return false;
    }
    free(expected);
+   if (!runloop_get_savestate_path(u->state, PATH_MAX_LENGTH, -1))
+      u->state[0]    = '\0';
    u->chosen         = path;
    u->gen            = runloop_st->save_load_gen;
    save_find_use_due = u;
@@ -2304,10 +2295,54 @@ bool save_find_use(void)
    return true;
 }
 
+/* The content's .state.auto moved to its backups as a "replaced" copy
+ * (kept), as a not-loaded one is, before the chosen save lands: no
+ * state of the old save loads over it, after a crash or a quit too.
+ * True when none is left in its place. */
+static bool save_find_use_set_aside(struct save_find_use *u)
+{
+   unsigned i;
+   enum save_backup_result r = SAVE_BACKUP_FAILED;
+   char *s                   = NULL;
+   if (!*u->state || !path_is_valid(u->state))
+      return true;
+   if (!(s = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return false;
+   /* The backups, else where its recovery files go */
+   for (i = 0; r == SAVE_BACKUP_FAILED && i < 3; i++)
+   {
+      const char *dir = u->state_places.dirs[i];
+      if (string_is_empty(dir))
+         continue;
+      r = save_backups_move_begin(dir, u->state, u->state_places.core,
+            SAVE_BACKUP_REPLACED, s, PATH_MAX_LENGTH, NULL, NULL);
+      /* Across drives: copied synced, then it goes */
+      if (r == SAVE_BACKUP_COPY_OWED)
+         r = (  save_backups_copy_synced(u->state, s)
+             && save_backups_move_finish(u->state, s))
+            ? SAVE_BACKUP_MADE : SAVE_BACKUP_FAILED;
+      else if (r == SAVE_BACKUP_MADE)
+         retro_vfs_dir_sync_impl(dir);
+      else if (r == SAVE_BACKUP_FAILED && i)
+         path_rmdir(dir);
+   }
+   if (r == SAVE_BACKUP_MADE)
+   {
+      /* Gone from its folder on the disk before the save is written */
+      fill_pathname_basedir(s + PATH_MAX_LENGTH, u->state, PATH_MAX_LENGTH);
+      retro_vfs_dir_sync_impl(s + PATH_MAX_LENGTH);
+      u->state_kept = s;
+      return true;
+   }
+   free(s);
+   return r == SAVE_BACKUP_NO_FILE;
+}
+
 /* One read or one write a call: the chosen file, the save, the save's
- * "replaced" copy, the chosen bytes over the save. A cancel ends it
- * before the copy; after it, as a failed write, it keeps the chosen
- * bytes in a recovery file, since the copy may have pruned their file. */
+ * "replaced" copy, the old auto state aside, the chosen bytes over the
+ * save. A cancel ends it before the copy; after it, as a failed step,
+ * it keeps the chosen bytes in a recovery file, since the copy may have
+ * pruned their file. */
 static void save_find_use_handler(retro_task_t *task)
 {
    enum save_backup_result r;
@@ -2346,8 +2381,11 @@ static void save_find_use_handler(retro_task_t *task)
       else
          u->error = "no backup";
    }
-   else if (!cancelled && filestream_write_file_atomic_synced(u->expected,
-            u->data, u->len))
+   else if (u->step == 3 && !cancelled && save_find_use_set_aside(u))
+      end = false;
+   else if (u->step == 4 && !cancelled
+         && filestream_write_file_atomic_synced(u->expected, u->data,
+            u->len))
       u->ok = true;
    else
    {
@@ -2357,21 +2395,13 @@ static void save_find_use_handler(retro_task_t *task)
          u->kept = s;
       else
          free(s);
-      u->error = cancelled ? "cancelled" : "unwritable";
+      u->error = cancelled ? "cancelled"
+         : u->step == 3   ? "its auto state could not be set aside"
+         : "unwritable";
    }
    u->step++;
    if (end)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
-}
-
-/* The first content load from here, or with @now the one running, gets
- * the chosen save with no state over it when it is of @content */
-static void save_find_use_arm(const char *content, bool now)
-{
-   free(save_find_skip_content);
-   save_find_skip_content = strdup(content);
-   save_find_skip_taken   = now;
-   save_find_skip_gen     = runloop_state_get_ptr()->save_load_gen;
 }
 
 static void save_find_use_callback(retro_task_t *task, void *task_data,
@@ -2385,23 +2415,16 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
    (void)task_data; (void)user_data; (void)err;
    save_find_use_out = false;
    content_savefile_set_replacing(NULL);
-   /* Closed meanwhile: the close let the hold go */
+   if (u->state_kept)
+      RARCH_LOG("[Save] \"%s\" set aside as \"%s\".\n", u->state,
+            u->state_kept);
+   /* Closed meanwhile: the close let the hold go; a load that waited
+    * for the file goes on */
    if (     u->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_REPLACED))
    {
-      /* A load waited for the file: it is the next load */
       if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_USE_JOB)
-      {
-         if (     u->ok
-               && string_is_equal(u->content, path_get(RARCH_PATH_CONTENT)))
-         {
-            save_find_use_arm(u->content, true);
-            runloop_st->entry_state_slot = -1;
-         }
          runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
-      }
-      else if (u->ok)
-         save_find_use_arm(u->content, false);
       return;
    }
    if (!u->ok)
@@ -2409,7 +2432,6 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
       save_find_use_failed(u);
       return;
    }
-   save_find_use_arm(u->content, false);
    /* A quit's: the chosen bytes are in place, held until the close */
    if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
    {
@@ -2419,10 +2441,13 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
    }
 #ifdef HAVE_MENU
    memset(&info, 0, sizeof(info));
-   if (     save_find_skip_content
+   free(save_find_relaunch);
+   if (     (save_find_relaunch = strdup(u->content))
          && task_push_load_content_with_new_core_from_menu(u->core,
             u->content, &info, CORE_TYPE_PLAIN, NULL, NULL))
       return;
+   free(save_find_relaunch);
+   save_find_relaunch = NULL;
 #endif
    /* The chosen bytes are in place: held, nothing writes them until
     * the close */
@@ -2456,6 +2481,8 @@ void save_find_use_check(void)
       return;
    save_find_use_due = NULL;
    if (     !save_backups_places_of(u->expected, &u->places)
+         || (   *u->state
+             && !save_backups_places_of(u->state, &u->state_places))
          || !(task = task_init()))
    {
       content_savefile_set_replacing(NULL);
@@ -2479,28 +2506,10 @@ bool save_find_use_running(void)
 
 bool save_find_use_reload(void)
 {
-   unsigned gen = runloop_state_get_ptr()->save_load_gen;
-   if (!save_find_skip_content)
-      return false;
-   if (!save_find_skip_taken)
-   {
-      save_find_skip_taken = true;
-      save_find_skip_gen   = gen;
-   }
-   if (     save_find_skip_gen == gen
-         && string_is_equal(save_find_skip_content,
-               path_get(RARCH_PATH_CONTENT)))
-      return true;
-   /* Another content's load, or a later one */
-   free(save_find_skip_content);
-   save_find_skip_content = NULL;
-   return false;
-}
-
-bool save_find_use_skip_auto_load(void)
-{
-   bool skip = save_find_use_reload();
-   free(save_find_skip_content);
-   save_find_skip_content = NULL;
-   return skip;
+   bool same =    save_find_relaunch
+               && string_is_equal(save_find_relaunch,
+                     path_get(RARCH_PATH_CONTENT));
+   free(save_find_relaunch);
+   save_find_relaunch = NULL;
+   return same;
 }
