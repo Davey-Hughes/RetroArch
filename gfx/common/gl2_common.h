@@ -375,6 +375,9 @@ struct gl2
    struct
    {
       video_views_chains_t  chains;
+      /* The main preset's instance, for the main thread: shader_data is
+       * a screen's own while a view is drawn through it */
+      void                 *main_shader_data;
       /* Screens' own presets: built and not yet taken, and each slot's */
       video_views_own_t     own;
       /* Each slot's generation a frame may build from, held */

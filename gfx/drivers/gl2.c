@@ -4055,6 +4055,7 @@ static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
    {
       gl->shader                     = init_data.shader;
       gl->shader_data                = init_data.shader_data;
+      gl->views.main_shader_data     = init_data.shader_data;
       gl->views.preset               = shader_path && *shader_path;
       return true;
    }
@@ -4069,6 +4070,7 @@ static bool gl2_shader_init(gl2_t *gl, const gfx_ctx_driver_t *ctx_driver,
 
    gl->shader                        = init_data.shader;
    gl->shader_data                   = init_data.shader_data;
+   gl->views.main_shader_data        = init_data.shader_data;
 
    return ret;
 }
@@ -4621,7 +4623,7 @@ static struct video_shader *gl2_get_current_shader(void *data)
    if (!gl)
       return NULL;
 
-   return gl->shader->get_current_shader(gl->shader_data);
+   return gl->shader->get_current_shader(gl->views.main_shader_data);
 }
 
 #if defined(HAVE_MENU)
@@ -10688,6 +10690,7 @@ static bool gl2_set_shader(void *data,
 #endif
    gl->shader->deinit(gl->shader_data);
    gl->shader_data = NULL;
+   gl->views.main_shader_data = NULL;
 
    if (type != fallback)
    {
@@ -10720,6 +10723,7 @@ static bool gl2_set_shader(void *data,
       gl->shader       = init_data.shader;
       gl->shader_data  = init_data.shader_data;
       gl->views.preset = false;
+      gl->views.main_shader_data = init_data.shader_data;
 
       RARCH_WARN("[GL] Failed to set multipass shader. Falling back to stock.\n");
 
@@ -10729,6 +10733,7 @@ static bool gl2_set_shader(void *data,
    gl->shader       = init_data.shader;
    gl->shader_data  = init_data.shader_data;
    gl->views.preset = path && *path;
+   gl->views.main_shader_data = init_data.shader_data;
 #ifdef GL2_VIEWS
    /* Screens' own GLSL presets run only through the GLSL backend */
    if (gl->shader != &gl_glsl_backend)
