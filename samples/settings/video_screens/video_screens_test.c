@@ -14502,7 +14502,10 @@ static void test_screen_rows_companion_pump(void)
       unsigned pref;
    } rows[] = {
       { "video_screen2_display", VIDEO_SCREEN_PREF_DISPLAY },
-      { "video_screen2_corner",  VIDEO_SCREEN_PREF_CORNER  }
+      { "video_screen2_corner",  VIDEO_SCREEN_PREF_CORNER  },
+      { "video_screen2_shader",  VIDEO_SCREEN_PREF_SHADER  },
+      { "video_screen2_filter",  VIDEO_SCREEN_PREF_FILTER  },
+      { "video_screen2_integer", VIDEO_SCREEN_PREF_INTEGER }
    };
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
