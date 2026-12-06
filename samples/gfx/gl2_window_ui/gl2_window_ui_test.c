@@ -37,6 +37,8 @@ extern unsigned stub_in_place_pos[8];
 extern unsigned stub_in_place_dims[8];
 extern unsigned stub_in_place_frame_h;
 extern unsigned stub_in_place_tex_dims;
+extern void    *stub_glsl_main_data;
+extern void   (*stub_glsl_own_read)(void);
 extern void    *stub_glsl_own_data;
 extern float    stub_media_aspect;
 
@@ -355,13 +357,26 @@ static void test_views_in_place(void)
          "a pass that can't read in place has its views copied");
 }
 
+/* The menu's current shader, as the main thread reads it, at each read
+ * while an own instance is swapped in */
+static unsigned own_reads, own_reads_main;
+static void own_read_current(void)
+{
+   if (gl.shader_data != stub_glsl_own_data)
+      return;
+   own_reads++;
+   if (gl2_get_current_shader(&gl) == stub_glsl_main_data)
+      own_reads_main++;
+}
+
 /* View 0 through its screen's own instance, which reads an earlier
  * frame, view 1 through the main preset, over a hardware frame */
 static void test_views_own(void)
 {
    static gl2_renderchain_data_t chain;
    static video_views_layout_t   layout;
-   static int                    main_data, own_data;
+   static struct video_shader    main_data, own_data;
+   static struct retro_hw_render_callback hwr;
    void *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
    gl2_views_own_t *own;
@@ -375,8 +390,8 @@ static void test_views_own(void)
    own->refs                 = 1;
    own->serial               = 5;
    stub_glsl_own_data        = &own_data;
-   gl.shader                 = &gl_glsl_backend;
-   gl.shader_data            = &main_data;
+   stub_glsl_main_data       = &main_data;
+   gl2_shader_init(&gl, gl.ctx_driver, &hwr);
    gl.renderchain_data       = &chain;
    gl.views.preset           = true;
    gl.base_size              = 4;
@@ -404,11 +419,15 @@ static void test_views_own(void)
    chains[1]            = &gl;
    stub_in_place_ok     = true;
    stub_in_place_begins = stub_in_place_ends = 0;
+   stub_glsl_own_read   = own_read_current;
+   own_reads            = own_reads_main = 0;
 
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
          chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(stub_in_place_begins == 1 && stub_in_place_ends == 1,
          "only the main preset's view reads in place");
+   CHECK(own_reads && own_reads_main == own_reads,
+         "the menu reads the main preset while the own instance draws");
    CHECK(gl.views.copies && gl.views.head[0] == 1
          && gl.views.tex[0][1],
          "the own view, reading an earlier frame, is copied, moved on");
@@ -425,7 +444,9 @@ static void test_views_own(void)
          "two copies kept, as deep as its instance reads");
    CHECK(stub_in_place_begins == 2 && gl.tex_info.tex == 77,
          "the main view still reads in place, the frame's texture after");
-   stub_glsl_own_data = NULL;
+   stub_glsl_own_read  = NULL;
+   stub_glsl_own_data  = NULL;
+   stub_glsl_main_data = NULL;
    free(own);
 }
 
