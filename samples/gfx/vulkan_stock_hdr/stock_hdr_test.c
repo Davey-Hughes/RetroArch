@@ -1348,7 +1348,7 @@ static void test_window_screens_target(void)
       window_setup(&win, &layout);
       d.direct = i ? &frame : NULL;
       vulkan_window_draw_screens(&vk, &d, &win, i ? 0x1 : 0,
-            i ? 42 : VK_NULL_HANDLE, !i, true, true, 43);
+            i ? 42 : VK_NULL_HANDLE, !i, true, false, 43);
       expect(t, drew.placements == 1 && drew.target,
             "drawn with the target set", i);
       expect(t, drew.stock == 42 && drew.blend == 44 && drew.fill == 43,
@@ -1362,7 +1362,7 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    d.direct = NULL;
    vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, true, true,
-         true, 43);
+         false, 43);
    expect(t, drew.chains_pass == 41 && drew.chains_target == VK_NULL_HANDLE,
          "the chains into the window's pass, then their own",
          (double)drew.chains_pass);
@@ -1371,14 +1371,15 @@ static void test_window_screens_target(void)
    win.chains[1] = (vulkan_filter_chain_t*)&win;
    d.direct      = &frame;
    vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, true,
-         true, true, 43);
+         true, false, 43);
    expect(t, drew.placements == 1 && drew.direct_mask == 0x1
          && drew.stock == 42 && drew.chains_pass == 41
          && drew.chains_skip == 0x1 && drew.chains_target == VK_NULL_HANDLE,
          "a direct view beside the chains, with the window pass's pipeline",
          (double)drew.direct_mask);
    window_setup(&win, &layout);
-   d.direct = NULL;
+   d.direct     = NULL;
+   win.hdr_fp16 = true;
    vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, false, true,
          true, 43);
    expect(t, drew.quads == 1 && drew.quad_pipeline == 43
