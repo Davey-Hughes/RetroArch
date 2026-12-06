@@ -1285,6 +1285,21 @@ static size_t count_reason(const char *dir, const char *reason)
    return n;
 }
 
+/* How many files in @dir are named "... - <reason>.state.auto" */
+static size_t count_state_reason(const char *dir, const char *reason)
+{
+   size_t i, n = 0;
+   char end[40];
+   struct string_list *l = dir_list_new(dir, NULL, false, true, false, false);
+   snprintf(end, sizeof(end), " - %s.state.auto", reason);
+   for (i = 0; l && i < l->size; i++)
+      if (string_ends_with(l->elems[i].data, end))
+         n++;
+   if (l)
+      string_list_free(l);
+   return n;
+}
+
 /* How many files in @dir are named "<game> - ..." */
 static size_t count_game(const char *dir, const char *game)
 {
@@ -1569,6 +1584,38 @@ static void retention_changed_elsewhere_kept(void)
       CHECK(count_reason(RET, "changed-elsewhere") == 1);
       CHECK(count_reason(RET, "before-state-load") == 0);
       CHECK(count_reason(RET, "mid-save") == 1);
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
+/* The auto state Use This Save sets aside (replaced) is kept under
+ * Keep Newest 1 and Thin Over Time; its timeline is still pruned */
+static void retention_used_state_kept(void)
+{
+   unsigned mode, k;
+   char text[8];
+   char dir[] = ROOT "/usedstate/backups";
+   save_backups_set_roots(ROOT "/usedstate", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   for (mode = 0; mode < 2; mode++)
+   {
+      save_backups_set_retention(mode ? SAVE_BACKUPS_RETAIN_THIN
+            : SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+      set_time(15 + (int)mode, 0, 0);
+      put(ROOT "/usedstate/Game.state.auto", mode ? "old1" : "old0");
+      CHECK(save_backups_move_to(dir, ROOT "/usedstate/Game.state.auto",
+            NULL, SAVE_BACKUP_REPLACED, NULL) == SAVE_BACKUP_MADE);
+      for (k = 1; k < 4; k++)
+      {
+         set_time(15 + (int)mode, 0, (int)k);
+         snprintf(text, sizeof(text), "a%u", k);
+         put(ROOT "/usedstate/Game.state.auto", text);
+         CHECK(save_backups_move_to(dir, ROOT "/usedstate/Game.state.auto",
+               NULL, SAVE_BACKUP_NOT_LOADED, NULL) == SAVE_BACKUP_MADE);
+      }
+      CHECK(count_state_reason(dir, "replaced") == mode + 1);
+      if (!mode)
+         CHECK(count_state_reason(dir, "not-loaded") == 1);
    }
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
@@ -4047,6 +4094,7 @@ int main(void)
    retention_setter_applies();
    retention_setter_rejects();
    retention_changed_elsewhere_kept();
+   retention_used_state_kept();
    retention_secs();
    retention_thin_buckets();
    retention_thin_max_age();
