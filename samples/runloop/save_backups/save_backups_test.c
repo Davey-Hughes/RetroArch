@@ -3973,6 +3973,29 @@ static void list_file_other_saves(void)
    roots();
 }
 
+/* App data the config folder: its recovery folders are listed once */
+static void list_file_one_recovery_root(void)
+{
+   struct save_backups_entries copies, unsaved;
+   static char rec[PATH_MAX_LENGTH];
+   const char *save = ROOT "/l1/Game.srm";
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_set_roots(ROOT "/l1", NULL, NULL, NULL, ROOT "/l1cfg",
+         ROOT "/l1cfg/", "Snes9x");
+   set_time(15, 30, 0);
+   CHECK(save_backups_recovery_folder(rec, sizeof(rec), save, false));
+   CHECK(save_backups_copy_to(rec, save, "Snes9x", SAVE_BACKUP_CUT, "c1",
+         2, true) == SAVE_BACKUP_MADE);
+   put(ROOT "/l1cfg/recovery/Game - 2026-11-03 15-30-01 - 0001-kqmz"
+         " - Snes9x - unsaved.srm", "u1");
+   CHECK(save_backups_list_file(save, &copies, &unsaved));
+   CHECK(copies.num == 1 && unsaved.num == 1);
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   roots();
+}
+
 int main(void)
 {
 #ifdef SAVE_BACKUPS_PATH_MAX
@@ -4089,6 +4112,7 @@ int main(void)
    list_file_copies();
    list_file_unsaved();
    list_file_other_saves();
+   list_file_one_recovery_root();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    rm_tree(ROOT);
    puts(failures ? "FAIL save_backups_test" : "PASS save_backups_test");

@@ -2168,6 +2168,15 @@ bool save_backups_places_of(const char *path, struct save_backups_places *p)
       }
       ok = p->dirs[3 + k] != NULL;
    }
+   /* App data the config folder: its folders once */
+   if (     ok && p->dirs[4]
+         && string_is_equal(p->dirs[3], p->dirs[4]))
+   {
+      free(p->dirs[2]);
+      free(p->dirs[4]);
+      p->dirs[2] = NULL;
+      p->dirs[4] = NULL;
+   }
    free(s);
    return ok && (p->core = strdup(core ? core : "")) != NULL;
 }
