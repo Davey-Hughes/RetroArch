@@ -14472,11 +14472,18 @@ static bool vulkan_window_image_ensure(vk_t *vk, struct vk_window *win,
 
 /* @win's image made at its size, kept while the views it shows
  * (@shown) encode straight in from the frame (@direct) so a
- * translucent frame makes nothing. Whether its screens can be drawn. */
+ * translucent frame makes nothing; let go while they draw straight
+ * into an SDR swapchain under HDR output. Whether its screens can be
+ * drawn. */
 static bool vulkan_window_fp16_ensure(vk_t *vk, struct vk_window *win,
       unsigned shown, unsigned direct)
 {
    vulkan_output_t *out = &win->output;
+   if (!win->imaged && vulkan_window_stock_sdr(vk, out, shown, direct))
+   {
+      vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
+      return true;
+   }
    return (vulkan_views_target_premult(vk, out->format)
          && vulkan_window_image_ensure(vk, win, out->dims))
       || (!win->imaged && vulkan_window_stock_encodes(vk, out, shown,
@@ -15035,10 +15042,7 @@ static VIDEO_NOINLINE void vulkan_windows_prepare(vk_t *vk,
        * then onto its own swapchain, copied or encoded. A window whose
        * stock views encode straight in keeps its image, so a translucent
        * frame makes nothing. */
-      if (     screens && !win->imaged
-            && vulkan_window_stock_sdr(vk, out, shown, win_direct))
-         vulkan_vv_target_drop(vk, &win->hdr_target, &win->hdr);
-      else if (screens && ((shown & ~win_direct) || win->imaged)
+      if (     screens && ((shown & ~win_direct) || win->imaged)
             && vulkan_window_sdr(vk, out)
             && vulkan_window_chains_direct(win, win_direct, out))
       {
