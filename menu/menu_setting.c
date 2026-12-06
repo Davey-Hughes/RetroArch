@@ -4109,24 +4109,47 @@ static char setting_video_screen_display_value[RETRO_VIDEO_VIEWS_MAX]
       [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
 static char setting_video_screen_display_seen[RETRO_VIDEO_VIEWS_MAX]
       [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-/* The values as the main thread last left them, for a row drawn on any
- * thread; a dropdown writes its candidates into the values themselves */
+/* The values as the main thread last left them, and the model and size
+ * of the display each names, for a row drawn on any thread; a dropdown
+ * writes its candidates into the values themselves */
+typedef struct setting_video_screen_display_shown
+{
+   char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char suffix[VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
+} setting_video_screen_display_shown_t;
 typedef struct setting_video_screen_display_box
 {
    retro_atomic_int_t seq;
    retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
-         VIDEO_WINDOW_DISPLAY_NAME_SIZE)];
+         sizeof(setting_video_screen_display_shown_t))];
 } setting_video_screen_display_box_t;
 static setting_video_screen_display_box_t
       setting_video_screen_display_box[RETRO_VIDEO_VIEWS_MAX];
 
+/* Main thread: screen @s's row drawn on any thread holds @value */
+static void setting_video_screen_display_put(unsigned s, const char *value)
+{
+   setting_video_screen_display_shown_t shown;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+#endif
+   memset(&shown, 0, sizeof(shown));
+   strlcpy(shown.value, value, sizeof(shown.value));
+#ifdef HAVE_VIDEO_WINDOWS
+   menu_setting_video_display_suffix(displays, count, value, shown.suffix,
+         sizeof(shown.suffix));
+#endif
+   retro_seqlatch_publish(&setting_video_screen_display_box[s].seq,
+         setting_video_screen_display_box[s].words, &shown, sizeof(shown));
+}
+
 /* Main thread, after each change to screen @s's value */
 static void setting_video_screen_display_publish(unsigned s)
 {
-   retro_seqlatch_publish(&setting_video_screen_display_box[s].seq,
-         setting_video_screen_display_box[s].words,
-         setting_video_screen_display_value[s],
-         sizeof(setting_video_screen_display_value[s]));
+   setting_video_screen_display_put(s,
+         setting_video_screen_display_value[s]);
 }
 
 /* The running core sends screen @s as a LAYER */
@@ -4410,9 +4433,11 @@ size_t menu_setting_video_display_suffix(
 }
 #endif
 
-/* @value as a screen's row, or the menu's, shows it */
+/* @value as a screen's row, or the menu's, shows it; a display's model
+ * and size are @suffix where one was published, else looked up on the
+ * main thread */
 static size_t setting_video_screen_display_text(const char *value,
-      bool screen_row, char *s, size_t len)
+      bool screen_row, const char *suffix, char *s, size_t len)
 {
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned count;
@@ -4445,9 +4470,11 @@ static size_t setting_video_screen_display_text(const char *value,
    }
    _len = snprintf(s, len, msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_DISPLAY), value);
-#ifdef HAVE_VIDEO_WINDOWS
    if (_len >= len)
       return _len;
+   if (suffix)
+      return _len + strlcpy(s + _len, suffix, len - _len);
+#ifdef HAVE_VIDEO_WINDOWS
    displays = video_driver_borrow_window_displays(&count);
    return _len + menu_setting_video_display_suffix(displays, count, value,
          s + _len, len - _len);
@@ -4457,10 +4484,10 @@ static size_t setting_video_screen_display_text(const char *value,
 }
 
 /* Screen @screen's Display row holding @row, which may be a candidate
- * a dropdown put there; the core's default is marked. Any thread: @row
- * is read once. */
+ * a dropdown put there; the core's default is marked. Any thread with a
+ * published @suffix: @row is read once. */
 static size_t setting_video_screen_display_shown(unsigned screen,
-      const char *row, char *s, size_t len)
+      const char *row, const char *suffix, char *s, size_t len)
 {
    char text[128];
    char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
@@ -4469,8 +4496,9 @@ static size_t setting_video_screen_display_shown(unsigned screen,
    video_driver_screen_shown_read(screen, &shown);
    if (     !(shown.defaults & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY))
          || !string_is_equal(shown.values.display, value))
-      return setting_video_screen_display_text(value, true, s, len);
-   setting_video_screen_display_text(value, true, text, sizeof(text));
+      return setting_video_screen_display_text(value, true, suffix, s, len);
+   setting_video_screen_display_text(value, true, suffix, text,
+         sizeof(text));
    return snprintf(s, len, msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT), text);
 }
@@ -4484,24 +4512,24 @@ static size_t setting_get_string_representation_video_screen_display(
       return 0;
    if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY)
       return setting_video_screen_display_text(setting->value.target.string,
-            false, s, len);
+            false, NULL, s, len);
    return setting_video_screen_display_shown(setting->index_offset,
-         setting->value.target.string, s, len);
+         setting->value.target.string, NULL, s, len);
 }
 
 size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
       size_t len)
 {
-   char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   setting_video_screen_display_shown_t row;
    if (screen >= RETRO_VIDEO_VIEWS_MAX)
    {
       *s = '\0';
       return 0;
    }
    retro_seqlatch_read(&setting_video_screen_display_box[screen].seq,
-         setting_video_screen_display_box[screen].words, value,
-         sizeof(value));
-   return setting_video_screen_display_shown(screen, value, s, len);
+         setting_video_screen_display_box[screen].words, &row, sizeof(row));
+   return setting_video_screen_display_shown(screen, row.value, row.suffix,
+         s, len);
 }
 
 /* Left and right step through the row's values, listed afresh; one no
@@ -5211,6 +5239,11 @@ static size_t setting_get_string_representation_video_screen_window_pos(
 
 /* The stamp of each screen's published values its rows last took */
 static int setting_video_screen_shown_stamp[RETRO_VIDEO_VIEWS_MAX];
+#ifdef HAVE_VIDEO_WINDOWS
+/* The displays the Display rows last named theirs from */
+static const video_window_display_t *setting_video_screen_displays_seen;
+static unsigned setting_video_screen_displays_count;
+#endif
 
 static bool setting_video_screen_xr_take(unsigned moved);
 
@@ -5218,6 +5251,27 @@ void menu_setting_video_screens_shown(void)
 {
    unsigned s;
    unsigned moved = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   unsigned count;
+   const video_window_display_t *displays =
+      video_driver_borrow_window_displays(&count);
+   /* A new list can give a display another model or size */
+   if (     displays != setting_video_screen_displays_seen
+         || count    != setting_video_screen_displays_count)
+   {
+      setting_video_screen_displays_seen  = displays;
+      setting_video_screen_displays_count = count;
+      for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      {
+         setting_video_screen_display_shown_t row;
+         retro_seqlatch_read(&setting_video_screen_display_box[s].seq,
+               setting_video_screen_display_box[s].words, &row,
+               sizeof(row));
+         setting_video_screen_display_put(s, row.value);
+      }
+      disp_get_ptr()->flags |= GFX_DISP_FLAG_FB_DIRTY;
+   }
+#endif
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
    {
       video_screen_shown_t shown;

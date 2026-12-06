@@ -14414,6 +14414,46 @@ static void test_screen_menu_repr_writes_nothing(void)
    screen_menu_end();
 }
 
+/* A Display row drawn on any thread names its display's model and size
+ * as the menu's iterate last published them, and leaves a new list of
+ * displays for the main thread to take */
+static void test_screen_menu_display_repr_takes_nothing(void)
+{
+   static video_window_display_t displays[1];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   char s[128];
+   load_fixture("");
+   window_test_begin();
+   window_test_named(&displays[0], 1, false, "DP-1", "DELL U2720Q",
+         VIDEO_SCALE_PACK(2560, 1440));
+   displays[0].monitor = true;
+   video_driver_publish_window_displays(displays, 1);
+   strlcpy(settings->arrays.video_screen_display[1], "DP-1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+
+   displays[0].dims = VIDEO_SCALE_PACK(1920, 1080);
+   video_driver_publish_window_displays(displays, 1);
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+   CHECK(retro_atomic_load_acquire_int(&video_st->window_displays.published));
+   menu_setting_video_screens_shown();
+   CHECK(!retro_atomic_load_acquire_int(
+            &video_st->window_displays.published));
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1920x1080)"));
+
+   video_driver_publish_window_displays(NULL, 0);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_run();
+   menu_setting_video_screens_shown();
+   window_test_end();
+}
+
 /* A value written under the list reaches a Display row still holding
  * what it last read at the menu's next iterate, not before, and the row
  * names its base from the published names; a candidate in the row is
@@ -18631,6 +18671,7 @@ int main(int argc, char **argv)
    test_screen_menu_shader_list();
    test_screen_shown_read();
    test_screen_menu_repr_writes_nothing();
+   test_screen_menu_display_repr_takes_nothing();
    test_screen_menu_follows_published();
    test_screen_menu_rows_offer_values();
    test_window_menu_one_place();
