@@ -4436,14 +4436,10 @@ static size_t setting_video_screen_display_text(const char *value,
    if (     screen_row && base >= 0
          && (unsigned)base < RETRO_VIDEO_SCREENS_MAX)
    {
-      video_views_names_t names;
       char label[64];
-      video_driver_get_screen_names(&names);
-      if (names.name[base][0])
-         strlcpy(label, names.name[base], sizeof(label));
-      else
-         snprintf(label, sizeof(label), msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), base + 1);
+      video_driver_screen_label((unsigned)base, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), label,
+            sizeof(label));
       return snprintf(s, len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OVER), label);
    }
