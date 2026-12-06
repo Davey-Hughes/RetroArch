@@ -4262,8 +4262,8 @@ unsigned menu_setting_video_screen_page(const char *label)
    return s;
 }
 
-/* In @rows how many window rows follow each screen's Display row in
- * @list; returns the screens listed, a bit each */
+/* In @rows how many window rows each screen has in @list, from its
+ * Fullscreen row on; returns the screens listed, a bit each */
 static unsigned setting_video_screen_rows_find(const file_list_t *list,
       unsigned char *rows)
 {
@@ -4280,15 +4280,14 @@ static unsigned setting_video_screen_rows_find(const file_list_t *list,
    unsigned listed = 0;
    for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
    {
-      snprintf(name, sizeof(name),
-            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, s + 1);
+      snprintf(name, sizeof(name), names[0], s + 1);
       for (i = 0; i < list->size; i++)
          if (string_is_equal(list->list[i].label, name))
             break;
       if (i == list->size)
          continue;
       listed |= 1u << s;
-      rows[s] = 0;
+      rows[s] = 1;
       while (rows[s] < ARRAY_SIZE(names) && i + 1 < list->size)
       {
          snprintf(name, sizeof(name), names[rows[s]], s + 1);

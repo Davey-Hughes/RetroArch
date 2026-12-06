@@ -12070,6 +12070,59 @@ static void test_window_menu_rows_redraw(void)
    settings->bools.video_screen_window_pos_set[1] = false;
 }
 
+/* A views core's page lists its draw rows above the window rows; a
+ * first size still lists X and Y */
+static void test_window_menu_rows_core(void)
+{
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   gfx_display_t *p_disp              = disp_get_ptr();
+   const menu_ctx_driver_t *saved_ctx = menu_st->driver_ctx;
+   menu_handle_t *saved_menu          = menu_st->driver_data;
+   menu_list_t *saved_list            = menu_st->entries.list;
+   size_t saved_selection             = menu_st->selection_ptr;
+   uint16_t saved_menu_flags          = menu_st->flags;
+   uint8_t saved_disp_flags           = p_disp->flags;
+   const video_screen_prefs_t *prefs  = &video_state_get_ptr()->screen_prefs;
+   file_list_t *shown                 = &window_menu_shown;
+   bool redraw, refresh;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   window_test_run();
+   CHECK(prefs->in_use);
+   menu_setting_video_screen_windows_moved();
+
+   window_menu_open();
+   window_menu_go(msg_hash_to_str(
+            MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
+   window_menu_press(MENU_ACTION_OK);
+   window_menu_go("video_screen2_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST));
+   CHECK(window_menu_index(shown, "video_screen2_filter")
+         < window_menu_index(shown, "video_screen2_window_fullscreen"));
+   CHECK(window_menu_has(shown, "video_screen2_window_height"));
+   CHECK(!window_menu_has(shown, "video_screen2_window_x"));
+
+   window_menu_rows_drag("video_screen2_display", 1, &redraw, &refresh);
+   CHECK(redraw && refresh);
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(640, 481));
+   CHECK(window_menu_has(shown, "video_screen2_window_x"));
+
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(&window_menu_shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(&window_menu_shown, 0, sizeof(window_menu_shown));
+   window_test_end();
+   screens_test_core_done();
+   menu_st->driver_ctx    = saved_ctx;
+   menu_st->driver_data   = saved_menu;
+   menu_st->entries.list  = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->flags         = saved_menu_flags;
+   p_disp->flags          = saved_disp_flags;
+}
+
 /* Game Screens lists a row a screen, Screen N, showing its Display; OK
  * opens the screen's page: its Display, and its window rows under short
  * labels while it has a window of its own; a page past the core's
@@ -18486,6 +18539,7 @@ int main(int argc, char **argv)
    test_window_menu_window_rows();
    test_window_menu_rows_moved();
    test_window_menu_rows_redraw();
+   test_window_menu_rows_core();
    test_window_menu_screen_page();
    test_window_menu_screen_names();
    test_screen_menu_basic_rows();
