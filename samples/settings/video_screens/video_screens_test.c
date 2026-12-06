@@ -2022,8 +2022,8 @@ static void test_window_overlay_desktop(void)
    CHECK(!video_driver_overlay_on_touch_screen());
    CHECK(window_test_seen.ui[VIDEO_WINDOW_UI_MENU].window == 0);
    /* It drew: at its client size, and the touches are the overlay's */
-   video_driver_window_layout_screens(&window_test_seen, 2u,
-         VIDEO_SCALE_PACK(2880, 1800), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(2880, 1800), &layout);
    video_driver_publish_window_layout(1, 9, 0, &layout,
          &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(2880, 1800));
