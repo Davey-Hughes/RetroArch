@@ -1297,8 +1297,8 @@ static bool save_find_step(struct save_find_state *st)
                 && !in->num_fallbacks;
       }
       f = &in->files[st->file];
-      /* D3: missing as the push marked it; what is there now, so that
-       * no spelling of it is a candidate */
+      /* A picked folder: missing as the push marked it; what is there
+       * now, so that no spelling of it is a candidate */
       if (in->extra)
       {
          struct save_find_stat *at = &st->there[st->file];
@@ -1421,7 +1421,7 @@ static bool save_find_step(struct save_find_state *st)
       }
       if (save_find_exact(st) || save_find_listing(st))
          return false;
-      /* D3 copies nothing */
+      /* Nothing from a picked folder is copied */
       if (in->extra)
          return true;
       st->phase = SAVE_FIND_MATCH;
@@ -1565,7 +1565,7 @@ static void save_find_fallback_notice(const char *dir)
    save_find_notice(MSG_SAVE_FALLBACK_OFFER, dir, dir);
 }
 
-/* The files @st found missing, for D3 */
+/* The files @st found missing, for a search of a picked folder */
 static void save_find_lost_keep(const struct save_find_state *st)
 {
    size_t i;
@@ -1579,8 +1579,8 @@ static void save_find_lost_keep(const struct save_find_state *st)
          string_list_append(save_find_lost, st->in->files[i].path, attr);
 }
 
-/* D3's rows after those listed, offered only, each path once; for the
- * load it was pushed for only */
+/* A picked folder's rows after those listed, offered only, each path
+ * once; for the load it was pushed for only */
 static void save_find_append(struct save_find_state *st, unsigned gen)
 {
    size_t i, j;

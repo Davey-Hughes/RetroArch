@@ -32,6 +32,8 @@
  *  start_fresh*  Start Fresh after the found rows: each declined in
  *          the expected file's record, which the session's own record
  *          writes keep, and offered again only once it changed.
+ *  search_*  Search Another Folder... while a save is missing: the
+ *          folder's match offered once, nothing copied, told or held.
  *
  * Usage: save_backups_menu_test <empty run dir> [--lane <name>]
  * Prints "[ok] <lane>" or "[FAIL] <lane>"; exits non-zero on a failure.

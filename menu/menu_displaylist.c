@@ -1826,11 +1826,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
    }
    if (save_find_missing())
    {
-      if (!count && menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_FOUND), "",
-               MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, MENU_INFO_MESSAGE,
-               0, 0, NULL))
-         count++;
+      menu_displaylist_parse_save_found_header(list, &count);
       if (menu_entries_append(list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_SEARCH),
                MENU_ENUM_LABEL_SAVE_BACKUPS_SEARCH_STR,
