@@ -46,6 +46,7 @@
 #include "../../../input/input_keymaps.h"
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../ui/ui_companion_driver.h"
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
@@ -14454,6 +14455,126 @@ static void test_screen_menu_display_repr_takes_nothing(void)
    window_test_end();
 }
 
+#ifdef HAVE_COMPANION_WIMP
+/* A desktop companion's combo box for a screen row: as Qt's do, it shows
+ * the row's value when it paints, and writes it when that is not what it
+ * showed */
+typedef struct screens_test_combo
+{
+   rarch_setting_t *row;
+   char text[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned value;
+   unsigned bit;
+} screens_test_combo_t;
+
+static screens_test_combo_t screens_test_combos[8];
+static unsigned screens_test_combos_count;
+
+static void screens_test_combos_paint(void *data)
+{
+   unsigned i;
+   for (i = 0; i < screens_test_combos_count; i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      if (combo->row->type == ST_STRING_OPTIONS)
+      {
+         if (string_is_equal(combo->text, combo->row->value.target.string))
+            continue;
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      }
+      else if (combo->value == *combo->row->value.target.unsigned_integer)
+         continue;
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+      setting_generic_handle_change(combo->row);
+   }
+}
+
+/* Combo boxes built while one core ran and repainted by the companion's
+ * pump after another took over, the menu closed, show the running core's
+ * values and write none */
+static void test_screen_rows_companion_pump(void)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned pref;
+   } rows[] = {
+      { "video_screen2_display", VIDEO_SCREEN_PREF_DISPLAY },
+      { "video_screen2_corner",  VIDEO_SCREEN_PREF_CORNER  }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static ui_companion_driver_t companion;
+   struct retro_video_views map;
+   uico_driver_state_t *uico_st      = uico_state_get_ptr();
+   const ui_companion_driver_t *wimp = uico_st->wimp;
+   void *wimp_data                   = uico_st->wimp_data;
+   uint8_t flags                     = uico_st->flags;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned i;
+   screen_menu_begin(&map, views, screens);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   screens_test_combos_count = ARRAY_SIZE(rows);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      memset(combo, 0, sizeof(*combo));
+      combo->row = menu_setting_find(rows[i].name);
+      combo->bit = VIDEO_SCREEN_PREF_BIT(rows[i].pref);
+      CHECK(combo->row != NULL);
+      if (!combo->row)
+      {
+         screen_menu_end();
+         return;
+      }
+      if (combo->row->type == ST_STRING_OPTIONS)
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+   }
+   /* The menu steps each while the companion's window is shut */
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      menu_action(rows[i].name, MENU_ACTION_RIGHT);
+      CHECK(prefs->set[1] & screens_test_combos[i].bit);
+   }
+   /* Another core: VMU A1 over Top, in another corner */
+   video_driver_clear_views();
+   screens_test_core();
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   memset(&companion, 0, sizeof(companion));
+   companion.iterate  = screens_test_combos_paint;
+   companion.ident    = "screens_test";
+   uico_st->wimp      = &companion;
+   uico_st->wimp_data = NULL;
+   uico_st->flags    |= UICO_ST_FLAG_WIMP_IS_INITED;
+   ui_companion_driver_wimp_iterate();
+   uico_st->wimp      = wimp;
+   uico_st->wimp_data = wimp_data;
+   uico_st->flags     = flags;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      CHECK(!(prefs->set[1] & combo->bit));
+      combo->row->actions->read(combo->row);
+      if (combo->row->type == ST_STRING_OPTIONS)
+         CHECK(string_is_equal(combo->text, combo->row->value.target.string));
+      else
+         CHECK(combo->value == *combo->row->value.target.unsigned_integer);
+   }
+   screen_menu_end();
+}
+#endif
+
 /* A value written under the list reaches a Display row still holding
  * what it last read at the menu's next iterate, not before, and the row
  * names its base from the published names; a candidate in the row is
@@ -18672,6 +18793,9 @@ int main(int argc, char **argv)
    test_screen_shown_read();
    test_screen_menu_repr_writes_nothing();
    test_screen_menu_display_repr_takes_nothing();
+#ifdef HAVE_COMPANION_WIMP
+   test_screen_rows_companion_pump();
+#endif
    test_screen_menu_follows_published();
    test_screen_menu_rows_offer_values();
    test_window_menu_one_place();
