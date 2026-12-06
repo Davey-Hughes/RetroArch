@@ -747,6 +747,13 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
          gfx_thumbnail_anim_close(thumbnail);
          return false;
       }
+      /* Drawn no larger than the display, as a still is capped: a
+       * frame larger than that is made that size before it goes up -
+       * into pixels, or planes where the driver converts them - not
+       * converted or uploaded whole every frame to be minified */
+      gfx_surface_player_set_cap(
+            (gfx_surface_player_t*)thumbnail->anim_player,
+            gfx_thumbnail_downscale_cap());
    }
    if (thumbnail->anim_sess
          && ((gfx_anim_preview_t*)thumbnail->anim_sess)->seekable)

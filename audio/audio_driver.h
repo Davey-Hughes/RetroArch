@@ -524,6 +524,17 @@ typedef struct audio_driver
     * A discarded device queue changes epoch before any new valid position.
     * False means unsupported, rather than a guessed playback position. */
    bool (*presentation_position)(void *data, audio_presentation_position_t *position);
+   /* Optional, called only by the device's write owner. For a driver
+    * that feeds the device from a queue of its own, on a thread of its
+    * own at the device's pace: let that queue take @bytes more than
+    * buffer_size() says, so the frontend hands over a whole pass at
+    * once instead of a fraction of the device's buffer at a time.
+    * Returns the bytes allowed, 0 for none; called with 0 to go back.
+    * The frontend asks only where nothing reads the device's fill -
+    * no Audio Sync, no rate control - so the audio in flight is what
+    * priming put there and the queue moves it, not adds to it; and
+    * write_avail() keeps meaning what it did. */
+   size_t (*set_pass_bytes)(void *data, size_t bytes);
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.
@@ -558,6 +569,21 @@ typedef struct
    double   offered;
    double   consumed;
 } audio_sink_sum_t;
+
+/* What the pipe holds after each publish, a window at a time, and the
+ * line through the windows since the bias was last set or the audio
+ * last broke off: audio_driver_sink_steer(). */
+typedef struct
+{
+   double   sum;                       /* this window's fills */
+   double   st, sy, stt, sty;          /* the fit: seconds, frames */
+   double   last;                      /* the newest window's fill */
+   double   ref;                       /* the fill to hold; 0 = not taken */
+   int64_t  t0;                        /* usec; the fit's origin */
+   size_t   underruns;                 /* the driver's count, last window */
+   unsigned n;                         /* fills in this window */
+   unsigned points;                    /* windows in the fit */
+} audio_sink_fill_t;
 
 typedef struct
 {
@@ -725,21 +751,21 @@ typedef struct
     * means the device played silence since, and what the pipe holds
     * past its target is late audio, discarded. Consumer thread only. */
    size_t   pipe_underruns_seen;
+   /* What the driver's set_pass_bytes() last allowed, and whether it
+    * was asked for any. Consumer thread only. */
+   size_t   pipe_dev_pass_bytes;
+   bool     pipe_dev_pass_asked;
+   /* Publishes of cushion the pipe holds over its target with rate
+    * control off, grown by one each time the device ran dry from a
+    * late core, up to AUDIO_PIPE_LATE_SLACK_MAX. Set by the consumer,
+    * read by the core's thread through the target. */
+   retro_atomic_int_t pipe_late_slack_passes;
    /* Whether the consumer's next pass is its first: it waits for the
     * pipe's target then, not just a frame. Consumer thread only after
     * init. */
    bool     pipe_priming;
    bool     pipe_menu_active;
    bool     pipe_menu_reset;
-   /* How the consumer fared against the core after priming, said once
-    * at teardown beside the driver's silence count: the passes that
-    * found the pipe short and had to wait for the core, the longest
-    * such wait, and the least the pipe held at the start of a pass
-    * (kept as frames + 1, so zero is no pass yet).  Consumer writes,
-    * the main thread reads at teardown. */
-   retro_atomic_size_t pipe_source_waits;
-   retro_atomic_size_t pipe_source_wait_max_us;
-   retro_atomic_size_t pipe_held_min1;
    unsigned char pad_pipe_producer[AUDIO_PIPE_LINE];
    /* Data channel the other way: the producer bumps pipe_data_gen and
     * notifies pipe_data, and the consumer sleeps on it while the ring
@@ -1025,6 +1051,7 @@ typedef struct
    double   sink_recent_offered[4];
    double   sink_recent_consumed[4];
    unsigned sink_recent_head;
+   audio_sink_fill_t sink_fill;        /* the pipe's fill, with rate control off */
    audio_sink_sum_t  sink_kept;        /* the windows summed for the bias */
    audio_sink_sum_t  sink_pending;     /* windows since the last kept one, for the rates shown meanwhile */
    bool              sink_pending_broken; /* a dry spell is in it: shown, never merged into the kept sums */

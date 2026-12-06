@@ -1251,6 +1251,9 @@ static void audio_driver_mixer_reap(void);
  * frames is slack for the producer's burst and the consumer's period
  * to slip past each other, not latency. */
 #define AUDIO_PIPE_RING_FRAMES         3
+/* Publishes a pipe without rate control may add to its target after
+ * underruns: see audio_driver_pipe_late_grow() */
+#define AUDIO_PIPE_LATE_SLACK_MAX      2
 
 /* Longest the producer waits for ring space before dropping, in
  * microseconds. With audio_sync on this wait is the frontend's audio
@@ -2242,23 +2245,6 @@ static bool audio_driver_deinit_internal(bool audio_enable)
       if (n)
          RARCH_DBG("[Audio] Driver \"%s\": %u period%s of silence for want of audio this session.\n",
                audio_driver_get_ident(), (unsigned)n, n == 1 ? "" : "s");
-#ifdef HAVE_THREADS
-      /* And the consumer's side of it: whether the pipe ever ran
-       * short of the core, which is the other place silence comes
-       * from, and how low it got. */
-      if (audio_st->pipe_threaded
-            && retro_atomic_load_acquire_size(&audio_st->pipe_held_min1))
-      {
-         size_t waits = retro_atomic_load_acquire_size(&audio_st->pipe_source_waits);
-         size_t low   = retro_atomic_load_acquire_size(&audio_st->pipe_held_min1) - 1;
-         RARCH_DBG("[Audio] Pipeline: waited for the core %u time%s after priming,"
-               " %.2f ms at the longest; the pipe held %u frames (%.1f ms) at its lowest.\n",
-               (unsigned)waits, waits == 1 ? "" : "s",
-               (double)retro_atomic_load_acquire_size(&audio_st->pipe_source_wait_max_us) / 1000.0,
-               (unsigned)low,
-               audio_st->input > 0.0f ? (double)low * 1000.0 / (double)audio_st->input : 0.0);
-      }
-#endif
       if (     audio_st->context_audio_data
             && !audio_driver_set_aside(audio_st, audio))
          audio->free(audio_st->context_audio_data);
@@ -2765,7 +2751,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
    double   offered  = audio_st->sink_offered - at->offered
          - (pipe_now - at->pipe) - (dev_now - at->device);
    double   taken    = consumed >= at->consumed ? (double)(consumed - at->consumed) : 0.0;
-   bool     kept, device_ok;
+   bool     kept, device_ok, window_ok;
 
    /* What the driver's own approximation would have said over the
     * same window, where it has one. Nothing is decided from it; it is
@@ -2794,6 +2780,7 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
     * cancelled over them. */
    device_ok = fabs(taken / nominal - 1.0) <= AUDIO_SINK_DEVICE_BAND;
    kept      = device_ok && fabs(offered / nominal - 1.0) <= AUDIO_SINK_WINDOW_BAND;
+   window_ok = kept;
    if (kept)
    {
       /* The last few windows within their own bands, kept or not by
@@ -2900,6 +2887,43 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
       }
    }
 
+   /* The pipe's fill over this window, for the line the bias is
+    * steered by. A window outside its own bands - a pause, a stall - or
+    * one the device ran dry in, after which the pipe primes again,
+    * starts the line over. The sums' test of the ratio is not asked:
+    * that ratio is the bias itself here, at its bound included. */
+   if (audio_st->sink_fill.n)
+   {
+      audio_sink_fill_t *fill = &audio_st->sink_fill;
+      const audio_driver_t *audio = audio_st->current_audio;
+      size_t underruns = (audio && audio->underruns && audio_st->context_audio_data)
+            ? audio->underruns(audio_st->context_audio_data) : 0;
+      double held      = fill->sum / (double)fill->n;
+      if (!window_ok || underruns != fill->underruns)
+         fill->points  = 0;
+      else
+      {
+         double t;
+         if (!fill->points)
+         {
+            fill->t0 = now_usec;
+            fill->st = fill->sy = fill->stt = fill->sty = 0.0;
+         }
+         t          = (double)(now_usec - fill->t0) / 1e6;
+         fill->st  += t;
+         fill->sy  += held;
+         fill->stt += t * t;
+         fill->sty += t * held;
+         fill->last = held;
+         fill->points++;
+         if (!(fill->ref > 0.0))
+            fill->ref = held;
+      }
+      fill->underruns = underruns;
+      fill->sum       = 0.0;
+      fill->n         = 0;
+   }
+
    /* The rates shown: the sums where they stand, the windows left out
     * meanwhile where they do not, so the overlay has them from the
     * first window and shows a source off the band while it is. */
@@ -2927,14 +2951,78 @@ static void audio_driver_sink_window(audio_driver_state_t *audio_st,
    }
 }
 
+#ifdef HAVE_THREADS
+/* The bias on the threaded pipeline with rate control off, from what
+ * the pipe holds.
+ *
+ * The pipe takes up whatever the two clocks differ by: frames the core
+ * published and the device has not yet asked for stay in it, so over
+ * any window what leaves it is what the device consumed, and the two
+ * counts agree whatever the clocks do. The difference is the fill's
+ * slope. With rate control on, that slope is rate control's to remove
+ * and its adjustment is what the counts show; with it off nothing
+ * removes it, the pipe runs down to an underrun or up to a full ring,
+ * and the counts never say so.
+ *
+ * So the bias is moved by the slope of the line through the fills of
+ * the windows since it was last set, which is the clocks' difference
+ * as the present bias leaves it, and by half of what the newest fill
+ * is off the fill the pipe started with, over a baseline, so that what
+ * ran down before the slope was known is put back. A difference past
+ * AUDIO_SINK_BIAS_PLAUSIBLE is not a crystal's and is refused, as the
+ * sums' is; the pull on top stays inside it.
+ *
+ * False for too short a line: three windows at least. */
+static bool audio_driver_sink_steer(audio_driver_state_t *audio_st,
+      unsigned rate, double *bias)
+{
+   audio_sink_fill_t *fill = &audio_st->sink_fill;
+   double n, d, slope, r;
+
+   if (fill->points < 3 || !(fill->ref > 0.0))
+      return false;
+   n     = (double)fill->points;
+   d     = n * fill->stt - fill->st * fill->st;
+   if (!(d > 0.0))
+      return false;
+   slope = (n * fill->sty - fill->st * fill->sy) / d;
+   r     = audio_st->sink_bias * (1.0 - slope / (double)rate);
+   if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
+   {
+      *bias = r;
+      return true;
+   }
+   r    *= 1.0 - 0.5 * (fill->last - fill->ref)
+         / ((double)rate * (double)AUDIO_SINK_BASELINE_USEC / 1e6);
+   if (r > 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE)
+      r  = 1.0 + AUDIO_SINK_BIAS_PLAUSIBLE;
+   else if (r < 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE)
+      r  = 1.0 - AUDIO_SINK_BIAS_PLAUSIBLE;
+   *bias = r;
+   return true;
+}
+#endif
+
 /* Sets the bias from the sums, every baseline's worth of summed time. */
 static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
       int64_t now_usec, unsigned rate)
 {
    double r;
-
-   if (     audio_st->sink_kept.usec < AUDIO_SINK_BASELINE_USEC
-         || now_usec < audio_st->sink_apply_at)
+   bool steered = false;
+#ifdef HAVE_THREADS
+   /* With the pipe between the clocks and nothing else steering it,
+    * the bias follows the pipe's fill. The first setting does not wait
+    * out a baseline: what the pipe holds is what there is to lose
+    * before it, and four windows already say which way it is going. */
+   steered =   audio_st->pipe_threaded
+            && (AUDIO_FLAGS_GET(audio_st)
+               & (AUDIO_FLAG_CONTROL | AUDIO_FLAG_NONBLOCK)) == AUDIO_FLAG_NONBLOCK;
+   if (steered && !audio_st->sink_applied && audio_st->sink_fill.points >= 4)
+      audio_st->sink_apply_at = now_usec;
+#endif
+   if (!steered && audio_st->sink_kept.usec < AUDIO_SINK_BASELINE_USEC)
+      return;
+   if (now_usec < audio_st->sink_apply_at)
       return;
    audio_st->sink_apply_at = now_usec + AUDIO_SINK_BASELINE_USEC;
 
@@ -2950,6 +3038,19 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
    r = audio_st->sink_kept.offered > 0.0
          ? audio_st->sink_kept.consumed / audio_st->sink_kept.offered
          : audio_st->sink_bias;
+#ifdef HAVE_THREADS
+   /* The line starts again from each setting, and a line too short
+    * yet is asked for a window on. */
+   if (steered)
+   {
+      if (!audio_driver_sink_steer(audio_st, rate, &r))
+      {
+         audio_st->sink_apply_at = now_usec + AUDIO_SINK_WINDOW_USEC;
+         return;
+      }
+      audio_st->sink_fill.points = 0;
+   }
+#endif
    if (fabs(r - 1.0) > AUDIO_SINK_BIAS_PLAUSIBLE)
    {
       audio_driver_sink_log_refused(audio_st, rate,
@@ -2959,8 +3060,10 @@ static void audio_driver_sink_apply(audio_driver_state_t *audio_st,
       return;
    }
    /* A correction every thirty seconds holds only a buffer that lasts
-    * thirty seconds of the mismatch it corrects. */
-   if (     !(audio_st->sink_warned & AUDIO_SINK_WARNED_TOO_SLOW)
+    * thirty seconds of the mismatch it corrects. Steered by the pipe,
+    * the pipe is that buffer. */
+   if (     !steered
+         && !(audio_st->sink_warned & AUDIO_SINK_WARNED_TOO_SLOW)
          && audio_st->buffer_size > 0 && fabs(r - 1.0) > 0.0)
    {
       size_t frame_bytes = audio_driver_dev_frame_bytes(audio_st);
@@ -3067,6 +3170,7 @@ static void audio_driver_sink_update(audio_driver_state_t *audio_st,
       audio_st->sink_discarded = 0;
       memset(&audio_st->sink_kept,    0, sizeof(audio_st->sink_kept));
       memset(&audio_st->sink_pending, 0, sizeof(audio_st->sink_pending));
+      memset(&audio_st->sink_fill,    0, sizeof(audio_st->sink_fill));
       audio_st->sink_pending_broken = false;
       memset(audio_st->sink_recent_usec,     0, sizeof(audio_st->sink_recent_usec));
       memset(audio_st->sink_recent_offered,  0, sizeof(audio_st->sink_recent_offered));
@@ -3102,6 +3206,15 @@ static void audio_driver_sink_poll(audio_driver_state_t *audio_st)
        * and the clock decides */
       int64_t since = CPU_FEATURES_MARK_TO_USEC(
             CPU_FEATURES_MARK() - audio_st->sink_poll_mark);
+#ifdef HAVE_THREADS
+      /* What the pipe holds after this publish: the same point of every
+       * frame, so the window's mean moves only as the clocks move it */
+      if (audio_st->pipe_threaded)
+      {
+         audio_st->sink_fill.sum += audio_driver_sink_pipe_frames(audio_st);
+         audio_st->sink_fill.n++;
+      }
+#endif
       if (since > 0 && since < audio_st->sink_poll_span)
          return;
    }
@@ -5997,6 +6110,8 @@ static size_t audio_driver_pipe_ring_frames(double input, bool audio_sync,
       if (latency_frames < per_frame)
          latency_frames = per_frame;
       frames       += latency_frames * 2;
+      /* and the publishes audio_driver_pipe_late_grow() may add */
+      frames       += per_frame * AUDIO_PIPE_LATE_SLACK_MAX;
    }
    if (per_frame > AUDIO_PIPE_SLICE_INT16S / 2)
       per_frame     = AUDIO_PIPE_SLICE_INT16S / 2;
@@ -6222,14 +6337,14 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
       retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
+      audio_driver_st.pipe_dev_pass_bytes = 0;
+      audio_driver_st.pipe_dev_pass_asked = false;
+      retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
       audio_driver_st.pipe_priming        = true;
       audio_driver_st.pipe_menu_active    = false;
       audio_driver_st.pipe_menu_reset     = false;
       audio_driver_st.menu_source_enabled = false;
       retro_atomic_size_init(&audio_driver_st.pipe_menu_to, 0);
-      retro_atomic_size_init(&audio_driver_st.pipe_source_waits, 0);
-      retro_atomic_size_init(&audio_driver_st.pipe_source_wait_max_us, 0);
-      retro_atomic_size_init(&audio_driver_st.pipe_held_min1, 0);
       retro_atomic_int_init(&audio_driver_st.pipe_gen, 0);
       retro_atomic_int_init(&audio_driver_st.pipe_stalled, 0);
       retro_atomic_store_release_int(&audio_driver_st.pipe_ff_mult_q16, 65536);
@@ -7759,9 +7874,14 @@ static size_t audio_driver_pipe_target_frames(audio_driver_state_t *audio_st)
     * which is what a late frame costs. */
    if (target < audio_st->pipe_pass_frames)
       target = audio_st->pipe_pass_frames;
-   if (     !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
-         && target < 2 * audio_st->pipe_pass_frames)
-      target = 2 * audio_st->pipe_pass_frames;
+   if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
+   {
+      if (target < 2 * audio_st->pipe_pass_frames)
+         target = 2 * audio_st->pipe_pass_frames;
+      /* What underruns have shown this core needs on top */
+      target   += (size_t)retro_atomic_load_acquire_int(
+            &audio_st->pipe_late_slack_passes) * audio_st->pipe_pass_frames;
+   }
    /* Within the ring less two publishes: one arriving, one of swing
     * in the fill between the core's publish and the consumer's pass. */
    ring_max    = audio_st->pipe_ring.capacity / audio_st->pipe_frame_bytes;
@@ -7821,6 +7941,33 @@ static size_t audio_driver_pipe_cap_frames(audio_driver_state_t *audio_st)
    target = (size_t)((double)audio_driver_pipe_chunk_bytes(audio_st)
          / audio_driver_dev_frame_bytes(audio_st) / audio_st->src_ratio_orig);
    return target < 32 ? 32 : target;
+}
+
+/* The device ran dry. With rate control off, two publishes hold a
+ * frame's worth at the pipe's low point, just before a publish - so a
+ * core late by a whole refresh, a display-paced core that misses a
+ * vblank and catches up on the next, empties it, and does so at every
+ * miss: a frame that nearly fits misses at a steady beat, and the
+ * silences come at regular intervals. Each such underrun adds a
+ * publish to the target, up to AUDIO_PIPE_LATE_SLACK_MAX, so a core
+ * that keeps time pays nothing and one that does not pays a frame or
+ * two of latency instead of a hole at every miss. Kept until the
+ * driver is started again.
+ *
+ * The steering's reference fill is retaken, or it would bleed the new
+ * cushion back off to the fill it first saw. Consumer thread, which
+ * is the one that runs the steering. */
+static void audio_driver_pipe_late_grow(audio_driver_state_t *audio_st)
+{
+   int slack;
+   if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
+      return;
+   slack = retro_atomic_load_acquire_int(&audio_st->pipe_late_slack_passes);
+   if (slack >= AUDIO_PIPE_LATE_SLACK_MAX)
+      return;
+   retro_atomic_store_release_int(&audio_st->pipe_late_slack_passes, slack + 1);
+   audio_st->sink_fill.ref    = 0.0;
+   audio_st->sink_fill.points = 0;
 }
 
 /* What priming fills the pipe to: the target and the device's buffer
@@ -9053,27 +9200,6 @@ bool audio_driver_pipeline_transport_step(struct audio_pipeline_stretch *stage,
          output_budget, finishing, complete, &progress);
 }
 
-/* The consumer's account of the core, kept for the teardown line:
- * a pass that starts with the pipe at its lowest so far, and a wait
- * for source that ran after priming, with how long it took. */
-static void audio_driver_pipe_note_held(audio_driver_state_t *st, size_t held)
-{
-   size_t cur = retro_atomic_load_relaxed_size(&st->pipe_held_min1);
-   if (!cur || held + 1 < cur)
-      retro_atomic_store_release_size(&st->pipe_held_min1, held + 1);
-}
-
-static void audio_driver_pipe_note_wait(audio_driver_state_t *st,
-      retro_time_t began)
-{
-   retro_time_t took = cpu_features_get_time_usec() - began;
-   retro_atomic_fetch_add_size(&st->pipe_source_waits, 1);
-   if (took > 0 && (size_t)took
-         > retro_atomic_load_relaxed_size(&st->pipe_source_wait_max_us))
-      retro_atomic_store_release_size(&st->pipe_source_wait_max_us,
-            (size_t)took);
-}
-
 static bool audio_driver_transport_wait(audio_driver_state_t *st, size_t need,
       unsigned metadata_threshold)
 {
@@ -9105,13 +9231,8 @@ static bool audio_driver_transport_wait(audio_driver_state_t *st, size_t need,
         || audio_driver_pipeline_pause_pending(st))
       retro_eventcount_cancel_wait(&st->pipe_data);
    else
-   {
-      retro_time_t began = st->pipe_priming ? 0 : cpu_features_get_time_usec();
       retro_eventcount_commit_wait_timeout(&st->pipe_data, key,
             AUDIO_PIPE_WAIT_MAX_US);
-      if (began)
-         audio_driver_pipe_note_wait(st, began);
-   }
    if (retro_atomic_load_acquire_int(&st->pipe_wake))
    {
       retro_atomic_store_release_int(&st->pipe_wake, 0);
@@ -9166,7 +9287,9 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
       size_t seen = audio->underruns(st->context_audio_data);
       if (seen != st->pipe_underruns_seen)
       {
-         size_t target = audio_driver_pipe_prime_frames(st);
+         size_t target;
+         audio_driver_pipe_late_grow(st);
+         target = audio_driver_pipe_prime_frames(st);
          if (!audio_driver_pipeline_transport_discard(held > target ? held - target : 0))
             return;
          st->pipe_underruns_seen = seen;
@@ -9197,8 +9320,6 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
          && audio_pipeline_stretch_needs_input(st->pipe_transport)
          && !audio_driver_transport_wait(st, st->pipe_frame_bytes, 1))
       return;
-   if (!st->pipe_priming)
-      audio_driver_pipe_note_held(st, held);
    /* What a pause left in the ring is stale behind its tail, and so is
     * what the stage holds: taken out unplayed, up to where the pause was
     * published. */
@@ -9390,12 +9511,8 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
          continue;
       }
       {
-         retro_time_t began = audio_st->pipe_priming
-            ? 0 : cpu_features_get_time_usec();
          bool woken = retro_eventcount_commit_wait_timeout(&audio_st->pipe_data,
                key, AUDIO_PIPE_WAIT_MAX_US);
-         if (began)
-            audio_driver_pipe_note_wait(audio_st, began);
          if (!woken)
          {
             /* Nothing came within the bound. A producer that has
@@ -9405,9 +9522,6 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
          }
       }
    }
-   if (!audio_st->pipe_priming)
-      audio_driver_pipe_note_held(audio_st,
-            retro_spsc_read_avail(&audio_st->pipe_ring) / audio_st->pipe_frame_bytes);
    audio_st->pipe_priming = false;
    }
 
@@ -9461,8 +9575,29 @@ menu_device_bound:
        * on a small buffer left have at a whole publish and asked the
        * driver to wait for a chunk larger than its ring - a wait that
        * can only end with the device empty. */
-      size_t cap = audio_driver_input_bound(out_ratio,
-            audio_driver_pipe_chunk_bytes(audio_st) / frame_bytes);
+      size_t chunk = audio_driver_pipe_chunk_bytes(audio_st);
+      size_t cap;
+      /* A driver with a queue and a thread of its own takes a whole
+       * pass where nothing reads the device's fill: the passes, and
+       * this thread's wakes, then come at the core's rate rather than
+       * at a fraction of a small device buffer's. */
+      if (audio->set_pass_bytes)
+      {
+         bool ask = !(snap & AUDIO_SNAP_SYNC)
+               && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL);
+         if (ask != audio_st->pipe_dev_pass_asked)
+         {
+            audio_st->pipe_dev_pass_asked = ask;
+            audio_st->pipe_dev_pass_bytes = audio->set_pass_bytes(
+                  audio_st->context_audio_data, ask
+                  ? audio_driver_output_bound(audio_st->src_ratio_orig,
+                     audio_st->pipe_pass_frames) * frame_bytes
+                  : 0);
+         }
+         if (ask && audio_st->pipe_dev_pass_bytes > chunk)
+            chunk = audio_st->pipe_dev_pass_bytes;
+      }
+      cap = audio_driver_input_bound(out_ratio, chunk / frame_bytes);
       if (cap < 32)
          cap = 32;
       if (have > cap)
@@ -9490,9 +9625,11 @@ menu_device_bound:
       size_t seen = audio->underruns(audio_st->context_audio_data);
       if (seen != audio_st->pipe_underruns_seen)
       {
-         size_t target = audio_driver_pipe_prime_frames(audio_st) * audio_st->pipe_frame_bytes;
-         size_t held   = retro_spsc_read_avail(&audio_st->pipe_ring);
+         size_t target, held;
          bool discarded = false;
+         audio_driver_pipe_late_grow(audio_st);
+         target = audio_driver_pipe_prime_frames(audio_st) * audio_st->pipe_frame_bytes;
+         held   = retro_spsc_read_avail(&audio_st->pipe_ring);
          audio_st->pipe_underruns_seen = seen;
          while (held > target)
          {

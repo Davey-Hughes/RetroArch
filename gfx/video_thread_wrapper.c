@@ -293,16 +293,19 @@ static void video_thread_host_free(uint8_t *p)
 #endif
 }
 
-/* Main thread: whether frame buffer @i may be written now */
-static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
-{
-   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy);
-}
-
 static INLINE bool video_thread_mem_held(thread_video_t *thr, int i)
 {
    return i == thr->frame.slot[0].mem || i == thr->frame.slot[1].mem
        || i == thr->frame.spare_mem;
+}
+
+/* Main thread: whether frame buffer @i may be written now. One held
+ * twice is read through each holder: never written. */
+static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
+{
+   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
+      && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
+         + (i == thr->frame.spare_mem) < 2;
 }
 
 /* Which frame buffers video_thread_mem_take_from() takes */
@@ -648,6 +651,7 @@ static void video_thread_mem_provision(thread_video_t *thr)
       return;
    if (poke->frame_mem_map)
       video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
 
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
    {
@@ -706,6 +710,7 @@ static void video_thread_mem_unprovision(thread_video_t *thr)
 {
    int i, s;
    video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
    /* Two host buffers always remain (init, slots_fit), and with the
     * spare let go neither is held unless a slot holds it */
    thr->frame.spare_mem = -1;
@@ -1416,29 +1421,36 @@ static bool video_thread_handle_packet(
             l = (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
             video_thread_tex_retire_run(thr, l);
          }
-         /* Uploads that completed but were not delivered yet hold a
-          * texture of this driver's that nobody will ever unload:
-          * their done() is answered with 0 after the join, so the
-          * texture goes back to the driver here. An update names the
-          * poster's own texture and is left alone. */
+         /* Uploads not delivered yet hold a texture of this driver's
+          * that nobody will ever unload: their done() is answered with
+          * 0 after the join, so the texture goes back to the driver
+          * here. A load's new texture, and an update's, run or not:
+          * its poster lets go of its texture only in that done(). */
          {
-            /* Taken off the list and put back in the same order, for
-             * the main thread's delivery; this thread is out's only
-             * producer. */
-            video_thread_async_load_t *n = video_thread_async_take(thr,
-                  &thr->async.out);
-            while (n)
+            unsigned i;
+            for (i = 0; i < 2; i++)
             {
-               video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
-               if (     (n->kind == VIDEO_THREAD_ASYNC_LOAD || n->made)
-                     && n->handle
-                     && thr->poke && thr->poke->unload_texture
-                     && thr->driver_data)
-                  thr->poke->unload_texture(thr->driver_data, false,
-                        n->handle);
-               n->handle = 0;
-               video_thread_async_push(thr, &thr->async.out, n);
-               n = next;
+               /* Taken off the list and put back in the same order,
+                * for the teardown after the join */
+               mpsc_stack_t *list = i ? &thr->async.in : &thr->async.out;
+               video_thread_async_load_t *n = video_thread_async_take(thr,
+                     list);
+               while (n)
+               {
+                  video_thread_async_load_t *next =
+                     VIDEO_THREAD_ASYNC_NEXT(n);
+                  if (     (   n->kind == VIDEO_THREAD_ASYNC_UPDATE
+                            || (!i && (   n->kind == VIDEO_THREAD_ASYNC_LOAD
+                                       || n->made)))
+                        && n->handle
+                        && thr->poke && thr->poke->unload_texture
+                        && thr->driver_data)
+                     thr->poke->unload_texture(thr->driver_data, false,
+                           n->handle);
+                  n->handle = 0;
+                  video_thread_async_push(thr, list, n);
+                  n = next;
+               }
             }
          }
          /* The lent memory goes with the driver, as does its frame
@@ -1554,10 +1566,18 @@ static bool video_thread_handle_packet(
       case CMD_SHADER_LOAD_BEGIN:
          {
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
-            video_driver_shader_deferred_take(d, true);
+            if (!d->lent && !d->offers_away)
+               video_driver_shader_deferred_take(d, true);
             pkt->data.b = thr->driver_data && thr->driver
                && thr->driver->shader_load_begin
                && thr->driver->shader_load_begin(thr->driver_data, d);
+            if (d->lent)
+            {
+               /* posted: the answer is the state this publishes */
+               d->state = pkt->data.b
+                  ? SHADER_LOAD_COMPILING : SHADER_LOAD_FAILED;
+               retro_atomic_store_release_int(&d->busy, 0);
+            }
          }
          video_thread_reply(thr, pkt);
          break;
@@ -1567,12 +1587,24 @@ static bool video_thread_handle_packet(
             shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
             /* The main thread asked for the load to end: the writes the
              * driver's step reads as that are made here, on its thread. */
-            if (retro_atomic_load_acquire_int(&d->cancel))
+            bool cancel = retro_atomic_load_acquire_int(&d->cancel) != 0;
+            /* a main load's cancel beside a screen preset's load */
+            bool skip_offers = cancel && d->offers_away;
+            if (cancel && d->lent && d->state != SHADER_LOAD_COMPILING)
+            {
+               /* ended before its cancel: nothing left to end */
+               pkt->data.b = false;
+               retro_atomic_store_release_int(&d->busy, 0);
+               video_thread_reply(thr, pkt);
+               break;
+            }
+            if (cancel)
             {
                d->current_pass = d->total_passes;
                d->state        = SHADER_LOAD_FAILED;
             }
-            video_driver_shader_deferred_take(d, false);
+            if (!skip_offers)
+               video_driver_shader_deferred_take(d, false);
             if (thr->driver_data && thr->driver && thr->driver->shader_load_step)
                pkt->data.b = thr->driver->shader_load_step(thr->driver_data, d);
             else
@@ -1580,7 +1612,7 @@ static bool video_thread_handle_packet(
                d->state   = SHADER_LOAD_FAILED;
                pkt->data.b = false;
             }
-            if (!pkt->data.b)
+            if (!pkt->data.b && !skip_offers)
                video_driver_shader_deferred_take(d, true);
             if (d->state == SHADER_LOAD_DONE)
                video_thread_mapping_prepare(thr);
@@ -1608,12 +1640,20 @@ static bool video_thread_handle_packet(
             pkt->data.b = false;
          /* Published as a frame's would be, so a caller that asked
           * without waiting has it on its next pass. This thread is the
-          * word's only writer. */
+          * word's only writer. The focus goes with it: a pause that
+          * presents nothing (after a frame advance, or frames a command
+          * ran) would keep the focus of its last frame, and one drawn
+          * while another window had it left the keyboard ignored, the
+          * pause hotkey with it. */
          {
             int f = retro_atomic_load_acquire_int(&thr->win_flags)
-               & ~VIDEO_THREAD_WIN_ALIVE;
+               & ~(VIDEO_THREAD_WIN_ALIVE | VIDEO_THREAD_WIN_FOCUS);
             if (pkt->data.b)
                f |= VIDEO_THREAD_WIN_ALIVE;
+            if (     pkt->data.b
+                  && thr->driver->focus
+                  && thr->driver->focus(thr->driver_data))
+               f |= VIDEO_THREAD_WIN_FOCUS;
             retro_atomic_store_release_int(&thr->win_flags, f);
          }
          video_thread_reply(thr, pkt);
@@ -4057,7 +4097,8 @@ static VIDEO_NOINLINE bool video_thread_hold_vblank(thread_video_t *thr,
    if (thr->vblank_due <= 0 || thr->vblank_due < now - content)
       thr->vblank_due  = at;
    else
-      thr->vblank_due += content;
+      thr->vblank_due += runloop_content_step_us(thr->content_period_ns,
+            &thr->content_carry_ns);
    bound = now + content * 2;
    /* A frame went out a period late for having queued behind another:
     * a content period more, so the queue drains */
@@ -4237,8 +4278,15 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * Rate 'Content Rate': then this hold is what holds it there,
        * with the timer standing aside for it (runloop_pace_sources). */
       if (!thr->core_running && !thr->menu_content_rate)
+      {
          content = period;
-      thr->content_period = content;
+         fps     = 0.0;
+      }
+      thr->content_period    = content;
+      /* The due time moves by the period exactly, not by its whole
+       * microseconds */
+      thr->content_period_ns = (fps > 1.0)
+         ? (int64_t)(1000000000.0 / fps) : (int64_t)content * 1000;
       /* For the video thread, which judges a queued frame by it */
       retro_atomic_store_release_int(&thr->content_period_us,
             (int)content);
@@ -4250,7 +4298,8 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       if (thr->content_due <= 0 || thr->content_due < now - content)
          thr->content_due = next;
       else
-         thr->content_due += content;
+         thr->content_due += runloop_content_step_us(
+               thr->content_period_ns, &thr->content_carry_ns);
       /* Once after a frame went out a period late for having queued
        * behind another: skip a content period, so the queue drains and
        * the frames after go out on their own vblank. The due time
@@ -4456,6 +4505,42 @@ static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
 }
 #endif
 
+/* Main thread: the buffer a slot holds that has @src's pixels already
+ * - a window into it, or this repeat's earlier copy - with where they
+ * start and their pitch; -1 for none */
+static int video_thread_frame_held(thread_video_t *thr, const void *src,
+      unsigned dims, unsigned pitch, bool repeat, size_t *off,
+      unsigned *stride)
+{
+   unsigned s;
+   for (s = 0; s < 2; s++)
+   {
+      int       m = thr->frame.slot[s].mem;
+      uintptr_t f = (uintptr_t)src;
+      uintptr_t b = (uintptr_t)thr->frame.slot[s].buffer;
+      if (m < 0)
+         continue;
+      if (f >= b && f - b < thr->frame.buffer_size)
+      {
+         *off    = (size_t)(f - b);
+         *stride = pitch;
+         return m;
+      }
+      if (     repeat
+            && m     == thr->frame.rep.mem
+            && src   == thr->frame.rep.src
+            && dims  == thr->frame.rep.dims
+            && pitch == thr->frame.rep.pitch
+            && thr->frame.slot[s].buffer == thr->frame.rep.ptr)
+      {
+         *off    = 0;
+         *stride = thr->frame.rep.stride;
+         return m;
+      }
+   }
+   return -1;
+}
+
 static bool video_thread_frame(void *data, const void *frame_,
       unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
@@ -4472,8 +4557,10 @@ static bool video_thread_frame(void *data, const void *frame_,
    bool spare_in       = false;
    bool waited         = false;
    size_t lent_off     = 0;
+   unsigned held_pitch = 0;
    unsigned filter_bpp = 0;
    unsigned convert;
+   bool repeat;
    retro_time_t now;
    /* Handoff statistics, in cycles, only while the overlay shows them */
    bool         timed  = video_info && video_info->statistics_show;
@@ -4496,6 +4583,9 @@ static bool video_thread_frame(void *data, const void *frame_,
 #endif
    convert             = thr->convert_next;
    thr->convert_next   = 0;
+   /* Only a redraw of the cached frame repeats one the core made */
+   repeat              = video_info && video_info->frame_repeat
+      && !filter_bpp && !convert;
 
    /* Already on the video thread: render straight through rather than
     * hand off to a thread that is here.  Two callers arrive this way --
@@ -4689,6 +4779,22 @@ static bool video_thread_frame(void *data, const void *frame_,
       thr->frame.spare_mem           = displaced;
       thr->frame.spare               = thr->frame.mem[displaced].ptr;
    }
+   /* Already in a slot: the cached frame redrawn, out of the loan the
+    * core rendered into or this push's earlier copy. The picked slot
+    * reads it there; copied, it could be copied over itself. */
+   else if (!zero_copy && frame_ && !dupe_dropped)
+   {
+      int m = video_thread_frame_held(thr, frame_, dims, pitch, repeat,
+            &lent_off, &held_pitch);
+      if (m >= 0)
+      {
+         zero_copy                    = true;
+         thr->frame.slot[slot].mem    = m;
+         thr->frame.slot[slot].buffer = thr->frame.mem[m].ptr;
+      }
+   }
+   if (!repeat)
+      thr->frame.rep.mem = -1;
 
    /* Recording buffers stopped earlier that no slot in flight names */
    if (((video_thread_private_t*)thr)->rec_retired)
@@ -4756,7 +4862,9 @@ static bool video_thread_frame(void *data, const void *frame_,
           * pitch the core pushed (the one it was given, or its own).
           * Rows past the slot are cropped as for a copied frame. */
          thr->frame.zero_copy_count++;
-         if (pitch)
+         if (held_pitch)
+            copy_stride = held_pitch;
+         else if (pitch)
             copy_stride = (unsigned)pitch;
          /* Rows that fit between the offset and the end of the slot,
           * without forming height * stride, which can wrap. */
@@ -4783,6 +4891,16 @@ static bool video_thread_frame(void *data, const void *frame_,
          if (timed)
             c_copy = (uint64_t)cpu_features_get_perf_counter() - c0;
          copied = (size_t)height * copy_stride;
+         thr->frame.rep.mem = -1;
+         if (repeat && hw_slot < 0)
+         {
+            thr->frame.rep.src    = frame_;
+            thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
+            thr->frame.rep.pitch  = pitch;
+            thr->frame.rep.dims   = dims;
+            thr->frame.rep.stride = copy_stride;
+            thr->frame.rep.mem    = thr->frame.slot[slot].mem;
+         }
       }
 
       video_thread_slot_movie(thr, slot);
@@ -5032,6 +5150,7 @@ static bool video_thread_init(thread_video_t *thr,
       thr->frame.pixel_capacity = max_size
          >> (info.source_fp16 ? 3 : (info.rgb32 ? 2 : 1));
       thr->frame.lent        = -1;
+      thr->frame.rep.mem     = -1;
       retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(0, 0, false));
    }
 
@@ -5083,7 +5202,35 @@ static bool video_thread_init(thread_video_t *thr,
  * answer.  A step is posted and runs between frames with the load
  * marked busy, so the main thread's tick returns at once and asks
  * again next frame; one it means as a cancel waits, since the caller
- * frees the driver, or starts another load, when it returns. */
+ * frees the driver, or starts another load, when it returns.
+ * A screen preset's load (lent) never waits but at the teardown: its
+ * begin and its steps, the cancel too, are posted. */
+
+/* Posted with the load marked busy; false, busy clear again, when
+ * there was no room: the tick asks on a later frame. With no worker
+ * or no ring there never will be, and the load is left failed. */
+static bool video_thread_shader_load_post(thread_video_t *thr,
+      enum thread_cmd type, shader_load_deferred_t *deferred)
+{
+   thread_packet_t *pkt;
+   int head, tail;
+
+   retro_atomic_store_release_int(&deferred->busy, 1);
+   if (!(pkt = video_thread_defer_begin(thr, &head, &tail)))
+   {
+      if (     !thr->thread
+            || !thr->deferred
+            || !retro_atomic_load_acquire_int(&thr->worker_running))
+         deferred->state = SHADER_LOAD_FAILED;
+      retro_atomic_store_release_int(&deferred->busy, 0);
+      return false;
+   }
+   pkt->type   = type;
+   pkt->data.v = deferred;
+   video_thread_defer_commit(thr, head, tail);
+   return true;
+}
+
 static bool video_thread_shader_load_begin(void *data,
       shader_load_deferred_t *deferred)
 {
@@ -5093,6 +5240,10 @@ static bool video_thread_shader_load_begin(void *data,
    if (!thr || !thr->driver || !thr->driver->shader_load_begin
          || !thr->driver->shader_load_step)
       return false;
+
+   if (deferred->lent)
+      return video_thread_shader_load_post(thr, CMD_SHADER_LOAD_BEGIN,
+            deferred);
 
    pkt.type   = CMD_SHADER_LOAD_BEGIN;
    pkt.data.v = deferred;
@@ -5105,7 +5256,7 @@ static bool video_thread_shader_load_step(void *data,
 {
    thread_packet_t fallback;
    thread_packet_t *pkt;
-   int head, tail;
+   int head, tail, cancel;
    thread_video_t *thr = (thread_video_t*)data;
 
    if (!thr || !thr->driver || !thr->driver->shader_load_step)
@@ -5114,7 +5265,19 @@ static bool video_thread_shader_load_step(void *data,
       return false;
    }
 
-   if (retro_atomic_load_acquire_int(&deferred->cancel))
+   cancel = retro_atomic_load_acquire_int(&deferred->cancel);
+   if (deferred->lent && cancel != SHADER_LOAD_CANCEL_WAIT)
+   {
+      if (retro_atomic_load_acquire_int(&deferred->busy))
+         return true;
+      if (deferred->state != SHADER_LOAD_COMPILING)
+         return false;
+      if (video_thread_shader_load_post(thr, CMD_SHADER_LOAD_STEP, deferred))
+         return true;
+      return deferred->state == SHADER_LOAD_COMPILING;
+   }
+
+   if (cancel)
    {
       /* after any step still queued, which ends the load itself */
       fallback.type   = CMD_SHADER_LOAD_STEP;
@@ -5852,6 +6015,7 @@ static bool video_thread_frame_slots_fit(thread_video_t *thr,
    }
    /* The cached frame may name a buffer about to go */
    video_driver_cached_frame_retire();
+   thr->frame.rep.mem = -1;
    for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
       if (thr->frame.mem[i].ptr && !thr->frame.mem[i].id)
       {
@@ -6127,6 +6291,7 @@ static bool thread_get_current_software_framebuffer(void *data,
       return false;
    }
    thr->frame.lent        = (int)slot;
+   thr->frame.rep.mem     = -1;
    thr->handoff.lent++;
 
    mem              = (slot == VIDEO_THREAD_LEND_SPARE)
@@ -6244,6 +6409,7 @@ static bool thread_get_mapped_framebuffer(void *data,
          && priv->mapping[chosen].map.cache_exposed)
       retro_atomic_store_release_int(priv->mapping[chosen].map.cache_exposed, 1);
    thr->frame.lent = (int)slot;
+   thr->frame.rep.mem = -1;
    thr->handoff.lent++;
    fb->data = thr->frame.mem[chosen].ptr;
    fb->pitch = tight;

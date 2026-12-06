@@ -1003,6 +1003,152 @@ static void test_sync_plan(void)
                 * ARRAY_SIZE(multiples)));
 }
 
+/* --- whether audio keeps the core's own sample rate -------------- */
+
+static void check_exact(float display_hz, float input_fps, float multiple,
+      bool vrr, bool hold, bool vsync, bool want, const char *what)
+{
+   char msg[192];
+   bool got = runloop_sync_audio_exact(display_hz, input_fps, multiple,
+         PACING_TEST_MAX_SKEW, vrr, hold, vsync);
+
+   snprintf(msg, sizeof(msg), "%.4f Hz / %.4f fps x%.0f%s%s%s -> %s, "
+         "wanted %s (%s)", display_hz, input_fps, multiple,
+         vrr ? " VRR" : "", hold ? " hold" : "", vsync ? " vsync" : "",
+         got ? "exact" : "skewed", want ? "exact" : "skewed", what);
+   check(got == want, msg);
+}
+
+static void test_sync_audio_exact(void)
+{
+   static const float displays[] =
+   {
+      0.0f, 50.0f, 59.94f, 60.0f, 75.0f, 100.0f, 119.88f, 120.0f,
+      144.0f, 165.0f, 240.0f, 360.0f
+   };
+   static const float contents[] =
+   {
+      0.0f, 24.0f, 30.0f, 49.7f, 50.0f, 53.7f, 57.5f, 59.8261f,
+      59.94f, 60.0f, 60.0988f, 61.0f, 75.0f, 119.88f, 120.0f
+   };
+   static const float multiples[] = { 1.0f, 2.0f, 3.0f, 4.0f };
+   unsigned i, j, k, v;
+
+   /* Content a part in a thousand under the panel, released by the
+    * display pacing hold at its own period: the core never runs at the
+    * panel's rate, and audio skewed to it ran dry every few seconds. */
+   check_exact(120.0f, 119.88f,  1.0f, false, true,  false, true,
+         "119.88 fps on 120 Hz, hold, vsync off");
+   check_exact(120.0f, 119.88f,  1.0f, false, true,  true,  true,
+         "119.88 fps on 120 Hz, hold, vsync on");
+   check_exact(60.0f,  59.94f,   1.0f, false, true,  true,  true,
+         "59.94 fps on 60 Hz, hold, vsync on");
+   check_exact(120.0f, 59.8261f, 2.0f, false, true,  false, true,
+         "59.83 fps, interval 2, 120 Hz, hold");
+   /* Without the hold vsync runs the core at the panel's rate. */
+   check_exact(120.0f, 119.88f,  1.0f, false, false, true,  false,
+         "119.88 fps on 120 Hz, vsync alone");
+   check_exact(60.0f,  59.94f,   1.0f, false, false, true,  false,
+         "59.94 fps on 60 Hz, vsync alone");
+   /* Content over what the panel presents: vsync holds it back to the
+    * panel's rate under the hold too; with vsync off nothing does. */
+   check_exact(60.0f,  60.0988f, 1.0f, false, true,  true,  false,
+         "SNES on 60 Hz, hold, vsync on: the display's rate");
+   check_exact(60.0f,  60.0988f, 1.0f, false, true,  false, true,
+         "SNES on 60 Hz, hold, vsync off: its own rate");
+   check_exact(60.0f,  60.0988f, 1.0f, false, false, false, false,
+         "SNES on 60 Hz, no hold");
+
+   /* Over every pair: with no hold the answer is the plan's, whatever
+    * vsync is; the hold only ever adds the exact rate; and under the
+    * hold with vsync on it is what Sync to Exact Content Framerate
+    * would have decided. */
+   for (i = 0; i < ARRAY_SIZE(displays); i++)
+      for (j = 0; j < ARRAY_SIZE(contents); j++)
+         for (k = 0; k < ARRAY_SIZE(multiples); k++)
+            for (v = 0; v < 4; v++)
+            {
+               char msg[160];
+               bool vrr   = (v & 1) != 0;
+               bool vsync = (v & 2) != 0;
+               bool plan  = (runloop_sync_plan_for(displays[i], contents[j],
+                        multiples[k], PACING_TEST_MAX_SKEW, vrr)
+                     & SP_E) != 0;
+               bool exact = (runloop_sync_plan_for(displays[i], contents[j],
+                        multiples[k], PACING_TEST_MAX_SKEW, true)
+                     & SP_E) != 0;
+               bool off   = runloop_sync_audio_exact(displays[i],
+                     contents[j], multiples[k], PACING_TEST_MAX_SKEW,
+                     vrr, false, vsync);
+               bool on    = runloop_sync_audio_exact(displays[i],
+                     contents[j], multiples[k], PACING_TEST_MAX_SKEW,
+                     vrr, true, vsync);
+
+               snprintf(msg, sizeof(msg), "%.4f Hz / %.4f fps x%.0f: "
+                     "no hold, and audio is not the plan's",
+                     displays[i], contents[j], multiples[k]);
+               check(off == plan, msg);
+               snprintf(msg, sizeof(msg), "%.4f Hz / %.4f fps x%.0f: "
+                     "the hold skewed a rate the plan kept",
+                     displays[i], contents[j], multiples[k]);
+               check(on || !off, msg);
+               snprintf(msg, sizeof(msg), "%.4f Hz / %.4f fps x%.0f: "
+                     "hold, vsync %s",
+                     displays[i], contents[j], multiples[k],
+                     vsync ? "on" : "off");
+               check(on == (vsync ? (plan || exact) : true), msg);
+            }
+
+   printf("   audio rate: the display pacing hold keeps the core's own "
+          "rate wherever the display does not hold the core back\n");
+}
+
+/* --- a schedule in microseconds keeps a period that is not ------- */
+
+static void test_content_step(void)
+{
+   static const double rates[] =
+   {
+      24.0, 50.0, 59.7275, 59.8261, 59.94, 60.0, 60.0988, 75.0, 90.0,
+      119.88, 120.0, 144.0, 240.0
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(rates); i++)
+   {
+      char     msg[160];
+      int64_t  period_ns = (int64_t)(1000000000.0 / rates[i]);
+      /* Ten minutes of frames */
+      unsigned frames    = (unsigned)(rates[i] * 600.0);
+      unsigned carry     = 0;
+      int64_t  due_us    = 0;
+      int64_t  exact_us;
+      unsigned f;
+      bool     stepped   = true;
+
+      for (f = 0; f < frames; f++)
+      {
+         retro_time_t step = runloop_content_step_us(period_ns, &carry);
+         if (step != period_ns / 1000 && step != period_ns / 1000 + 1)
+            stepped = false;
+         due_us += step;
+      }
+      exact_us = (int64_t)frames * period_ns / 1000;
+
+      snprintf(msg, sizeof(msg), "%.4f fps: a step that is neither the "
+            "period's microseconds nor one more", rates[i]);
+      check(stepped, msg);
+      /* The whole microseconds alone are up to 59 parts in a million
+       * fast - 24 ms over these ten minutes at 60 fps */
+      snprintf(msg, sizeof(msg), "%.4f fps: %u frames came due at %ld us, "
+            "not %ld", rates[i], frames, (long)due_us, (long)exact_us);
+      check(due_us - exact_us >= -1 && due_us - exact_us <= 1, msg);
+      check(carry < 1000, "a carry of a microsecond or more left over");
+   }
+   printf("   content step: a schedule in microseconds keeps the "
+          "content's period to the nanosecond over ten minutes\n");
+}
+
 #define MENU_ROW(rate, v, a, d, r, sc, want, what) \
    check(runloop_pace_decide(menu_facts(rate, v, a, d, r, sc)) == (want), what)
 
@@ -1087,6 +1233,8 @@ int main(void)
    test_vsync_blocks();
    test_swap_interval();
    test_sync_plan();
+   test_sync_audio_exact();
+   test_content_step();
    test_menu_table();
    test_driver_pacing();
    test_driver_interval();

@@ -228,6 +228,7 @@
 #include "verbosity.h"
 
 #include "gfx/video_driver.h"
+#include "gfx/video_screen_images.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "gfx/video_upscaler.h"
 #endif
@@ -1607,6 +1608,7 @@ static void driver_adjust_system_rates(
    bool video_adaptive_vsync              = settings->bools.video_adaptive_vsync;
    unsigned sync_plan                     = RUNLOOP_SYNC_VSYNC_HOLDS
          | (vrr_runloop_enable ? RUNLOOP_SYNC_EXACT_RATE : 0);
+   bool audio_exact                       = false;
 #ifdef HAVE_OPENXR
    unsigned headset_fit                   = video_timing_changed
       ? video_xr_pace_interval(video_st->headset_hz, (float)input_fps,
@@ -1654,6 +1656,8 @@ static void driver_adjust_system_rates(
       driver_headset_notice(runloop_st, video_st, headset_fit, input_fps);
 #endif
 
+   audio_exact = (sync_plan & RUNLOOP_SYNC_EXACT_RATE) != 0;
+
    if (input_fps > 0.0)
    {
       float timing_skew_hz          = video_refresh_rate;
@@ -1667,6 +1671,16 @@ static void driver_adjust_system_rates(
             ((float)black_frame_insertion + 1.0f)
             * (float)video_swap_interval * (float)shader_subframes,
             audio_max_timing_skew, vrr_runloop_enable);
+      /* The display pacing hold releases the core at the content's
+       * rate: audio is skewed only where the display holds it back */
+      audio_exact = runloop_sync_audio_exact(timing_skew_hz,
+            (float)input_fps,
+            ((float)black_frame_insertion + 1.0f)
+            * (float)video_swap_interval * (float)shader_subframes,
+            audio_max_timing_skew, vrr_runloop_enable,
+            video_driver_thread_wrapper_active()
+            && settings->bools.video_threaded_display_pacing,
+            settings->bools.video_vsync);
 
       if (video_timing_changed
             && !(sync_plan & RUNLOOP_SYNC_WITHIN_SKEW) && !vrr_runloop_enable)
@@ -1684,7 +1698,7 @@ static void driver_adjust_system_rates(
    {
       audio_driver_state_t *audio_st      = audio_state_get_ptr();
       double input                        = input_sample_rate;
-      if (!(sync_plan & RUNLOOP_SYNC_EXACT_RATE))
+      if (!audio_exact)
          input =
             audio_driver_monitor_adjust_system_rates(
                   input_sample_rate,
@@ -2204,6 +2218,9 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       p_dispwidget->active = false;
    }
 #endif
+
+   if (flags & DRIVER_VIDEO_MASK)
+      video_screen_images_driver_free();
 
 #ifdef HAVE_MENU
    if (flags & DRIVER_MENU_MASK)
@@ -7146,6 +7163,14 @@ void retroarch_save_for_suspend(void)
     * background, e.g. swiped away from Recents. No-op when no core
     * with options is loaded. */
    runloop_core_options_save();
+#ifdef HAVE_CONFIGFILE
+   /* The running core's screen choices, likewise */
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+            &video_st->screen_prefs, &video_st->screen_shaders);
+   }
+#endif
 
    if (settings->bools.config_save_on_exit)
    {

@@ -578,6 +578,9 @@ typedef struct thread_video
     * a queue. */
    retro_time_t content_due;
    retro_time_t content_period;
+   /* The period in nanoseconds, and the part under a microsecond the
+    * due time has yet to take (runloop_content_step_us). */
+   int64_t content_period_ns;
    retro_time_t run_start;
    /* The hold on the display's vblank events
     * (video_thread_hold_vblank): its own due time, the display
@@ -590,6 +593,7 @@ typedef struct thread_video
    unsigned vblank_off;
    unsigned vblank_held;
    unsigned vblank_late;
+   unsigned content_carry_ns;
    /* Frames Driver Pacing released, the driver's sleep in the hold's
     * place (video_thread_pace_hold). Main thread. */
    uint64_t driver_released;
@@ -842,6 +846,18 @@ typedef struct thread_video
          bool cached;
       } mem[VIDEO_THREAD_FRAME_MEM];
       int spare_mem;    /* the spare's mem[] index, -1 for none */
+      /* The repeated frame the push last copied, and the buffer it went
+       * to: a repeat of it shares that buffer instead. mem -1 for none.
+       * Main thread. */
+      struct
+      {
+         const void *src;
+         const uint8_t *ptr;
+         size_t pitch;
+         unsigned dims;
+         unsigned stride;
+         int mem;
+      } rep;
       /* The driver's poke table, for its frame memory: video thread */
       const struct video_poke_interface *mem_poke;
       unsigned mem_busy; /* video thread: the entries it set busy */

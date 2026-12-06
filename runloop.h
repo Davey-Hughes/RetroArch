@@ -582,6 +582,25 @@ static INLINE int64_t runloop_content_frame_time_ns(float core_hz)
    return period;
 }
 
+/* One period on for a schedule kept in microseconds: the whole
+ * microseconds of @period_ns, and one more whenever the parts under a
+ * microsecond, carried in @carry_ns, add up to one. The steps then sum
+ * to the period exactly over any span - 16666 us a frame for a 60 fps
+ * core is 40 parts in a million fast, which nothing but the audio's
+ * queue takes up. */
+static INLINE retro_time_t runloop_content_step_us(int64_t period_ns,
+      unsigned *carry_ns)
+{
+   retro_time_t step = (retro_time_t)(period_ns / 1000);
+   *carry_ns        += (unsigned)(period_ns % 1000);
+   if (*carry_ns >= 1000)
+   {
+      *carry_ns -= 1000;
+      step++;
+   }
+   return step;
+}
+
 /* The gap limiter's schedule, in nanoseconds so that a period that is
  * not a whole number of microseconds - 16683.35 us at 59.94 Hz - is
  * kept exactly over any span. @anchor_ns is where the last frame was
@@ -760,6 +779,31 @@ static INLINE unsigned runloop_sync_plan_for(float display_hz,
       plan |= RUNLOOP_SYNC_EXACT_RATE;
 
    return plan;
+}
+
+/* Whether audio takes the core's own sample rate, unskewed: the content
+ * runs at its own rate rather than the display's.
+ *
+ * Under the threaded video wrapper with Display Pacing (@hold) the core
+ * is released on the clock at the content's own period, whatever the
+ * display's rate, so it keeps that rate wherever the display does not
+ * hold it back: under what the display presents, or with @vsync off,
+ * where a frame too many replaces the one before it and nothing waits. A
+ * rate skewed to the display there is a rate the core never runs at,
+ * and the difference - a part in a thousand for 119.88 fps content on
+ * a 120 Hz panel - comes out of the audio as gaps. */
+static INLINE bool runloop_sync_audio_exact(float display_hz,
+      float input_fps, float multiple, float max_timing_skew, bool vrr,
+      bool hold, bool vsync)
+{
+   if (runloop_sync_plan_for(display_hz, input_fps, multiple,
+            max_timing_skew, vrr) & RUNLOOP_SYNC_EXACT_RATE)
+      return true;
+   if (!hold)
+      return false;
+   return   !vsync
+         || (runloop_sync_plan_for(display_hz, input_fps, multiple,
+                  max_timing_skew, true) & RUNLOOP_SYNC_EXACT_RATE) != 0;
 }
 
 /* Everything the pace decision reads, gathered once per iteration into

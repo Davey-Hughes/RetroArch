@@ -54,8 +54,17 @@ bool video_driver_texture_can_update(void) { return false; }
 int video_driver_texture_update(uintptr_t id, void *data)
 { (void)id; (void)data; return 0; }
 unsigned video_driver_get_disp_flags(void) { return 0; }
+/* OUTPUT_LONG_SIDE: a display that small, so a preview's frames are
+ * larger than the cap gfx_thumbnail_downscale_cap takes from it */
 bool video_driver_get_video_output_size(unsigned *dims, char *d, size_t l)
-{ *dims = VIDEO_SCALE_PACK(1920, 1080); (void)d; (void)l; return true; }
+{
+   const char *e = getenv("OUTPUT_LONG_SIDE");
+   unsigned  n   = e ? (unsigned)atoi(e) : 0;
+   *dims = n ? VIDEO_SCALE_PACK(n, (n + 1) / 2)
+             : VIDEO_SCALE_PACK(1920, 1080);
+   (void)d; (void)l;
+   return true;
+}
 bool video_driver_get_viewport_info(void *vp) { (void)vp; return false; }
 void *video_state_get_ptr(void) { static char b[4096]; return b; }
 unsigned gfx_display_texture_filter(void) { return 0; }
@@ -490,8 +499,11 @@ bool video_driver_test_all_flags(int flags)
 /* With HDR_OUTPUT set the run looks like a driver on HDR output: it
  * keeps half floats and shows them as linear scRGB, so gfx_surface
  * offers FP16 to an HDR source. Nothing else is supported either way. */
+/* PLANAR_DRIVER: one that converts 8-bit 4:2:0 planes itself */
 bool video_driver_supports_texture_format(int fmt)
 {
+   if (fmt == TEXTURE_GPU_FORMAT_YUV420 && getenv("PLANAR_DRIVER"))
+      return true;
    return hp.hdr_output
       && (fmt == TEXTURE_GPU_FORMAT_RGBA16F || fmt == TEXTURE_GPU_FORMAT_SCRGB);
 }

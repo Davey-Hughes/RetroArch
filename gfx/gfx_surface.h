@@ -404,6 +404,14 @@ unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
 bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
       bool supports_rgba);
 
+/* gfx_surface_submit_path for an image shown no larger than @cap on
+ * its longer edge: one larger is decoded straight to that size where
+ * its decoder streams rows, and reduced where not (the thumbnails'
+ * task_push_image_load cap), so the full-size image is never made or
+ * uploaded. 0: the image whole. */
+bool gfx_surface_submit_path_capped(gfx_surface_t *s, const char *path,
+      bool supports_rgba, unsigned cap);
+
 /* Upload @src. For a surface made by gfx_surface_new_static. The
  * pixels must stay valid until the call has returned (DONE, FAILED,
  * BUSY) or, for QUEUED, until the completion: hand them over through
@@ -580,6 +588,15 @@ typedef struct gfx_surface_player
    bool threaded;             /* two slots, decoded on the worker */
    bool hw_confirmed;         /* renderer accepted at least one GPU picture */
    bool hw_resent;            /* the frame in flight was sent again */
+   /* gfx_surface_player_set_cap: the longest side the frames are
+    * drawn at, 0 none.  With it, a larger 8-bit 4:2:0 frame is decoded
+    * as its planes into downscale_yuv[] and made the drawn size - into
+    * pixels through downscale_out_planes, or into planes for a driver
+    * that takes them (downscale_src_dims the frame's size, 0 otherwise). */
+   unsigned downscale_cap;
+   unsigned downscale_src_dims;
+   uint8_t *downscale_yuv[2];
+   uint8_t *downscale_out_planes; /* the planes at the drawn size */
 } gfx_surface_player_t;
 
 /* Plays @stream (borrowed) into the surface *@surface names. Main thread;
@@ -588,6 +605,14 @@ gfx_surface_player_t *gfx_surface_player_new(void *stream,
       enum image_type_enum type, int loop_count, void **surface,
       const gfx_surface_player_cbs_t *cb, unsigned flags);
 void gfx_surface_player_free(gfx_surface_player_t *gsp);
+
+/* Before the first poll: the frames are never drawn larger than @cap
+ * on their longest side.  An 8-bit 4:2:0 frame larger than that is
+ * made that size before it goes up - into pixels where the driver
+ * converts no planes itself, into planes that size where it does -
+ * not uploaded at its own; the surface the frames go to is that size.
+ * 0 (the default): each frame at its own size.  Main thread. */
+void gfx_surface_player_set_cap(gfx_surface_player_t *gsp, unsigned cap);
 
 /* The surface's release hook forwards here (@gsp NULL once the player
  * is gone). A frame the driver dropped is sent again, so the texture

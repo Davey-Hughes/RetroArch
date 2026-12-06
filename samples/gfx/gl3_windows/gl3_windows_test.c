@@ -71,6 +71,7 @@ typedef struct
    const char *stat_text;
    video_views_map_t views;
    video_views_layout_t views_layout;
+   video_views_layout_settings_t views_settings;
    struct font_params osd_stat_params;
    size_t stat_text_len;
    unsigned dims;
@@ -119,6 +120,7 @@ typedef struct gl3
       unsigned tex_dims[RETRO_VIDEO_VIEWS_MAX];
       GLenum tex_format[RETRO_VIDEO_VIEWS_MAX];
       struct gl3_views_fbo canvas;
+      unsigned image_drawn;
       bool blend_tried;
       bool ui_pass;
    } views;
@@ -279,7 +281,8 @@ void video_driver_publish_window_layout(unsigned w, unsigned generation,
    fe.publishes[w]++;
 }
 void video_driver_window_layout_screens(const video_windows_frame_t *f,
-      unsigned screens, unsigned dims, video_views_layout_t *out)
+      const video_views_layout_settings_t *settings, unsigned screens,
+      unsigned dims, video_views_layout_t *out)
 {
    memset(out, 0, sizeof(*out));
    out->canvas_dims = dims;
@@ -290,11 +293,12 @@ void video_driver_attach_windows(unsigned screens, unsigned retry)
    fe.attached |= screens;
 }
 video_views_layout_t *video_driver_window_layout_lent(
-      const video_windows_frame_t *f, unsigned w, unsigned screens,
-      unsigned dims)
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims)
 {
    video_views_layout_t *out = video_driver_lend_window_layout(w);
-   video_driver_window_layout_screens(f, screens, dims, out);
+   video_driver_window_layout_screens(f, settings, screens, dims, out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,
@@ -336,6 +340,17 @@ static bool canvas_ok = true;
 static video_frame_info_t info;
 
 static bool gl3_views_allowed(const gl3_t *gl) { return true; }
+static bool gl3_views_stock(const gl3_t *gl,
+      const video_frame_info_t *video_info)
+{
+   return !video_info->shader_active
+      || !gl->filter_chain
+      || gl->filter_chain == gl->filter_chain_default;
+}
+/* No image screens here */
+static void gl3_views_image_passes(gl3_t *gl, gl3_filter_chain_t *fc,
+      const video_views_map_t *map, unsigned s,
+      const struct gl3_viewport *vp) { }
 static void gl3_views_init_blend(gl3_t *gl)
 {
    gl->views.blend_tried            = true;
@@ -345,16 +360,21 @@ static void gl3_views_init_blend(gl3_t *gl)
 static bool gl3_vv_pick_chains(gl3_t *gl, video_views_chains_t *set,
       const video_views_map_t *map, const video_views_layout_t *layout,
       bool stock, bool all_areas, unsigned dims,
-      gl3_filter_chain_t **chains, video_views_rect_t *rects)
+      gl3_filter_chain_t **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
    unsigned i;
    gl3_filter_chain_t *const *from = (layout == &info.views_layout)
       ? pick_main : pick_window;
+   picks->stocked = 0;
+   picks->nearest = 0;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       chains[i]     = from[i];
       rects[i].pos  = 0;
       rects[i].dims = dims;
+      if (stock && chains[i])
+         picks->stocked |= 1u << i;
    }
    return true;
 }
@@ -378,7 +398,8 @@ static void gl3_vv_target_drop(gl3_t *gl, video_views_target_t *t,
 }
 static void gl3_vv_draw_placements(gl3_t *gl, const struct gl3_views_draw *d,
       const video_views_layout_t *layout, gl3_filter_chain_t *const *chains,
-      bool all_areas, unsigned dims, bool direct, bool rows_up)
+      bool all_areas, unsigned dims, const video_views_picks_t *picks,
+      unsigned direct, bool rows_up)
 {
    /* Into the main window unless a window is bound */
    if (cx.bound == CX_MAIN)
@@ -527,6 +548,7 @@ static void run_frame(bool direct)
    bool in_main = false;
    gl3_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
    struct gl3_filter_chain_texture src;
    memset(&src, 0, sizeof(src));
    fe.create = 1u << 1;
@@ -534,9 +556,10 @@ static void run_frame(bool direct)
       gl3_windows_prepare(&gl, &info);
    away = gl3_window_ui_prepare(&gl, &info, frame_msg, &in_main);
    if (gl3_views_prepare(&gl, &info, true, VIDEO_SCALE_PACK(640, 480),
-            chains, rects, &stock))
-      gl3_views_render(&gl, &info, chains, rects, false,
-            VIDEO_SCALE_PACK(640, 480), &src, false, direct, false);
+            chains, rects, &picks, &stock))
+      gl3_views_render(&gl, &info, chains, &picks, rects, false,
+            VIDEO_SCALE_PACK(640, 480), &src, false, direct ? ~0u : 0, false,
+            NULL, NULL, 0);
    if (gl.windows.ui_window || in_main)
       gl3_windows_ui(&gl, &info, in_main);
 }

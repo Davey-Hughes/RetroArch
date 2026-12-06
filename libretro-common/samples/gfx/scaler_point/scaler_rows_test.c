@@ -252,6 +252,48 @@ static void one_case(const unsigned *size, enum scaler_type type, unsigned flip)
    scaler_ctx_gen_reset(&ctx);
 }
 
+/* A flat field comes out as it went in, whatever the filter and sizes:
+ * the passes' sums are exact and rounded once.  Truncated mulhi
+ * products made every reduction darker - 255 as 254, an opaque alpha
+ * included, and lower the more taps the filter had. */
+static void flat_case_fmt(unsigned iw, unsigned ih, unsigned ow,
+      unsigned oh, enum scaler_type type, uint32_t colour,
+      enum scaler_pix_fmt fmt)
+{
+   static uint32_t in[256 * 256], out[256 * 256];
+   struct scaler_ctx ctx;
+   unsigned i;
+   for (i = 0; i < iw * ih; i++)
+      in[i] = colour;
+   memset(&ctx, 0, sizeof(ctx));
+   ctx.in_width    = iw;
+   ctx.in_height   = ih;
+   ctx.in_stride   = iw * 4;
+   ctx.out_width   = ow;
+   ctx.out_height  = oh;
+   ctx.out_stride  = ow * 4;
+   ctx.in_fmt      = fmt;
+   ctx.out_fmt     = fmt;
+   ctx.scaler_type = type;
+   assert(scaler_ctx_gen_filter(&ctx));
+   scaler_ctx_scale(&ctx, out, in);
+   for (i = 0; i < ow * oh; i++)
+      assert(out[i] == colour);
+   scaler_ctx_gen_reset(&ctx);
+}
+
+static void flat_case(unsigned iw, unsigned ih, unsigned ow, unsigned oh,
+      enum scaler_type type, uint32_t colour)
+{
+   flat_case_fmt(iw, ih, ow, oh, type, colour, SCALER_FMT_ARGB8888);
+   /* XRGB2101010, its two top bits set as the pass writes them */
+   flat_case_fmt(iw, ih, ow, oh, type, 0xc0000000u
+         | (((colour >> 16) & 0xff) * 4 + 3) << 20
+         | (((colour >>  8) & 0xff) * 4 + 1) << 10
+         |  ((colour        & 0xff) * 4),
+         SCALER_FMT_XRGB2101010);
+}
+
 int main(void)
 {
    static const unsigned sizes[][4] = {
@@ -267,6 +309,21 @@ int main(void)
          for (type = SCALER_TYPE_BILINEAR; type <= SCALER_TYPE_SINC; type++)
             one_case(sizes[size], type, flip);
    assert(successful_checks >= 32);
+   {
+      static const unsigned flat[][4] = {
+         {20, 80, 15, 60}, {64, 64, 48, 48}, {256, 192, 85, 64},
+         {90, 60, 250, 200}, {100, 100, 37, 61}, {40, 30, 17, 13}
+      };
+      static const uint32_t colours[] = {
+         0xffffffffu, 0xff00ff00u, 0xff808080u, 0x80402010u, 0x00000000u
+      };
+      unsigned f, c;
+      for (f = 0; f < sizeof(flat) / sizeof(flat[0]); f++)
+         for (c = 0; c < sizeof(colours) / sizeof(colours[0]); c++)
+            for (type = SCALER_TYPE_BILINEAR; type <= SCALER_TYPE_SINC; type++)
+               flat_case(flat[f][0], flat[f][1], flat[f][2], flat[f][3],
+                     type, colours[c]);
+   }
    memset(&point, 0, sizeof(point)); memset(&check, 0, sizeof(check));
    point.in_width = point.in_height = 32;
    point.out_width = point.out_height = 16;
@@ -282,6 +339,6 @@ int main(void)
    assert(!scaler_ctx_gen_filter_stream(&point));
    assert(!point.streaming && !point.frame_arena && !point.filter_arena);
    scaler_ctx_gen_reset(&point);
-   puts("PASS: bounded streaming and source/output row loans match whole-frame scaling, preserve context, borrow unscaled rows, reject invalid lends and allocate nothing");
+   puts("PASS: flat fields scale exactly (8 and 10 bit), bounded streaming and source/output row loans match whole-frame scaling, preserve context, borrow unscaled rows, reject invalid lends and allocate nothing");
    return 0;
 }

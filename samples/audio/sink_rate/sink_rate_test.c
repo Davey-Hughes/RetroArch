@@ -625,7 +625,243 @@ static void s_poll_clock_reads(audio_driver_state_t *st)
    CHECK(st->sink_started == 0, "the estimate stayed up with the option off");
 }
 
+/* --- the pipe between the clocks, rate control off --------------------- */
+
+/* The shipping ring, a core publishing 800 frames every 1/60 s into it
+ * and a consumer taking out what the device asks for at the ratio in
+ * force. What the clocks differ by stays in the ring or comes out of
+ * it, so the two counts agree whatever the clocks do: with nothing else
+ * steering the fill, it ran down to an underrun every few minutes at
+ * +150 ppm, for good, and up to a full ring at -150. The bias has to
+ * find the difference from the fill, before the pipe is spent, and put
+ * back what ran down meanwhile. */
+#define PIPE_PRIMED 1600
+/* What it holds after a publish, as the estimate samples it */
+#define PIPE_HELD   (PIPE_PRIMED + 800)
+static size_t   pipe_underruns;
+static size_t   pipe_underruns_get(void *d) { (void)d; return pipe_underruns; }
+static double   pipe_fill_min, pipe_fill_max;
+/* the core's cadence and what the pipe primes to: 800 frames at 60 Hz
+ * over 1600 unless a scenario says otherwise */
+static unsigned pipe_publish  = 800;
+static int64_t  pipe_tick     = 16667;
+static size_t   pipe_primed   = PIPE_PRIMED;
+static int      pipe_rate_hz  = 60;
+static double   pipe_last_underrun_sec, pipe_underrun_gap_min, pipe_underrun_gap_max;
+static double   pipe_t_sec;
+/* every this many core frames, one misses its refresh and lands with
+ * the next: a frame late by a whole period, then caught up; 0 never */
+static int      pipe_late_every;
+/* prime from the driver's own target, and let it react to an underrun
+ * as the consumer does; the older scenarios keep their fixed prime */
+static bool     pipe_prime_from_driver;
+/* pipe_run()'s carries and priming, cleared by pipe_up() so one
+ * scenario's phase is not the next one's start */
+static double   pipe_out_carry, pipe_in_carry;
+static bool     pipe_priming;
+
+static void pipe_run(audio_driver_state_t *st, int seconds)
+{
+   static const int16_t silence[2 * 1024];
+   int i;
+   for (i = 0; i < seconds * pipe_rate_hz; i++)
+   {
+      double out, in;
+      size_t held, take;
+      poll_advance(pipe_tick);
+      pipe_t_sec += (double)pipe_tick / 1e6;
+      /* the core's frame, and the estimate's poll after it */
+      pipe_in_carry += (double)pipe_publish * (1.0 + src_ppm / 1e6);
+      take      = (size_t)pipe_in_carry;
+      if (pipe_late_every && i % pipe_late_every == pipe_late_every - 1)
+         take   = 0; /* held over: published with the next frame */
+      pipe_in_carry -= (double)take;
+      retro_spsc_write(&st->pipe_ring, silence, take * st->pipe_frame_bytes);
+      st->sink_offered += (double)take * st->src_ratio_orig;
+      audio_driver_sink_poll(st);
+      held = retro_spsc_read_avail(&st->pipe_ring) / st->pipe_frame_bytes;
+      if ((double)held < pipe_fill_min) pipe_fill_min = (double)held;
+      if ((double)held > pipe_fill_max) pipe_fill_max = (double)held;
+      /* the device's frame's worth, at the ratio the flush would use */
+      st->src_ratio_curr = st->src_ratio_orig * audio_driver_sink_bias(st);
+      out        = 48000.0 * (1.0 + dev_ppm / 1e6) * (double)pipe_tick / 1e6;
+      in         = out * st->src_ratio_orig / st->src_ratio_curr + pipe_out_carry;
+      take       = (size_t)in;
+      pipe_out_carry  = in - (double)take;
+      if (pipe_priming)
+      {
+         if (held < pipe_primed)
+            continue;
+         pipe_priming = false;
+      }
+      if (take > held)
+      {
+         /* ran dry: silence, and the pipe primes again */
+         if (pipe_underruns)
+         {
+            double gap = pipe_t_sec - pipe_last_underrun_sec;
+            if (gap < pipe_underrun_gap_min) pipe_underrun_gap_min = gap;
+            if (gap > pipe_underrun_gap_max) pipe_underrun_gap_max = gap;
+         }
+         pipe_last_underrun_sec = pipe_t_sec;
+         pipe_underruns++;
+         if (pipe_prime_from_driver)
+         {
+            audio_driver_pipe_late_grow(st);
+            /* the model drains a tick right after each publish, so its
+             * low point is a publish over the real pipe's: one publish
+             * under the driver's target puts the two at the same phase */
+            pipe_primed = audio_driver_pipe_target_frames(st) - pipe_publish;
+         }
+         pipe_priming = true;
+         take    = held;
+      }
+      retro_spsc_skip(&st->pipe_ring, take * st->pipe_frame_bytes);
+   }
+}
+
+static void pipe_up(audio_driver_state_t *st, bool control, double ppm)
+{
+   static audio_driver_t piped;
+   static const int16_t silence[2 * PIPE_PRIMED];
+   pipe_t_sec = pipe_last_underrun_sec = 0.0;
+   pipe_out_carry = pipe_in_carry = 0.0;
+   pipe_priming   = false;
+   pipe_underrun_gap_min = 1e9;
+   pipe_underrun_gap_max = 0.0;
+   reset(st, control);
+   piped                = scripted;
+   piped.underruns      = pipe_underruns_get;
+   st->current_audio    = &piped;
+   st->context_audio_data = &piped;
+   st->pipe_threaded    = true;
+   st->pipe_frame_bytes = 2 * sizeof(int16_t);
+   retro_atomic_int_init(&st->pipe_late_slack_passes, 0);
+   retro_spsc_init(&st->pipe_ring, 4096 * st->pipe_frame_bytes);
+   if (pipe_prime_from_driver)
+   {
+      /* the field report's pass and device buffer, for the target */
+      st->pipe_pass_frames = pipe_publish;
+      st->buffer_size      = 64 * 2 * sizeof(int16_t);
+      pipe_primed          = audio_driver_pipe_target_frames(st) - pipe_publish;
+   }
+   retro_spsc_write(&st->pipe_ring, silence,
+         pipe_primed * st->pipe_frame_bytes);
+   poll_clock = 9000000; poll_ticks = 9000000; clock_usec = poll_clock;
+   poll_rate_known = true;
+   dev_quantum     = 1;
+   dev_ppm         = ppm;
+   pipe_underruns  = 0;
+   pipe_fill_min   = 1e9;
+   pipe_fill_max   = 0.0;
+   st->sink_started = 0;
+   audio_driver_sink_poll(st); /* opens the baseline on this clock */
+}
+
+static void pipe_down(audio_driver_state_t *st)
+{
+   retro_spsc_free(&st->pipe_ring);
+   st->pipe_threaded      = false;
+   st->current_audio      = &scripted;
+   st->context_audio_data = NULL;
+}
+
+static void s_pipe_steered(audio_driver_state_t *st)
+{
+   static const double ppm[] = { 150.0, -150.0, 400.0, -400.0, 0.0 };
+   size_t i;
+   for (i = 0; i < sizeof(ppm) / sizeof(ppm[0]); i++)
+   {
+      pipe_up(st, false, ppm[i]);
+      pipe_run(st, 600);
+      printf("      device %+4.0f ppm: bias %+.0f ppm, %u underruns, the pipe between %.0f and %.0f frames\n",
+            ppm[i], bias_ppm(st), (unsigned)pipe_underruns, pipe_fill_min, pipe_fill_max);
+      CHECK(pipe_underruns == 0, "device %+.0f ppm: the pipe ran dry %u times in ten minutes",
+            ppm[i], (unsigned)pipe_underruns);
+      CHECK(fabs(bias_ppm(st) - ppm[i]) < 40.0, "device %+.0f ppm: bias %+.0f ppm", ppm[i], bias_ppm(st));
+      CHECK(pipe_fill_min > PIPE_HELD - 500 && pipe_fill_max < PIPE_HELD + 500,
+            "device %+.0f ppm: the pipe went from %.0f to %.0f frames around the %u it started with",
+            ppm[i], pipe_fill_min, pipe_fill_max, (unsigned)PIPE_HELD);
+      /* and it is back where it was primed, not left where it had got to */
+      pipe_fill_min = 1e9;
+      pipe_fill_max = 0.0;
+      pipe_run(st, 60);
+      printf("         eleven minutes in: %.0f to %.0f frames\n", pipe_fill_min, pipe_fill_max);
+      CHECK(pipe_fill_min > PIPE_HELD - 150 && pipe_fill_max < PIPE_HELD + 150,
+            "device %+.0f ppm: eleven minutes in the pipe holds %.0f to %.0f frames, started with %u",
+            ppm[i], pipe_fill_min, pipe_fill_max, (unsigned)PIPE_HELD);
+      pipe_down(st);
+   }
+
+   /* The first setting does not wait out the baseline: at +300 ppm a
+    * pipe of 400 frames is spent in under thirty seconds. */
+   pipe_up(st, false, 300.0);
+   pipe_run(st, 20);
+   CHECK(st->sink_applied >= 1 && bias_ppm(st) > 150.0,
+         "twenty seconds at +300 ppm and the bias is %+.0f ppm, set %u times", bias_ppm(st), st->sink_applied);
+   pipe_down(st);
+
+   /* Not a crystal's: refused and said, as from the sums. */
+   pipe_up(st, false, 900.0);
+   pipe_run(st, 120);
+   CHECK(st->sink_bias == 1.0, "+900 ppm: bias %+.0f ppm, expected refused", bias_ppm(st));
+   CHECK(st->sink_warned & AUDIO_SINK_WARNED_IMPLAUSIBLE, "+900 ppm: no refusal was logged");
+   pipe_down(st);
+
+   /* With rate control on the fill is rate control's: the bias is the
+    * sums', which with the pipe taking up the difference say nothing. */
+   pipe_up(st, true, 150.0);
+   pipe_run(st, 120);
+   CHECK(fabs(bias_ppm(st)) < 40.0, "rate control on: the fill steered the bias to %+.0f ppm", bias_ppm(st));
+   pipe_down(st);
+}
+
+/* The field report: 120 Hz, 400 frames a publish, rate control and
+ * audio sync off, the device's buffer 64 frames. A display-paced core
+ * that misses a refresh every two seconds and catches up on the next
+ * ran the two-publish pipe dry at every miss - 300 silences in ten
+ * minutes, two seconds apart, and the steering, restarted by each,
+ * never set a bias. The pipe now takes a publish of cushion per such
+ * underrun, at most AUDIO_PIPE_LATE_SLACK_MAX; a core that keeps time
+ * never pays for it. */
+static void s_pipe_late_frames(audio_driver_state_t *st)
+{
+   int late;
+   pipe_publish = 400; pipe_tick = 8333; pipe_rate_hz = 120;
+   pipe_prime_from_driver = true;
+   for (late = 0; late < 2; late++)
+   {
+      int slack;
+      pipe_up(st, false, -4.0);
+      src_ppm         = -142.0;
+      pipe_late_every = late ? 240 : 0;
+      pipe_run(st, 600);
+      slack = retro_atomic_load_acquire_int(&st->pipe_late_slack_passes);
+      printf("      late frame %s: %u underruns, cushion +%d, bias %+.0f ppm (applied %u), pipe %.0f..%.0f\n",
+            late ? "every 2 s" : "never", (unsigned)pipe_underruns, slack,
+            bias_ppm(st), st->sink_applied, pipe_fill_min, pipe_fill_max);
+      if (!late)
+      {
+         CHECK(pipe_underruns == 0, "a core that keeps time ran dry %u times", (unsigned)pipe_underruns);
+         CHECK(slack == 0, "a core that keeps time was given %d publishes of cushion", slack);
+      }
+      else
+      {
+         CHECK(pipe_underruns <= AUDIO_PIPE_LATE_SLACK_MAX,
+               "%u underruns: the cushion did not stop them", (unsigned)pipe_underruns);
+         CHECK(st->sink_applied > 0, "the steering never set a bias");
+      }
+      CHECK(slack <= AUDIO_PIPE_LATE_SLACK_MAX, "cushion %d past its bound", slack);
+      CHECK(fabs(bias_ppm(st)) <= 400.0, "bias %+.0f ppm", bias_ppm(st));
+      pipe_down(st);
+      src_ppm = 0.0; pipe_late_every = 0;
+   }
+   pipe_prime_from_driver = false;
+   pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
+}
+
 static const scenario_t scenarios[] = {
+   { "a display-paced core late by a refresh now and then",  s_pipe_late_frames },
    { "the write paths' poll reads the clock once a window", s_poll_clock_reads },
    { "a device 120 ppm fast, counting in periods",        s_fast_device },
    { "a device 80 ppm slow",                               s_slow_device },
@@ -641,6 +877,7 @@ static const scenario_t scenarios[] = {
    { "the closing publish late by a few milliseconds",     s_closing_jitter },
    { "a slow start, then nominal",                         s_slow_start },
    { "publishes counted at the producer",                  s_publishes },
+   { "the pipe between the clocks, rate control off",       s_pipe_steered },
    { "a blocking writer",                                  s_blocking_writer },
    { "disabled, and toggled off and on",                   s_disabled_and_toggled },
    { "a driver restart",                                   s_driver_restart },

@@ -748,6 +748,20 @@ handle_ff:
                /* Need more bytes — loop back to top */
                continue;
             }
+            else if (s->img_buffer_end < s->img_buffer_true_end)
+            {
+               /* The 0xFF is the last resident byte and the one that
+                * says what it is has not arrived.  Calling it the end
+                * would set nomore and pad zeros - irreversible, and
+                * the row would then complete on fabricated bits and be
+                * kept.  Give the 0xFF back and stall like any other
+                * refill at the frontier; the row is retried once fed. */
+               s->img_buffer--;
+               j->hit_wall = 1;
+               while (j->code_bits <= fill)
+                  j->code_bits += 8;
+               return;
+            }
             else
             {
                /* EOF right after 0xFF — treat as end */
@@ -781,7 +795,20 @@ handle_ff:
          b = RJPEG_GET8(s);
          if (b == 0xFF)
          {
-            int c = RJPEG_GET8(s);
+            int c;
+            /* Same as above: an 0xFF as the last resident byte must not
+             * be read as stuffing (GET8 gives 0 at the frontier, which
+             * would leave the real 0x00 to be read as data next time). */
+            if (     s->img_buffer     >= s->img_buffer_end
+                  && s->img_buffer_end <  s->img_buffer_true_end)
+            {
+               s->img_buffer--;
+               j->hit_wall = 1;
+               while (j->code_bits <= fill)
+                  j->code_bits += 8;
+               return;
+            }
+            c = RJPEG_GET8(s);
             if (c != 0)
             {
                j->marker = (unsigned char)c;
@@ -2991,6 +3018,16 @@ static int rjpeg_process_frame_header(rjpeg_jpeg *z, int scan)
          return 0;
    }
 
+   /* One component: its scans are non-interleaved whatever it says,
+    * one block an MCU in the component's own raster of blocks, and
+    * there is nothing for its sampling to be relative to - a 2x2
+    * grayscale plane is the same plane as a 1x1 one, block for block.
+    * Read it as 1x1 (as libjpeg does), so it takes the 1x1 grayscale
+    * paths: the row driver and the row-at-a-time emitter instead of a
+    * whole plane, and no MCU padding to twice its blocks. */
+   if (s->img_n == 1)
+      z->img_comp[0].h = z->img_comp[0].v = 1;
+
    for (i = 0; i < s->img_n; ++i)
    {
       if (z->img_comp[i].h > h_max)
@@ -4951,6 +4988,11 @@ static int rjpeg_iterate_init_resample(rjpeg_t *rjpeg)
    return 1;
 }
 
+/* One component, not subsampled: its blocks and its MCUs coincide */
+#define RJPEG_GREY_1X1(j) (    (j)->img_n == 1 \
+                            && (j)->img_comp[0].h == 1 \
+                            && (j)->img_comp[0].v == 1)
+
 bool rjpeg_iterate_image(rjpeg_t *rjpeg)
 {
    rjpeg_jpeg *j;
@@ -5032,13 +5074,16 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
          rjpeg->iter_mcu_row = 0;
 
          /* For non-interleaved single-component scans, fall back
-          * to the monolithic path (same rationale as progressive).
-          * Grayscale lands here too: a single-component scan uses the
-          * non-interleaved MCU geometry (one block per MCU) that the
-          * per-MCU-row driver does not speak.  The monolithic parser
-          * writes whole-plane addresses, so the fusion must stand
-          * down and any plane ring must be reverted first. */
-         if (j->scan_n == 1)
+          * to the monolithic path (same rationale as progressive): a
+          * single-component scan uses the non-interleaved MCU geometry
+          * (one block per MCU) that the per-MCU-row driver does not
+          * speak.  The monolithic parser writes whole-plane addresses,
+          * so the fusion must stand down and any plane ring must be
+          * reverted first.  A grayscale image of 1x1 sampling is the
+          * exception: its one component's blocks are its MCUs either
+          * way, in the same order, so the per-MCU-row driver decodes it
+          * as it is, and the fusion emits it a row at a time. */
+         if (j->scan_n == 1 && !RJPEG_GREY_1X1(j))
          {
             rjpeg->iter_resample_ready = 0;
             if (j->plane_ring && !rjpeg_plane_ring_undo(j))
@@ -5107,7 +5152,7 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
           * emitter nor a three-span ring can serve. */
          if (      !rjpeg->iter_resample_ready
                &&  !j->progressive
-               &&   j->img_n > 1
+               &&  (j->img_n > 1 || RJPEG_GREY_1X1(j))
                &&   j->scan_n == j->img_n)
             rjpeg_iterate_init_resample(rjpeg);
          if (!rjpeg->iter_resample_ready && j->plane_ring)
@@ -5255,11 +5300,20 @@ bool rjpeg_iterate_image(rjpeg_t *rjpeg)
                return false;
             }
          }
-         else if (!rjpeg_parse_entropy_one_mcu_row_interleaved(
-                  j, rjpeg->iter_mcu_row))
+         else
          {
-            rjpeg->iter_state = RJPEG_ITER_ERROR;
-            return false;
+            /* The whole file is here now, but the row may be the retry
+             * of one that stalled at the frontier: hit_wall is still set
+             * from that attempt, and every block decode reads it as a
+             * stall, failing the row - and with it the image - for good.
+             * Nothing can stall any more, so it is clear. */
+            j->hit_wall = 0;
+            if (!rjpeg_parse_entropy_one_mcu_row_interleaved(
+                     j, rjpeg->iter_mcu_row))
+            {
+               rjpeg->iter_state = RJPEG_ITER_ERROR;
+               return false;
+            }
          }
 
          rjpeg->need_more   = false;

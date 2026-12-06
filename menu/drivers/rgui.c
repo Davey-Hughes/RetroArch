@@ -2808,15 +2808,13 @@ static bool rgui_request_thumbnail(
  * RGUI reduces thumbnails to a framebuffer at most 560 pixels wide -
  * mini thumbnails to roughly half that - so an arbitrary source lands
  * at a large ratio: a 4K screenshot in a mini thumbnail is a 15.7:1
- * reduction.  The sinc kernel widens with the ratio (128 taps there)
- * and the scaler's accumulate truncates once per tap, so the result
- * comes back measurably dark: -7.8% at that ratio, -4.7% for a 1080p
- * screenshot, against -0.8% at the 8-tap minimum.
+ * reduction.  The sinc kernel widens with the ratio (128 taps there),
+ * and its cost with it.
  *
  * Decimating first keeps the sinc stage below 2:1 and so at 8 taps.
  * Box averaging is exact here - it averages precisely the pixels being
- * discarded - so this costs nothing in quality, and it is faster
- * besides, the expensive filter seeing far fewer input pixels. */
+ * discarded - so this costs nothing in quality, and the expensive
+ * filter sees far fewer input pixels. */
 static void rgui_downscale_box_to(const uint32_t *src,
       unsigned src_dims, unsigned f, uint32_t *argb,
       uint16_t *native, bool dither)
@@ -3466,6 +3464,14 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          {
             rgui->media_player = gfx_media_cpu_new(session, rgui_media_present, rgui, 0);
             if (!rgui->media_player) gfx_anim_preview_close(session);
+            /* Twice the framebuffer: frames come no larger, so a 4K
+             * clip is not converted whole every frame to be sampled
+             * down to the framebuffer; the chosen thumbnail downscaler
+             * still makes the last step */
+            else
+               gfx_media_cpu_set_cap(rgui->media_player, VIDEO_SCALE_PACK(
+                     2 * VIDEO_SCALE_W(rgui->fs_thumbnail.max_dims),
+                     2 * VIDEO_SCALE_H(rgui->fs_thumbnail.max_dims)));
          }
          if (rgui->media_player && gpu)
          {

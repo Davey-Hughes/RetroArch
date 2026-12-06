@@ -89,6 +89,9 @@ gl3_filter_chain_t *gl3_filter_chain_new(void);
 
 void gl3_filter_chain_free(
       gl3_filter_chain_t *chain);
+/* @chain freed with the shader sensor flag, which only a preset sets,
+ * left as it is */
+void gl3_filter_chain_free_retired(gl3_filter_chain_t *chain);
 
 void gl3_filter_chain_set_shader(
       gl3_filter_chain_t *chain,
@@ -256,6 +259,15 @@ struct video_shader *gl3_filter_chain_get_preset(
 /* The scheduled count may include a copy step pruned after reflection. */
 gl3_filter_chain_t *gl3_filter_chain_create_deferred(
       const char *path,
+      enum glslang_filter_chain_filter filter,
+      bool frame_rect,
+      unsigned *out_num_passes, bool viewer_colour);
+
+/* As gl3_filter_chain_create_deferred, from @lent, which the chain only
+ * reads and never frees: a pass's parameter not in its list fails the
+ * build. */
+gl3_filter_chain_t *gl3_filter_chain_create_deferred_lent(
+      const struct video_shader *lent,
       enum glslang_filter_chain_filter filter,
       bool frame_rect,
       unsigned *out_num_passes, bool viewer_colour);

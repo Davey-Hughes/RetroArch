@@ -477,6 +477,158 @@ static void test_prefix_matches_whole(void)
    }
 }
 
+/* Decode with the file resident up to `frontier`, then all of it: the
+ * two-step feed a reader makes when one read stops anywhere in the
+ * entropy data.  The first step stalls at the frontier, the second
+ * retries the stalled row with the whole file in. */
+static uint64_t decode_two_step(const unsigned char *jpg, size_t len,
+      size_t frontier, unsigned *w, unsigned *h, int *ok)
+{
+   rjpeg_t  *r    = rjpeg_alloc();
+   uint32_t *data = NULL;
+   uint64_t  sum  = 0;
+   int       ret  = IMAGE_PROCESS_ERROR;
+
+   *ok = 0;
+   if (!r)
+      return 0;
+   rjpeg_set_buf_ptr(r, (void*)jpg, len);
+   rjpeg_set_out_rgba(r, true);
+   rjpeg_set_avail(r, frontier);
+   if (rjpeg_start(r))
+   {
+      while (rjpeg_iterate_image(r)) { }
+      rjpeg_set_avail(r, len);
+      while (rjpeg_iterate_image(r)) { }
+      /* The loader gives up on an image the iteration failed, so a
+       * failure must not be hidden by process_image's own decode. */
+      if (rjpeg_is_valid(r))
+      do
+      {
+         ret = rjpeg_process_image(r, (void**)&data, len, w, h, true);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   if (ret == IMAGE_PROCESS_END && data)
+   {
+      sum = fnv((const unsigned char*)data, (size_t)*w * (size_t)*h * 4);
+      *ok = 1;
+   }
+   free(data);
+   rjpeg_free(r);
+   return sum;
+}
+
+/* Every frontier from the end of the header to the end of the file,
+ * on every fixture.  Two bugs lived here: the retry of a stalled row
+ * kept the stall flag once the whole file was in and failed the
+ * image; and an 0xFF as the last resident byte was taken for the end
+ * of data (or for stuffing), so the row completed on zero bits and
+ * was kept, and everything after it decoded wrong. */
+static void test_frontier_sweep(void)
+{
+   static const struct { const unsigned char *jpg; size_t len; const char *name; }
+   fx[] = {
+      { rjpeg_valid, sizeof(rjpeg_valid), "valid" },
+      { rows_420,    sizeof(rows_420),    "420"   },
+      { rows_422,    sizeof(rows_422),    "422"   },
+      { rows_444,    sizeof(rows_444),    "444"   },
+      { rows_gray,   sizeof(rows_gray),   "gray"  },
+      { rows_prog,   sizeof(rows_prog),   "prog"  },
+      { rows_cmyk,   sizeof(rows_cmyk),   "cmyk"  },
+      { rows_ff_edge, sizeof(rows_ff_edge), "ff_edge" },
+   };
+   size_t i;
+
+   printf("frontier_sweep\n");
+   for (i = 0; i < sizeof(fx) / sizeof(fx[0]); i++)
+   {
+      unsigned w = 0, h = 0;
+      int      ok = 0;
+      unsigned bad = 0;
+      size_t   f;
+      uint64_t ref = decode_whole(fx[i].jpg, fx[i].len, 1, &w, &h, &ok);
+      char     msg[96];
+
+      for (f = 1; f < fx[i].len; f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         uint64_t got;
+         if (!rjpeg_header_ready(fx[i].jpg, f))
+            continue;
+         got = decode_two_step(fx[i].jpg, fx[i].len, f, &pw, &ph, &pok);
+         if (!(pok && got == ref && pw == w && ph == h))
+            bad++;
+      }
+      sprintf(msg, "%s: every frontier reproduces the whole-buffer output",
+            fx[i].name);
+      check(ok && !bad, msg);
+   }
+}
+
+/* A grayscale image's sampling factors say nothing (one component, its
+ * scans one block an MCU): 2x2, 2x1, 1x2 or 4x4, rows_gray must decode
+ * as its own 1x1 self - whole, fed in pieces, and from every frontier -
+ * which is what lets the decoder read them all as 1x1 and stream them */
+static void test_gray_sampling(void)
+{
+   static const unsigned char factors[] = { 0x22, 0x21, 0x12, 0x44 };
+   static const size_t        chunks[]  = { 1, 7, 97 };
+   unsigned char jpg[sizeof(rows_gray)];
+   unsigned  w = 0, h = 0;
+   int       ok = 0;
+   uint64_t  ref = decode_whole(rows_gray, sizeof(rows_gray), 1, &w, &h, &ok);
+   size_t    at, i, k, f;
+
+   printf("gray_sampling\n");
+   check(ok, "reference decode succeeds");
+   /* SOF: marker, length, precision, height, width, count, id, factors */
+   for (at = 2; at + 12 < sizeof(rows_gray); at++)
+      if (rows_gray[at] == 0xFF && (rows_gray[at + 1] & 0xFC) == 0xC0)
+         break;
+   check(at + 12 < sizeof(rows_gray) && rows_gray[at + 9] == 1
+         && rows_gray[at + 11] == 0x11, "rows_gray is one 1x1 component");
+
+   for (i = 0; i < sizeof(factors); i++)
+   {
+      unsigned bad = 0;
+      char     msg[96];
+      memcpy(jpg, rows_gray, sizeof(jpg));
+      jpg[at + 11] = factors[i];
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_whole(jpg, sizeof(jpg), 0, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+         if (     decode_whole(jpg, sizeof(jpg), 1, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (k = 0; k < sizeof(chunks) / sizeof(chunks[0]); k++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_prefix(jpg, sizeof(jpg), chunks[k], &pw, &ph, &pok)
+                     != ref || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (f = 1; f < sizeof(jpg); f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (!rjpeg_header_ready(jpg, f))
+            continue;
+         if (     decode_two_step(jpg, sizeof(jpg), f, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      sprintf(msg, "factors %02x decode as 1x1, whole, in pieces and "
+            "from every frontier", factors[i]);
+      check(!bad, msg);
+   }
+}
+
 static void test_bad_dc_category(const unsigned char *jpg, size_t len,
       const char *label)
 {
@@ -928,6 +1080,8 @@ int main(void)
 {
    test_sync_matches_iterative();
    test_prefix_matches_whole();
+   test_frontier_sweep();
+   test_gray_sampling();
    test_bad_dc_category(rjpeg_bad_dc_baseline,
          sizeof(rjpeg_bad_dc_baseline), "bad_dc_category_baseline");
    test_bad_dc_category(rjpeg_bad_dc_progressive,
