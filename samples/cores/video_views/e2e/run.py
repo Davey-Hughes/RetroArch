@@ -396,6 +396,8 @@ DIRECT_DRIVERS = ('gl1', 'gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
 DIRECT_RE = re.compile(r'\] Views drawn straight from the frame\.')
 WINDOW_DIRECT_RE = re.compile(
     r'\] Screen windows draw views straight from the frame\.')
+# The drivers that log it
+WINDOW_DIRECT_DRIVERS = ('vulkan', 'gl')
 PRESET_RE = re.compile(r'\] Views drawn through the preset')
 WHOLE_DRIVERS = ('glcore',)
 WHOLE_RE = re.compile(r'\] Frames drawn straight from the core\'s texture\.')
@@ -1183,16 +1185,18 @@ SCREEN_NONE_CASES = [
     # Bottom in its own window beside the preset's Top: drawn there
     # straight from the frame, in its Filter.
     ('screens-shader-window', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS,
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-sharp', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': True, 'drivers': ('vulkan', 'gl'), 'settings': SCREEN_WINDOWS,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11'),
+      'settings': SCREEN_WINDOWS,
       'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'hard': [SCREEN_WINDOW_EDGE]}}),
     ('screens-shader-window-threaded', 'noshader', SCREENS_TOP_ALONE,
-     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'gl'),
+     {'preset': HISTORY_PRESET, 'drivers': ('vulkan', 'gl', 'd3d11'),
       'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
       'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
       'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
@@ -4412,6 +4416,8 @@ def run_screen_shader_case(retroarch, root, driver, case):
         extra['window_wait'] = lambda d: not window_run_errors(d, window)
     errors = run_screens_show_case(retroarch, root, driver,
                                    (name, mode, points, extra))
+    if direct is WINDOW_DIRECT_RE and driver not in WINDOW_DIRECT_DRIVERS:
+        direct = None
     if direct and not direct_drawn(d, direct):
         errors.append('never logged /%s/' % direct.pattern)
     if unlogged and direct_drawn(d, unlogged):
@@ -4539,8 +4545,11 @@ def window_run_errors(d, runs):
               for x, y, want in runs.get('points', SCREEN_WINDOW_POINTS)
               for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
               if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
-    errors += run_errors(rows, bpp, runs.get('hard', ()), False)
-    errors += run_errors(rows, bpp, runs.get('blended', ()), True)
+    # Laid out for W x H: not a Wine window, whose client area its frame
+    # takes from
+    if (w, h) == (W, H):
+        errors += run_errors(rows, bpp, runs.get('hard', ()), False)
+        errors += run_errors(rows, bpp, runs.get('blended', ()), True)
     title = runs.get('title')
     if title:
         with open(os.path.join(d, 'xwininfo.txt')) as f:

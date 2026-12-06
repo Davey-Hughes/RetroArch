@@ -9430,6 +9430,25 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
       d3d11->context->lpVtbl->OMSetRenderTargets(d3d11->context, 0, NULL,
             NULL);
 }
+
+/* Whether a screen window draws a view straight from the frame: one of
+ * a screen drawn without a shader, or one its last picks drew stock */
+static bool d3d11_windows_stocked(const d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info)
+{
+   unsigned w;
+   const video_windows_frame_t *f = video_info->windows;
+   if (!f)
+      return false;
+   if (video_views_with_insets(&video_info->views, f->plan.separate_mask)
+         & video_info->views.unshaded)
+      return true;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (d3d11->windows.held.live & (1u << w))
+            && f->window_screens[w] && d3d11->windows.win[w].picks.stocked)
+         return true;
+   return false;
+}
 #endif
 
 #ifdef HAVE_DXGI_HDR
@@ -9536,6 +9555,7 @@ static bool d3d11_gfx_frame_body(
    /* A software frame a preset may draw as views: written once the
     * views are decided, straight into each view's texture if they are */
    bool sw_pending                = false;
+   bool sw_upload                 = false;
    /* The lent slot it was rendered into, or -1 */
    int sw_lend_slot               = -1;
    unsigned sw_lend_x             = 0;
@@ -9998,10 +10018,15 @@ static bool d3d11_gfx_frame_body(
 #endif
    /* Views through a preset have theirs written straight in
     * (d3d11_views_chain_frame); otherwise, and beside views drawn
-    * straight from it, a software frame is drawn from where it was
-    * written, by the stock chain, a preset that reads it in place or the
-    * preset views' copies of it. */
-   if (sw_pending && views_copies && !views_direct)
+    * straight from it, here or in a screen window, a software frame is
+    * drawn from where it was written, by the stock chain, a preset that
+    * reads it in place or the preset views' copies of it. */
+   sw_upload = sw_pending && (!views_copies || views_direct
+#ifdef D3D11_WINDOWS
+         || d3d11_windows_stocked(d3d11, video_info)
+#endif
+         );
+   if (sw_pending && !sw_upload)
    {
       d3d11->hw_direct.view = NULL;
       if (!d3d11->views.written_seen)
@@ -10011,7 +10036,7 @@ static bool d3d11_gfx_frame_body(
                "frame written straight in.\n");
       }
    }
-   if (sw_pending && (!views_copies || views_direct))
+   if (sw_upload)
    {
       /* Rendered into a lent slot: copied on the GPU, drawn from
        * history[0] like any staged frame. */
@@ -10031,7 +10056,7 @@ static bool d3d11_gfx_frame_body(
          d3d11_update_texture(context, width, height, pitch,
                d3d11->format, frame, &d3d11->chain.history[0]);
    }
-   sw_pending = sw_pending && views_copies && !views_direct;
+   sw_pending = sw_pending && !sw_upload;
    /* d3d11->vp is the whole window while views draw. */
    if (views != d3d11->views.active)
    {
