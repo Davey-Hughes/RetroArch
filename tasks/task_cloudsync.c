@@ -4113,12 +4113,8 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
 #endif
    }
 
-   /* Whatever the result: the content's saves load from what is here,
-    * once no other sync can change it. */
    if (tcs_in_flight)
       tcs_in_flight--;
-   if (!tcs_in_flight)
-      runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
 
    if (tcs_followup_mode >= 0)
    {
@@ -4126,6 +4122,11 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
       tcs_followup_mode = -1;
       task_push_cloud_sync_with_mode(mode, NULL, NULL);
    }
+
+   /* Whatever the result: the content's saves load from what is here,
+    * once no other sync can change it, the follow-up included. */
+   if (!tcs_in_flight)
+      runloop_save_load_release(SAVE_LOAD_HOLD_CLOUD_SYNC);
 }
 
 /* Releases the sync's state when the task retires. Every manifest owns

@@ -28,6 +28,8 @@
  *  no content  unloading with no content running syncs at once, as
  *            before: nothing waits to be flushed.
  *  launch menu  the same for content launched from the menu.
+ *  follow-up held  Sync Now while the startup sync runs: the saves
+ *            wait for the sync it asks for too, and load from its file.
  *  launch menu items  the same for a core whose saves are save items
  *            (save_ordering's save_core.so): not filled or told while
  *            held, filled from the synced file before the core runs.
@@ -495,6 +497,31 @@ static void lane_launch_menu(const char *core_path, const char *content_path)
    land_sync(core_path, synced);
    CHECK(sram_holds(core_path, synced), "the save was not loaded from the synced file");
    printf("[%s] launch menu\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Sync Now while the startup sync runs: the saves wait for the sync it
+ * asks for as well, and load from what that one brings. */
+static void lane_followup_held(const char *core_path, const char *content_path)
+{
+   unsigned before = failures;
+   real_syncs = false;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_closed();
+   write_save(pre_sync);
+   start_sync();
+   CHECK(launch_from_menu(core_path, content_path), "the content did not load");
+   command_event(CMD_EVENT_CLOUD_SYNC, NULL);
+   end_sync();
+   run_held(core_path, 30);
+   CHECK(runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_CLOUD_SYNC,
+         "the saves did not wait for the follow-up sync");
+   CHECK(n_begins == 1, "%u syncs in flight, expected the follow-up", n_begins);
+   CHECK(!sram_holds(core_path, pre_sync),
+         "the save loaded before the follow-up sync ended");
+   land_sync(core_path, synced);
+   CHECK(sram_holds(core_path, synced),
+         "the save was not loaded from the follow-up sync's file");
+   printf("[%s] follow-up held\n", failures == before ? "ok" : "FAIL");
 }
 
 /* save_core.so's log */
@@ -1302,6 +1329,7 @@ int main(int argc, char *argv[])
    lane_unload(core_path);
    lane_no_content();
    lane_launch_menu(core_path, content_path);
+   lane_followup_held(core_path, content_path);
    lane_launch_menu_items(item_core, content_path);
    lane_close_while_held(core_path, content_path);
    lane_launch_paused(core_path, content_path);
