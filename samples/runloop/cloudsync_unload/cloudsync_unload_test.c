@@ -777,6 +777,78 @@ static void lane_states_held(const char *core_path, const char *content_path)
    printf("[%s] states held\n", failures == before ? "ok" : "FAIL");
 }
 
+/* Held, the slot shown is the one an unheld load sets; a pick of
+ * another is kept, and one left alone follows the folder */
+static void lane_slots_shown_held(const char *core_path,
+      const char *content_path)
+{
+   unsigned i, before   = failures;
+   FILE *f;
+   char slot3[PATH_MAX_LENGTH], slot4[PATH_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   bool auto_index      = settings->bools.savestate_auto_index;
+   bool log_core        = settings->bools.content_runtime_log;
+   bool log_aggregate   = settings->bools.content_runtime_log_aggregate;
+   unsigned max_keep    = settings->uints.savestate_max_keep;
+
+   settings->bools.savestate_auto_index          = true;
+   settings->bools.content_runtime_log           = false;
+   settings->bools.content_runtime_log_aggregate = false;
+   settings->uints.savestate_max_keep            = 0;
+
+   real_syncs = false;
+   write_save(pre_sync);
+   CHECK(launch_from_menu(core_path, content_path), "the content did not load");
+   for (i = 0; i <= 4; i++)
+   {
+      runloop_get_savestate_path(slot3, sizeof(slot3), i);
+      remove(slot3);
+   }
+   runloop_get_savestate_path(slot3, sizeof(slot3), 3);
+   runloop_get_savestate_path(slot4, sizeof(slot4), 4);
+   if ((f = fopen(slot3, "wb")))
+   {
+      fputc(0, f);
+      fclose(f);
+   }
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_closed();
+
+   for (i = 0; i < 2; i++)
+   {
+      remove(slot4);
+      configuration_set_int(settings, settings->ints.state_slot, 5);
+      write_save(pre_sync);
+      start_sync();
+      CHECK(launch_from_menu(core_path, content_path), "the content did not load");
+      CHECK(settings->ints.state_slot == 3, "pass %u: slot %d shown while held",
+            i, settings->ints.state_slot);
+      if (i == 0)
+      {
+         configuration_set_int(settings, settings->ints.state_slot, 0);
+      }
+      else if ((f = fopen(slot4, "wb")))
+      {
+         fputc(0, f);
+         fclose(f);
+      }
+      run_held_slow(core_path, 5);
+      land_sync(core_path, synced);
+      CHECK(settings->ints.state_slot == (i == 0 ? 0 : 4),
+            "pass %u: slot %d after the sync", i, settings->ints.state_slot);
+      real_syncs = false;
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until_closed();
+   }
+   remove(slot3);
+   remove(slot4);
+   settings->bools.savestate_auto_index          = auto_index;
+   settings->bools.content_runtime_log           = log_core;
+   settings->bools.content_runtime_log_aggregate = log_aggregate;
+   settings->uints.savestate_max_keep            = max_keep;
+   printf("[%s] slots shown held\n", failures == before ? "ok" : "FAIL");
+}
+
 static void run_until_states_done(void)
 {
    unsigned i;
@@ -1238,6 +1310,7 @@ int main(int argc, char *argv[])
    lane_rewind_held(core_path, content_path);
 #endif
    lane_states_held(core_path, content_path);
+   lane_slots_shown_held(core_path, content_path);
    lane_undo_wait(core_path, content_path);
 #ifdef HAVE_BSV_MOVIE
    lane_replays_held(core_path, content_path);

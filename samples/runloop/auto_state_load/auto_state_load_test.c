@@ -27,9 +27,19 @@ static bool test_dirent_error(libretro_vfs_implementation_dir *rdir)
 {
    return read_failed || retro_vfs_dirent_error_impl(rdir);
 }
+/* Folders listed */
+static unsigned listings;
+static libretro_vfs_implementation_dir *test_opendir(const char *dir,
+      bool include_hidden)
+{
+   listings++;
+   return retro_vfs_opendir_impl(dir, include_hidden);
+}
+#define retro_vfs_opendir_impl      test_opendir
 #define retro_vfs_readdir_impl      test_readdir
 #define retro_vfs_dirent_error_impl test_dirent_error
 #include "../../../libretro-common/file/retro_dirent.c"
+#undef retro_vfs_opendir_impl
 #undef retro_vfs_readdir_impl
 #undef retro_vfs_dirent_error_impl
 
@@ -348,7 +358,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 static unsigned sweeps;
 void content_auto_state_sweep(const char *path)
 {
-   assert(strcmp(path, "test.auto") == 0);
+   assert(rolling || strcmp(path, "test.auto") == 0);
    sweeps++;
 }
 /* No temps here to sweep */
@@ -477,7 +487,9 @@ bool task_push_save_list(struct save_list_input *in)
 int save_backups_changes(void) { return 0; }
 void save_find_clear(void) { }
 bool save_find_use_reload(void) { return false; }
-bool save_find_use_running(void) { return false; }
+/* A content load held as the startup sync holds it (load_held()) */
+static bool use_job_running;
+bool save_find_use_running(void) { return use_job_running; }
 unsigned save_find_player_tag(const char *stem, char *rest, size_t len)
 { strlcpy(rest, stem, len); return 0; }
 bool save_find_disc_tag(const char *stem, size_t *at, size_t *end,
@@ -538,6 +550,7 @@ static void reset(unsigned frames, bool quirk)
    runs = size_checks = loads = settings_checks = path_checks = 0;
    initialize_after = frames;
    runloop_state.entry_state_slot = -1;
+   runloop_state.runtime_log_slot = -1;
    load_done    = NULL;
    load_refused = false;
    manual_load  = false;
@@ -1510,6 +1523,281 @@ static void test_suspend_slot(void)
    runtime_open_fail = false;
 }
 
+/* Loaded with its saves held by @hold: the use job's hold stands in at
+ * event_init_content(), as no sync or discovery is built here, and
+ * gives way to @hold */
+static void load_held_by(uint8_t hold)
+{
+   test_settings.bools.savestate_auto_load = false;
+   use_job_running = true;
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   use_job_running = false;
+   runloop_save_load_hold(hold);
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   /* Discovery starts with the load, not after the hold */
+   if (hold == SAVE_LOAD_HOLD_DISCOVERY)
+      runloop_state.save_find_due = false;
+   runloop_content_slots_init(&runloop_state, &test_settings);
+   CHECK_ROLLING(runloop_state.save_load_hold != 0);
+}
+
+/* As the startup sync holds them */
+static void load_held(void)
+{
+   load_held_by(SAVE_LOAD_HOLD_CLOUD_SYNC);
+}
+
+/* @hold ends; the next frame loads the saves */
+static void hold_done(uint8_t hold)
+{
+   runloop_save_load_release(hold);
+   core_run();
+   CHECK_ROLLING(!runloop_state.save_load_hold);
+}
+
+static void sync_done(void)
+{
+   hold_done(SAVE_LOAD_HOLD_CLOUD_SYNC);
+}
+
+/* slots_after_hold: the state and replay slots follow the folders as
+ * the startup sync left them, and the remembered slot is checked there */
+static void test_slots_after_hold(void)
+{
+   unsigned i;
+   bool aggregate;
+   char path[PATH_MAX_LENGTH];
+   /* The next save goes after the highest state the sync brought */
+   rolling_reset();
+   runtime_present = false;
+   test_settings.bools.replay_auto_index = true;
+   fill_pathname_join(runloop_state.name.replay, STATES, "test.replay",
+         sizeof(runloop_state.name.replay));
+   add_slot(0);
+   add_slot(1);
+   put("test.replay1");
+   load_held();
+   CHECK_ROLLING(test_settings.ints.state_slot == 1);
+   CHECK_ROLLING(test_settings.ints.replay_slot == 1);
+   add_slot(2);
+   add_slot(3);
+   put("test.replay4");
+   sync_done();
+   CHECK_ROLLING(test_settings.ints.state_slot == 3);
+   CHECK_ROLLING(test_settings.ints.replay_slot == 4);
+   test_settings.ints.state_slot =
+      command_event_get_next_savestate_auto_index(&test_settings);
+   CHECK_ROLLING(command_event_main_state(CMD_EVENT_SAVE_STATE));
+   CHECK_ROLLING(!strcmp(path_basename(saved_path), "test.state4"));
+   finish_save(true);
+   CHECK_ROLLING(has_file("test.state3") && state_files() == 7);
+   test_settings.bools.replay_auto_index = false;
+
+   /* Discovery adds no state or replay: held by it, the state and
+    * replay scans list their folder once each; after a sync, again */
+   for (i = 0; i < 2; i++)
+   {
+      uint8_t hold = i == 0 ? SAVE_LOAD_HOLD_DISCOVERY
+                            : SAVE_LOAD_HOLD_CLOUD_SYNC;
+      rolling_reset();
+      runtime_present = false;
+      test_settings.bools.replay_auto_index = true;
+      fill_pathname_join(runloop_state.name.replay, STATES, "test.replay",
+            sizeof(runloop_state.name.replay));
+      add_slot(0);
+      add_slot(1);
+      add_slot(2);
+      put("test.replay3");
+      listings = 0;
+      load_held_by(hold);
+      CHECK_ROLLING(listings == 2);
+      hold_done(hold);
+      CHECK_ROLLING(listings == (i == 0 ? 2 : 4));
+      CHECK_ROLLING(test_settings.ints.state_slot == 2);
+      CHECK_ROLLING(test_settings.ints.replay_slot == 3);
+   }
+   test_settings.bools.replay_auto_index = false;
+
+   /* A slot picked while held is kept; one left alone follows the
+    * folder as the sync left it */
+   for (i = 0; i < 2; i++)
+   {
+      rolling_reset();
+      runtime_slot = 1;
+      test_settings.bools.replay_auto_index = true;
+      fill_pathname_join(runloop_state.name.replay, STATES, "test.replay",
+            sizeof(runloop_state.name.replay));
+      test_settings.ints.state_slot         = 0;
+      test_settings.ints.replay_slot        = 0;
+      add_slot(0);
+      add_slot(1);
+      put("test.replay1");
+      load_held();
+      if (i == 0)
+         test_settings.ints.state_slot      = 5;
+      else
+         test_settings.ints.replay_slot     = 7;
+      add_slot(2);
+      put("test.replay4");
+      sync_done();
+      CHECK_ROLLING(test_settings.ints.state_slot == (i == 0 ? 5 : 1));
+      CHECK_ROLLING(test_settings.ints.replay_slot == (i == 0 ? 4 : 7));
+   }
+   test_settings.bools.replay_auto_index = false;
+
+   /* While held, the slot is the one a load without a hold sets, so a
+    * pick of the configured slot is a pick */
+   aggregate = test_settings.bools.content_runtime_log_aggregate;
+   for (i = 0; i < 2; i++)
+   {
+      rolling_reset();
+      test_settings.bools.savestate_auto_index          = false;
+      test_settings.bools.content_runtime_log           = false;
+      test_settings.bools.content_runtime_log_aggregate = false;
+      test_settings.ints.state_slot                     = 3;
+      add_slot(0);
+      add_slot(3);
+      load_held();
+      CHECK_ROLLING(test_settings.ints.state_slot == 0);
+      if (i == 1)
+         test_settings.ints.state_slot = 3;
+      add_slot(4);
+      sync_done();
+      CHECK_ROLLING(test_settings.ints.state_slot == (i == 1 ? 3 : 0));
+   }
+   test_settings.bools.content_runtime_log_aggregate = aggregate;
+
+   /* The remembered state came with the sync */
+   rolling_reset();
+   runtime_slot = 2;
+   add_slot(0);
+   add_slot(1);
+   load_held();
+   add_slot(2);
+   add_slot(5);
+   sync_done();
+   CHECK_ROLLING(test_settings.ints.state_slot == 2);
+
+   /* The sync took the remembered state away */
+   rolling_reset();
+   runtime_slot = 2;
+   add_slot(0);
+   add_slot(1);
+   add_slot(2);
+   load_held();
+   runloop_get_savestate_path(path, sizeof(path), 2);
+   filestream_delete(path);
+   sync_done();
+   CHECK_ROLLING(test_settings.ints.state_slot == 1);
+
+   /* The remembered slot is shown while held; the sync takes it away,
+    * and the slot left alone follows the folder */
+   rolling_reset();
+   runtime_slot = 1;
+   add_slot(0);
+   add_slot(1);
+   add_slot(2);
+   load_held();
+   CHECK_ROLLING(test_settings.ints.state_slot == 1);
+   runloop_get_savestate_path(path, sizeof(path), 1);
+   filestream_delete(path);
+   sync_done();
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+
+   /* An entry slot still wins */
+   rolling_reset();
+   runtime_slot = 1;
+   add_slot(0);
+   add_slot(1);
+   runloop_state.entry_state_slot = 0;
+   load_held();
+   add_slot(4);
+   sync_done();
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+   runloop_state.entry_state_slot = -1;
+
+   /* An entry slot whose state fails to load gives way to the
+    * remembered slot, held or not */
+   for (i = 0; i < 2; i++)
+   {
+      rolling_reset();
+      test_settings.bools.savestate_auto_load = false;
+      runtime_slot = 1;
+      add_slot(0);
+      add_slot(1);
+      runloop_state.entry_state_slot = 4;
+      if (i == 0)
+      {
+         load_held();
+         sync_done();
+      }
+      else
+      {
+         CHECK_ROLLING(event_init_content(&runloop_state, &test_settings,
+                  NULL));
+         runloop_runtime_log_init(&runloop_state);
+      }
+      CHECK_ROLLING(runloop_state.entry_state_slot == -1);
+      CHECK_ROLLING(test_settings.ints.state_slot == 1);
+   }
+
+   /* Suspended or closed while held: the log keeps its slot */
+   rolling_reset();
+   runtime_slot = 3;
+   add_slot(0);
+   add_slot(1);
+   load_held();
+   runloop_runtime_log_save_state_slot(&runloop_state, &test_settings);
+   CHECK_ROLLING(runtime_slot == 3);
+   runloop_state.core_runtime_usec = 1000000;
+   runloop_runtime_log_deinit(&runloop_state, true, false, "", "");
+   CHECK_ROLLING(runtime_slot == 3);
+   runloop_state.save_load_hold = 0;
+
+   /* Use This Save mid-session holds the saves again: the session's
+    * slot is still remembered */
+   rolling_reset();
+   test_settings.bools.savestate_auto_load = false;
+   runtime_slot = 1;
+   add_slot(0);
+   add_slot(1);
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   runloop_runtime_log_init(&runloop_state);
+   test_settings.ints.state_slot = 5;
+   runloop_state.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+   runloop_runtime_log_save_state_slot(&runloop_state, &test_settings);
+   CHECK_ROLLING(runtime_slot == 5);
+   runtime_slot = 1;
+   runloop_state.core_runtime_usec = 1000000;
+   runloop_runtime_log_deinit(&runloop_state, true, false, "", "");
+   CHECK_ROLLING(runtime_slot == 5);
+   runloop_state.save_load_hold = 0;
+
+   /* Nothing held: set by the content load, as without a sync */
+   rolling_reset();
+   test_settings.bools.savestate_auto_load = false;
+   runtime_slot = 1;
+   add_slot(0);
+   add_slot(1);
+   add_slot(2);
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   CHECK_ROLLING(!runloop_state.save_load_hold);
+   CHECK_ROLLING(test_settings.ints.state_slot == 2);
+   runloop_runtime_log_init(&runloop_state);
+   CHECK_ROLLING(test_settings.ints.state_slot == 1);
+   runtime_slot = 5;
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   runloop_runtime_log_init(&runloop_state);
+   CHECK_ROLLING(test_settings.ints.state_slot == 2);
+   runloop_state.entry_state_slot = 0;
+   runtime_slot = 1;
+   CHECK_ROLLING(event_init_content(&runloop_state, &test_settings, NULL));
+   runloop_runtime_log_init(&runloop_state);
+   CHECK_ROLLING(test_settings.ints.state_slot == 0);
+   runloop_state.entry_state_slot = -1;
+   rolling = false;
+}
+
 static void test_rolling_states(void)
 {
    unsigned i;
@@ -1739,6 +2027,7 @@ int main(void)
    test_content_load_sweep();
    test_state_name_for_content();
    test_suspend_slot();
+   test_slots_after_hold();
    reset(3, true);
    assert(command_event_load_auto_state());
    runloop_load_deferred_auto_state();
