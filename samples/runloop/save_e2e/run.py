@@ -792,6 +792,8 @@ def lane_changed_elsewhere(args, n):
                and rec.exists()) and time.time() < deadline:
         time.sleep(0.05)
     worker = r.srm.exists() and r.srm.read_bytes() == pattern(72)
+    check(failures, not worker or rec.exists(),
+          'no record before the other started')
     other.start(args, cfg2, 100, other.env(SAVE_E2E_TOUCHES='30:73',
                                            SAVE_E2E_FRAME_MS=10))
     rc2 = other.wait(60)
