@@ -1632,6 +1632,7 @@ SCREEN_B_SET_BUILT_RE = re.compile(
     r'(?=[\s\S]*shader preset built: screen_b_nearest\.)')
 SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
+SCREEN_ONCE_BUILT_RE = re.compile(r'shader preset built: screen_once\.')
 # noshader_restart's restart, then screen_a built by the new driver
 SCREEN_A_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern + r'[\s\S]*'
                                    + SCREEN_A_BUILT_RE.pattern)
@@ -1997,6 +1998,16 @@ SCREEN_IMAGE_SHADER_CASES = [
       'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
       'settings': {'video_windows_enable': 'true'},
       'files': {CORE_FILE: SCREEN_A_FILE % 3}, 'until': SCREEN_A_BUILT_RE}),
+    # VMU's own screen_once on Both: its passes run once a frame, and
+    # both windows draw what they drew
+    ('screens-shader-image-both', 'image',
+     [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
+     {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
+      'drivers': ('glcore', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_once}"\n'
+                           'video_screen3_display = "both"\n'},
+      'until': SCREEN_ONCE_BUILT_RE}),
 ]
 # On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
@@ -4456,6 +4467,7 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
+    {screen_once}, green where it ran a frame before, else red,
     {screen_subframe}, which reads its sub-frames, {screen_history}, which keeps history, {screen_history_unspec}, gl's
     screen_history with no filter set, {screen_aspect}, which shows
     OriginalAspect, {screen_alias}, whose passes
@@ -4476,6 +4488,7 @@ def screen_own_paths(driver):
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
+            'screen_once': os.path.join(HERE, 'screen_once.slangp'),
             'screen_subframe': os.path.join(HERE, 'screen_subframe.slangp'),
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
             'screen_history_unspec': os.path.join(

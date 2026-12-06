@@ -8700,6 +8700,8 @@ struct d3d11_views_src
    const void *sw;
    unsigned pitch;
    unsigned direct;
+   /* Image screens whose chains have run this frame */
+   unsigned imaged;
    bool stock;
    bool in_place;
    bool fresh;
@@ -8759,8 +8761,10 @@ static void d3d11_views_image_passes(d3d11_video_t *d3d11,
  * into @canvas, whose halves one pass then blends into @rtv: those in
  * @src's direct, a bit a view, straight from the frame, the others each
  * through its chain in @chains, whose passes are drawn first; image
- * screens through the chains @picks gives them. */
-static void d3d11_views_render(d3d11_video_t *d3d11,
+ * screens through the chains @picks gives them, whose passes are drawn
+ * first unless in @src's imaged. Returns the image screens drawn
+ * through their chains. */
+static unsigned d3d11_views_render(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d11_texture_t *canvas, d3d11_chain_t **chains,
@@ -8774,10 +8778,12 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    D3D11DeviceContext ctx             = d3d11->context;
    D3D11ShaderResourceView view       = src->view;
    D3D11RenderTargetView target       = blend ? canvas->rt_view : rtv;
+   unsigned imaged                    = 0;
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    d3d11_chain_t *image_chains[RETRO_VIDEO_SCREENS_MAX];
    video_views_rect_t image_rects[RETRO_VIDEO_SCREENS_MAX];
-   unsigned imaged = d3d11_vv_imaged(layout, &video_info->views,
+
+   imaged = d3d11_vv_imaged(layout, &video_info->views,
          blend || !layout->offscreen,
          blend ? layout->canvas_dims : dims, picks,
          image_chains, image_rects);
@@ -8801,7 +8807,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
    }
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
-      if (imaged & (1u << i))
+      if (imaged & ~src->imaged & (1u << i))
          d3d11_views_image_passes(d3d11, video_info, image_chains[i], i,
                image_rects[i].dims, src->fresh, src->frame_count,
                src->one_subframe);
@@ -8844,6 +8850,7 @@ static void d3d11_views_render(d3d11_video_t *d3d11,
             d3d11->samplers[RARCH_FILTER_NEAREST][RARCH_WRAP_EDGE], &vp);
       ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &none);
    }
+   return imaged;
 }
 
 /* Moves UI drawing into the UI layer, laid out at one eye's size */
@@ -10252,6 +10259,7 @@ static bool d3d11_gfx_frame_body(
       views_src.sw           = sw_pending ? frame : NULL;
       views_src.pitch        = pitch;
       views_src.direct       = views_direct;
+      views_src.imaged       = 0;
       views_src.stock        = !video_info->shader_active
          || !d3d11->chain.shader_preset
          || !d3d11->chain.shader_preset->passes;
@@ -10260,9 +10268,12 @@ static bool d3d11_gfx_frame_body(
       views_src.one_subframe = black_frame_insertion || nonblock_state
          || runloop_is_slowmotion || runloop_is_paused
          || (d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE);
-      d3d11_views_render(d3d11, video_info, &video_info->views_layout,
-            video_info->dims, &d3d11->views.canvas, view_chains, &view_picks,
-            view_rects, rtv, views_blend, &views_src);
+      /* An image screen's chain runs once a frame: a window draws
+       * what it drew here */
+      views_src.imaged = d3d11_views_render(d3d11, video_info,
+            &video_info->views_layout, video_info->dims,
+            &d3d11->views.canvas, view_chains, &view_picks, view_rects, rtv,
+            views_blend, &views_src);
    }
    else
       context->lpVtbl->Draw(context, 4, 0);
