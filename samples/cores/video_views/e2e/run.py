@@ -2781,15 +2781,18 @@ VALIDATION_ID_RE = re.compile(r'\[ ([A-Za-z][A-Za-z0-9_.-]*) \]')
 # logs.
 VALIDATION_INFO_RE = re.compile(
     r'Validation Information|\[Vulkan\] (INFO|VERBOSE) ')
+# The music pipeline declares a vertex attribute its shader does not read.
+VALIDATION_SKIPPED = ('WARNING-Shader-OutputNotConsumed',)
 
 
 def validation_errors(text):
     """Each validation error or warning in text (a line with its ID, not
-    an INFO one), counted by ID."""
+    an INFO one or one in VALIDATION_SKIPPED), counted by ID."""
     vuids = {}
     for line in text.splitlines():
         m = VALIDATION_ID_RE.search(line)
-        if m and not VALIDATION_INFO_RE.search(line):
+        if (m and m.group(1) not in VALIDATION_SKIPPED
+                and not VALIDATION_INFO_RE.search(line)):
             vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
     if not vuids:
         return []
