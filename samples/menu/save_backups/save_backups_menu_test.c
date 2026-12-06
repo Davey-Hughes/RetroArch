@@ -1427,7 +1427,8 @@ static unsigned state_copies(const char *state, const void *want,
          const char *base = path_basename(l->elems[i].data);
          if (     !string_ends_with(base, ".state.auto")
                || !save_backups_parse(base, &name)
-               || name.reason != SAVE_BACKUP_REPLACED)
+               || name.reason != SAVE_BACKUP_REPLACED
+               || !save_backups_copy_of(base, state))
             continue;
          n++;
          if (want && file_is(l->elems[i].data, want, len))
