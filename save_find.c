@@ -2294,6 +2294,11 @@ bool save_find_use(void)
       free(path);
       return false;
    }
+   /* A state kept in RAM goes to its slot at the close, after the job:
+    * there now, so an Auto one is set aside with the file */
+   if (     content_ram_state_pending()
+         && runloop_get_current_savestate_path(expected, PATH_MAX_LENGTH))
+      command_event_ram_state_to_file(expected, true);
    free(expected);
    if (!runloop_get_savestate_path(u->state, PATH_MAX_LENGTH, -1))
       u->state[0]    = '\0';
@@ -2489,7 +2494,11 @@ void save_find_use_check(void)
       save_find_use_free(u);
       return;
    }
-   if (!autosave_quiet(u->expected))
+   /* A state task pushed before the hold may yet write the .state.auto
+    * (a save over a file loads the old one for undo first) */
+   if (     !autosave_quiet(u->expected)
+         || content_save_state_in_progress(NULL)
+         || content_load_state_in_progress(NULL))
       return;
    save_find_use_due = NULL;
    if (     !save_backups_places_of(u->expected, &u->places)

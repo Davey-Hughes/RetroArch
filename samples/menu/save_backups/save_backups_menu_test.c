@@ -1065,6 +1065,21 @@ static bool file_holds(const char *path, const unsigned char *want)
    return file_is(path, want, SRM_SIZE);
 }
 
+/* @path has the @len bytes at @want somewhere in it */
+static bool file_has(const char *path, const void *want, int64_t len)
+{
+   int64_t i;
+   int64_t got = 0;
+   void *buf   = NULL;
+   bool found  = false;
+   if (!filestream_read_file(path, &buf, &got))
+      return false;
+   for (i = 0; !found && i + len <= got; i++)
+      found = !memcmp((const unsigned char*)buf + i, want, (size_t)len);
+   free(buf);
+   return found;
+}
+
 /* Lines @what in the core's calls file */
 static unsigned calls_of(const char *what)
 {
@@ -1409,9 +1424,9 @@ static bool row_ok(const char *lane, const char *path)
 }
 
 /* @state's "replaced" copies in its backups folder; those holding the
- * @len bytes at @want into *@holding */
+ * @len bytes at @want (@within: somewhere in them) into *@holding */
 static unsigned state_copies(const char *state, const void *want,
-      int64_t len, unsigned *holding)
+      int64_t len, bool within, unsigned *holding)
 {
    size_t i;
    char dir[PATH_MAX_LENGTH];
@@ -1431,7 +1446,9 @@ static unsigned state_copies(const char *state, const void *want,
                || !save_backups_copy_of(base, state))
             continue;
          n++;
-         if (want && file_is(l->elems[i].data, want, len))
+         if (     want
+               && (within ? file_has(l->elems[i].data, want, len)
+                  : file_is(l->elems[i].data, want, len)))
             (*holding)++;
       }
    string_list_free(l);
@@ -1471,7 +1488,7 @@ static void lane_use_this_save(void)
       menu_dialog_confirm(menu_st);
       use_run(use.loads + 1);
       use_done_check("use_this_save", copies, pattern);
-      n = state_copies(use.state, state, len, &kept);
+      n = state_copies(use.state, state, len, false, &kept);
       check(state && !path_is_valid(use.state) && n == 1 && kept == 1,
             __LINE__, "use_this_save: .state.auto %s, %u replaced copies "
             "of it, %u hold it", path_is_valid(use.state) ? "still there"
@@ -1563,7 +1580,7 @@ static void lane_use_this_save_fails(void)
    save_backups_place_dir(dir, sizeof(dir), use.state,
          SAVE_BACKUPS_PLACE_COPIES, true);
    check(   !path_is_valid(use.state)
-         && state_copies(use.state, NULL, 0, &kept) == 1
+         && state_copies(use.state, NULL, 0, false, &kept) == 1
          && use_notice_moved(use_notice, told, sizeof(told))
          && save_files_path_equal(told, dir), __LINE__,
          "use_this_save_fails: .state.auto %s, notice \"%s\"; want it "
@@ -1936,6 +1953,93 @@ static void lane_use_this_save_load_only(void)
          "use_this_save_load_only: the session did not load B");
    use_end();
    printf("[%s] use_this_save_load_only\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* After a .state.auto (not a state) was replaced by a Save State of
+ * the session's save RAM A: the relaunch loaded B and no state, and
+ * that state is the one copy set aside */
+static void use_state_aside_check(const char *lane)
+{
+   unsigned n, kept;
+   const unsigned char *sram = (const unsigned char*)
+      runloop_state_get_ptr()->current_core.retro_get_memory_data(
+            RETRO_MEMORY_SAVE_RAM);
+   check(   calls_of("load") == use.loads + 1
+         && calls_of("unserialize") == use.unserializes
+         && sram && !memcmp(sram, changed, SRM_SIZE), __LINE__,
+         "%s: load %u, %u state loads (%u before), the session %s B",
+         lane, calls_of("load"), calls_of("unserialize"), use.unserializes,
+         sram && !memcmp(sram, changed, SRM_SIZE) ? "loaded" : "did not load");
+   n = state_copies(use.state, pattern, SRM_SIZE, true, &kept);
+   check(!path_is_valid(use.state) && n == 1 && kept == 1, __LINE__,
+         "%s: .state.auto %s, %u replaced copies of it, %u of the session's "
+         "state", lane, path_is_valid(use.state) ? "still there" : "gone", n,
+         kept);
+   check(!use_failed, __LINE__, "%s: %u notices", lane, use_failed);
+}
+
+/* A Save State to the Auto slot pushed before the command, held behind
+ * one to slot 1 still writing: the job starts once both are through */
+static void lane_use_this_save_state_in_flight(void)
+{
+   unsigned i;
+   char slot[PATH_MAX_LENGTH];
+   unsigned before      = failures;
+   settings_t *settings = config_get_ptr();
+   bool compress        = settings->bools.savestate_file_compression;
+   use_start("use_in_flight", SAVE_BACKUP_CORE_CHANGED, NULL);
+   filestream_write_file(use.state, "old", 3);
+   settings->bools.savestate_file_compression = false;
+   settings->ints.state_slot                  = 1;
+   runloop_get_current_savestate_path(slot, sizeof(slot));
+   vfs_slow_arm(slot, true);
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_state_in_flight: the slot 1 save never wrote");
+   settings->ints.state_slot = -1;
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   save_find_use_select(use.chosen);
+   use_command();
+   check(!save_find_use_running(), __LINE__,
+         "use_this_save_state_in_flight: the job started with two state "
+         "saves pending");
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   /* No callback runs here, so the Auto one stays held */
+   for (i = 0; i < 2000 && task_queue_is_threaded()
+         && save_find_use_running() && !file_holds(use.exp, changed); i++)
+      retro_sleep(1);
+   use_run(use.loads + 1);
+   use_state_aside_check("use_this_save_state_in_flight");
+   settings->ints.state_slot                  = 0;
+   settings->bools.savestate_file_compression = compress;
+   use_end();
+   printf("[%s] use_this_save_state_in_flight\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+/* A state saved to RAM for the Auto slot, which the close writes to its
+ * file: on the disk before the job, set aside with it */
+static void lane_use_this_save_ram_state(void)
+{
+   unsigned before      = failures;
+   settings_t *settings = config_get_ptr();
+   bool compress        = settings->bools.savestate_file_compression;
+   use_start("use_ram_state", SAVE_BACKUP_CORE_CHANGED, NULL);
+   filestream_write_file(use.state, "old", 3);
+   settings->bools.savestate_file_compression = false;
+   settings->ints.state_slot                  = -1;
+   command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL);
+   check(content_ram_state_pending(), __LINE__,
+         "use_this_save_ram_state: no state kept in RAM");
+   save_find_use_select(use.chosen);
+   use_command();
+   use_run(use.loads + 1);
+   use_state_aside_check("use_this_save_ram_state");
+   settings->ints.state_slot                  = 0;
+   settings->bools.savestate_file_compression = compress;
+   use_end();
+   printf("[%s] use_this_save_ram_state\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -2893,6 +2997,8 @@ static const struct
    LANE(use_this_save_next_launch),
    LANE(use_this_save_other_content),
    LANE(use_this_save_load_only),
+   LANE(use_this_save_state_in_flight),
+   LANE(use_this_save_ram_state),
    LANE(use_this_save_sync_held),
    LANE(use_this_save_cancelled),
    LANE(use_this_save_reload_during_job),
