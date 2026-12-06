@@ -463,6 +463,19 @@ struct runloop
    /* Discovery waits for the cloud sync's hold (core_run()). Main
     * thread only. */
    bool save_find_due;
+   /* The remembered state slot, read while the saves were held and
+    * checked against the state folder once they load; -1 for none.
+    * Main thread only. */
+   int16_t runtime_log_slot;
+   /* The state and replay slots the content load set while its saves
+    * are held; one changed while held was picked, and is kept when
+    * they load. Main thread only. */
+   int held_state_slot;
+   int held_replay_slot;
+   /* The hold may add states or replays (a startup sync's downloads):
+    * the slots follow the folders again once the saves load. Main
+    * thread only. */
+   bool save_load_rescan;
    /* quit_pending: a quit from the frame loop is waiting for a state
     * task to finish writing (retroarch_main_quit_staged()).  The loop
     * presents the last frame and runs nothing else until it is through.
