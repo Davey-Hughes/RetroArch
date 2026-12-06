@@ -9530,12 +9530,16 @@ static void runloop_save_items_fill(runloop_state_t *runloop_st)
 {
    bool sram_load_disabled =
       (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
-#ifdef HAVE_RUNAHEAD
+   if (!event_save_items_fill(sram_load_disabled))
+      return;
    /* A rollback to a state from before the fill would undo it */
-   if (event_save_items_fill(sram_load_disabled))
-      runahead_drop_history();
-#else
-   event_save_items_fill(sram_load_disabled);
+#ifdef HAVE_RUNAHEAD
+   runahead_drop_history();
+#endif
+#ifdef HAVE_NETWORKING
+   /* As after a state load; the clients get the filled bytes */
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
 #endif
 }
 
