@@ -5005,7 +5005,6 @@ size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
  * word. Read again on each use: a moved window changes only those. */
 static int setting_video_screen_window_xy[RETRO_VIDEO_VIEWS_MAX][2];
 static unsigned setting_video_screen_window_wh[RETRO_VIDEO_VIEWS_MAX][2];
-static bool setting_video_screen_window_pos_set[RETRO_VIDEO_VIEWS_MAX];
 static bool setting_video_screen_fullscreen_value[RETRO_VIDEO_VIEWS_MAX];
 
 static void setting_video_screen_window_take(unsigned s,
@@ -5015,7 +5014,6 @@ static void setting_video_screen_window_take(unsigned s,
    setting_video_screen_window_xy[s][1]     = VIDEO_POS_Y(values->window_pos);
    setting_video_screen_window_wh[s][0]     = VIDEO_SCALE_W(values->window_dims);
    setting_video_screen_window_wh[s][1]     = VIDEO_SCALE_H(values->window_dims);
-   setting_video_screen_window_pos_set[s]   = values->window_pos_set;
    setting_video_screen_fullscreen_value[s] = values->window_fullscreen;
 }
 
