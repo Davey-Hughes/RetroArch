@@ -1,10 +1,10 @@
 #version 450
 
 /* A screen's own preset in the views e2e, run once a frame: its first
- * pass writes the frame count over 4, plus 1, over 5, and in green
- * whether its feedback holds the frame before's, which a second run in
- * a frame or a remade target never does; the second pass draws green
- * where it did, else red. */
+ * pass writes in red the frame count modulo 4, plus 1, over 5, and in
+ * green whether its feedback holds the frame before's, which a second
+ * run in a frame or a remade target never does; the second pass draws
+ * green where it did, else red. */
 
 layout(std140, set = 0, binding = 0) uniform UBO
 {
