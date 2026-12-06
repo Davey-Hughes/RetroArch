@@ -39,7 +39,8 @@
  *          exact, oldcore), items left out (conflict, issues, noget,
  *          quiet), type changes and refused sets (typechange, typewait,
  *          tpakmove, dropset, dropnow, grow, typelost, typelost_clock,
- *          typelost_job, typeretire), and can_snapshot (snapshot, cap).
+ *          typelost_clock2, typelost_job, typelost_off, typelate,
+ *          typeretire), and can_snapshot (snapshot, cap).
  *  depart  a core that stops registering the item in save RAM's
  *          place: its last image is written, then save RAM over it.
  *  roots   a type change in retro_load_game(), before this content's
@@ -1435,6 +1436,7 @@ static void typelost_in(const char *name, unsigned step)
    static char b[PATH_MAX_LENGTH];
    unsigned char want[SRM_SIZE];
    unsigned char conv[SRM_SIZE];
+   const struct clock_lane *l;
    unsigned before = failures;
    size_t at;
 
@@ -1443,7 +1445,8 @@ static void typelost_in(const char *name, unsigned step)
    backups_block(true);
    memcpy(conv, pattern, SRM_SIZE);
    conv[1] = 0x44;
-   clock_arm(b, name, step);
+   l = clock_arm(b, name, step);
+   CHECK(!step || l, "%s: the clock not armed", name);
    mode_lane_after(name, "run\nloaded 0 ");
    clock_arm(b, name, 0);
    backups_block(false);
