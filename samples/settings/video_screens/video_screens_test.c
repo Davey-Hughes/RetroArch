@@ -10695,7 +10695,7 @@ static void test_display_offered_over(void)
    displays[0].monitor = displays[1].monitor = true;
    video_driver_publish_window_displays(displays, 2);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|DP-1|over:2|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|DP-1|both|over:2|off"));
    CHECK(string_is_equal(menu->aux.values, "|DP-1"));
    video_driver_publish_window_displays(NULL, 0);
    window_test_end();
