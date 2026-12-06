@@ -14071,7 +14071,10 @@ static void test_screen_menu_shader_list(void)
    window_menu_press(MENU_ACTION_OK);
    CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
    menu_entries_get_title(s, sizeof(s));
-   CHECK(string_is_equal(s, "Game Screen 2 Shader"));
+   CHECK(string_is_equal(s, "VMU A1: Shader"));
+   CHECK(menu_driver_search_filter_enabled(
+            window_menu_stack.list[window_menu_stack.size - 1].label,
+            window_menu_stack.list[window_menu_stack.size - 1].type));
    CHECK(shown->size >= 2);
    if (shown->size >= 2)
    {
@@ -14109,7 +14112,7 @@ static void test_screen_menu_shader_list(void)
    window_menu_press(MENU_ACTION_OK);
    CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
    menu_entries_get_title(s, sizeof(s));
-   CHECK(string_is_equal(s, "Game Screen 1 Shader"));
+   CHECK(string_is_equal(s, "Top: Shader"));
    CHECK(menu_st->selection_ptr == 0);
    menu_st->selection_ptr = 1;
    window_menu_press(MENU_ACTION_OK);
@@ -14126,7 +14129,7 @@ static void test_screen_menu_shader_list(void)
    window_menu_press(MENU_ACTION_OK);
    CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
    menu_entries_get_title(s, sizeof(s));
-   CHECK(string_is_equal(s, "Game Screen 1 Shader"));
+   CHECK(string_is_equal(s, "Top: Shader"));
    CHECK(shown->size > 2);
    if (shown->size > 2)
    {
@@ -14174,7 +14177,7 @@ static void test_screen_menu_shader_list(void)
    window_menu_press(MENU_ACTION_OK);
    CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
    menu_entries_get_title(s, sizeof(s));
-   CHECK(string_is_equal(s, "Game Screen 1 Shader"));
+   CHECK(string_is_equal(s, "Top: Shader"));
    CHECK(shown->size > 2
          && string_is_equal(shown->list[0].path, "Same as Game"));
    screen_menu_shader_files(shown, files, sizeof(files));

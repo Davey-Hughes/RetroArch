@@ -1149,19 +1149,27 @@ static int action_get_title_video_hdr_display_settings_list(
 }
 #endif
 
-/* The Shader row's label, for the screen the menu keeps while the
- * row's list goes through directories */
+/* The screen as its page names it, and the row, for the screen the
+ * menu keeps while the Shader row's list goes through directories */
 static int action_get_title_video_screen_shader_list(
       const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
 {
-   menu_handle_t *menu      = menu_state_get_ptr()->driver_data;
-   rarch_setting_t *setting = menu ? menu_setting_find_enum(
-         (enum msg_hash_enums)(MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER
-            + menu->scratchpad.unsigned_var)) : NULL;
-   if (!s || !setting || !setting->short_description)
+   size_t _len;
+   menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+   if (     !s || !menu
+         || menu->scratchpad.unsigned_var >= RETRO_VIDEO_VIEWS_MAX)
       return 0;
-   strlcpy(s, setting->short_description, len);
+   _len = video_driver_screen_label(menu->scratchpad.unsigned_var,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS),
+         s, len);
+   if (_len + STRLEN_CONST(": ") < len)
+   {
+      memcpy(s + _len, ": ", STRLEN_CONST(": "));
+      _len += STRLEN_CONST(": ");
+      strlcpy(s + _len, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER), len - _len);
+   }
    return 1;
 }
 
