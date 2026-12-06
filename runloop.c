@@ -9258,6 +9258,22 @@ void runloop_msg_queue_push(
 
 static void runloop_load_deferred_auto_state(void);
 
+/* Fills the save items registered since the last frame start */
+static void runloop_save_items_fill(runloop_state_t *runloop_st)
+{
+   bool sram_load_disabled =
+      (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
+   if (!event_save_items_fill(sram_load_disabled))
+      return;
+   /* A rollback to a state from before the fill would undo it */
+#ifdef HAVE_RUNAHEAD
+   runahead_drop_history();
+#endif
+#ifdef HAVE_REWIND
+   command_event(CMD_EVENT_REWIND_REINIT, NULL);
+#endif
+}
+
 #ifdef HAVE_MENU
 /* Display the libretro core's framebuffer onscreen. */
 static bool display_menu_libretro(
@@ -9288,8 +9304,7 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
-      event_save_items_fill(
-            (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
+      runloop_save_items_fill(runloop_st);
       runloop_st->in_core_frame = true;
       /* Scanline Sync needs the time spent in the core behind the menu. */
       runloop_st->core_run_time = RUNLOOP_NOW(runloop_st, CPU_FEATURES_MARK());
@@ -12250,8 +12265,7 @@ int runloop_iterate(void)
 
    /* Before any retro_run() of this frame: run-ahead and preemptive
     * frames call it without core_run(). */
-   event_save_items_fill(
-         (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0);
+   runloop_save_items_fill(runloop_st);
 
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
