@@ -12100,6 +12100,25 @@ static VIDEO_NOINLINE void d3d12_windows_record(d3d12_video_t *d3d12,
             D3D12_RESOURCE_STATE_COPY_SOURCE);
 }
 
+/* Whether a screen window draws a view straight from the frame: one of
+ * a screen drawn without a shader, or one its last picks drew stock */
+static bool d3d12_windows_stocked(const d3d12_video_t *d3d12,
+      const video_frame_info_t *video_info)
+{
+   unsigned w;
+   const video_windows_frame_t *f = video_info->windows;
+   if (!f)
+      return false;
+   if (video_views_with_insets(&video_info->views, f->plan.separate_mask)
+         & video_info->views.unshaded)
+      return true;
+   for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      if (     (d3d12->windows.held.live & (1u << w))
+            && f->window_screens[w] && d3d12->windows.win[w].picks.stocked)
+         return true;
+   return false;
+}
+
 /* The windows recorded into the list just executed, shown at interval
  * 0 without waiting: a full queue keeps the last image, a failure puts
  * the screens back in the main window */
@@ -12215,6 +12234,7 @@ static bool d3d12_gfx_frame_body(
    /* A software frame put off until the views are known */
    struct d3d12_sw_src sw_src;
    bool sw_pending                = false;
+   bool sw_upload                 = false;
    bool views_per_eye             = false;
 #ifdef HAVE_OVERLAY
    /* Across a screen's own window (VIDEO_WINDOW_UI_OVERLAY), not here */
@@ -12838,19 +12858,24 @@ recording_resize_deferred:;
          0, 0);
    d3d12_own_luts_record(d3d12);
 #endif
-   if (     sw_pending && views_copies && !views_direct
-         && !d3d12->views.written_seen)
+   /* Also uploaded as the stock path does for views drawn straight from
+    * it beside them, here or in a screen window; the preset views copy
+    * theirs out of it */
+   sw_upload = sw_pending && (!views_copies || views_direct
+#ifdef D3D12_WINDOWS
+         || d3d12_windows_stocked(d3d12, video_info)
+#endif
+         );
+   if (sw_pending && !sw_upload && !d3d12->views.written_seen)
    {
       d3d12->views.written_seen = true;
       RARCH_LOG("[D3D12] Views' presets have each view of a software "
             "frame written straight in.\n");
    }
-   /* Also uploaded as the stock path does for views drawn straight from
-    * it beside them; the preset views copy theirs out of it */
-   if (sw_pending && (!views_copies || views_direct))
+   if (sw_upload)
       d3d12_sw_upload(d3d12, &d3d12->filter.history[0], &sw_src, 0, 0,
             width, height);
-   sw_pending = sw_pending && views_copies && !views_direct;
+   sw_pending = sw_pending && !sw_upload;
    /* d3d12->vp is the whole window while views draw. */
    if (views != d3d12->views.active)
    {
