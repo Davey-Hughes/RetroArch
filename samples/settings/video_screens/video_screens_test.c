@@ -13515,6 +13515,65 @@ static void test_screen_menu_inset_steps(void)
    screen_menu_end();
 }
 
+/* Row @name's Default as its dropdown lists it */
+static void screen_menu_default_value(const char *name, const char *value)
+{
+   char text[64];
+   rarch_setting_t *setting = menu_setting_find(name);
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   *setting->value.target.unsigned_integer = 0;
+   text[0] = '\0';
+   setting->actions->repr(setting, text, sizeof(text));
+   CHECK(string_is_equal(text, value));
+   setting->actions->read(setting);
+}
+
+/* Default names what it gives: while a views core runs, the core's
+ * value or else the global one; with none, the built-in value */
+static void test_screen_menu_inset_default_text(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].anchor  = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   screens[1].size    = 0.33f;
+   screens[1].opacity = 0.5f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   settings->uints.video_screen_size[1] = 40;
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_opacity", MENU_ACTION_RIGHT);
+   screen_menu_default_value("video_screen2_corner", "Default (Top Left)");
+   screen_menu_default_value("video_screen2_size", "Default (33%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (50%)");
+
+   /* A core that sends none */
+   screens[1].anchor  = 0;
+   screens[1].size    = 0.0f;
+   screens[1].opacity = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_default_value("video_screen2_size", "Default (40%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (100%)");
+   settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+
+   /* No views core: the global value is reset */
+   settings->uints.video_screen_size[1] = 40;
+   screen_menu_default_value("video_screen2_size", "Default (25%)");
+   settings->uints.video_screen_size[1] = 0;
+}
+
 /* A step at a list's end over a value the row does not store, the
  * core's or the global one while a core runs, goes past Default, which
  * would show that value again; from a stored value Default clears it */
@@ -14421,9 +14480,9 @@ static void test_screen_menu_rows_offer_values(void)
       unsigned value;
       const char *text;
    } offered[] = {
-      { 0, 0, "Default (Bottom Right)" }, { 0, 1, "Top Left" },
+      { 0, 0, "Default (Top Right)" }, { 0, 1, "Top Left" },
       { 0, 3, "Top Right (core default)" }, { 0, 8, "Bottom Right" },
-      { 1, 0, "Default (25%)" }, { 1, 40, "40%" }, { 1, 55, "55%" },
+      { 1, 0, "Default (50%)" }, { 1, 40, "40%" }, { 1, 55, "55%" },
       { 2, 0, "Default (100%)" }, { 2, 100, "100%" },
       { 3, 0, "Same as Game" }, { 3, 1, "None" },
       { 4, 0, "Auto" }, { 4, 1, "Smooth" }, { 4, 2, "Sharp (core default)" },
@@ -18563,6 +18622,7 @@ int main(int argc, char **argv)
    test_screen_menu_inset_rows_no_content();
    test_screen_menu_inset_steps();
    test_screen_menu_inset_steps_inherited();
+   test_screen_menu_inset_default_text();
    test_screen_menu_shader_rows();
    test_screen_menu_shader_steps();
    test_screen_menu_shader_list();

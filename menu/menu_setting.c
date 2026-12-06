@@ -4731,16 +4731,20 @@ static int setting_video_screen_inset_start(rarch_setting_t *setting)
    return 0;
 }
 
-/* Row @setting's @value: Default names what it gives, and the core's
- * value is marked as its where it is the one @shown */
+/* Row @setting's @value: Default names what it gives, @given or else
+ * the built-in value, and the core's value is marked as its where it is
+ * the one @shown */
 static size_t setting_video_screen_inset_text(const rarch_setting_t *setting,
-      video_screen_shown_t *shown, unsigned value, char *s, size_t len)
+      video_screen_shown_t *shown, unsigned value, unsigned given, char *s,
+      size_t len)
 {
    char text[64];
    unsigned pref = setting_video_screen_inset_pref(setting);
+   if (value)
+      given = value;
    if (pref == VIDEO_SCREEN_PREF_CORNER)
    {
-      unsigned corner = value;
+      unsigned corner = given;
       if (!corner || corner > RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
          corner = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
       strlcpy(text, msg_hash_to_str((enum msg_hash_enums)
@@ -4749,7 +4753,7 @@ static size_t setting_video_screen_inset_text(const rarch_setting_t *setting,
             sizeof(text));
    }
    else
-      snprintf(text, sizeof(text), "%u%%", value ? value
+      snprintf(text, sizeof(text), "%u%%", given ? given
             : pref == VIDEO_SCREEN_PREF_SIZE ? VIDEO_SCREEN_SIZE_DEFAULT
             : VIDEO_SCREEN_OPACITY_DEFAULT);
    if (!value)
@@ -4762,17 +4766,42 @@ static size_t setting_video_screen_inset_text(const rarch_setting_t *setting,
    return strlcpy(s, text, len);
 }
 
+/* What Default gives row @setting, 0 for the built-in value: a views
+ * core's entry cleared shows the core's value or the global one; with
+ * none, the global value is reset */
+static unsigned setting_video_screen_inset_default(
+      const rarch_setting_t *setting)
+{
+   video_screen_values_t global, out;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned s                     = setting->index_offset;
+   memset(&global, 0, sizeof(global));
+   if (video_st->screen_prefs.in_use)
+   {
+      global.corner  = settings->uints.video_screen_corner[s];
+      global.size    = settings->uints.video_screen_size[s];
+      global.opacity = settings->uints.video_screen_opacity[s];
+   }
+   video_screen_prefs_resolve(NULL, &video_st->views_screens, &global, s,
+         &out);
+   return *setting_video_screen_inset_member(&out,
+         setting_video_screen_inset_pref(setting));
+}
+
 /* The value the row holds, which may be a candidate a dropdown or the
  * Qt companion put there */
 static size_t setting_get_string_representation_video_screen_inset(
       rarch_setting_t *setting, char *s, size_t len)
 {
    video_screen_shown_t shown;
+   unsigned value;
    if (!setting)
       return 0;
    video_driver_screen_shown_read(setting->index_offset, &shown);
-   return setting_video_screen_inset_text(setting, &shown,
-         *setting->value.target.unsigned_integer, s, len);
+   value = *setting->value.target.unsigned_integer;
+   return setting_video_screen_inset_text(setting, &shown, value,
+         value ? 0 : setting_video_screen_inset_default(setting), s, len);
 }
 
 /* The Shader, Filter and Integer Scale rows step these, read before
@@ -4985,7 +5014,7 @@ size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
          == setting_get_string_representation_video_screen_inset)
       return setting_video_screen_inset_text(setting, &shown,
             *setting_video_screen_inset_member(&shown.values,
-               setting_video_screen_inset_pref(setting)), s, len);
+               setting_video_screen_inset_pref(setting)), 0, s, len);
    pref  = setting_video_screen_draw_pref(setting);
    value = *setting_video_screen_draw_member(&shown.values, pref);
    /* Drawn as Smooth or Off, never Auto */
