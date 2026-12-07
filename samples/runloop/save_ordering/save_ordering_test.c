@@ -3287,6 +3287,35 @@ static bool zip_stored(const char *path, const char *member,
 static struct retro_vfs_interface opens_iface;
 static char opens_path[PATH_MAX_LENGTH];
 static unsigned opens_seen;
+#ifndef _WIN32
+static char legacy_probe_path[PATH_MAX_LENGTH];
+static char legacy_staged_path[PATH_MAX_LENGTH];
+static int64_t legacy_stat_size;
+static bool legacy_read_fails;
+static const unsigned char legacy_blank[SRM_SIZE];
+
+static int RETRO_CALLCONV counting_close(struct retro_vfs_file_handle *file)
+{
+   bool arrives = *legacy_staged_path
+      && string_is_equal(retro_vfs_file_get_path_impl(file), legacy_staged_path);
+   int result = retro_vfs_file_close_impl(file);
+   if (arrives)
+   {
+      legacy_staged_path[0] = '\0';
+      filestream_write_file(legacy_probe_path, legacy_blank, sizeof(legacy_blank));
+   }
+   return result;
+}
+
+static int64_t RETRO_CALLCONV counting_read(
+      struct retro_vfs_file_handle *file, void *data, uint64_t len)
+{
+   if (legacy_read_fails
+         && string_is_equal(retro_vfs_file_get_path_impl(file), legacy_probe_path))
+      return -1;
+   return retro_vfs_file_read_impl(file, data, len);
+}
+#endif
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV counting_open(
       const char *path, unsigned mode, unsigned hints)
@@ -3308,6 +3337,10 @@ static void opens_watch(const char *path)
    opens_iface.tell         = retro_vfs_file_tell_impl;
    opens_iface.seek         = retro_vfs_file_seek_impl;
    opens_iface.read         = retro_vfs_file_read_impl;
+#ifndef _WIN32
+   opens_iface.close        = counting_close;
+   opens_iface.read         = counting_read;
+#endif
    opens_iface.write        = retro_vfs_file_write_impl;
    opens_iface.flush        = retro_vfs_file_flush_impl;
    opens_iface.remove       = retro_vfs_file_remove_impl;
@@ -3534,6 +3567,7 @@ static const char *stats_folded(char *s, const char *path)
 
 static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
 {
+   int ret;
    unsigned ms = (unsigned)retro_atomic_load_acquire_int(&stall_ms);
    if (     retro_atomic_load_acquire_int(&stats_watching)
          && string_is_equal(path, stats_path))
@@ -3557,7 +3591,11 @@ static int RETRO_CALLCONV stats_stat(const char *path, int64_t *size)
       char folded[PATH_MAX_LENGTH];
       return retro_vfs_stat_64_impl(stats_folded(folded, path), size);
    }
-   return retro_vfs_stat_64_impl(path, size);
+   ret = retro_vfs_stat_64_impl(path, size);
+   if (     (ret & RETRO_VFS_STAT_IS_VALID) && size
+         && string_is_equal(path, legacy_probe_path))
+      *size = legacy_stat_size;
+   return ret;
 }
 
 static struct retro_vfs_dir_handle *RETRO_CALLCONV stats_opendir(
@@ -4366,6 +4404,59 @@ static void c2_record(const char *path, const char *root, const char *text,
       const struct save_record_declined *declined)
 {
    c2_record_as(path, root, "Save Test", text, declined);
+}
+
+static void find_legacy_stat(const char *stem, int64_t size,
+      bool empty, bool late, bool unreadable)
+{
+   static char bin[PATH_MAX_LENGTH], expected[PATH_MAX_LENGTH];
+   static char source[PATH_MAX_LENGTH], first[PATH_MAX_LENGTH];
+   c2_siblings();
+   c2_file(expected, c2_dir, stem, "srm");
+   c2_file(source, c2_other, stem, "srm");
+   filestream_write_file(source, pattern, SRM_SIZE);
+   c2_record(source, c2_saves, "mode:convert", NULL);
+   c2_file(legacy_probe_path, c2_dir, stem, late ? "older" : "old");
+   legacy_stat_size = size;
+   if (late)
+   {
+      c2_file(first, c2_dir, stem, "old");
+      filestream_write_file(first, "", 0);
+      CHECK(filestream_atomic_temp_name(legacy_staged_path,
+               sizeof(legacy_staged_path), expected), "%s: no temp", stem);
+   }
+   else
+      filestream_write_file(legacy_probe_path, legacy_blank, empty ? 0 : SRM_SIZE);
+   legacy_read_fails = unreadable;
+   opens_watch(expected);
+   ra_log_start();
+   c2_start(stem, "mode:convert", bin);
+   queue_wait();
+   CHECK((log_count("(copied)") == 1) == empty, "%s: candidate %s", stem,
+         empty ? "not copied" : "copied over the legacy save");
+   CHECK(!late || (!*legacy_staged_path && found_num() == 1),
+         "%s: the late candidate was not staged and offered", stem);
+   CHECK(file_holds(source, pattern, SRM_SIZE), "%s: source changed", stem);
+   opens_watch(NULL);
+   legacy_read_fails = false;
+   if (!empty)
+      CHECK(file_holds(legacy_probe_path, legacy_blank, SRM_SIZE),
+            "%s: legacy bytes changed", stem);
+   legacy_staged_path[0] = '\0';
+   legacy_probe_path[0] = '\0';
+   c2_siblings_done();
+}
+
+static void lane_find_legacy_zero_stat(void)
+{
+   unsigned before = failures;
+   find_legacy_stat("legacy_zero", 0, false, false, false);
+   find_legacy_stat("legacy_late", 0, false, true, false);
+   find_legacy_stat("legacy_empty", 0, true, false, false);
+   find_legacy_stat("legacy_unreadable", 0, false, false, true);
+   find_legacy_stat("legacy_unknown", -1, false, false, false);
+   find_legacy_stat("legacy_fresh", SRM_SIZE, false, false, false);
+   printf("[%s] find_legacy_zero_stat\n", failures == before ? "ok" : "FAIL");
 }
 
 static void c2_record_delete(const char *path, const char *root)
@@ -7026,6 +7117,7 @@ int main(int argc, char *argv[])
    lane_find_after_cloud_sync();
 #endif
    lane_find_item_legacy_present();
+   lane_find_legacy_zero_stat();
    lane_find_sibling_core();
    lane_find_two_candidates();
    lane_find_size_only();

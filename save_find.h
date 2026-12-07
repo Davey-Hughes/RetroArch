@@ -211,6 +211,7 @@ struct save_find_input
    bool hashed;
    /* event_save_find_files(): the paths alone, no image read */
    bool paths_only;
+   bool offer_only;     /* the session does not write SRAM */
    /* A folder the user picked: for the files missing at this load,
     * rows appended and offered only; no hold, copy, notice or CRC */
    bool extra;

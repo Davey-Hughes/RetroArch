@@ -183,7 +183,8 @@ static bool save_backups_write_file(const char *path,
    return filestream_write_file_atomic(path, data, len);
 }
 
-bool save_backups_copy_synced(const char *path, const char *to)
+bool save_backups_copy_synced_if(const char *path, const char *to,
+      bool (*publish)(void *), void *userdata)
 {
    int ret;
    int64_t got;
@@ -219,10 +220,16 @@ bool save_backups_copy_synced(const char *path, const char *to)
          if (filestream_close(in) != 0)
             ok = false;
       }
+      if (ok && publish && filestream_sync(out) != 0)
+         ok = false;
       if (filestream_close(out) != 0)
          ok = false;
+      if (ok && publish)
+         ok = publish(userdata);
+      ret = publish ? filestream_finish_atomic_rename_synced(to, ".tmp", ok)
+                    : filestream_finish_atomic_synced(to, ok);
       /* Written but not renamed into place */
-      if ((ret = filestream_finish_atomic_synced(to, ok)) == 1)
+      if (ret == 1)
       {
          size_t _len = strlen(to) + SAVE_BACKUPS_TEMP_LEN + 1;
          char *temp  = (char*)malloc(_len);
@@ -234,6 +241,11 @@ bool save_backups_copy_synced(const char *path, const char *to)
    }
    free(buf);
    return ok;
+}
+
+bool save_backups_copy_synced(const char *path, const char *to)
+{
+   return save_backups_copy_synced_if(path, to, NULL, NULL);
 }
 
 bool save_backups_move_finish(const char *path, const char *to)

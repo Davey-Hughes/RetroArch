@@ -7305,6 +7305,7 @@ static bool runloop_save_find_start(runloop_state_t *runloop_st)
    in->lend       = lend;
    in->crc        = runloop_st->save_find_crc;
    in->has_crc    = runloop_st->save_find_has_crc;
+   in->offer_only = (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED) != 0;
    if (     core_info_get_current_core(&core_info) && core_info
          && core_info->systemname)
       in->system  = strdup(core_info->systemname);
