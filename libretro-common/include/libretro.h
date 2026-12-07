@@ -8214,8 +8214,9 @@ enum retro_save_write_timing
 
 /** A \c RETRO_SAVE_STORAGE_FRONTEND_BUFFER file is exactly the item's size:
  * a frontend drops the bytes of a longer file past the item, after keeping a
- * copy. Without it they are written back. For saves whose type emulators
- * tell from the file size. */
+ * copy. Without it they are written back. This preserves file-size-based
+ * type detection or retires an unused tail still reported by a legacy
+ * memory. */
 #define RETRO_SAVE_FLAG_EXACT_SIZE             ((uint64_t)1 << 9)
 
 /** The core writes the item while unloading (an emulated power-off, a final
@@ -8325,6 +8326,8 @@ struct retro_save_item
     *                                        the listed order ("nes:wram+n163");
     *   "<core>:<name>[+<memory>...]"        a core-private layout, memories
     *                                        appended after it.
+    * Cores sharing a private layout use the same <core> name, from the core
+    * family that defined the layout.
     * A tag is a prefix of itself with one or more "+<memory>" appended: a
     * frontend loads a file of either tag into an item of the other. A
     * changed layout is a new tag; a tag is reused only for exactly its own
@@ -8666,7 +8669,8 @@ typedef uint64_t (RETRO_CALLCONV *retro_save_get_generation_t)(unsigned item);
  * or a write still running on another thread. A core that cannot see
  * where the game's writes end may return false until the item has not
  * changed for a short time, as standalone emulators wait before writing
- * a card; it keeps that time short. After \c retro_unload_game returns, a
+ * a card. About one second of emulated time is a reasonable starting
+ * point. After \c retro_unload_game returns, a
  * core returns true for an item with \c RETRO_SAVE_FLAG_UNLOAD_WRITES: it
  * has finished its writes to that item (see Ordering at unload).
  */
