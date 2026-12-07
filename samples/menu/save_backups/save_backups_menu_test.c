@@ -1620,6 +1620,64 @@ static void lane_use_this_save(void)
    printf("[%s] use_this_save\n", failures == before ? "ok" : "FAIL");
 }
 
+#ifndef _WIN32
+static void use_dangling_link(const char *stem, bool pending)
+{
+   static char original[PATH_MAX_LENGTH];
+   static char missing[PATH_MAX_LENGTH];
+   void *state = NULL;
+   int64_t state_len = 0;
+   unsigned holding;
+   settings_t *settings = config_get_ptr();
+   int slot = settings->ints.state_slot;
+
+   use_start(stem, SAVE_BACKUP_CORE_CHANGED, NULL);
+   fill_pathname_join(original, lane_dir, "original", sizeof(original));
+   fill_pathname_join(missing, lane_dir, "missing", sizeof(missing));
+   if (filestream_rename(use.exp, original) != 0 || symlink(missing, use.exp))
+   {
+      check(false, __LINE__, "%s: could not make dangling link", stem);
+      use_end();
+      return;
+   }
+   check(filestream_read_file(use.state, &state, &state_len), __LINE__,
+         "%s: no old Auto state", stem);
+   if (pending)
+   {
+      settings->ints.state_slot = -1;
+      command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL);
+      check(content_ram_state_pending(), __LINE__, "%s: no RAM state", stem);
+   }
+   save_find_use_select(use.chosen);
+   use_command();
+   use_run(use.loads + 1);
+   use_failed_check(stem, NULL, 0);
+   check(   retro_vfs_path_is_link_impl(use.exp) && !path_is_valid(missing)
+         && file_holds(original, pattern) && file_holds(use.chosen, changed),
+         __LINE__, "%s: the link, target, original or chosen save changed", stem);
+   check(state && file_is(use.state, state, state_len), __LINE__,
+         "%s: the old Auto state changed", stem);
+   check(!pending || content_ram_state_pending(), __LINE__,
+         "%s: the pending state was flushed", stem);
+   check(!copies_of(use.exp, "replaced", pattern, &holding), __LINE__,
+         "%s: a replaced backup was made", stem);
+   free(state);
+   filestream_delete(use.exp);
+   filestream_rename(original, use.exp);
+   use_end();
+   filestream_delete(use.calls);
+   settings->ints.state_slot = slot;
+}
+
+static void lane_use_this_save_dangling(void)
+{
+   unsigned before = failures;
+   use_dangling_link("use_dangling", false);
+   use_dangling_link("use_dangling_pending", true);
+   printf("[%s] use_this_save_dangling\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
 /* OK on C's row, then the dialog left as Back leaves it: nothing runs */
 static void lane_use_this_save_cancel(void)
 {
@@ -3353,6 +3411,9 @@ static const struct
    LANE(apply_held_deletions),
 #endif
    LANE(use_this_save),
+#ifndef _WIN32
+   LANE(use_this_save_dangling),
+#endif
    LANE(use_this_save_cancel),
    LANE(use_this_save_no_confirm),
    LANE(use_this_save_fails),

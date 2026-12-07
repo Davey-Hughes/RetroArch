@@ -757,6 +757,36 @@ static bool save_find_compressed(const char *path)
 }
 #endif
 
+/* Some providers report a zero stat size when the length is unknown. */
+static bool save_find_file_empty(const char *path)
+{
+   struct retro_vfs_file_identity id;
+   char byte;
+   RFILE *file;
+   bool empty;
+   int flags = path_stat(path);
+   if (     !(flags & RETRO_VFS_STAT_IS_VALID)
+         || (flags & (RETRO_VFS_STAT_IS_DIRECTORY
+                    | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
+         || (   filestream_stat_identity(path, &id) == 1
+             && id.type != RETRO_VFS_IDENTITY_REGULAR)
+         || !(file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+      return false;
+   empty =    filestream_get_size(file) <= 0
+           && filestream_read(file, &byte, 1) == 0
+           && !filestream_error(file);
+   return filestream_close(file) == 0 && empty;
+}
+
+/* The loader tries earlier names even if their contents look fresh. */
+static bool save_find_legacy_missing(const char *path)
+{
+   int64_t size = path_get_size(path);
+   return size < 0 ? !path_is_valid(path)
+      : size == 0 && save_find_file_empty(path);
+}
+
 /* Nothing usable at @f's path: no file, an empty one, or the core's
  * fresh card (its bytes at the push, or all 0x00 or 0xFF). *@there:
  * its size, -1 when there is no file. */
@@ -772,25 +802,7 @@ static bool save_find_file_missing(const struct save_find_file *f,
    if (size < 0)
       return true;
    if (!size)
-   {
-      struct retro_vfs_file_identity id;
-      char byte;
-      RFILE *file;
-      int flags = path_stat(f->path);
-      /* Some providers report zero when the length is unknown. */
-      if (     !(flags & RETRO_VFS_STAT_IS_VALID)
-            || (flags & (RETRO_VFS_STAT_IS_DIRECTORY
-                       | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
-            || (   filestream_stat_identity(f->path, &id) == 1
-                && id.type != RETRO_VFS_IDENTITY_REGULAR)
-            || !(file = filestream_open(f->path, RETRO_VFS_FILE_ACCESS_READ,
-                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
-         return false;
-      fresh =    filestream_get_size(file) <= 0
-              && filestream_read(file, &byte, 1) == 0
-              && !filestream_error(file);
-      return filestream_close(file) == 0 && fresh;
-   }
+      return save_find_file_empty(f->path);
    if (f->mem_size <= 0)
       return false;
 #if defined(HAVE_COMPRESSION)
@@ -1213,10 +1225,15 @@ static bool save_find_gone_content(const struct save_find_state *st)
 
 static bool save_find_can_adopt(void *userdata)
 {
+   size_t i;
    const struct save_find_adoption *adopt =
       (const struct save_find_adoption*)userdata;
-   return save_find_file_missing(adopt->file, NULL)
-      && !save_find_gone_content(adopt->state);
+   if (!save_find_file_missing(adopt->file, NULL))
+      return false;
+   for (i = 0; i < adopt->file->num_legacy; i++)
+      if (!save_find_legacy_missing(adopt->file->legacy[i]))
+         return false;
+   return !save_find_gone_content(adopt->state);
 }
 
 static bool save_find_adopt(const struct save_find_state *st,
@@ -1365,7 +1382,7 @@ static bool save_find_step(struct save_find_state *st)
          return false;
       }
       /* An earlier name the load would take: present */
-      if (path_get_size(f->legacy[st->legacy - 1]) > 0)
+      if (!save_find_legacy_missing(f->legacy[st->legacy - 1]))
          st->missing[st->file] = false;
       if (!st->missing[st->file] || st->legacy++ == f->num_legacy)
          save_find_file_next(st);
@@ -2270,6 +2287,27 @@ static void save_find_use_failed(const struct save_find_use *u)
    free(dir);
 }
 
+static bool save_find_use_target(char *target, size_t len, const char *path)
+{
+   bool link = retro_vfs_path_is_link_impl(path);
+#if defined(_WIN32) && !defined(__WINRT__) && !defined(_XBOX)
+   /* _wfullpath() alone does not follow the save's link. */
+   if (     !strstr(path, "://")
+         && (   link
+             || !(PATH_CHAR_IS_SLASH(path[0]) && PATH_CHAR_IS_SLASH(path[1])))
+         && strlcpy(target, path, len) < len
+         && path_resolve_realpath_weak(target, len))
+      return !link || (   !retro_vfs_path_is_link_impl(target)
+                       && path_is_valid(target));
+#elif !defined(_WIN32)
+   if (link)
+      return    strlcpy(target, path, len) < len
+             && path_resolve_realpath(target, len, true)
+             && strlen(target) + 1 < len;
+#endif
+   return !link && content_write_target(target, len, path);
+}
+
 bool save_find_use(void)
 {
    unsigned flags              = 0;
@@ -2331,6 +2369,10 @@ bool save_find_use(void)
             || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT)))
             || !(u->state    = (char*)malloc(PATH_MAX_LENGTH)))
       why = "out of memory";
+   /* Check before either flush can write to disk. */
+   else if (     retro_vfs_path_is_link_impl(expected)
+              && !save_find_use_target(u->state, PATH_MAX_LENGTH, expected))
+      why = "its save link could not be resolved";
    /* Set aside a pending Auto state along with the old save. */
    else if (     content_ram_state_pending()
               && (   !runloop_get_current_savestate_path(u->state,
@@ -2404,17 +2446,7 @@ static bool save_find_use_set_aside(struct save_find_use *u)
 static bool save_find_use_write(const struct save_find_use *u)
 {
    char target[PATH_MAX_LENGTH];
-   bool resolved = false;
-#if defined(_WIN32) && !defined(__WINRT__) && !defined(_XBOX)
-   /* _wfullpath() alone does not follow the save's link. */
-   resolved =    !strstr(u->expected, "://")
-              && !(   PATH_CHAR_IS_SLASH(u->expected[0])
-                   && PATH_CHAR_IS_SLASH(u->expected[1]))
-              && strlcpy(target, u->expected, sizeof(target)) < sizeof(target)
-              && path_resolve_realpath_weak(target, sizeof(target));
-#endif
-   return (   resolved
-           || content_write_target(target, sizeof(target), u->expected))
+   return save_find_use_target(target, sizeof(target), u->expected)
        && filestream_write_file_atomic_synced(target, u->data, u->len);
 }
 
@@ -2441,9 +2473,12 @@ static void save_find_use_handler(retro_task_t *task)
    }
    else if (u->step == 1)
    {
+      char target[PATH_MAX_LENGTH];
       /* No save yet: nothing to copy */
-      if (     filestream_read_file(u->expected, &u->old, &u->old_len)
-            || !path_is_valid(u->expected))
+      if (!save_find_use_target(target, sizeof(target), u->expected))
+         u->error = "its save link could not be resolved";
+      else if (     filestream_read_file(u->expected, &u->old, &u->old_len)
+                 || !path_is_valid(u->expected))
          end = false;
       else
          u->error = "its save is unreadable";
