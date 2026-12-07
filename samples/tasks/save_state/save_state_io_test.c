@@ -558,6 +558,68 @@ int __wrap_retro_vfs_dir_sync_impl(const char *dir)
    return __real_retro_vfs_dir_sync_impl(dir);
 }
 
+static const char *keep_read_path;
+enum keep_read_fault
+{
+   KEEP_READ_NORMAL = 0,
+   KEEP_READ_EARLY_EOF,
+   KEEP_READ_ERROR,
+   KEEP_READ_UNKNOWN_SIZE,
+   KEEP_READ_ERROR_AT_EOF,
+   KEEP_READ_EXTRA_BYTE
+};
+static enum keep_read_fault keep_read_fault;
+static bool keep_read_injected(libretro_vfs_implementation_file *stream)
+{
+   const char *path = __atomic_load_n(&keep_read_path, __ATOMIC_ACQUIRE);
+   return path && string_is_equal(retro_vfs_file_get_path_impl(stream), path);
+}
+int64_t __real_retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
+      void *buf, uint64_t len);
+int64_t __wrap_retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
+      void *buf, uint64_t len)
+{
+   if (len && keep_read_injected(stream))
+   {
+      int64_t pos = retro_vfs_file_tell_impl(stream);
+      switch (keep_read_fault)
+      {
+         case KEEP_READ_EARLY_EOF:
+            if (pos > 0)
+               return 0;
+            len = 1;
+            break;
+         case KEEP_READ_ERROR:
+            if (pos > 0)
+               return -1;
+            len = 1;
+            break;
+         case KEEP_READ_UNKNOWN_SIZE:
+            len = 1;
+            break;
+         case KEEP_READ_ERROR_AT_EOF:
+            return -1;
+         case KEEP_READ_EXTRA_BYTE:
+            if (pos == 3)
+            {
+               *(char*)buf = '!';
+               return 1;
+            }
+            break;
+         default:
+            break;
+      }
+   }
+   return __real_retro_vfs_file_read_impl(stream, buf, len);
+}
+int64_t __real_retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream);
+int64_t __wrap_retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream)
+{
+   if (keep_read_injected(stream) && keep_read_fault == KEEP_READ_UNKNOWN_SIZE)
+      return -1;
+   return __real_retro_vfs_file_size_impl(stream);
+}
+
 /* Listings, mkdirs and stats made on the thread fs_watch() started */
 static int       fs_watching;
 static uintptr_t fs_watcher;
@@ -4041,6 +4103,74 @@ static void test_auto_state_keep_threaded(void)
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
+static void test_auto_state_keep_read_fault(bool threaded)
+{
+   static const struct
+   {
+      const char *previous;
+      const char *held;
+      const char *name;
+      enum keep_read_fault fault;
+      bool read_copy;
+      bool settles;
+   } lanes[] = {
+      { "previous", "old", "keep read: early EOF aborts copy",
+         KEEP_READ_EARLY_EOF, false, false },
+      { "previous", "old", "keep read: I/O error aborts copy",
+         KEEP_READ_ERROR, false, false },
+      { "old", "old", "keep read: early EOF aborts comparison",
+         KEEP_READ_EARLY_EOF, false, false },
+      { "old", "old", "keep read: I/O error aborts comparison",
+         KEEP_READ_ERROR, true, false },
+      { "old", "old", "keep read: short reads compare through clean EOF",
+         KEEP_READ_UNKNOWN_SIZE, true, true },
+      { "", "", "keep read: error at backup EOF prevents settling",
+         KEEP_READ_ERROR_AT_EOF, true, false },
+      { "", "", "keep read: matching empty files settle",
+         KEEP_READ_NORMAL, true, true },
+      { "old", "old", "keep read: extra byte at backup EOF prevents settling",
+         KEEP_READ_EXTRA_BYTE, true, false }
+   };
+   char held[256], copy[256];
+   unsigned lane;
+
+   keep_held(held, sizeof(held), KEEP_AUTO, 1);
+   for (lane = 0; lane < ARRAY_SIZE(lanes); lane++)
+   {
+      keep_reset();
+      keep_put(held, lanes[lane].previous);
+      content_auto_state_keep(KEEP_AUTO);
+      if (threaded)
+         pump_threaded();
+      else
+         pump(1000);
+      if (!keep_copy(copy, sizeof(copy), KEEP_AUTO, lanes[lane].previous))
+      {
+         okf(false, "keep read: prior backup exists");
+         continue;
+      }
+      keep_age();
+      keep_put(held, lanes[lane].held);
+      keep_read_fault = lanes[lane].fault;
+      __atomic_store_n(&keep_read_path, lanes[lane].read_copy ? copy : held,
+            __ATOMIC_RELEASE);
+      content_auto_state_keep(KEEP_AUTO);
+      if (threaded)
+         pump_threaded();
+      else
+         pump(1000);
+      __atomic_store_n(&keep_read_path, NULL, __ATOMIC_RELEASE);
+      okf((lanes[lane].settles ? !path_is_valid(held)
+               : keep_holds(held, lanes[lane].held))
+            && keep_holds(copy, lanes[lane].previous)
+            && auto_backups(KEEP_AUTO, NULL) == 1 && !keep_temps(),
+            lanes[lane].name);
+   }
+   __atomic_store_n(&refuse_renames, 0, __ATOMIC_RELAXED);
+   auto_state_clear(KEEP_DIR);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
 /* The worker waiting at its temp's move; the frame keeps gathering */
 static bool temp_move_waits(void)
 {
@@ -4823,6 +4953,7 @@ static int run_default_lane(void)
    test_auto_state_skip_tick();
    test_auto_state_keep_push();
    test_auto_state_keep();
+   test_auto_state_keep_read_fault(false);
    test_auto_state_policy_chain();
    test_thumbnail_on_success();
    test_thumbnail_fails();
@@ -4861,6 +4992,7 @@ static int run_threaded_lane(void)
 
    test_threaded_roundtrip();
    test_auto_state_keep_threaded();
+   test_auto_state_keep_read_fault(true);
    test_manual_auto_slot_threaded();
    test_auto_state_skip_tick_threaded();
    test_load_waits_for_frames(true);

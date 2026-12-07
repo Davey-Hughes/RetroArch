@@ -101,6 +101,24 @@ static int64_t test_read_file(const char *path, void **buf, int64_t *len)
    return filestream_read_file(path, buf, len);
 }
 
+/* Read one byte at a time, then optionally fail after the first. */
+static bool short_copy_reads, size_unknown;
+static int copy_read_fault;
+
+static int64_t test_copy_read(RFILE *stream, void *buf, int64_t len)
+{
+   if (copy_read_fault && filestream_tell(stream) > 0)
+      return copy_read_fault == 1 ? 0 : -1;
+   if (short_copy_reads && len > 1)
+      len = 1;
+   return filestream_read(stream, buf, len);
+}
+
+static int64_t test_copy_size(RFILE *stream)
+{
+   return size_unknown ? -1 : filestream_get_size(stream);
+}
+
 static unsigned file_syncs;
 static bool sync_fails;
 
@@ -167,6 +185,8 @@ static bool test_path_is_valid(const char *path)
 #define filestream_atomic_in_place test_in_place
 #define filestream_rename test_rename
 #define filestream_read_file test_read_file
+#define filestream_read test_copy_read
+#define filestream_get_size test_copy_size
 #define filestream_sync test_sync
 #define retro_vfs_dir_sync_impl test_dir_sync
 #define dir_list_new test_dir_list_new
@@ -188,6 +208,8 @@ static long path_max = SAVE_BACKUPS_PATH_MAX;
 #undef filestream_atomic_in_place
 #undef filestream_rename
 #undef filestream_read_file
+#undef filestream_read
+#undef filestream_get_size
 #undef filestream_sync
 #undef retro_vfs_dir_sync_impl
 #undef dir_list_new
@@ -3576,6 +3598,30 @@ static bool file_has(const char *path, const char *text)
    return count_of(path, text) > 0;
 }
 
+static void copy_complete(void)
+{
+   const char *src = ROOT "/copy-input.srm";
+   const char *dst = ROOT "/copy-backup.srm";
+   CHECK(filestream_write_file(src, "new", 3));
+   CHECK(filestream_write_file(dst, "previous", 8));
+   short_copy_reads = true;
+   copy_read_fault = 1;
+   CHECK(!save_backups_copy_synced(src, dst));
+   CHECK(file_has(src, "new") && file_has(dst, "previous"));
+   copy_read_fault = 2;
+   size_unknown = true;
+   CHECK(!save_backups_copy_synced(src, dst));
+   CHECK(file_has(src, "new") && file_has(dst, "previous"));
+   copy_read_fault = 0;
+   CHECK(save_backups_copy_synced(src, dst) && file_has(dst, "new"));
+   size_unknown = false;
+   short_copy_reads = false;
+   CHECK(filestream_write_file(src, "", 0));
+   CHECK(save_backups_copy_synced(src, dst) && path_get_size(dst) == 0);
+   filestream_delete(src);
+   filestream_delete(dst);
+}
+
 /* A fallback note keeps its root kind, one without "root" the save
  * root's; the notes a load read are listed, each once, until the next
  * load; the same note is kept once a day per root kind */
@@ -4062,6 +4108,7 @@ int main(void)
 #endif
    rm_tree(ROOT);
    CHECK(path_mkdir(ROOT));
+   copy_complete();
    /* This device's tag in the names below */
    put(ROOT "/device/" SAVE_BACKUPS_FOLDERS_FILE,
          "[\n  {\"device\": \"kqmz\"}\n]\n");

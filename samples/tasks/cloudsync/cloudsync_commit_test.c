@@ -37,7 +37,8 @@ static void *pending_fetch;
 static char updated_key[64];
 /* 1: moving the save into its backups fails, as across drives;
  * 2: deleting it fails too; 3: the delete removes it but reports a
- * failure, as a network drive can; 4: the copy fails, a full card */
+ * failure, as a network drive can; 4: the copy fails, a full card;
+ * 5: the copy reads a byte, then gets premature EOF */
 static retro_atomic_int_t refuse_move, refused;
 /* states_lane(): moving a state into its backups fails */
 static retro_atomic_int_t refuse_states;
@@ -77,7 +78,8 @@ static retro_atomic_int_t refuse_prune, prune_warns;
 static retro_atomic_int_t main_prunes, prune_gate, prune_at_gate;
 
 #define CHECK(c) do { if (!(c)) { \
-   fprintf(stderr, "FAIL line %d (hold %d): %s\n", __LINE__, hold_mode, #c); \
+   fprintf(stderr, "FAIL line %d (hold %d, move %d): %s\n", __LINE__, \
+         hold_mode, retro_atomic_load_relaxed_int(&refuse_move), #c); \
    failures++; } } while (0)
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
@@ -202,6 +204,9 @@ int64_t __wrap_filestream_read(RFILE *stream, void *data, int64_t len)
    if (     !task_is_on_main_thread()
          && len > retro_atomic_load_relaxed_int(&max_piece))
       retro_atomic_store_relaxed_int(&max_piece, (int)len);
+   if (     retro_atomic_load_relaxed_int(&refuse_move) == 5
+         && len > 1 && string_is_equal(filestream_get_path(stream), local_path))
+      len = filestream_tell(stream) == 0 ? 1 : 0;
    return __real_filestream_read(stream, data, len);
 }
 bool content_savefile_is_live(const char *path)
@@ -284,7 +289,7 @@ static bool holds(const char *path, const char *text)
    char buf[16];
    RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   int64_t n = f ? filestream_read(f, buf, sizeof(buf)) : -1;
+   int64_t n = f ? __real_filestream_read(f, buf, sizeof(buf)) : -1;
    if (f)
       filestream_close(f);
    return n == (int64_t)strlen(text) && !memcmp(buf, text, strlen(text));
@@ -450,7 +455,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory)
    union string_list_elem_attr attr;
    int mode = retro_atomic_load_relaxed_int(&refuse_move);
    /* a save that can't be deleted, or copied, is kept */
-   bool keep = mode == 2 || mode == 4;
+   bool keep = mode == 2 || mode >= 4;
    /* the copy undone, the save kept, and no failure */
    bool undone = hold_mode >= 2 && hold_mode != 5;
    unsigned polls_at_hold = 0;
@@ -621,14 +626,14 @@ static void lane(bool threaded, bool deletion, bool owned, bool no_memory)
     * the main thread where it can be */
    if (!mode)
       CHECK(retro_atomic_load_relaxed_int(&backup_syncs) == 0);
-   else if (undone || mode == 4)
+   else if (undone || mode >= 4)
       CHECK(retro_atomic_load_relaxed_int(&syncs_at_delete) < 0);
    else
       CHECK(retro_atomic_load_relaxed_int(&syncs_at_delete) > 0);
 #if defined(TCS_MOVE_WORKER)
    CHECK(retro_atomic_load_relaxed_int(&main_syncs) == 0);
 #else
-   CHECK(!mode || retro_atomic_load_relaxed_int(&main_syncs) > 0);
+   CHECK(mode == 5 || !mode || retro_atomic_load_relaxed_int(&main_syncs) > 0);
 #endif
    if (expect_old && vanish)
       CHECK(!path_is_valid(local_path));
@@ -1663,7 +1668,7 @@ int main(void)
       lane(t != 0, true, false, false);
    }
    /* across drives the move is a copy, then the delete */
-   for (m = 1; m <= 4; m++)
+   for (m = 1; m <= 5; m++)
    {
       retro_atomic_store_relaxed_int(&refuse_move, m);
       for (t = 0; t < 2; t++)
@@ -1673,7 +1678,7 @@ int main(void)
       }
    }
    retro_atomic_store_relaxed_int(&refuse_move, 0);
-   CHECK(retro_atomic_load_relaxed_int(&refused) == 16);
+   CHECK(retro_atomic_load_relaxed_int(&refused) == 20);
    /* the save deleted as it is copied, by a core or another tool */
    retro_atomic_store_relaxed_int(&refuse_move, 1);
    vanish = true;

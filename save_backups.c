@@ -186,7 +186,7 @@ static bool save_backups_write_file(const char *path,
 bool save_backups_copy_synced(const char *path, const char *to)
 {
    int ret;
-   int64_t got  = 0;
+   int64_t got;
    bool ok      = false;
    void *buf    = malloc(SAVE_BACKUPS_COPY_PIECE);
    /* First: it may hold the name already */
@@ -196,12 +196,29 @@ bool save_backups_copy_synced(const char *path, const char *to)
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK) : NULL;
    if (out)
    {
-      ok = in != NULL;
-      while (ok && (got = filestream_read(in, buf,
-                  SAVE_BACKUPS_COPY_PIECE)) > 0)
-         ok = filestream_write(out, buf, got) == got;
-      if (got < 0)
-         ok = false;
+      if (in)
+      {
+         int64_t left = filestream_get_size(in);
+         bool known   = left >= 0;
+         /* An unavailable size already sets the error flag. These
+          * fresh streams report read errors in the read result. */
+         while ((got = filestream_read(in, buf, SAVE_BACKUPS_COPY_PIECE)) >= 0)
+         {
+            if (known && (filestream_error(in) || got > left))
+               break;
+            if (!got)
+            {
+               ok = !known || left == 0;
+               break;
+            }
+            if (filestream_write(out, buf, got) != got)
+               break;
+            if (known)
+               left -= got;
+         }
+         if (filestream_close(in) != 0)
+            ok = false;
+      }
       if (filestream_close(out) != 0)
          ok = false;
       /* Written but not renamed into place */
@@ -215,8 +232,6 @@ bool save_backups_copy_synced(const char *path, const char *to)
       }
       ok = ret == 0;
    }
-   if (in)
-      filestream_close(in);
    free(buf);
    return ok;
 }

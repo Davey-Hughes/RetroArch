@@ -2608,13 +2608,17 @@ enum auto_state_keep_step
 
 typedef struct
 {
+   int64_t size;       /* the held one's */
+   int64_t copy_size;  /* the candidate's */
+   uint64_t matched;
    RFILE *in;
    RFILE *out;    /* the copy's temp, or a copy compared */
    uint8_t *buf;  /* SAVE_STATE_CHUNK */
    char *core;
    struct string_list *copies; /* to compare with, newest first */
    size_t next;   /* in copies */
-   int64_t size;  /* the held one's */
+   size_t piece_pos;
+   size_t piece_len;
    unsigned n;    /* the held name in hand */
    enum auto_state_keep_step step;
    bool failed;
@@ -2679,8 +2683,11 @@ static bool auto_state_keep_begin(auto_state_keep_t *keep)
       keep->failed = true;
       return true;
    }
-   keep->size = filestream_get_size(keep->in);
-   keep->step = AUTO_STATE_KEEP_COMPARE;
+   keep->size      = filestream_get_size(keep->in);
+   keep->matched   = 0;
+   keep->piece_pos = 0;
+   keep->piece_len = 0;
+   keep->step      = AUTO_STATE_KEEP_COMPARE;
    return true;
 }
 
@@ -2692,14 +2699,23 @@ static bool auto_state_keep_open(auto_state_keep_t *keep)
    while (keep->next < keep->copies->size)
    {
       const char *copy = keep->copies->elems[keep->next++].data;
-      if (     path_get_size(copy) == keep->size
-            && (keep->out = filestream_open(copy,
-                  RETRO_VFS_FILE_ACCESS_READ,
-                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+      if (keep->size >= 0)
+      {
+         int64_t size = path_get_size(copy);
+         if (size > 0 && size != keep->size)
+            continue;
+      }
+      if (!(keep->out = filestream_open(copy, RETRO_VFS_FILE_ACCESS_READ,
+                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+         continue;
+      keep->copy_size = filestream_get_size(keep->out);
+      if (keep->size < 0 || keep->copy_size < 0 || keep->copy_size == keep->size)
       {
          strlcpy(keep->compared, copy, sizeof(keep->compared));
          return true;
       }
+      filestream_close(keep->out);
+      keep->out = NULL;
    }
    if (     save_backups_name_copy(keep->made, sizeof(keep->made), keep->dir,
                keep->path, keep->core, SAVE_BACKUP_NOT_LOADED, &claim)
@@ -2719,7 +2735,8 @@ static void auto_state_keep_land(auto_state_keep_t *keep, bool ok)
 {
    int ret;
    bool sync = task_queue_is_threaded();
-   filestream_close(keep->in);
+   if (filestream_close(keep->in) != 0)
+      ok = false;
    keep->in = NULL;
    if (filestream_close(keep->out) != 0)
       ok = false;
@@ -2750,12 +2767,17 @@ static void auto_state_keep_land(auto_state_keep_t *keep, bool ok)
 static void auto_state_keep_settle(auto_state_keep_t *keep)
 {
    int64_t mtime;
-   bool on_disk = false;
-   filestream_close(keep->in);
-   filestream_close(keep->out);
+   bool on_disk   = false;
+   int in_closed  = filestream_close(keep->in);
+   int out_closed = filestream_close(keep->out);
    keep->in   = NULL;
    keep->out  = NULL;
    keep->step = AUTO_STATE_KEEP_NEXT;
+   if (in_closed != 0 || out_closed != 0)
+   {
+      keep->failed = true;
+      return;
+   }
    if (task_queue_is_threaded())
    {
       RFILE *file = filestream_open(keep->compared,
@@ -2778,17 +2800,38 @@ static void auto_state_keep_settle(auto_state_keep_t *keep)
       filestream_delete(keep->held);
 }
 
+static int64_t auto_state_keep_read(RFILE *file, void *buf, size_t len,
+      int64_t size, uint64_t offset)
+{
+   int64_t got = filestream_read(file, buf, len);
+   if (got < 0 || (uint64_t)got > len)
+      return -1;
+   /* An unavailable size sets the flag before the first read. These
+    * fresh streams report read errors in the read result. */
+   if (size >= 0 && (filestream_error(file)
+            || offset > (uint64_t)size
+            || (uint64_t)got > (uint64_t)size - offset
+            || (!got && offset != (uint64_t)size)))
+      return -1;
+   return got;
+}
+
 /* One piece of the copy or the compare; false when this held one is
  * done. */
 static bool auto_state_keep_piece(auto_state_keep_t *keep)
 {
    int64_t got, other;
+   size_t left;
+   uint8_t *cmp = keep->buf + SAVE_STATE_CHUNK / 2;
    if (keep->step == AUTO_STATE_KEEP_COPY)
    {
-      if (     (got = filestream_read(keep->in, keep->buf, SAVE_STATE_CHUNK))
-               > 0
-            && filestream_write(keep->out, keep->buf, got) == got)
+      if (     (got = auto_state_keep_read(keep->in, keep->buf,
+                   SAVE_STATE_CHUNK, keep->size, keep->matched)) > 0
+             && filestream_write(keep->out, keep->buf, got) == got)
+      {
+         keep->matched += (uint64_t)got;
          return true;
+      }
       auto_state_keep_land(keep, got == 0);
       return false;
    }
@@ -2800,24 +2843,43 @@ static bool auto_state_keep_piece(auto_state_keep_t *keep)
       keep->failed = true;
       return false;
    }
-   got   = filestream_read(keep->in, keep->buf, SAVE_STATE_CHUNK / 2);
-   other = got > 0 ? filestream_read(keep->out,
-         keep->buf + SAVE_STATE_CHUNK / 2, got) : got;
-   if (got > 0 && other == got
-         && !memcmp(keep->buf, keep->buf + SAVE_STATE_CHUNK / 2,
-            (size_t)got))
-      return true;
-   if (got == 0)
+   if (keep->piece_pos == keep->piece_len)
+   {
+      got = auto_state_keep_read(keep->in, keep->buf, SAVE_STATE_CHUNK / 2,
+            keep->size, keep->matched);
+      if (got < 0)
+         goto error;
+      keep->piece_pos = 0;
+      keep->piece_len = (size_t)got;
+   }
+   left  = keep->piece_len - keep->piece_pos;
+   other = auto_state_keep_read(keep->out, cmp, left ? left : 1,
+         keep->copy_size, keep->matched);
+   if (other < 0)
+      goto error;
+   if (!left && !other)
    {
       auto_state_keep_settle(keep);
       return false;
    }
+   if (left && other > 0
+         && !memcmp(keep->buf + keep->piece_pos, cmp, (size_t)other))
+   {
+      keep->piece_pos += (size_t)other;
+      keep->matched   += (uint64_t)other;
+      return true;
+   }
    /* Not the same: the next copy, or one of its own */
    filestream_close(keep->out);
    keep->out = NULL;
-   if (     got > 0 && other >= 0
-         && filestream_seek(keep->in, 0, RETRO_VFS_SEEK_POSITION_START) == 0)
+   if (filestream_seek(keep->in, 0, RETRO_VFS_SEEK_POSITION_START) == 0)
+   {
+      keep->matched = 0;
+      keep->piece_pos = 0;
+      keep->piece_len = 0;
       return true;
+   }
+error:
    auto_state_keep_close(keep);
    keep->failed = true;
    return false;
