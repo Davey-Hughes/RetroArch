@@ -231,7 +231,7 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file* stream, cons
 
         pos = retro_vfs_file_tell_smb(stream);
         ret = retro_vfs_file_write_smb(stream, s, len);
-        if (ret != -1 && pos + ret > stream->size)
+        if (stream->size >= 0 && ret != -1 && pos + ret > stream->size)
             stream->size = pos + ret;
         return ret;
     }
@@ -492,6 +492,19 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         if (!retro_vfs_file_open_smb(stream, path, mode, hints))
             goto error;
 
+        /* The SMB handle already has the length from the open response. */
+        if (mode != RETRO_VFS_FILE_ACCESS_WRITE &&
+            mode != RETRO_VFS_FILE_ACCESS_READ_WRITE)
+        {
+            if (retro_vfs_file_seek_smb(stream, 0, SEEK_END) != 0)
+                stream->size = -1;
+            else
+            {
+                stream->size = retro_vfs_file_tell_smb(stream);
+                if (retro_vfs_file_seek_smb(stream, 0, SEEK_SET) != 0)
+                    goto error;
+            }
+        }
         return stream;
     }
 #endif
