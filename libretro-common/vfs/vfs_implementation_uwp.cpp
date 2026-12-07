@@ -201,12 +201,18 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file* stream,
     if (stream->fh != INVALID_HANDLE_VALUE)
     {
         DWORD _bytes_read;
-        ReadFile(stream->fh, (char*)s, len, &_bytes_read, NULL);
+        if (!ReadFile(stream->fh, s, len, &_bytes_read, NULL))
+            return -1;
         return (int64_t)_bytes_read;
     }
 
     if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
-        return fread(s, 1, (size_t)len, stream->fp);
+    {
+        size_t bytes_read = fread(s, 1, (size_t)len, stream->fp);
+        if (ferror(stream->fp))
+            return -1;
+        return (int64_t)bytes_read;
+    }
     return read(stream->fd, s, (size_t)len);
 }
 
@@ -463,6 +469,8 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
     switch (mode)
     {
        case RETRO_VFS_FILE_ACCESS_READ_WRITE:
+       case RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING:
+       case RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING:
           desireAccess = GENERIC_READ | GENERIC_WRITE;
           break;
        case RETRO_VFS_FILE_ACCESS_WRITE:
@@ -472,12 +480,11 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
           desireAccess = GENERIC_READ;
           break;
     }
-    if (mode == RETRO_VFS_FILE_ACCESS_READ)
+    if (     mode == RETRO_VFS_FILE_ACCESS_READ
+          || (mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING))
         creationDisposition = OPEN_EXISTING;
     else
-        creationDisposition = (mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING) != 0
-           ? OPEN_ALWAYS
-           : CREATE_ALWAYS;
+        creationDisposition = CREATE_ALWAYS;
 
 #ifdef HAVE_SMBCLIENT
     if (stream->scheme == VFS_SCHEME_SMB)
@@ -1397,7 +1404,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     else
         rdir->entry.dwFileAttributes &= ~FILE_ATTRIBUTE_HIDDEN;
 
-    if (rdir->directory && rdir != INVALID_HANDLE_VALUE)
+    if (rdir->directory && rdir->directory != INVALID_HANDLE_VALUE)
         return rdir;
 
     retro_vfs_closedir_impl(rdir);
