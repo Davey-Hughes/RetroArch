@@ -89,6 +89,8 @@ LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc \
            -Wl,--wrap=retro_vfs_file_rename_impl \
            -Wl,--wrap=retro_vfs_file_rename_synced_impl \
            -Wl,--wrap=retro_vfs_file_sync_impl \
+           -Wl,--wrap=retro_vfs_file_read_impl \
+           -Wl,--wrap=retro_vfs_file_size_impl \
            -Wl,--wrap=retro_vfs_dir_sync_impl \
            -Wl,--wrap=retro_vfs_opendir_impl \
            -Wl,--wrap=retro_vfs_mkdir_impl \
