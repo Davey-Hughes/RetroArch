@@ -2376,6 +2376,13 @@ static bool save_find_use_set_aside(struct save_find_use *u)
    return r == SAVE_BACKUP_NO_FILE;
 }
 
+static bool save_find_use_write(const struct save_find_use *u)
+{
+   char target[PATH_MAX_LENGTH];
+   return content_write_target(target, sizeof(target), u->expected)
+      && filestream_write_file_atomic_synced(target, u->data, u->len);
+}
+
 /* One read or one write a call: the chosen file, the save, the save's
  * "replaced" copy, the old auto state aside, the chosen bytes over the
  * save. A cancel ends it before the copy; after it, as a failed step,
@@ -2421,9 +2428,7 @@ static void save_find_use_handler(retro_task_t *task)
    }
    else if (u->step == 3 && !cancelled && save_find_use_set_aside(u))
       end = false;
-   else if (u->step == 4 && !cancelled
-         && filestream_write_file_atomic_synced(u->expected, u->data,
-            u->len))
+   else if (u->step == 4 && !cancelled && save_find_use_write(u))
       u->ok = true;
    else
    {

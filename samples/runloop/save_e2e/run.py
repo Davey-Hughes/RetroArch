@@ -2168,6 +2168,10 @@ def lane_use_this_save(args, n):
     if failures:
         return r, failures
     kept = auto.read_bytes()
+    if not WINDOWS:
+        target = r.dir / 'save-target'
+        r.srm.rename(target)
+        r.srm.symlink_to(os.path.relpath(target, r.srm.parent))
     # The relaunch runs in this process: its core touches nothing
     r.start(args, cfg, 1000000, r.env(
         SAVE_E2E_TOUCH_FRAME=30, SAVE_E2E_SEED=142, SAVE_E2E_TOUCH_ONCE=1,
@@ -2254,6 +2258,10 @@ def lane_use_this_save(args, n):
             check(failures, c.ready(), 'no commands after the relaunch')
             check(failures, r.srm.read_bytes() == chosen,
                   'the .srm does not hold the chosen save')
+            if not WINDOWS:
+                check(failures, r.srm.is_symlink()
+                      and target.read_bytes() == chosen,
+                      'restore did not update the target in place')
             replaced = r.copies('replaced')
             check(failures, len(replaced) == 1
                   and replaced[0].read_bytes() == current,
