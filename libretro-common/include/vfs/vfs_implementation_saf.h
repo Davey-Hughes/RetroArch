@@ -52,6 +52,7 @@ typedef struct libretro_vfs_implementation_saf_dir
    int     batch_pos;
    bool    batch_is_dir[RETRO_VFS_SAF_DIRENT_BATCH];
    bool    exhausted;
+   bool    error;
    bool    dirent_is_dir;
 } libretro_vfs_implementation_saf_dir;
 
@@ -110,7 +111,7 @@ int retro_vfs_file_remove_saf(const char *tree, const char *path);
  */
 int retro_vfs_file_rename_saf(const char *old_tree, const char *old_path, const char *new_tree, const char *new_path);
 
-int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size);
+int retro_vfs_stat_saf(const char *tree, const char *path, int64_t *size, int64_t *mtime);
 
 int retro_vfs_mkdir_saf(const char *tree, const char *dir);
 

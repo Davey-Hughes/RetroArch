@@ -219,6 +219,16 @@ static char gt_dir_savestate[1];
 char *dir_get_ptr(int t) { (void)t; return gt_dir_savestate; }
 void runloop_path_set_redirect(void *a, const char *b, const char *c)
 { (void)a; (void)b; (void)c; }
+/* runloop.c's runloop_savestate_name_for_basename() with no state
+ * folder and nothing sorted: beside the content */
+#include <file/file_path.h>
+void runloop_savestate_name_for_basename(void *settings,
+      const char *basename, const char *core, char *s, size_t len)
+{
+   (void)settings;
+   (void)core;
+   fill_pathname(s, basename, ".state", len);
+}
 const char *msg_hash_to_str(unsigned id) { (void)id; return ""; }
 bool gfx_animation_push(void *e) { (void)e; return true; }
 bool gfx_animation_kill_by_tag(uintptr_t *t) { (void)t; return true; }

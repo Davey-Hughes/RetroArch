@@ -31,9 +31,29 @@ void autosave_unlock(void);
 /* Service requests on the main thread even when no core frames run. */
 void autosave_check(void);
 
-bool autosave_init(bool compress_files, unsigned autosave_interval);
+/* @compression, an enum retro_save_compression */
+bool autosave_init(unsigned compression, unsigned autosave_interval);
+
+/* A change of the compression mode (enum retro_save_compression) or
+ * the interval (0 ends autosave): autosave starts again with them once
+ * no writer is busy. */
+void autosave_restart(unsigned compression, unsigned autosave_interval);
+
+/* Main thread: no writer of @path, item writer or copy job writes or
+ * has an image to write; true without threads */
+bool autosave_quiet(const char *path);
+
+/* CMD_EVENT_AUTOSAVE_INIT's: restarts a running autosave, else starts
+ * it; a start from off after the load's own writes each file at its
+ * first check. True while it runs. */
+bool autosave_apply(unsigned compression, unsigned autosave_interval);
 
 void autosave_deinit(void);
+
+/* autosave_deinit() before an autosave_init(): it starts unwritten each
+ * slot whose worker's last write was not memory and, from off after the
+ * load's own start, every slot. */
+void autosave_deinit_carry(void);
 
 RETRO_END_DECLS
 

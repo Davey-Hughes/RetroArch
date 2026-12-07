@@ -112,6 +112,13 @@ public final class SafTest
       check(missing == Long.MIN_VALUE, "stat of a missing document is Long.MIN_VALUE");
       check(nosize == 0, "stat without the size reports 0 for it");
       check(p.transactions == 5, "stat is one provider call each");
+
+      p.docs.get("primary:Tree/big.bin").mtime = 1700000000123L;
+      p.transactions = 0;
+      check(VfsImplementationSaf.mtimeSaf(c, TREE, "/big.bin") == 1700000000123L, "mtime is the provider's last modified time");
+      check(VfsImplementationSaf.mtimeSaf(c, TREE, "/dir") == Long.MIN_VALUE, "an mtime the provider does not know is Long.MIN_VALUE");
+      check(VfsImplementationSaf.mtimeSaf(c, TREE, "/missing") == Long.MIN_VALUE, "mtime of a missing document is Long.MIN_VALUE");
+      check(p.transactions == 3, "mtime is one provider call each");
    }
 
    static void openExistingIsOneCall()
@@ -192,8 +199,8 @@ public final class SafTest
             modifiedUtf8 = true;
       check(modifiedUtf8, "a NUL in a name is C0 80, as GetStringUTFChars has it");
 
-      final byte[] empty = new VfsImplementationSaf.SafDirectory(c, TREE, "/missing").readdirBatch(256);
-      check(empty.length == 0, "readdir of a missing directory is empty");
+      final byte[] missing = new VfsImplementationSaf.SafDirectory(c, TREE, "/missing").readdirBatch(256);
+      check(missing == null, "readdir of a missing directory is null, not an empty listing");
    }
 
    public static void main(String[] args)
