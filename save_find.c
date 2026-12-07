@@ -200,6 +200,12 @@ struct save_find_state
    bool done;
 };
 
+struct save_find_adoption
+{
+   const struct save_find_state *state;
+   const struct save_find_file *file;
+};
+
 static void save_find_rows_free(struct save_found_list *l)
 {
    size_t i;
@@ -767,6 +773,7 @@ static bool save_find_file_missing(const struct save_find_file *f,
       return true;
    if (!size)
    {
+      struct retro_vfs_file_identity id;
       char byte;
       RFILE *file;
       int flags = path_stat(f->path);
@@ -774,6 +781,8 @@ static bool save_find_file_missing(const struct save_find_file *f,
       if (     !(flags & RETRO_VFS_STAT_IS_VALID)
             || (flags & (RETRO_VFS_STAT_IS_DIRECTORY
                        | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
+            || (   filestream_stat_identity(f->path, &id) == 1
+                && id.type != RETRO_VFS_IDENTITY_REGULAR)
             || !(file = filestream_open(f->path, RETRO_VFS_FILE_ACCESS_READ,
                   RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
          return false;
@@ -1202,6 +1211,25 @@ static bool save_find_gone_content(const struct save_find_state *st)
    return retro_atomic_load_acquire_int(&save_find_clears) != st->clears;
 }
 
+static bool save_find_can_adopt(void *userdata)
+{
+   const struct save_find_adoption *adopt =
+      (const struct save_find_adoption*)userdata;
+   return save_find_file_missing(adopt->file, NULL)
+      && !save_find_gone_content(adopt->state);
+}
+
+static bool save_find_adopt(const struct save_find_state *st,
+      const struct save_find_file *file, const char *source)
+{
+   struct save_find_adoption adopt;
+   adopt.state = st;
+   adopt.file  = file;
+   return save_find_can_adopt(&adopt)
+      && save_backups_copy_synced_if(source, file->path,
+            save_find_can_adopt, &adopt);
+}
+
 /* Row @r's file to its expected path, unless something usable is
  * there now. An .srm brings the .rtc beside it when the expected .rtc
  * is missing; an .rtc never comes alone. */
@@ -1210,9 +1238,7 @@ static void save_find_copy(struct save_find_state *st, size_t r)
    size_t i, j;
    const struct save_find_input *in = st->in;
    const struct save_find_file *f   = &in->files[st->cands[r].file];
-   if (     !save_find_file_missing(f, NULL)
-         || save_find_gone_content(st)
-         || !save_backups_copy_synced(st->list.found[r].path, f->path))
+   if (!save_find_adopt(st, f, st->list.found[r].path))
       return;
    st->list.found[r].flags |= SAVE_FOUND_COPIED;
    if (!string_is_equal_noncase(path_get_extension(f->path), "srm"))
@@ -1226,8 +1252,7 @@ static void save_find_copy(struct save_find_state *st, size_t r)
       for (i = 0; i < st->list.num; i++)
          if (     st->cands[i].file == j
                && save_files_path_equal(st->list.found[i].path, st->path)
-               && save_find_file_missing(&in->files[j], NULL)
-               && save_backups_copy_synced(st->path, in->files[j].path))
+               && save_find_adopt(st, &in->files[j], st->path))
             st->list.found[i].flags |= SAVE_FOUND_COPIED;
    }
 }

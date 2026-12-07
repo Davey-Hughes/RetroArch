@@ -168,6 +168,11 @@ enum save_backup_result save_backups_move_begin(const char *dir,
  * safe off the main thread. */
 bool save_backups_copy_synced(const char *path, const char *to);
 
+/* As save_backups_copy_synced(), but @publish must approve the rename
+ * after the temporary is synced and closed. A refusal discards it. */
+bool save_backups_copy_synced_if(const char *path, const char *to,
+      bool (*publish)(void *), void *userdata);
+
 /* Held name @n (1 to SAVE_BACKUPS_HELD_MAX) of @path, in its own
  * folder: "<path>.not-loaded.prev", then "<path>.not-loaded.<n>.prev".
  * A not-loaded automatic state that cannot move into its backups waits

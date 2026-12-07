@@ -46,6 +46,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <boolean.h>
 #include <compat/strl.h>
@@ -286,12 +290,35 @@ static retro_atomic_int_t vfs_document_late =
    RETRO_ATOMIC_INT_INITIALIZER(0);
 static bool vfs_document_read_fails;
 
+/* When the discovery copy closes its temporary, put progress at its
+ * destination, or retire the discovery if no bytes are requested. */
+static char vfs_publish_temp[PATH_MAX_LENGTH];
+static char vfs_publish_destination[PATH_MAX_LENGTH];
+static size_t vfs_publish_size;
+static retro_atomic_int_t vfs_publish_arrival = RETRO_ATOMIC_INT_INITIALIZER(0);
+#ifndef _WIN32
+static bool discovery_fifo;
+#endif
+
 void __real_runloop_save_load_release(uint8_t bit);
 
 void __wrap_runloop_save_load_release(uint8_t bit)
 {
    if (bit == SAVE_LOAD_HOLD_DISCOVERY)
+   {
       retro_atomic_store_release_int(&vfs_document_on, 0);
+#ifndef _WIN32
+      /* The test exercises discovery, before the ordinary SRAM load. */
+      if (discovery_fifo)
+      {
+         struct stat st;
+         check(   stat(discovery.expected, &st) == 0 && S_ISFIFO(st.st_mode),
+               __LINE__, "discovery replaced the FIFO");
+         filestream_delete(discovery.expected);
+         discovery_fifo = false;
+      }
+#endif
+   }
    __real_runloop_save_load_release(bit);
 }
 
@@ -352,6 +379,23 @@ static int RETRO_CALLCONV vfs_remove(const char *path)
    return retro_vfs_file_remove_impl(path);
 }
 
+static int RETRO_CALLCONV vfs_close(struct retro_vfs_file_handle *file)
+{
+   bool arrival =
+         retro_atomic_load_acquire_int(&vfs_publish_arrival)
+      && string_is_equal(retro_vfs_file_get_path_impl(file), vfs_publish_temp)
+      && retro_atomic_cas_int(&vfs_publish_arrival, 1, 0);
+   int ret = retro_vfs_file_close_impl(file);
+   if (!ret && arrival)
+   {
+      if (vfs_publish_size)
+         filestream_write_file(vfs_publish_destination, changed, vfs_publish_size);
+      else if (!task_queue_is_threaded())
+         save_find_clear();
+   }
+   return ret;
+}
+
 static int RETRO_CALLCONV vfs_rename(const char *old_path,
       const char *new_path)
 {
@@ -396,6 +440,15 @@ static int64_t RETRO_CALLCONV vfs_size(struct retro_vfs_file_handle *file)
    return retro_vfs_file_size_impl(file);
 }
 
+static int RETRO_CALLCONV vfs_stat_identity(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   if (     retro_atomic_load_acquire_int(&vfs_document_on)
+         && string_is_equal(path, discovery.expected))
+      return -1;
+   return retro_vfs_stat_identity_impl(path, id);
+}
+
 static int64_t RETRO_CALLCONV vfs_read(struct retro_vfs_file_handle *file,
       void *data, uint64_t len)
 {
@@ -438,7 +491,7 @@ static void vfs_install(void)
    struct retro_vfs_interface_info info;
    vfs_iface.get_path        = retro_vfs_file_get_path_impl;
    vfs_iface.open            = vfs_open;
-   vfs_iface.close           = retro_vfs_file_close_impl;
+   vfs_iface.close           = vfs_close;
    vfs_iface.size            = vfs_size;
    vfs_iface.tell            = retro_vfs_file_tell_impl;
    vfs_iface.seek            = retro_vfs_file_seek_impl;
@@ -460,10 +513,11 @@ static void vfs_install(void)
    vfs_iface.get_mtime       = vfs_get_mtime;
    vfs_iface.set_mtime       = vfs_set_mtime;
    vfs_iface.dirent_stat     = retro_vfs_dirent_stat_impl;
+   vfs_iface.stat_identity   = vfs_stat_identity;
 #ifdef HAVE_THREADS
    vfs_main = sthread_get_current_thread_id();
 #endif
-   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   info.required_interface_version = 7;
    info.iface                      = &vfs_iface;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
@@ -3148,6 +3202,115 @@ static void lane_discovery_zero_size(void)
    env_set("SAVE_E2E_IN_MEMORY", "");
 }
 
+static void discovery_arrival(const char *stem, bool rtc)
+{
+   char name[128];
+   const struct save_found_list *found;
+   unsigned before = failures;
+   bool offered = false;
+   size_t i;
+   discovery_candidate(discovery.candidate, stem, rtc);
+   snprintf(name, sizeof(name), "%s.srm", stem);
+   fill_pathname_join(discovery.expected, saves_dir, name,
+         sizeof(discovery.expected));
+   fill_pathname(vfs_publish_destination, discovery.expected,
+         rtc ? ".rtc" : ".srm", sizeof(vfs_publish_destination));
+   check(filestream_atomic_temp_name(vfs_publish_temp, sizeof(vfs_publish_temp),
+         vfs_publish_destination), __LINE__, "%s: no temporary name", stem);
+   vfs_publish_size = rtc ? 16 : SRM_SIZE;
+   retro_atomic_store_release_int(&vfs_publish_arrival, 1);
+   env_set("SAVE_E2E_RTC", rtc ? "16" : "");
+   session_start(stem, discovery.bin);
+   check(!retro_atomic_load_acquire_int(&vfs_publish_arrival), __LINE__,
+         "%s: discovery did not stage the copy", stem);
+   retro_atomic_store_release_int(&vfs_publish_arrival, 0);
+   check(file_is(vfs_publish_destination, changed, vfs_publish_size),
+         __LINE__, "%s: discovery overwrote the arriving save", stem);
+   check(!path_is_valid(vfs_publish_temp), __LINE__,
+         "%s: discovery left the staged copy", stem);
+   check(file_holds(discovery.candidate, pattern), __LINE__,
+         "%s: discovery changed the candidate", stem);
+   if (rtc)
+   {
+      check(file_holds(discovery.expected, pattern), __LINE__,
+            "%s: the SRAM was not adopted", stem);
+      snprintf(name, sizeof(name), "%s.rtc", stem);
+      fill_pathname_join(discovery.candidate, other_saves, name,
+            sizeof(discovery.candidate));
+      check(file_holds(discovery.candidate, pattern), __LINE__,
+            "%s: discovery changed the RTC candidate", stem);
+   }
+   found = save_find_found();
+   for (i = 0; found && i < found->num; i++)
+      if (     string_is_equal(found->found[i].path, discovery.candidate)
+            && !(found->found[i].flags & SAVE_FOUND_COPIED))
+         offered = true;
+   check(offered, __LINE__, "%s: candidate was not offered", stem);
+   session_close();
+   env_set("SAVE_E2E_RTC", "");
+   printf("[%s] %s\n", failures == before ? "ok" : "FAIL", stem);
+}
+
+static void lane_discovery_arrival(void)
+{
+   env_set("SAVE_E2E_IN_MEMORY", "1");
+   discovery_arrival("arrival_during_sram", false);
+   discovery_arrival("arrival_during_rtc", true);
+   env_set("SAVE_E2E_IN_MEMORY", "");
+}
+
+static void lane_discovery_retired_before_publish(void)
+{
+   unsigned before = failures;
+   bool threaded = tasks_threaded(false);
+   discovery_candidate(discovery.candidate, "discovery_retired", false);
+   fill_pathname_join(discovery.expected, saves_dir, "discovery_retired.srm",
+         sizeof(discovery.expected));
+   check(filestream_atomic_temp_name(vfs_publish_temp, sizeof(vfs_publish_temp),
+         discovery.expected), __LINE__, "no temporary name");
+   vfs_publish_size = 0;
+   retro_atomic_store_release_int(&vfs_publish_arrival, 1);
+   env_set("SAVE_E2E_IN_MEMORY", "1");
+   session_start("discovery_retired", discovery.bin);
+   check(!retro_atomic_load_acquire_int(&vfs_publish_arrival), __LINE__,
+         "discovery did not stage the copy");
+   retro_atomic_store_release_int(&vfs_publish_arrival, 0);
+   check(!file_holds(discovery.expected, pattern), __LINE__,
+         "retired discovery published the staged copy");
+   check(!path_is_valid(vfs_publish_temp), __LINE__,
+         "retired discovery left its temporary file");
+   session_close();
+   tasks_threaded(threaded);
+   env_set("SAVE_E2E_IN_MEMORY", "");
+   printf("[%s] discovery_retired_before_publish\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+#ifndef _WIN32
+static void lane_discovery_fifo(void)
+{
+   unsigned before = failures;
+   discovery_candidate(discovery.candidate, "discovery_fifo", false);
+   fill_pathname_join(discovery.expected, saves_dir, "discovery_fifo.srm",
+         sizeof(discovery.expected));
+   if (mkfifo(discovery.expected, 0600) != 0)
+   {
+      check(false, __LINE__, "could not create the FIFO");
+      return;
+   }
+   discovery_fifo = true;
+   env_set("SAVE_E2E_IN_MEMORY", "1");
+   alarm(10);
+   session_start("discovery_fifo", discovery.bin);
+   alarm(0);
+   check(!discovery_fifo && !save_find_found(), __LINE__,
+         "the FIFO was treated as a missing save");
+   session_close();
+   env_set("SAVE_E2E_IN_MEMORY", "");
+   printf("[%s] discovery_fifo\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
 static void lane_discovery_save_disabled(void)
 {
    char rtc[PATH_MAX_LENGTH];
@@ -3231,6 +3394,11 @@ static const struct
    LANE(start_fresh_copies_only),
    LANE(start_fresh_survives_record_write),
    LANE(discovery_zero_size),
+   LANE(discovery_arrival),
+   LANE(discovery_retired_before_publish),
+#ifndef _WIN32
+   LANE(discovery_fifo),
+#endif
    LANE(discovery_save_disabled),
    LANE(search_entry_when_missing),
    LANE(search_another_folder),
