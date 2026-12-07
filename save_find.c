@@ -763,8 +763,25 @@ static bool save_find_file_missing(const struct save_find_file *f,
    bool fresh;
    if (there)
       *there = size;
-   if (size <= 0)
+   if (size < 0)
       return true;
+   if (!size)
+   {
+      char byte;
+      RFILE *file;
+      int flags = path_stat(f->path);
+      /* Some providers report zero when the length is unknown. */
+      if (     !(flags & RETRO_VFS_STAT_IS_VALID)
+            || (flags & (RETRO_VFS_STAT_IS_DIRECTORY
+                       | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
+            || !(file = filestream_open(f->path, RETRO_VFS_FILE_ACCESS_READ,
+                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+         return false;
+      fresh =    filestream_get_size(file) <= 0
+              && filestream_read(file, &byte, 1) == 0
+              && !filestream_error(file);
+      return filestream_close(file) == 0 && fresh;
+   }
    if (f->mem_size <= 0)
       return false;
 #if defined(HAVE_COMPRESSION)
@@ -1232,6 +1249,8 @@ static bool save_find_match(struct save_find_state *st)
       }
       return false;
    }
+   if (in->offer_only)
+      return true;
    for (; st->file < in->num_files; st->file++)
    {
       size_t i;
@@ -2276,7 +2295,8 @@ bool save_find_use(void)
       why = "its saves are held";
    else if (busy)
       why = "netplay, a replay or a cloud sync";
-   else if (runloop_save_files_off())
+   else if (     runloop_save_files_off()
+              || (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
       why = "saves are off";
    else if (!relaunch)
       why = "no relaunch";
@@ -2286,6 +2306,12 @@ bool save_find_use(void)
             || !(u->content  = strdup(path_get(RARCH_PATH_CONTENT)))
             || !(u->state    = (char*)malloc(PATH_MAX_LENGTH)))
       why = "out of memory";
+   /* Set aside a pending Auto state along with the old save. */
+   else if (     content_ram_state_pending()
+              && (   !runloop_get_current_savestate_path(u->state,
+                        PATH_MAX_LENGTH)
+                  || !command_event_ram_state_to_file(u->state, true)))
+      why = "its pending state could not be saved";
    if (why)
    {
       save_find_use_notice(why, path, expected, NULL);
@@ -2294,11 +2320,6 @@ bool save_find_use(void)
       free(path);
       return false;
    }
-   /* A state kept in RAM goes to its slot at the close, after the job:
-    * there now, so an Auto one is set aside with the file */
-   if (     content_ram_state_pending()
-         && runloop_get_current_savestate_path(expected, PATH_MAX_LENGTH))
-      command_event_ram_state_to_file(expected, true);
    free(expected);
    if (!runloop_get_savestate_path(u->state, PATH_MAX_LENGTH, -1))
       u->state[0]    = '\0';

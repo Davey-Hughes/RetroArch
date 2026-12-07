@@ -49,6 +49,7 @@
 
 #include <boolean.h>
 #include <compat/strl.h>
+#include <encodings/crc32.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
@@ -270,6 +271,30 @@ static char vfs_state[PATH_MAX_LENGTH];
 static retro_atomic_int_t vfs_state_on   = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t vfs_state_seen = RETRO_ATOMIC_INT_INITIALIZER(0);
 
+static struct
+{
+   char bin[PATH_MAX_LENGTH];
+   char expected[PATH_MAX_LENGTH];
+   char candidate[PATH_MAX_LENGTH];
+} discovery;
+
+/* The expected document reports an unknown length during discovery.
+ * In the race case it appears during the candidate lookup. */
+static retro_atomic_int_t vfs_document_on =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t vfs_document_late =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static bool vfs_document_read_fails;
+
+void __real_runloop_save_load_release(uint8_t bit);
+
+void __wrap_runloop_save_load_release(uint8_t bit)
+{
+   if (bit == SAVE_LOAD_HOLD_DISCOVERY)
+      retro_atomic_store_release_int(&vfs_document_on, 0);
+   __real_runloop_save_load_release(bit);
+}
+
 static bool vfs_under(const char *path, const char *prefix)
 {
    return *prefix && !strncmp(path, prefix, strlen(prefix));
@@ -347,8 +372,39 @@ static int RETRO_CALLCONV vfs_stat(const char *path, int32_t *size)
 
 static int RETRO_CALLCONV vfs_stat_64(const char *path, int64_t *size)
 {
+   int ret;
    vfs_count();
-   return retro_vfs_stat_64_impl(path, size);
+   ret = retro_vfs_stat_64_impl(path, size);
+   if (     (ret & RETRO_VFS_STAT_IS_VALID)
+         && retro_atomic_load_acquire_int(&vfs_document_on))
+   {
+      if (size && string_is_equal(path, discovery.expected))
+         *size = 0;
+      if (     string_is_equal(path, discovery.candidate)
+            && retro_atomic_cas_int(&vfs_document_late, 1, 0))
+         filestream_write_file(discovery.expected, changed, SRM_SIZE);
+   }
+   return ret;
+}
+
+static int64_t RETRO_CALLCONV vfs_size(struct retro_vfs_file_handle *file)
+{
+   if (     retro_atomic_load_acquire_int(&vfs_document_on)
+         && string_is_equal(retro_vfs_file_get_path_impl(file),
+               discovery.expected))
+      return 0;
+   return retro_vfs_file_size_impl(file);
+}
+
+static int64_t RETRO_CALLCONV vfs_read(struct retro_vfs_file_handle *file,
+      void *data, uint64_t len)
+{
+   if (     retro_atomic_load_acquire_int(&vfs_document_on)
+         && vfs_document_read_fails
+         && string_is_equal(retro_vfs_file_get_path_impl(file),
+               discovery.expected))
+      return -1;
+   return retro_vfs_file_read_impl(file, data, len);
 }
 
 static int RETRO_CALLCONV vfs_mkdir(const char *dir)
@@ -383,10 +439,10 @@ static void vfs_install(void)
    vfs_iface.get_path        = retro_vfs_file_get_path_impl;
    vfs_iface.open            = vfs_open;
    vfs_iface.close           = retro_vfs_file_close_impl;
-   vfs_iface.size            = retro_vfs_file_size_impl;
+   vfs_iface.size            = vfs_size;
    vfs_iface.tell            = retro_vfs_file_tell_impl;
    vfs_iface.seek            = retro_vfs_file_seek_impl;
-   vfs_iface.read            = retro_vfs_file_read_impl;
+   vfs_iface.read            = vfs_read;
    vfs_iface.write           = retro_vfs_file_write_impl;
    vfs_iface.flush           = retro_vfs_file_flush_impl;
    vfs_iface.remove          = vfs_remove;
@@ -2043,6 +2099,66 @@ static void lane_use_this_save_ram_state(void)
          failures == before ? "ok" : "FAIL");
 }
 
+static void use_with_pending_state(bool unwritable)
+{
+   char *state_name = runloop_state_get_ptr()->name.savestate;
+   char first;
+   use_start("use_pending", SAVE_BACKUP_CORE_CHANGED, NULL);
+   first = *state_name;
+   filestream_write_file(use.state, "old", 3);
+   config_get_ptr()->ints.state_slot = -1;
+   command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL);
+   check(content_ram_state_pending(), __LINE__, "no pending RAM state");
+   if (unwritable)
+      vfs_refuse_set(use.state, "", "");
+   else
+      *state_name = '\0';
+   save_find_use_select(use.chosen);
+   use_command();
+   *state_name = first;
+   check(!save_find_use_running() && !runloop_state_get_ptr()->save_load_hold,
+         __LINE__, "restore started despite the pending state");
+   use_failed_check("pending RAM state", pattern, SRM_SIZE);
+   check(   content_ram_state_pending() && file_is(use.state, "old", 3)
+         && file_holds(use.chosen, changed), __LINE__,
+         "restore changed the pending state, old state file or chosen save");
+   use_end();
+   config_get_ptr()->ints.state_slot = 0;
+}
+
+static void lane_use_this_save_ram_flush_failed(void)
+{
+   unsigned before = failures;
+   use_with_pending_state(true);
+   printf("[%s] use_this_save_ram_flush_failed\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+static void lane_use_this_save_ram_path_missing(void)
+{
+   unsigned before = failures;
+   use_with_pending_state(false);
+   printf("[%s] use_this_save_ram_path_missing\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+static void lane_use_this_save_disabled(void)
+{
+   unsigned before = failures;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   use_start("use_disabled", SAVE_BACKUP_CORE_CHANGED, NULL);
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+   save_find_use_select(use.chosen);
+   use_command();
+   check(!save_find_use_running(), __LINE__, "write-disabled restore started");
+   use_failed_check("write-disabled restore", pattern, SRM_SIZE);
+   check(file_holds(use.chosen, changed) && path_is_valid(use.state),
+         __LINE__, "write-disabled restore changed its source or Auto state");
+   use_end();
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+   printf("[%s] use_this_save_disabled\n", failures == before ? "ok" : "FAIL");
+}
+
 /* The reloaded session's own .state.auto: the next launch keeps B */
 static void lane_use_this_save_next_launch(void)
 {
@@ -2967,6 +3083,100 @@ static void lane_search_twice(void)
 
 #define LANE(name) { #name, lane_##name }
 
+/* Another core's save has a record of the same content, so it qualifies
+ * for automatic adoption. Its RTC accompanies it when the core has one. */
+static void discovery_candidate(char *cand, const char *stem, bool rtc)
+{
+   char path[PATH_MAX_LENGTH];
+   char text[128];
+   struct save_record r;
+   memset(&r, 0, sizeof(r));
+   file_put(cand, other_saves, stem, "srm");
+   if (rtc)
+      file_put(path, other_saves, stem, "rtc");
+   snprintf(text, sizeof(text), "game %s", stem);
+   r.save         = cand;
+   r.system       = (char*)"Save Test";
+   r.core_name    = (char*)"other_core";
+   r.core_version = (char*)"1";
+   r.content_size = (int64_t)strlen(text);
+   r.crc          = encoding_crc32(0, (const uint8_t*)text, strlen(text));
+   r.has_crc      = true;
+   check(   save_backups_record_path_in(path, sizeof(path),
+               dir_get_ptr(RARCH_DIR_SAVEFILE_BASE), cand)
+         && save_backups_record_write(path, &r, NULL, false),
+         __LINE__, "could not record %s", cand);
+}
+
+static void discovery_zero_size(const char *stem, bool empty,
+      bool unreadable, bool late)
+{
+   unsigned before = failures;
+   discovery_candidate(discovery.candidate, stem, false);
+   file_put(discovery.expected, saves_dir, stem, "srm");
+   if (late)
+      filestream_delete(discovery.expected);
+   else
+      filestream_write_file(discovery.expected, changed, empty ? 0 : SRM_SIZE);
+   vfs_document_read_fails = unreadable;
+   retro_atomic_store_relaxed_int(&vfs_document_late, late);
+   retro_atomic_store_release_int(&vfs_document_on, 1);
+   session_start(stem, discovery.bin);
+   check(file_holds(discovery.expected, empty ? pattern : changed), __LINE__,
+         "%s: expected save %s", stem,
+         empty ? "was not adopted" : "was replaced");
+   if (late)
+   {
+      const struct save_found_list *found = save_find_found();
+      check(   found && found->num == 1
+            && !(found->found[0].flags & SAVE_FOUND_COPIED), __LINE__,
+            "%s: candidate not offered after destination appeared", stem);
+   }
+   check(file_holds(discovery.candidate, pattern), __LINE__,
+         "%s: candidate changed", stem);
+   session_close();
+   printf("[%s] %s\n", failures == before ? "ok" : "FAIL", stem);
+}
+
+static void lane_discovery_zero_size(void)
+{
+   env_set("SAVE_E2E_IN_MEMORY", "1");
+   discovery_zero_size("zero_size_nonempty", false, false, false);
+   discovery_zero_size("zero_size_unreadable", false, true, false);
+   discovery_zero_size("zero_size_empty", true, false, false);
+   discovery_zero_size("zero_size_late", false, false, true);
+   env_set("SAVE_E2E_IN_MEMORY", "");
+}
+
+static void lane_discovery_save_disabled(void)
+{
+   char rtc[PATH_MAX_LENGTH];
+   const struct save_found_list *found;
+   unsigned before = failures;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   discovery_candidate(discovery.candidate, "save_disabled", true);
+   fill_pathname_join(discovery.expected, saves_dir, "save_disabled.srm",
+         sizeof(discovery.expected));
+   fill_pathname_join(rtc, saves_dir, "save_disabled.rtc", sizeof(rtc));
+   env_set("SAVE_E2E_IN_MEMORY", "1");
+   env_set("SAVE_E2E_RTC", "16");
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+   session_start("save_disabled", discovery.bin);
+   found = save_find_found();
+   check(   found && found->num == 2
+         && !(found->found[0].flags & SAVE_FOUND_COPIED)
+         && !(found->found[1].flags & SAVE_FOUND_COPIED), __LINE__,
+         "write-disabled discovery did not offer both files without copying");
+   check(!path_is_valid(discovery.expected) && !path_is_valid(rtc), __LINE__,
+         "write-disabled discovery wrote a save or RTC");
+
+   session_close();
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+   env_set("SAVE_E2E_IN_MEMORY", "");
+   env_set("SAVE_E2E_RTC", "");
+   printf("[%s] discovery_save_disabled\n", failures == before ? "ok" : "FAIL");
+}
+
 static const struct
 {
    const char *name;
@@ -2999,6 +3209,9 @@ static const struct
    LANE(use_this_save_load_only),
    LANE(use_this_save_state_in_flight),
    LANE(use_this_save_ram_state),
+   LANE(use_this_save_ram_flush_failed),
+   LANE(use_this_save_ram_path_missing),
+   LANE(use_this_save_disabled),
    LANE(use_this_save_sync_held),
    LANE(use_this_save_cancelled),
    LANE(use_this_save_reload_during_job),
@@ -3017,6 +3230,8 @@ static const struct
    LANE(start_fresh_blank_save),
    LANE(start_fresh_copies_only),
    LANE(start_fresh_survives_record_write),
+   LANE(discovery_zero_size),
+   LANE(discovery_save_disabled),
    LANE(search_entry_when_missing),
    LANE(search_another_folder),
    LANE(search_after_progress),
