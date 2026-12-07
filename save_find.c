@@ -2404,8 +2404,18 @@ static bool save_find_use_set_aside(struct save_find_use *u)
 static bool save_find_use_write(const struct save_find_use *u)
 {
    char target[PATH_MAX_LENGTH];
-   return content_write_target(target, sizeof(target), u->expected)
-      && filestream_write_file_atomic_synced(target, u->data, u->len);
+   bool resolved = false;
+#if defined(_WIN32) && !defined(__WINRT__) && !defined(_XBOX)
+   /* _wfullpath() alone does not follow the save's link. */
+   resolved =    !strstr(u->expected, "://")
+              && !(   PATH_CHAR_IS_SLASH(u->expected[0])
+                   && PATH_CHAR_IS_SLASH(u->expected[1]))
+              && strlcpy(target, u->expected, sizeof(target)) < sizeof(target)
+              && path_resolve_realpath_weak(target, sizeof(target));
+#endif
+   return (   resolved
+           || content_write_target(target, sizeof(target), u->expected))
+       && filestream_write_file_atomic_synced(target, u->data, u->len);
 }
 
 /* One read or one write a call: the chosen file, the save, the save's
