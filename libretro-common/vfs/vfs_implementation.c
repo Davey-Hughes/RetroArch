@@ -2035,13 +2035,13 @@ static libretro_vfs_implementation_file *vfs_file_open(
          : vfs_open_size(stream);
       if (known >= 0)
          stream->size = known;
+      else if (retro_vfs_file_seek_internal(stream, 0, SEEK_END) != 0)
+         stream->size = -1; /* Nonseekable streams can still be read. */
       else
       {
-         retro_vfs_file_seek_internal(stream, 0, SEEK_END);
-
          stream->size = retro_vfs_file_tell_impl(stream);
-
-         retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+         if (retro_vfs_file_seek_internal(stream, 0, SEEK_SET) != 0)
+            goto error;
       }
    }
    /* Appends (retro_vfs_file_write_at_impl) start at the end as opened */
