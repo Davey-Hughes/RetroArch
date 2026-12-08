@@ -34,8 +34,9 @@ RETRO_BEGIN_DECLS
  * console runs; when none can, the run returns LINK_SCHED_FRAME_WAITING if
  * one is parked on a console standing at its target, or else releases the
  * bus. A link call from another thread is refused, answered as for a port
- * not attached, counted, and the bus released at the next switch
- * (HAVE_THREADS builds). No clock, lock, thread or wait. */
+ * not attached, counted, and the bus released at the next switch (with
+ * HAVE_THREADS and RETRO_ATOMIC_HAS_PTR, not on PS2 or PSP). No clock,
+ * lock, thread or wait. */
 
 #define LINK_SCHED_DEFAULT_STACK 1048576
 #define LINK_SCHED_SPIN_LIMIT    1024
@@ -106,8 +107,8 @@ void link_sched_targets_to(const link_sched_t *s, unsigned ref, uint64_t *target
 void link_sched_abandon(link_sched_t *s);
 unsigned link_sched_stuck_report(const link_sched_t *s, struct link_sched_stuck *out, unsigned cap); /* returns the total */
 void link_sched_get_stats(const link_sched_t *s, struct link_sched_stats *out);
-/* The console whose code ran last when a refused call released the bus,
- * or -1: no such release, or the last release was not one */
+/* After a run that returned LINK_SCHED_FRAME_RELEASED: the console whose
+ * code ran last when a refused call released the bus, or -1 */
 int link_sched_foreign_console(const link_sched_t *s);
 
 RETRO_END_DECLS
