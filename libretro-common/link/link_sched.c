@@ -872,6 +872,7 @@ void link_sched_abandon(link_sched_t *s)
    s->main    = co_active();
    link_sched_activate(s);
    link_bus_release(s->bus);
+   s->foreign_console = -1;
    for (c = 0; c < s->count; c++)
       if (link_bus_resume_pending(s->bus, c))
          link_sched_start(s, c);

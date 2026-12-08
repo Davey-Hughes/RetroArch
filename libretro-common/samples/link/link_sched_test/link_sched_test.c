@@ -2065,6 +2065,30 @@ static void foreign_call_while_entered(void)
    fx_free();
 }
 
+/* A load abandons a released run's frames: neither the abandon nor a stall
+ * release after the load names a console */
+static void abandon_forgets_foreign_console(void)
+{
+   memset(&foreign, 0, sizeof(foreign));
+   stall_calls = 0;
+   fx_session(2, stall_run);
+   sv_save();
+   link_sched_enter(fx_sched, 1);
+   foreign_on_thread(foreign_send, &fx_c[1]);
+   link_sched_leave(fx_sched);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   link_sched_abandon(fx_sched);
+   CHECK(link_sched_foreign_console(fx_sched) == -1);
+   CHECK(link_bus_load(fx_bus, sv_blob, sv_blob_len));
+   fx_c[1].tick = 0;
+   stall_calls  = 0;
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_stuck_report(fx_sched, NULL, 0) == 1);
+   CHECK(link_sched_foreign_console(fx_sched) == -1);
+   fx_free();
+}
+
 /* With no scheduler active nothing tells the threads apart: answered as
  * for a port not attached and not counted */
 static void foreign_call_with_none_active(void)
@@ -2120,6 +2144,7 @@ static const struct
 #ifdef HAVE_THREADS
    { "foreign_calls_refused",             foreign_calls_refused },
    { "foreign_call_while_entered",        foreign_call_while_entered },
+   { "abandon_forgets_foreign_console",   abandon_forgets_foreign_console },
    { "foreign_call_with_none_active",     foreign_call_with_none_active }
 #endif
 };
