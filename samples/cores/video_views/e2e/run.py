@@ -906,13 +906,13 @@ SCREENS_FULL_RE = re.compile(r'\[video_views\] screens case=full ')
 SCREEN_BUFFER_RE = re.compile(r'\[video_views\] screen_buffer=(\d)')
 # The full map's screens as the frontend logs them.
 SCREENS_FULL_LOG = [
-    '[Video] Screen 0: "Top", flags 0x22, state 0, show 0, base 0, '
+    '[Video] Screen 1: "Top", flags 0x22, state 0, show 0, base 0, '
     'size 0.000, anchor 0, opacity 0.000, order 2, owners 0x0, '
     'swap with 2, group 1.',
-    '[Video] Screen 1: "Bottom", flags 0x19, state 1, show 0, base 0, '
+    '[Video] Screen 2: "Bottom", flags 0x19, state 1, show 0, base 0, '
     'size 0.500, anchor 0, opacity 0.000, order 1, owners 0x0, '
     'swap with 0, group 1.',
-    '[Video] Screen 2: "VMU A1", flags 0xd, state 2, show 2, base 0, '
+    '[Video] Screen 3: "VMU A1", flags 0xd, state 2, show 2, base 0, '
     'size 0.250, anchor 8, opacity 0.750, order 3, owners 0x1, '
     'swap with 0, group 0.']
 SCREEN_LOG_RE = re.compile(r'\[Video\] Screen \d+: .*')
@@ -3841,17 +3841,6 @@ def exact_errors(rows, bpp, views):
     if not errors and tops != sorted(tops):
         errors.append('screens out of order: tops at %s' % tops)
     return errors
-
-
-def log_text(d):
-    """A case's logs, its run's and RetroArch's."""
-    text = ''
-    for name in ('run.log', 'retroarch.log'):
-        path = os.path.join(d, name)
-        if os.path.exists(path):
-            with open(path, errors='replace') as f:
-                text += f.read()
-    return text
 
 
 def copy_path(d):
