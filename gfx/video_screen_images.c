@@ -369,7 +369,7 @@ bool video_screen_images_set(const struct retro_video_views *in,
          video_screen_images_swap(scr->slot[slot], dims);
       if (held != dims)
          RARCH_LOG("[Video] Screen %u image: %ux%u.\n",
-               s, im->width, im->height);
+               s + 1, im->width, im->height);
       if (kept >= 0)
          scr->slot_flags[kept] &= ~VIDEO_SCREEN_IMAGES_KEPT;
       scr->slot_flags[slot] = VIDEO_SCREEN_IMAGES_KEPT
