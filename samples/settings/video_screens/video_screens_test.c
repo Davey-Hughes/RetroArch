@@ -6931,9 +6931,9 @@ static void test_screens_layer_left_out(void)
    if (!verbose)
       verbosity_disable();
    retro_main_log_file_deinit();
-   CHECK(layer_test_logged("Screen 3 layer: blend 2, z 1, "
+   CHECK(layer_test_logged("Screen 4 layer: blend 2, z 1, "
             "rect 0.000 0.000 0.000 0.000.") == 1);
-   CHECK(layer_test_logged("Screen 3 layer:") == 1);
+   CHECK(layer_test_logged("Screen 4 layer:") == 1);
 
    /* A blend past the status flags */
    gel.format       = RETRO_PIXEL_FORMAT_XRGB8888;
