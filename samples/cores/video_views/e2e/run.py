@@ -900,7 +900,7 @@ SCREENS_CASE_RE = re.compile(
     r'\[video_views\] screens case=([\w-]+) accepted=(\d) '
     r'left_out=0x([0-9a-f]+)')
 # layer-styles' five layers, screen and blend, as the frontend logs them.
-SCREENS_LAYER_STYLES = [(2, 0), (3, 1), (4, 2), (5, 3), (6, 7)]
+SCREENS_LAYER_STYLES = [(3, 0), (4, 1), (5, 2), (6, 3), (7, 7)]
 SCREENS_LAYER_RE = re.compile(r'\[Video\] Screen (\d+) layer: blend (\d+),')
 SCREENS_FULL_RE = re.compile(r'\[video_views\] screens case=full ')
 SCREEN_BUFFER_RE = re.compile(r'\[video_views\] screen_buffer=(\d)')
