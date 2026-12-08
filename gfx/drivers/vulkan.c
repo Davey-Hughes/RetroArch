@@ -14774,7 +14774,6 @@ static void vulkan_windows_hdr_seen(vk_t *vk)
 }
 #endif
 
-
 /* A repeat: window @w's screens laid out into its lent slot; true when
  * that is not the layout it last published, or a picture it draws has
  * landed since, so it is drawn again. A change in their NO_INPUT alone
