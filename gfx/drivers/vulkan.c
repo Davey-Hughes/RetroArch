@@ -7415,6 +7415,10 @@ static void vulkan_views_targets_free(vk_t *vk)
          vulkan_filter_chain_forget_final_targets(
                (vulkan_filter_chain_t*)vk->views.chains.own[i]);
    }
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (vk->views.chains.image[i])
+         vulkan_filter_chain_forget_final_targets(
+               (vulkan_filter_chain_t*)vk->views.chains.image[i]);
    for (i = 0; i < VK_VIEWS_TARGETS; i++)
    {
       vkDestroyPipeline(vk->context->device, vk->views.targets[i].premult,
