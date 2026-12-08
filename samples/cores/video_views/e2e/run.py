@@ -4552,6 +4552,15 @@ def run_screen_own_case(retroarch, root, driver, case, image=False):
     return errors
 
 
+def window_runs(runs, w, h):
+    """runs laid out for W x H, in a w x h window: the same picture
+    scaled to its height and centred."""
+    k = float(h) / H
+    dx = (w - W * k) / 2.0
+    return [(int(dx + x0 * k + 0.5), int(dx + x1 * k + 0.5),
+             int(y * k + 0.5), a, b) for x0, x1, y, a, b in runs]
+
+
 def window_run_errors(d, runs):
     """The errors of the one screen window's shot in d: Bottom alone in
     it, and runs, a SCREEN_NONE_CASES 'window' entry."""
@@ -4565,9 +4574,15 @@ def window_run_errors(d, runs):
               for x, y, want in runs.get('points', SCREEN_WINDOW_POINTS)
               for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
               if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
-    # Laid out for W x H: not a Wine window, whose client area its frame
-    # takes from
-    if (w, h) == (W, H):
+    # Laid out for W x H, which a Wine window's frame takes from
+    if WINE:
+        errors += run_errors(rows, bpp, window_runs(runs.get('hard', ()), w, h),
+                             False)
+        errors += run_errors(rows, bpp,
+                             window_runs(runs.get('blended', ()), w, h), True)
+    elif (w, h) != (W, H):
+        errors.append('shot %dx%d, want %dx%d' % (w, h, W, H))
+    else:
         errors += run_errors(rows, bpp, runs.get('hard', ()), False)
         errors += run_errors(rows, bpp, runs.get('blended', ()), True)
     title = runs.get('title')

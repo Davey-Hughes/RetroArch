@@ -9456,17 +9456,23 @@ static bool d3d11_windows_stocked(const d3d11_video_t *d3d11,
       const video_frame_info_t *video_info)
 {
    unsigned w;
+   unsigned drawn                 = 0;
    const video_windows_frame_t *f = video_info->windows;
    if (!f)
       return false;
-   if (video_views_with_insets(&video_info->views, f->plan.separate_mask)
-         & video_info->views.unshaded)
-      return true;
+   /* A kept window keeps its last image */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
-      if (     (d3d11->windows.held.live & (1u << w))
-            && f->window_screens[w] && d3d11->windows.win[w].picks.stocked)
+   {
+      if (     !(d3d11->windows.held.live & (1u << w))
+            || (f->window_keep & (1u << w)))
+         continue;
+      if (f->window_screens[w] && d3d11->windows.win[w].picks.stocked)
          return true;
-   return false;
+      drawn |= f->window_screens[w];
+   }
+   return (video_views_with_insets(&video_info->views,
+            f->plan.separate_mask & drawn)
+         & video_info->views.unshaded) != 0;
 }
 #endif
 
