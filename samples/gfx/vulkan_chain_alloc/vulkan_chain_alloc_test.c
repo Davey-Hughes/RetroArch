@@ -847,7 +847,8 @@ static void test_lent_create_failed(
  * stereo areas of the main window and of its own: with its sizes in its
  * UBO each draw binds a set of its own holding its sizes, never writing
  * a set bound earlier in the frame, until none is left and it binds the
- * first draw's; the next frame's sets are not this one's. With the
+ * first draw's; the next frame's sets are not this one's, and a second
+ * first draw in a frame hands none out again. With the
  * sizes in push constants, or the sets not made, it binds the first
  * draw's and makes nothing more. Teardown frees what was made. */
 static VkDescriptorSet again_bound[8];
@@ -1176,7 +1177,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
 
    /* Sizes in push constants: nothing to make */
    again_setup(chain, unread, sets, ubo, push, false);
-   last->sync_index = 0;
+   slang_chain_notify_sync_index(chain, 0);
    again_num_bound  = 0;
    again_draw(last, &tex, 80.0f, false);
    again_draw(last, &tex, 100.0f, true);
@@ -1185,7 +1186,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
          (void*)(uintptr_t)again_bound[1], again_pools);
 
    again_setup(chain, unread, sets, ubo, push, true);
-   last->sync_index = 1;
+   slang_chain_notify_sync_index(chain, 1);
    again_num_bound  = 0;
    again_rewrites   = 0;
    again_draw(last, &tex, 80.0f, false);
@@ -1214,7 +1215,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
          again_rewrites);
 
    /* The next frame, at another sync index */
-   last->sync_index = 2;
+   slang_chain_notify_sync_index(chain, 2);
    again_num_bound  = 0;
    again_draw(last, &tex, 80.0f, false);
    again_draw(last, &tex, 130.0f, true);
@@ -1224,6 +1225,19 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
    CHECK(again_bound[1] != sets[2]
          && again_ubo_float(again_bound[1], 0) == 130.0f,
          "the next frame's again draw bound %p at %g",
+         (void*)(uintptr_t)again_bound[1],
+         again_ubo_float(again_bound[1], 0));
+
+   /* A frame that draws the pass first twice, again draws after each */
+   slang_chain_notify_sync_index(chain, 0);
+   again_num_bound = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 100.0f, true);
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 120.0f, true);
+   CHECK(   again_bound[3] != again_bound[1]
+         && again_ubo_float(again_bound[1], 0) == 100.0f,
+         "a second first draw handed out again set %p twice, at %g",
          (void*)(uintptr_t)again_bound[1],
          again_ubo_float(again_bound[1], 0));
    CHECK(again_pools == 1, "%u pools made, want 1", again_pools);
@@ -1238,7 +1252,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
       return;
    last = chain->passes[PASSES - 1];
    again_setup(chain, unread, sets, ubo, push, true);
-   last->sync_index = 0;
+   slang_chain_notify_sync_index(chain, 0);
    again_num_bound  = 0;
    again_draw(last, &tex, 80.0f, false);
    alloc_calls = 0;

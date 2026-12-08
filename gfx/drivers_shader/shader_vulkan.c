@@ -988,7 +988,11 @@ static void slang_pass_end_frame(struct slang_pass *pass);
 static void slang_pass_allocate_buffers(struct slang_pass *pass);
 
 static INLINE void slang_pass_notify_sync_index(struct slang_pass *pass,
-      unsigned index) { pass->sync_index = index; }
+      unsigned index)
+{
+   pass->sync_index = index;
+   pass->again_used = 0;
+}
 static INLINE void slang_pass_set_frame_count(struct slang_pass *pass,
       uint64_t count) { pass->frame_count = count; }
 static INLINE void slang_pass_set_frame_count_period(
@@ -4937,8 +4941,7 @@ static void slang_pass_build_commands(struct slang_pass *pass,
    }
    else
    {
-      set              = pass->sets[pass->sync_index];
-      pass->again_used = 0;
+      set = pass->sets[pass->sync_index];
       if (pass->reflection.ubo_stage_mask && pass->common->ubo_mapped)
          u = pass->common->ubo_mapped + pass->ubo_offset +
             pass->sync_index * pass->common->ubo_sync_index_stride;
