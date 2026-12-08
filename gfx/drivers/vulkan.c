@@ -14794,7 +14794,7 @@ static bool vulkan_window_repeat(vk_t *vk,
       return false;
    if (!drawn || !video_views_layout_same(win->layout, &drawn->layout))
       return true;
-   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
       if (     (images & (1u << s))
             && (   drawn->core_map.image_tex[s] != f->core.image_tex[s]
                 || drawn->core_map.image_gen[s] != f->core.image_gen[s]))
