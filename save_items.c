@@ -732,7 +732,22 @@ static void save_items_check_item(save_items_check_t *c,
       const char *reserved = NULL;
       char *buf            = (char*)malloc(PATH_MAX_LENGTH);
       const char *tidied   = save_items_tidied(buf, src->path);
-      switch (src->root)
+      if (src->storage == RETRO_SAVE_STORAGE_IN_CONTENT)
+      {
+         if (src->root == RETRO_SAVE_ROOT_CONTENT_FILE)
+            indexed = true;
+         else if (src->root <= RETRO_SAVE_ROOT_ABSOLUTE)
+            save_items_find(c, i, src, RETRO_SAVE_FIELD_ROOT,
+                  RETRO_SAVE_VERDICT_LEFT_OUT,
+                  "SET_SAVE_INTERFACE, \"In content\"",
+                  "%u: an IN_CONTENT item uses ROOT_CONTENT_FILE",
+                  src->root);
+         else
+            save_items_find(c, i, src, RETRO_SAVE_FIELD_ROOT,
+                  RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                  "%u: not an enum retro_save_root value", src->root);
+      }
+      else switch (src->root)
       {
          case RETRO_SAVE_ROOT_FRONTEND:
             indexed = true;
@@ -776,6 +791,11 @@ static void save_items_check_item(save_items_check_t *c,
                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
                      "ROOT_CONTENT_FILE: a frontend-owned item there would "
                      "be written over the content file");
+            else
+               save_items_find(c, i, src, RETRO_SAVE_FIELD_ROOT,
+                     RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                     "ROOT_CONTENT_FILE: it is for "
+                     "RETRO_SAVE_STORAGE_IN_CONTENT only");
             break;
          default:
             save_items_find(c, i, src, RETRO_SAVE_FIELD_ROOT,
@@ -790,7 +810,8 @@ static void save_items_check_item(save_items_check_t *c,
                src->content_index);
       /* "system" with a save directory is the resolved file's to
        * decide: it may be the system directory's own */
-      if (     src->root == RETRO_SAVE_ROOT_SAVE_DIR
+      if (     src->storage != RETRO_SAVE_STORAGE_IN_CONTENT
+            && src->root == RETRO_SAVE_ROOT_SAVE_DIR
             && (reserved = save_items_reserved(tidied))
             && (   !string_is_equal(reserved, SAVE_BACKUPS_SYSTEM_DIR)
                 || string_is_empty(paths->savefile_dir)))

@@ -511,7 +511,8 @@ static const char *path_of(unsigned root, const char *path,
    size_t need;
 
    items[0]               = item_named("x");
-   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].storage       = root == RETRO_SAVE_ROOT_CONTENT_FILE
+      ? RETRO_SAVE_STORAGE_IN_CONTENT : RETRO_SAVE_STORAGE_CORE_FILE;
    items[0].root          = root;
    items[0].path          = path;
    items[0].content_index = content_index;
@@ -1531,6 +1532,71 @@ static void test_rules(void)
    assert(save_items_register(&iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(!strcmp(cur()->items[0].path, "/roms/nes/Game.v1.2.nes"));
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "x.srm";
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 1: an IN_CONTENT item "
+         "uses ROOT_CONTENT_FILE. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"In content\"." LEFT_CORE);
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = NULL;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 1: an IN_CONTENT item "
+         "uses ROOT_CONTENT_FILE. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"In content\"." LEFT_CORE);
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "backups/x.srm";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 1: an IN_CONTENT item "
+         "uses ROOT_CONTENT_FILE. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"In content\"." LEFT_CORE);
+   items[0].root          = RETRO_SAVE_ROOT_FRONTEND;
+   items[0].path          = "srm";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 0: an IN_CONTENT item "
+         "uses ROOT_CONTENT_FILE. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"In content\"." LEFT_CORE);
+   items[0].root          = 6;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 6: not an enum "
+         "retro_save_root value. See libretro.h, retro_save_item::root."
+         LEFT_CORE);
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "Game.v1.2.srm";
+   items[1]               = clean_item("y");
+   iface_of(&iface, items, 2);
+   save_items_clear();
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 1);
+   assert(save_items_state_get_ptr()->issues[0].item == 0);
+   assert(save_items_state_get_ptr()->issues[0].field
+         == RETRO_SAVE_FIELD_ROOT);
+   assert(save_items_state_get_ptr()->issues[0].verdict
+         == RETRO_SAVE_VERDICT_LEFT_OUT);
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[1].left_out);
+   assert(!strcmp(cur()->items[1].path, "/saves/Game.v1.2.srm"));
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_CONTENT_FILE;
+   items[0].path          = NULL;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = ROOT_CONTENT_FILE: it is "
+         "for RETRO_SAVE_STORAGE_IN_CONTENT only. See libretro.h, "
+         "retro_save_item::root." LEFT_CORE);
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROOT,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = ROOT_CONTENT_FILE: it is "
+         "for RETRO_SAVE_STORAGE_IN_CONTENT only. See libretro.h, "
+         "retro_save_item::root." LEFT_CORE);
 
    /* Ignored. */
    items[0] = clean_item("x");
