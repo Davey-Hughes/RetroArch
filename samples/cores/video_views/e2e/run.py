@@ -1828,7 +1828,8 @@ SCREEN_OWN_CASES = [
       'files': {CORE_FILE: SCREEN_A_FILE % 2
                 + 'video_screen2_display = "both"\n'},
       'after': 'shader preset built: screen_a.',
-      'flips': [(SCREEN2_DISPLAY, 'left', 'Display: screen (1600x960)', {})],
+      'flips': [(SCREEN2_DISPLAY, 'left',
+                 'Display: screen (%dx%d)' % (W, H), {})],
       'files_after': {CORE_FILE: 'video_screen2_display = "screen"\n'
                                  + SCREEN_A_FILE % 2},
       'cmds': ('MENU close',),
