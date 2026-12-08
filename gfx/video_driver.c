@@ -5503,7 +5503,7 @@ static void video_driver_views_log_screens(
       if (s->show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
          RARCH_LOG("[Video] Screen %u layer: blend %u, z %u, "
                "rect %.3f %.3f %.3f %.3f.\n",
-               i, s->blend, s->z, s->x, s->y, s->width, s->height);
+               i + 1, s->blend, s->z, s->x, s->y, s->width, s->height);
    }
 }
 
