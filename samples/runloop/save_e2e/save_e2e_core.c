@@ -17,7 +17,11 @@
  * SAVE_E2E_IN_MEMORY=1: the content comes in memory (need_fullpath off).
  * SAVE_E2E_CALLS=<file>: appends a line to it for each retro_load_game
  *    ("load"), retro_unload_game ("unload"), retro_reset ("reset") and
- *    retro_unserialize ("unserialize"). */
+ *    retro_unserialize ("unserialize").
+ * SAVE_E2E_BLOB=n: registers a single frontend-owned BLOB item
+ *    ("game.blob" in SAVE_DIR, claiming RETRO_MEMORY_SAVE_RAM) of n bytes;
+ *    touches fill it instead of save RAM when SAVE_E2E_SRAM=0.
+ * SAVE_E2E_BLOB_FAIL=1: blob_save() returns false. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,9 +32,11 @@
 static retro_environment_t env_cb;
 static retro_video_refresh_t video_cb;
 static retro_input_poll_t poll_cb;
-static unsigned char *sram, *rtc;
-static size_t sram_size, rtc_size;
+static unsigned char *sram, *rtc, *blob;
+static size_t sram_size, rtc_size, blob_len;
 static long frame, touch_frame = -1, late_frame, ignore_load, touch_every;
+static long blob_fail;
+static struct retro_save_item blob_item;
 static unsigned frame_ms, seed;
 static unsigned fb[16 * 16];
 /* SAVE_E2E_TOUCHES: "frame:seed,..."; each makes <mark>-<seed> */
@@ -119,6 +125,47 @@ RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
 }
 RETRO_API void retro_reset(void) { calls_add("reset"); }
 
+static size_t RETRO_CALLCONV e2e_blob_size(unsigned item)
+{
+   (void)item;
+   return blob_len;
+}
+
+static bool RETRO_CALLCONV e2e_blob_save(unsigned item,
+      void *buf, size_t len)
+{
+   (void)item;
+   if (blob_fail || !blob || len < blob_len)
+      return false;
+   memcpy(buf, blob, blob_len);
+   return true;
+}
+
+static bool RETRO_CALLCONV e2e_blob_load(unsigned item,
+      const void *buf, size_t len)
+{
+   unsigned char *next;
+   (void)item;
+   if (len == 0)
+      return false;
+   next = (unsigned char*)malloc(len);
+   if (!next)
+      return false;
+   memcpy(next, buf, len);
+   free(blob);
+   blob     = next;
+   blob_len = len;
+   return true;
+}
+
+static void fill_target(unsigned s)
+{
+   if (blob && blob_len)
+      fill(blob, blob_len, s);
+   if (sram && sram_size)
+      fill(sram, sram_size, s);
+}
+
 static void touch_list(void)
 {
    unsigned i;
@@ -131,13 +178,13 @@ static void touch_list(void)
          FILE *f;
          if (!mark || !*mark)
          {
-            fill(sram, sram_size, (unsigned)touches[i][1]);
+            fill_target((unsigned)touches[i][1]);
             continue;
          }
          snprintf(path, sizeof(path), "%s-%ld", mark, touches[i][1]);
          if (marked(path))
             continue;
-         fill(sram, sram_size, (unsigned)touches[i][1]);
+         fill_target((unsigned)touches[i][1]);
          if ((f = fopen(path, "wb")))
             fclose(f);
       }
@@ -166,13 +213,13 @@ RETRO_API void retro_run(void)
       FILE *f;
       if (!mark || !*mark || !marked(mark))
       {
-         fill(sram, sram_size, seed);
+         fill_target(seed);
          if (mark && *mark && (f = fopen(mark, "wb")))
             fclose(f);
       }
    }
    if (touch_every)
-      fill(sram, sram_size, seed + (unsigned)frame);
+      fill_target(seed + (unsigned)frame);
    frame++;
    poll_cb();
    video_cb(fb, 16, 16, 16 * sizeof(*fb));
@@ -221,11 +268,36 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    ignore_load = env_long("SAVE_E2E_IGNORE_LOAD", 0);
    touch_every = env_long("SAVE_E2E_TOUCH_EVERY", 0);
    rtc_size    = (size_t)env_long("SAVE_E2E_RTC", 0);
+   blob_len    = (size_t)env_long("SAVE_E2E_BLOB", 0);
+   blob_fail   = env_long("SAVE_E2E_BLOB_FAIL", 0);
    if (rtc_size)
    {
       if (!(rtc = (unsigned char*)malloc(rtc_size)))
-         return false;
+         goto fail;
       fill(rtc, rtc_size, seed + 1);
+   }
+   if (blob_len)
+   {
+      struct retro_save_interface iface;
+      if (!(blob = (unsigned char*)calloc(1, blob_len)))
+         goto fail;
+      memset(&blob_item, 0, sizeof(blob_item));
+      blob_item.id            = "blob";
+      blob_item.label         = "Blob";
+      blob_item.storage       = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+      blob_item.root          = RETRO_SAVE_ROOT_SAVE_DIR;
+      blob_item.path          = "game.blob";
+      blob_item.legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      memset(&iface, 0, sizeof(iface));
+      iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+      iface.num_items         = 1;
+      iface.item_size         = sizeof(blob_item);
+      iface.items             = &blob_item;
+      iface.blob_size         = e2e_blob_size;
+      iface.blob_save         = e2e_blob_save;
+      iface.blob_load         = e2e_blob_load;
+      if (!env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface))
+         goto fail;
    }
    {
       const char *t = getenv("SAVE_E2E_TOUCHES");
@@ -242,7 +314,23 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
          t = end + 1;
       }
    }
-   return (sram = (unsigned char*)calloc(1, sram_size)) != NULL;
+   if (sram_size)
+   {
+      if (!(sram = (unsigned char*)calloc(1, sram_size)))
+         goto fail;
+      return true;
+   }
+   sram = NULL;
+   return true;
+
+fail:
+   free(blob);
+   free(rtc);
+   blob     = NULL;
+   blob_len = 0;
+   rtc      = NULL;
+   rtc_size = 0;
+   return false;
 }
 
 RETRO_API bool retro_load_game_special(unsigned type,
@@ -259,8 +347,11 @@ RETRO_API void retro_unload_game(void)
    calls_add("unload");
    free(sram);
    free(rtc);
-   sram = NULL;
-   rtc  = NULL;
+   free(blob);
+   sram     = NULL;
+   rtc      = NULL;
+   blob     = NULL;
+   blob_len = 0;
 }
 
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }

@@ -4442,7 +4442,7 @@ fail:
 }
 
 /**
- * content_save_ram_file:
+ * content_save_ram_slot:
  * @slot             : index into task_save_files
  * @compress         : whether to use rzip compression
  * @sync             : whether to wait for the disk before replacing
@@ -4453,13 +4453,14 @@ fail:
  *                     be written, it goes to a recovery file
  * @kept             : the image stays in memory: if it cannot be
  *                     written, that is shown once a session
+ * @present          : set true when @slot has memory to save or erase
  *
  * Save a RAM state from memory to disk.
  * Skips the write if the on-disk content already
  * matches memory (common when autosave has been active).
  */
-static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
-      bool rewrite, bool copy, bool flush, bool kept)
+static bool content_save_ram_slot(unsigned slot, bool compress, bool sync,
+      bool rewrite, bool copy, bool flush, bool kept, bool *present)
 {
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
@@ -4479,6 +4480,8 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
                || !task_save_files->elems[slot].userdata
                || !path_is_valid(ram.path)))
       return false;
+   if (present)
+      *present = true;
    f = save_file_get(slot);
 #ifdef HAVE_THREADS
    /* Written in place (no rename): while its worker lives only the
@@ -4519,6 +4522,13 @@ static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
    return content_save_image(f, ram.path, ram.type, mem_info.data,
          mem_info.size, compress, sync, rewrite, copy, flush, kept, handle,
          paid, worker, own, 0, false);
+}
+
+static bool content_save_ram_file(unsigned slot, bool compress, bool sync,
+      bool rewrite, bool copy, bool flush, bool kept)
+{
+   return content_save_ram_slot(slot, compress, sync, rewrite, copy, flush,
+         kept, NULL);
 }
 
 /* Kept for each item of the current set, indexed like its items, from
@@ -7233,24 +7243,46 @@ static bool content_save_orphans(unsigned compression, bool sync,
 
 /* Writes the orphans, then every frontend-owned item that has been
  * filled: one still waiting for its fill would overwrite its file. */
-static bool content_save_items(unsigned compression, bool sync,
-      bool rewrite, bool copy, bool flush, bool kept, int owed)
+static bool content_save_items_any(unsigned compression, bool sync,
+      bool rewrite, bool copy, bool flush, bool kept, int owed, bool *any)
 {
    unsigned i;
    bool ret;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
    save_files_rec_begin();
+   if (any)
+      for (i = 0; i < save_item_files.num_orphans; i++)
+      {
+         const struct save_item_orphan *o = &save_item_files.orphans[i];
+         if (     !(o->copy_only && !copy)
+               && (o->copy_only || !save_items_core_written_file(o->path)))
+         {
+            *any = true;
+            break;
+         }
+      }
    ret                         = content_save_orphans(compression, sync,
          rewrite, copy, flush, kept);
    for (i = 0; set && i < save_item_files.num; i++)
       if (     save_item_files.files[i].taken_up
-            && save_items_frontend_owned(&set->items[i])
-            && !content_save_item_file(set, i, compression, sync, rewrite,
-                  copy, flush, kept, owed))
-         ret = false;
+            && save_items_frontend_owned(&set->items[i]))
+      {
+         if (any)
+            *any = true;
+         if (!content_save_item_file(set, i, compression, sync, rewrite,
+               copy, flush, kept, owed))
+            ret = false;
+      }
    save_files_rec_end();
    return ret;
+}
+
+static bool content_save_items(unsigned compression, bool sync,
+      bool rewrite, bool copy, bool flush, bool kept, int owed)
+{
+   return content_save_items_any(compression, sync, rewrite, copy, flush,
+         kept, owed, NULL);
 }
 
 #ifdef HAVE_THREADS
@@ -8430,6 +8462,7 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
       const char *path_cheat_user)
 {
    unsigned i;
+   bool any     = false;
    bool ret     = true;
    bool rewrite = sync && save_files_unsynced;
    save_files_held      = false;
@@ -8445,8 +8478,8 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    if (sync)
       save_files_unsynced = false;
    save_files_rec_begin();
-   if (!content_save_items(compression, sync, rewrite, copy, false, false,
-            0))
+   if (!content_save_items_any(compression, sync, rewrite, copy, false, false,
+            0, &any))
       ret = false;
    for (i = 0; i < task_save_files->size; i++)
    {
@@ -8458,10 +8491,17 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
             save_files_in_memory = true;
          }
       }
-      else if (!content_save_ram_file(i,
-               compression != RETRO_SAVE_COMPRESSION_OFF, sync, rewrite,
-               copy, false, false))
-         ret = false;
+      else
+      {
+         bool present = false;
+         if (     !content_save_ram_slot(i,
+                     compression != RETRO_SAVE_COMPRESSION_OFF, sync,
+                     rewrite, copy, false, false, &present)
+               && present)
+            ret = false;
+         if (present)
+            any = true;
+      }
    }
    save_files_rec_end();
    if (sync)
@@ -8470,7 +8510,7 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
          save_file_keep_recovery(i);
       save_file_records_close();
    }
-   return ret;
+   return ret && any;
 }
 
 #ifdef HAVE_THREADS
