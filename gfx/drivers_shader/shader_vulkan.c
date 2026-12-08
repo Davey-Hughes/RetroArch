@@ -2265,6 +2265,11 @@ static void slang_chain_build_viewport_pass(struct vulkan_filter_chain *chain,
       source.mip_filter = chain->passes[chain->pass_count - 1]->pass_info.mip_filter;
       source.address    = chain->passes[chain->pass_count - 1]->pass_info.address;
    }
+   else if (again)
+   {
+      /* The first draw's feedback swap moved the framebuffer it read */
+      source = chain->common.pass_outputs[chain->pass_count - 2];
+   }
    else
    {
       const struct slang_framebuffer *fb = chain->passes[chain->pass_count - 2]->framebuffer;

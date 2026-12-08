@@ -857,6 +857,9 @@ static struct { VkDescriptorSet set; VkBuffer buffer; VkDeviceSize offset; }
 static unsigned again_num_ubo_writes;
 static struct { VkBuffer buffer; uint8_t *memory; } again_memory[8];
 static unsigned again_num_memory;
+static struct { VkDescriptorSet set; uint32_t binding; VkImageView view; }
+   again_views[64];
+static unsigned again_num_views;
 
 static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
       const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c)
@@ -873,6 +876,12 @@ static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
          again_ubo_writes[again_num_ubo_writes].set    = w[i].dstSet;
          again_ubo_writes[again_num_ubo_writes].buffer = w[i].pBufferInfo[0].buffer;
          again_ubo_writes[again_num_ubo_writes++].offset = w[i].pBufferInfo[0].offset;
+      }
+      if (w[i].pImageInfo && again_num_views < 64)
+      {
+         again_views[again_num_views].set       = w[i].dstSet;
+         again_views[again_num_views].binding   = w[i].dstBinding;
+         again_views[again_num_views++].view    = w[i].pImageInfo[0].imageView;
       }
    }
 }
@@ -932,6 +941,16 @@ static float again_ubo_float(VkDescriptorSet set, unsigned at)
          break;
       }
    return -1.0f;
+}
+
+/* The view @set's @binding was last given; VK_NULL_HANDLE for none */
+static VkImageView again_view(VkDescriptorSet set, uint32_t binding)
+{
+   unsigned i;
+   for (i = again_num_views; i-- > 0; )
+      if (again_views[i].set == set && again_views[i].binding == binding)
+         return again_views[i].view;
+   return VK_NULL_HANDLE;
 }
 
 static void again_draw(struct slang_pass *pass, const Texture *t,
@@ -1005,6 +1024,119 @@ static void again_free(struct vulkan_filter_chain *chain)
    chain->common.ubo_mapped   = NULL;
    chain->common.ubo.buffer   = VK_NULL_HANDLE;
    slang_chain_free(chain);
+}
+
+/* Drawn again after the first draw swapped the feedback, the final pass
+ * reads what the first draw read: the previous pass's output as the
+ * frame left it, not the framebuffer the swap gave that pass */
+static void again_reads(const struct vulkan_filter_chain_create_info *info)
+{
+   static const struct
+   {
+      enum slang_texture_semantic semantic;
+      unsigned index;
+      const char *name;
+   } read[] = {
+      { SLANG_TEXTURE_SEMANTIC_SOURCE,           0,          "Source" },
+      { SLANG_TEXTURE_SEMANTIC_ORIGINAL,         0,          "Original" },
+      { SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY, 1,          "OriginalHistory1" },
+      { SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT,      PASSES - 2, "PassOutput" },
+      { SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK,    PASSES - 2, "PassFeedback" },
+      { SLANG_TEXTURE_SEMANTIC_USER,             0,          "User0" }
+   };
+   unsigned i;
+   int live;
+   VkViewport vp;
+   float mvp[16];
+   VkDescriptorSet sets[INDICES];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   slang_texture_semantic_meta meta[6][PASSES];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct slang_framebuffer out, feedback;
+   struct slang_static_texture lut;
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last, *prev;
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again reads: a chain");
+   if (!chain)
+      return;
+   last = chain->passes[PASSES - 1];
+   prev = chain->passes[PASSES - 2];
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+   again_setup(chain, unread, sets, ubo, push, true);
+   memset(meta, 0, sizeof(meta));
+   for (i = 0; i < 6; i++)
+   {
+      meta[i][read[i].index].texture = true;
+      meta[i][read[i].index].binding = i;
+      last->reflection.semantic_textures[read[i].semantic].data = meta[i];
+      last->reflection.semantic_textures[read[i].semantic].size = PASSES;
+   }
+
+   /* The second pass renders into out and has its last frame in
+    * feedback, as the offscreen passes left them */
+   memset(&out, 0, sizeof(out));
+   memset(&feedback, 0, sizeof(feedback));
+   out.view           = (VkImageView)(uintptr_t)0xA2;
+   out.size_dims      = VIDEO_SCALE_PACK(64, 32);
+   feedback.view      = (VkImageView)(uintptr_t)0xB2;
+   feedback.size_dims = VIDEO_SCALE_PACK(64, 32);
+   prev->framebuffer  = &out;
+   prev->fb_feedback  = &feedback;
+   texture_array_resize(&chain->common.pass_outputs,
+         &chain->common.num_pass_outputs, PASSES);
+   texture_array_resize(&chain->common.fb_feedback,
+         &chain->common.num_fb_feedback, PASSES - 1);
+   texture_array_resize(&chain->common.original_history,
+         &chain->common.num_original_history, 1);
+   chain->common.pass_outputs[PASSES - 2].texture.view = out.view;
+   chain->common.pass_outputs[PASSES - 2].texture.dims = out.size_dims;
+   chain->common.fb_feedback[PASSES - 2].texture.view  = feedback.view;
+   chain->common.fb_feedback[PASSES - 2].texture.dims  = feedback.size_dims;
+   chain->common.original_history[0].texture.view      = (VkImageView)(uintptr_t)0xC2;
+   chain->common.original_history[0].texture.dims      = VIDEO_SCALE_PACK(64, 32);
+   memset(&lut, 0, sizeof(lut));
+   lut.texture.texture.view = (VkImageView)(uintptr_t)0xE2;
+   lut.texture.texture.dims = VIDEO_SCALE_PACK(4, 4);
+   chain->common.luts       = &lut;
+   chain->common.num_luts   = 1;
+   chain->input_texture.view = (VkImageView)(uintptr_t)0xD2;
+   chain->input_texture.dims = VIDEO_SCALE_PACK(64, 32);
+
+   slang_chain_notify_sync_index(chain, 1);
+   again_num_bound = 0;
+   again_num_views = 0;
+   memset(&vp, 0, sizeof(vp));
+   vp.width  = 80.0f;
+   vp.height = 40.0f;
+   build_identity_matrix(mvp);
+   slang_chain_build_viewport_pass(chain, VK_NULL_HANDLE, vp, mvp, false);
+   vp.width  = 100.0f;
+   slang_chain_build_viewport_pass(chain, VK_NULL_HANDLE, vp, mvp, true);
+   CHECK(again_num_bound == 2 && again_bound[1] != sets[1],
+         "again reads: the again draw bound %p",
+         (void*)(uintptr_t)again_bound[1]);
+   CHECK(again_view(sets[1], 0) == out.view,
+         "again reads: the first draw's Source %p",
+         (void*)(uintptr_t)again_view(sets[1], 0));
+   for (i = 0; i < 6; i++)
+      CHECK(   again_view(sets[1], i) != VK_NULL_HANDLE
+            && again_view(again_bound[1], i) == again_view(sets[1], i),
+            "again draw's %s: view %p, the first draw's %p", read[i].name,
+            (void*)(uintptr_t)again_view(again_bound[1], i),
+            (void*)(uintptr_t)again_view(sets[1], i));
+
+   prev->framebuffer      = NULL;
+   prev->fb_feedback      = NULL;
+   chain->common.luts     = NULL;
+   chain->common.num_luts = 0;
+   again_free(chain);
+   CHECK(live_objects == live, "again reads: %d Vulkan objects left",
+         live_objects - live);
 }
 
 static void test_again(const struct vulkan_filter_chain_create_info *info)
@@ -1123,6 +1255,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
    again_free(chain);
    CHECK(live_objects == live, "again failed: %d Vulkan objects left",
          live_objects - live);
+   again_reads(info);
    vkBindBufferMemory = mock_bind_buffer_memory;
 }
 
