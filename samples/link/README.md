@@ -5,8 +5,8 @@ frame, and checks that every run of the scenario gives the same result. Each
 console loads its own copy of a core. The test core is a small deterministic
 machine on the link interface: core options set its ports, clocks, promises
 and sends, and it logs an error whenever the bus breaks a promise the header
-makes to it. No games, BIOS, display or sound are needed, and nothing reads a
-clock: a run goes as fast as it can.
+makes to it. No games, BIOS, display or sound are needed, and no result
+depends on a clock: a run goes as fast as it can.
 
 From the repository root, with GCC and GNU Make:
 
