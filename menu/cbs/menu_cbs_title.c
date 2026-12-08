@@ -1170,6 +1170,7 @@ static int action_get_title_video_screen_shader_list(
       strlcpy(s + _len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER), len - _len);
    }
+   menu_entries_search_append_terms_string(s, len);
    return 1;
 }
 
