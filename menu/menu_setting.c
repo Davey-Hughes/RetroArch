@@ -5216,7 +5216,9 @@ void menu_setting_video_screens_shown(void)
       setting_video_screen_inset_take(s, &shown.values);
       setting_video_screen_draw_take(s, &shown.values);
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+#ifndef VIDEO_WINDOWS_PLACED
       setting_video_screen_window_take(s, &shown.values);
+#endif
 #endif
       moved |= 1u << s;
    }
