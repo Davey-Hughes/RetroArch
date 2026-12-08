@@ -171,12 +171,10 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
 #define retro_atomic_cas_int(p, expected, desired) \
    io_test_cas((p), (expected), (desired))
 #endif
-#include "../../../save.c"
+#include "save_io_stubs.h"
 #ifdef HAVE_THREADS
 #undef sthread_create
 #endif
-#undef filestream_atomic_in_place
-#undef filestream_write_file_atomic_synced
 #undef retro_eventcount_commit_wait
 #undef retro_eventcount_commit_wait_timeout
 #undef retro_eventcount_notify
@@ -186,9 +184,6 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
       int64_t timeout_us);
 retro_time_t cpu_features_get_time_usec(void);
 #endif
-bool filestream_atomic_in_place(const char *path);
-bool filestream_write_file_atomic_synced(const char *path, const void *data,
-      int64_t size);
 #undef calloc
 #undef realloc
 #define realloc io_test_items_realloc
@@ -238,7 +233,7 @@ static char log_lines[MAX_LOG][PATH_MAX_LENGTH * 2];
 /* Copy jobs log at once: each line claims its slot */
 static retro_atomic_int_t log_num = RETRO_ATOMIC_INT_INITIALIZER(0);
 
-static void log_line(char level, const char *fmt, va_list ap)
+static void save_io_log(char level, const char *fmt, va_list ap)
 {
    int i = retro_atomic_fetch_add_int(&log_num, 1);
    if (i < MAX_LOG)
@@ -246,30 +241,6 @@ static void log_line(char level, const char *fmt, va_list ap)
       log_lines[i][0] = level;
       vsnprintf(log_lines[i] + 1, sizeof(log_lines[0]) - 1, fmt, ap);
    }
-}
-
-void RARCH_LOG(const char *fmt, ...)
-{
-   va_list ap;
-   va_start(ap, fmt);
-   log_line('I', fmt, ap);
-   va_end(ap);
-}
-
-void RARCH_WARN(const char *fmt, ...)
-{
-   va_list ap;
-   va_start(ap, fmt);
-   log_line('W', fmt, ap);
-   va_end(ap);
-}
-
-void RARCH_ERR(const char *fmt, ...)
-{
-   va_list ap;
-   va_start(ap, fmt);
-   log_line('E', fmt, ap);
-   va_end(ap);
 }
 
 /* Lines logged at @level that hold @text. */
@@ -331,35 +302,6 @@ static unsigned notices(enum msg_hash_enums msg)
       if (notice_ids[i] == (int)msg)
          n++;
    return n;
-}
-
-static runloop_state_t runloop_st;
-
-runloop_state_t *runloop_state_get_ptr(void)
-{
-   return &runloop_st;
-}
-
-static video_driver_state_t video_st;
-
-video_driver_state_t *video_state_get_ptr(void)
-{
-   return &video_st;
-}
-
-/* A frame the core ran at @fps, as runloop.c counts it */
-static void ran(double fps)
-{
-   runloop_st.core_frames++;
-   video_st.av_info.timing.fps = fps;
-   event_save_items_ran();
-}
-
-bool content_finish_tmp(const char *path, bool ok, bool sync)
-{
-   return (sync
-         ? filestream_finish_atomic_synced(path, ok)
-         : filestream_finish_atomic(path, ok)) == 0;
 }
 
 /* As task_save.c's: a link's target */

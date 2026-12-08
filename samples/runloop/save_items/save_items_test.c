@@ -1370,6 +1370,7 @@ static void test_rules(void)
    struct retro_save_interface iface;
    struct retro_save_item items[2];
    struct retro_save_segment bad[1];
+   struct retro_save_segment zero_segs[2];
    struct save_items_paths p = plain_paths();
 
    items[0] = clean_item("x");
@@ -1445,6 +1446,24 @@ static void test_rules(void)
          RETRO_SAVE_VERDICT_LEFT_OUT, WHO "segments = segment 0 data "
          "NULL: a segment of 16 bytes needs its memory. See libretro.h, "
          "retro_save_item::segments." LEFT);
+   zero_segs[0].data = NULL;
+   zero_segs[0].size = 0;
+   zero_segs[1].data = NULL;
+   zero_segs[1].size = 0;
+   items[0] = clean_item("x");
+   items[0].segments     = zero_segs;
+   items[0].num_segments = 2;
+   iface_of(&iface, items, 1);
+   save_items_clear();
+   logs_clear();
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   assert(logs_at('W') == 0 && logs_at('E') == 0);
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   assert(cur()->items[0].item.num_segments == 2);
+   assert(save_items_size(cur(), 0) == 0);
    items[0] = clean_item("x");
    items[0].storage  = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
    items[0].segments = NULL;
@@ -1615,12 +1634,69 @@ static void test_rules(void)
          "retro_save_item::scope. Ignored.");
    assert(cur()->items[0].item.scope == RETRO_SAVE_SCOPE_UNKNOWN);
    items[0] = clean_item("x");
+   items[0].role = 9;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_ROLE,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "role = 9: not an enum "
+         "retro_save_role value; read as UNKNOWN. See libretro.h, "
+         "retro_save_item::role. Ignored.");
+   assert(cur()->items[0].item.role == RETRO_SAVE_ROLE_UNKNOWN);
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   items[0] = clean_item("x");
+   items[0].state_relation = 9;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_STATE_RELATION,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "state_relation = 9: not an enum "
+         "retro_save_state_relation value; read as UNKNOWN. See libretro.h, "
+         "retro_save_item::state_relation. Ignored.");
+   assert(cur()->items[0].item.state_relation == RETRO_SAVE_STATE_UNKNOWN);
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   items[0] = clean_item("x");
+   items[0].state_relation = RETRO_SAVE_STATE_LOAD_WRITES_FILE;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_STATE_RELATION,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "state_relation = LOAD_WRITES_FILE: "
+         "only a core-written item writes its file when a state loads. "
+         "See libretro.h, retro_save_item::state_relation. Ignored.");
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   items[0] = clean_item("x");
+   items[0].write_timing = 9;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_WRITE_TIMING,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "write_timing = 9: not an enum "
+         "retro_save_write_timing value; read as UNKNOWN. See libretro.h, "
+         "retro_save_item::write_timing. Ignored.");
+   assert(cur()->items[0].item.write_timing == RETRO_SAVE_WRITE_UNKNOWN);
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   items[0] = clean_item("x");
    items[0].write_timing = RETRO_SAVE_WRITE_THROUGH;
    iface_of(&iface, items, 1);
    expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_WRITE_TIMING,
          RETRO_SAVE_VERDICT_IGNORED, WHO "write_timing = 1: a "
          "frontend-owned item's is FRONTEND. See libretro.h, "
          "retro_save_item::write_timing. Ignored.");
+   items[0] = clean_item("x");
+   items[0].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments     = NULL;
+   items[0].flags       &= ~(uint64_t)RETRO_SAVE_FLAG_RAW_ONLY;
+   items[0].write_timing = RETRO_SAVE_WRITE_FRONTEND;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_WRITE_TIMING,
+         RETRO_SAVE_VERDICT_IGNORED, WHO "write_timing = FRONTEND: only a "
+         "frontend-owned item's is FRONTEND. See libretro.h, "
+         "retro_save_item::write_timing. Ignored.");
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(!save_items_frontend_owned(&cur()->items[0]));
+   assert(cur()->items[0].item.storage == RETRO_SAVE_STORAGE_CORE_FILE);
    items[0] = clean_item("x");
    items[0].flags |= (uint64_t)1 << 40;
    iface_of(&iface, items, 1);
