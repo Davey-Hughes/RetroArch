@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include <jni.h>
+#include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
 #include <vfs/vfs_implementation_saf.h>
 
@@ -159,6 +160,13 @@ int main(void)
          "copy from a SAF document into a file");
    check(copy(saf_src, saf_dst2) && same_as(data, BACKING "primary_Tree_empty_copy2.bin"),
          "copy between SAF documents");
+   {
+      RFILE *rf = filestream_open(saf_dst,
+            RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      check(rf && filestream_sync(rf) == 0 && filestream_close(rf) == 0,
+            "buffered update-existing open and sync on a SAF document");
+   }
 
    free(saf_src);
    free(saf_dst);

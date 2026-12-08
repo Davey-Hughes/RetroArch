@@ -520,7 +520,9 @@ int retro_vfs_file_open_saf(const char *tree, const char *path, unsigned mode)
    path_object = (*env)->NewStringUTF(env, path);
    if ((*env)->ExceptionOccurred(env)) goto error;
 
-   fd = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object, tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ), !!(mode & RETRO_VFS_FILE_ACCESS_WRITE), !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
+   /* UPDATE_EXISTING maps to "r+b" / O_RDWR in vfs_implementation.c, so
+    * open the SAF descriptor read-write ("rw") rather than write-only ("wa"). */
+   fd = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class, vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object, tree_object, path_object, !!(mode & (RETRO_VFS_FILE_ACCESS_READ | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)), !!(mode & RETRO_VFS_FILE_ACCESS_WRITE), !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
    if ((*env)->ExceptionOccurred(env)) goto error;
 
    (*env)->PopLocalFrame(env, NULL);
