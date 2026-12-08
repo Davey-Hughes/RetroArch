@@ -110,13 +110,17 @@ static void native_window_titles(const char *title, const char *main_title,
       const video_window_request_t *request)
 {
    char want[64];
+   int main_ok;
    video_window_title(request, want, sizeof(want));
-   if (!title || strcmp(title, want) != 0 || !main_title
-         || strcmp(main_title, want) == 0)
+   /* Neither this window's title nor another screen window's */
+   main_ok = main_title && strcmp(main_title, want) != 0
+         && strncmp(main_title, "RetroArch - ",
+               sizeof("RetroArch - ") - 1) != 0;
+   if (!title || strcmp(title, want) != 0 || !main_ok)
       fprintf(stderr, "native window: title \"%s\", main \"%s\"\n",
             title ? title : "(none)", main_title ? main_title : "(none)");
    CHECK(title && strcmp(title, want) == 0);
-   CHECK(main_title && strcmp(main_title, want) != 0);
+   CHECK(main_ok);
 }
 
 /* Game Screen 1's window as it comes on its own: an id past the
