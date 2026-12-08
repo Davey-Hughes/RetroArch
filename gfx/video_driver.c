@@ -5497,7 +5497,7 @@ static void video_driver_views_log_screens(
       RARCH_LOG("[Video] Screen %u: \"%s\", flags 0x%x, state %u, "
             "show %u, base %u, size %.3f, anchor %u, opacity %.3f, "
             "order %u, owners 0x%x, swap with %u, group %u.\n",
-            i, s->name, s->flags, s->state, s->show, s->base, s->size,
+            i + 1, s->name, s->flags, s->state, s->show, s->base, s->size,
             s->anchor, s->opacity, s->order, s->owners, s->swap_with,
             s->group);
       if (s->show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
