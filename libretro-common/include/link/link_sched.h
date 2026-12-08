@@ -33,7 +33,9 @@ RETRO_BEGIN_DECLS
  * An advance that cannot be granted yet parks its console and another
  * console runs; when none can, the run returns LINK_SCHED_FRAME_WAITING if
  * one is parked on a console standing at its target, or else releases the
- * bus. No clock, lock, thread or wait. */
+ * bus. A link call from another thread is refused, answered as for a port
+ * not attached, counted, and the bus released at the next switch
+ * (HAVE_THREADS builds). No clock, lock, thread or wait. */
 
 #define LINK_SCHED_DEFAULT_STACK 1048576
 #define LINK_SCHED_SPIN_LIMIT    1024
@@ -72,7 +74,8 @@ struct link_sched_stuck
 struct link_sched_stats
 {
    uint64_t switches, parks, spin_parks;
-   uint64_t frames; /* runs, not frames finished */
+   uint64_t frames;        /* runs, not frames finished */
+   uint64_t foreign_calls; /* refused for coming from another thread */
 };
 
 link_sched_t *link_sched_new(link_bus_t *bus);
@@ -103,6 +106,9 @@ void link_sched_targets_to(const link_sched_t *s, unsigned ref, uint64_t *target
 void link_sched_abandon(link_sched_t *s);
 unsigned link_sched_stuck_report(const link_sched_t *s, struct link_sched_stuck *out, unsigned cap); /* returns the total */
 void link_sched_get_stats(const link_sched_t *s, struct link_sched_stats *out);
+/* The console whose code ran last when a refused call released the bus,
+ * or -1: no such release, or the last release was not one */
+int link_sched_foreign_console(const link_sched_t *s);
 
 RETRO_END_DECLS
 
