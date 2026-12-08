@@ -5513,9 +5513,17 @@ typedef char video_driver_views_blend_flags_fit[
       == (RETRO_VIDEO_VIEWS_STATUS_BLEND_ALPHA
          << RETRO_VIDEO_SCREEN_BLEND_NONE)) ? 1 : -1];
 
+static void video_driver_screens_resolve(video_driver_state_t *video_st,
+      const settings_t *settings);
+static unsigned video_driver_screens_insets(
+      const video_driver_state_t *video_st);
+static void video_driver_screens_publish(video_driver_state_t *video_st,
+      unsigned insets);
+
 bool video_driver_set_views(struct retro_video_views *views)
 {
    bool described;
+   bool in_use;
    unsigned out;
    unsigned turned = 0;
    video_views_map_t map;
@@ -5560,9 +5568,21 @@ bool video_driver_set_views(struct retro_video_views *views)
    if (     (views->flags & RETRO_VIDEO_VIEWS_FLAG_SCREENS)
          && views->screens_left_out)
       *views->screens_left_out = out;
+   in_use    = video_st->screen_prefs.in_use;
    if (map.num_views && video_st->screen_prefs.core_loaded)
       video_st->screen_prefs.in_use = true;
    described = video_driver_views_take_screens(video_st, &screens);
+   /* The rows' values as they now resolve, before the next frame */
+   if (described || in_use != video_st->screen_prefs.in_use)
+   {
+      settings_t *settings = config_get_ptr();
+      if (settings)
+      {
+         video_driver_screens_resolve(video_st, settings);
+         video_driver_screens_publish(video_st,
+               video_driver_screens_insets(video_st));
+      }
+   }
    if (described || memcmp(&map, &video_st->views, sizeof(map)))
    {
       video_st->views = map;
@@ -5598,13 +5618,6 @@ static void video_driver_views_set_count(video_driver_state_t *video_st,
       video_st->poke->set_view_count(video_st->data, count);
    video_st->views_driver_count = count;
 }
-
-static void video_driver_screens_resolve(video_driver_state_t *video_st,
-      const settings_t *settings);
-static unsigned video_driver_screens_insets(
-      const video_driver_state_t *video_st);
-static void video_driver_screens_publish(video_driver_state_t *video_st,
-      unsigned insets);
 
 void video_driver_clear_views(void)
 {

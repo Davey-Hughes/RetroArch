@@ -14596,6 +14596,38 @@ static void test_screen_rows_companion_pump(void)
 }
 #endif
 
+/* The rows' published values are those in force once a core sets its
+ * screens, before its first frame, and once content closes */
+static void test_screen_shown_load_close(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_shown_t shown;
+   video_screen_values_t values;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   screen_menu_begin(&map, views, screens);
+   video_driver_clear_views();
+   screens_test_core();
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   video_driver_screen_shown_read(1, &shown);
+   video_driver_screen_get(1, &values);
+   CHECK(shown.values.corner == values.corner);
+   CHECK(string_is_equal(shown.values.display, values.display));
+
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER));
+   window_test_run();
+   runloop_event_deinit_core();
+   video_driver_screen_shown_read(1, &shown);
+   video_driver_screen_get(1, &values);
+   CHECK(shown.values.corner == values.corner);
+   CHECK(string_is_equal(shown.values.display, values.display));
+   screen_menu_end();
+}
+
 /* A value written under the list reaches a Display row still holding
  * what it last read at the menu's next iterate, not before, and the row
  * names its base from the published names; a candidate in the row is
@@ -18817,6 +18849,7 @@ int main(int argc, char **argv)
 #ifdef HAVE_COMPANION_WIMP
    test_screen_rows_companion_pump();
 #endif
+   test_screen_shown_load_close();
    test_screen_menu_follows_published();
    test_screen_menu_rows_offer_values();
    test_window_menu_one_place();

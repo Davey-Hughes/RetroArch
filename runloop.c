@@ -6204,12 +6204,13 @@ void runloop_event_deinit_core(void)
    }
 
    video_driver_cached_frame_retire();
-   video_driver_clear_views();
 #ifdef HAVE_CONFIGFILE
    config_save_video_screen_prefs(video_st->screen_prefs.library_name,
          &video_st->screen_prefs, &video_st->screen_shaders);
 #endif
    memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   /* After the prefs: the rows it publishes have the global values */
+   video_driver_clear_views();
    video_screen_shaders_unload(&video_st->screen_shaders);
    /* The next content gets its own headset notice. */
    video_st->headset_notice_hz = 0;
