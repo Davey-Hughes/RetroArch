@@ -7347,25 +7347,6 @@ static VIDEO_NOINLINE void video_driver_views_frame(
       /* Laid out from the core's own map: a CPU filter's scaling must
        * not change a view's shape. The indices match the scaled map. */
       video_info->views = *frame;
-      /* Images the box names: alive while it names them */
-      if (redraw)
-      {
-         memcpy(video_info->views.image_tex, laid->image_tex,
-               sizeof(laid->image_tex));
-         memcpy(video_info->views.image_gen, laid->image_gen,
-               sizeof(laid->image_gen));
-         video_info->views.nearest = laid->nearest;
-         video_info->views.integer = laid->integer;
-         video_info->views.integer_core = laid->integer_core;
-         video_info->views.unshaded = laid->unshaded;
-         video_info->views.own      = laid->own;
-         video_info->views.own_slot = laid->own_slot;
-         video_info->views.own_report = laid->own_report;
-         memcpy(video_info->views.own_preset, laid->own_preset,
-               sizeof(laid->own_preset));
-         memcpy(video_info->views.own_gen, laid->own_gen,
-               sizeof(laid->own_gen));
-      }
 #ifdef HAVE_OPENXR
       /* An accepted tracked map's eyes, while the headset tracks. */
       if (     !redraw && vr_saved_valid
