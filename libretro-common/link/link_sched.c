@@ -28,7 +28,8 @@
 #include <retro_atomic.h>
 #include <link/link_sched.h>
 
-#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+/* Not on PS2 or PSP: libco's cothreads are kernel threads there */
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR) && !defined(PS2) && !defined(PSP)
 #include <rthreads/rthreads.h>
 #define LINK_SCHED_THREADS
 #endif
