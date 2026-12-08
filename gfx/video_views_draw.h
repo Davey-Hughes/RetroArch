@@ -481,12 +481,12 @@ static unsigned VV_FN(own_placed)(const video_views_layout_t *layout,
 {
    unsigned i;
    unsigned placed = 0;
-   unsigned max    = image ? RETRO_VIDEO_SCREENS_MAX : RETRO_VIDEO_VIEWS_MAX;
+   unsigned limit  = image ? RETRO_VIDEO_SCREENS_MAX : RETRO_VIDEO_VIEWS_MAX;
    for (i = 0; i < layout->num_placements; i++)
    {
       const video_views_placement_t *p = &layout->placements[i];
       if (     ((p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE) != 0) == image
-            && p->view < max)
+            && p->view < limit)
          placed |= 1u << p->view;
    }
    return placed;
