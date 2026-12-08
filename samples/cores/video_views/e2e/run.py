@@ -1277,7 +1277,7 @@ SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
 # driver takes has no chain yet.
 SCREEN_OWN_WINDOW_CASES = ('screens-shader-own-window',
                            'screens-shader-own-window-restart')
-SCREEN_OWN_WINDOW_DRIVERS = ('d3d11',)
+SCREEN_OWN_WINDOW_DRIVERS = ('d3d11', 'd3d12')
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles

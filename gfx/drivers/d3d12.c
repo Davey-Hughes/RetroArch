@@ -580,11 +580,13 @@ enum d3d12_window_fit
  * a heap of its own, whose last is the canvas's, as the main window's,
  * for the views anaglyph and interlaced blend. @drawn: recorded into
  * the frame's list into buffer @index, presented once it executes.
- * @picks: its last, whose chains the frame's settle wants. */
+ * @picks: its last, whose chains the frame's settle wants; @picked, the
+ * screens they were for. */
 struct d3d12_window
 {
    video_window_native_t   native;
    video_views_picks_t     picks;
+   unsigned                picked;
    d3d12_texture_t         canvas;
    video_views_target_t    canvas_target;
    d3d12_descriptor_heap_t rtv_heap;
@@ -11947,6 +11949,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
             blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
+   win->picked = f->window_screens[w];
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
@@ -12110,14 +12113,15 @@ static bool d3d12_windows_stocked(const d3d12_video_t *d3d12,
    const video_windows_frame_t *f = video_info->windows;
    if (!f)
       return false;
-   /* A kept window keeps its last image; one made this frame has no
-    * picks yet */
+   /* A kept window keeps its last image; a screen its last picks were
+    * not for (a window made or taken, an inset joining) has none yet */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
-      if (f->window_keep & (1u << w))
+      const struct d3d12_window *win = &d3d12->windows.win[w];
+      if (!f->window_screens[w] || (f->window_keep & (1u << w)))
          continue;
-      if (     (d3d12->windows.held.live & (1u << w))
-            && f->window_screens[w] && d3d12->windows.win[w].picks.stocked)
+      if (     (f->window_screens[w] & ~win->picked)
+            || win->picks.stocked)
          return true;
       drawn |= f->window_screens[w];
    }
