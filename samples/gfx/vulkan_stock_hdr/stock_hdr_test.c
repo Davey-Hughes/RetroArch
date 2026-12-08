@@ -1347,8 +1347,8 @@ static void test_window_screens_target(void)
       /* chains_sdr, then stock_sdr */
       window_setup(&win, &layout);
       d.direct = i ? &frame : NULL;
-      vulkan_window_draw_screens(&vk, &d, &win, i ? 0x1 : 0,
-            i ? 42 : VK_NULL_HANDLE, !i, true, false, 43);
+      vulkan_window_draw_screens(&vk, &d, &win, i ? 0x1 : 0, !i, true,
+            false, 43);
       expect(t, drew.placements == 1 && drew.target,
             "drawn with the target set", i);
       expect(t, drew.stock == 42 && drew.blend == 44 && drew.fill == 43,
@@ -1361,8 +1361,7 @@ static void test_window_screens_target(void)
    }
    window_setup(&win, &layout);
    d.direct = NULL;
-   vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, true, true,
-         false, 43);
+   vulkan_window_draw_screens(&vk, &d, &win, 0, true, true, false, 43);
    expect(t, drew.chains_pass == 41 && drew.chains_target == VK_NULL_HANDLE,
          "the chains into the window's pass, then their own",
          (double)drew.chains_pass);
@@ -1370,8 +1369,7 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    win.chains[1] = (vulkan_filter_chain_t*)&win;
    d.direct      = &frame;
-   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, true,
-         true, false, 43);
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, true, true, false, 43);
    expect(t, drew.placements == 1 && drew.direct_mask == 0x1
          && drew.stock == 42 && drew.chains_pass == 41
          && drew.chains_skip == 0x1 && drew.chains_target == VK_NULL_HANDLE,
@@ -1380,8 +1378,7 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    d.direct     = NULL;
    win.hdr_fp16 = true;
-   vulkan_window_draw_screens(&vk, &d, &win, 0, VK_NULL_HANDLE, false, true,
-         true, 43);
+   vulkan_window_draw_screens(&vk, &d, &win, 0, false, true, true, 43);
    expect(t, drew.quads == 1 && drew.quad_pipeline == 43
          && drew.quad_img == &win.hdr
          && drew.quad_format == VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -1391,8 +1388,7 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    vk.context->flags = 0;
    d.direct          = &frame;
-   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, false,
-         true, false, 43);
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, false, true, false, 43);
    expect(t, drew.placements == 1 && drew.target && drew.stock == 42
          && drew.blend == 44 && drew.fill == 43 && drew.direct,
          "plain: the window pass's pipelines", (double)drew.stock);
@@ -1403,8 +1399,8 @@ static void test_window_screens_target(void)
    window_setup(&win, &layout);
    vk.context->flags  = 0;
    win.output.format  = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-   vulkan_window_draw_screens(&vk, &d, &win, 0x1, VK_NULL_HANDLE, false,
-         true, false, VK_NULL_HANDLE);
+   vulkan_window_draw_screens(&vk, &d, &win, 0x1, false, true, false,
+         VK_NULL_HANDLE);
    expect(t, drew.placements == 1 && !drew.target && !drew.stock
          && !drew.blend && !drew.fill && drew.direct,
          "plain in the swapchain's format: the window's own",

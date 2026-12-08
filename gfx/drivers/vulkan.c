@@ -15195,13 +15195,13 @@ static void vulkan_window_stock_hdr(vk_t *vk,
 #endif
 
 /* @win's screens in the pass begun on its output, with that pass's
- * pipelines, the views in @direct straight from the frame: all of them
- * with @stock_sdr, the others through its chains with @chains_sdr, else
- * its @image through @premult, or as the main window draws */
+ * pipelines, the views in @direct straight from the frame, the others
+ * through its chains with @chains_sdr, else its @image through
+ * @premult, or as the main window draws */
 static void vulkan_window_draw_screens(vk_t *vk,
       const struct vulkan_views_draw_ctx *d, struct vk_window *win,
-      unsigned direct, VkPipeline stock_sdr, bool chains_sdr, bool screens,
-      bool image, VkPipeline premult)
+      unsigned direct, bool chains_sdr, bool screens, bool image,
+      VkPipeline premult)
 {
    const vulkan_output_t *out = &win->output;
    if (image)
@@ -15378,8 +15378,8 @@ static bool vulkan_windows_draw(vk_t *vk, video_frame_info_t *video_info)
          vkCmdBeginRenderPass(vk->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
          vk->tracker.dirty   |= VULKAN_DIRTY_DYNAMIC_BIT;
          vk->tracker.pipeline = VK_NULL_HANDLE;
-         vulkan_window_draw_screens(vk, &d, win, direct, stock_sdr,
-               chains_sdr, screens, image, premult);
+         vulkan_window_draw_screens(vk, &d, win, direct, chains_sdr,
+               screens, image, premult);
          if (vk->windows.ui_window == w)
          {
             if (vk->windows.ui_direct)
