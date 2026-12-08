@@ -8597,11 +8597,17 @@ static void d3d11_views_draw_pass(d3d11_video_t *d3d11,
       d3d11_pass_t *last = &c->pass[c->shader_preset->passes - 1];
       float4_t out_size  = last->rt.size_data;
       float4_t vp_size   = c->output_size;
-      last->rt.size_data.x = (float)VIDEO_SCALE_W(dst->dims);
-      last->rt.size_data.y = (float)VIDEO_SCALE_H(dst->dims);
+      /* Turned as d3d11_chain_init_render_targets turns it */
+      bool turned        = !c->upright
+            && (video_driver_get_rotation_snapshot() % 2);
+      c->output_size.x     = (float)VIDEO_SCALE_W(dst->dims);
+      c->output_size.y     = (float)VIDEO_SCALE_H(dst->dims);
+      c->output_size.z     = 1.0f / c->output_size.x;
+      c->output_size.w     = 1.0f / c->output_size.y;
+      last->rt.size_data.x = turned ? c->output_size.y : c->output_size.x;
+      last->rt.size_data.y = turned ? c->output_size.x : c->output_size.y;
       last->rt.size_data.z = 1.0f / last->rt.size_data.x;
       last->rt.size_data.w = 1.0f / last->rt.size_data.y;
-      c->output_size       = last->rt.size_data;
       d3d11_chain_bind_pass(d3d11, c, c->shader_preset->passes - 1,
             c->frame_view);
       last->rt.size_data   = out_size;
