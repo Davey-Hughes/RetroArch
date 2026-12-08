@@ -404,34 +404,43 @@ for name in $(1); do \
 	done
 endef
 
+# The scenario in $$scn, of ../scenarios/$(1)/, with $(2) among each run's
+# arguments and $(3) in front of each: its first line names a twin in
+# ../scenarios/, and its first run's trace, messages and checkpoint
+# pictures must be the twin's first run's. It leaves $$first naming the
+# folder of that first run and $$what the scenario.
+define TWIN_CHECK
+twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
+	[ -n "$$twin" ] && [ -f "../scenarios/$$twin.scn" ] \
+	   || { echo "$@: $$scn names no twin on its first line"; exit 1; }; \
+	$(call RUNS,$(BUILD_DIR)/out/$(1),--path test=$(CORE) $(2),$(ALL_RUNS),$(3)); \
+	first="$$out/first"; what="$(1)/$$name"; twin_first="$(BUILD_DIR)/out/$$twin/first"; \
+	if [ ! -e "$$twin_first/trace.txt" ]; then \
+	   scn="../scenarios/$$twin.scn"; $(call RUNS,$(BUILD_DIR)/out,--path test=$(CORE),first); \
+	fi; \
+	for f in trace.txt messages.log; do \
+	   cmp -s "$$twin_first/$$f" "$$first/$$f" \
+	      || { echo "$@: $$what: $$f differs from $$twin's"; exit 1; }; \
+	done; \
+	n=0; \
+	for png in "$$twin_first"/*/c*.png; do \
+	   [ -e "$$png" ] || continue; \
+	   n=$$((n + 1)); at="$${png#$$twin_first/}"; \
+	   cmp -s "$$png" "$$first/$$at" \
+	      || { echo "$@: $$what: $$at differs from $$twin's"; exit 1; }; \
+	done; \
+	m=`ls "$$first"/*/c*.png 2>/dev/null | wc -l`; \
+	[ "$$n" -gt 0 ] && [ "$$m" -eq "$$n" ] \
+	   || { echo "$@: $$what: $$m checkpoint pictures to $$twin's $$n"; exit 1; }
+endef
+
 # The scenarios of ../scenarios/$(1)/, which have GPU consoles, with $(2)
 # among each run's arguments; those of $(3) must be PARKED
 define GPU_CHECK
 	@for scn in $(sort $(wildcard ../scenarios/$(1)/*.scn)); do \
-	   twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
-	   [ -n "$$twin" ] && [ -f "../scenarios/$$twin.scn" ] \
-	      || { echo "$@: $$scn names no twin on its first line"; exit 1; }; \
-	   $(call RUNS,$(BUILD_DIR)/out/$(1),--path test=$(CORE) $(2),$(ALL_RUNS),$(GPU_WATCH) $(GPU_ENV)); \
-	   gpu="$$out/first"; what="$(1)/$$name"; soft="$(BUILD_DIR)/out/$$twin/first"; \
-	   if [ ! -e "$$soft/trace.txt" ]; then \
-	      scn="../scenarios/$$twin.scn"; $(call RUNS,$(BUILD_DIR)/out,--path test=$(CORE),first); \
-	   fi; \
-	   for f in trace.txt messages.log; do \
-	      cmp -s "$$soft/$$f" "$$gpu/$$f" \
-	         || { echo "$@: $$what: $$f differs from $$twin's"; exit 1; }; \
-	   done; \
-	   n=0; \
-	   for png in "$$soft"/*/c*.png; do \
-	      [ -e "$$png" ] || continue; \
-	      n=$$((n + 1)); at="$${png#$$soft/}"; \
-	      cmp -s "$$png" "$$gpu/$$at" \
-	         || { echo "$@: $$what: $$at differs from $$twin's"; exit 1; }; \
-	   done; \
-	   m=`ls "$$gpu"/*/c*.png 2>/dev/null | wc -l`; \
-	   [ "$$n" -gt 0 ] && [ "$$m" -eq "$$n" ] \
-	      || { echo "$@: $$what: $$m checkpoint pictures to $$twin's $$n"; exit 1; }; \
+	   $(call TWIN_CHECK,$(1),$(2),$(GPU_WATCH) $(GPU_ENV)); \
 	   [ "$(GPU_DRIVER)" = software ] || continue; \
-	   for txt in "$$gpu"/c*/gpu.txt; do \
+	   for txt in "$$first"/c*/gpu.txt; do \
 	      grep -q llvmpipe "$$txt" 2>/dev/null \
 	         || { echo "$@: $$what: $$txt does not name llvmpipe"; exit 1; }; \
 	   done; \
@@ -503,32 +512,10 @@ define GL_CHECK
 endef
 
 # The scenarios of ../scenarios/thread/, whose consoles run their emulation
-# on a thread of its own: each one's first run's trace, messages and
-# checkpoint pictures must be its twin's first run's
+# on a thread of its own, each against its twin
 define THREAD_CHECK
 	@for scn in $(sort $(wildcard ../scenarios/thread/*.scn)); do \
-	   twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
-	   [ -n "$$twin" ] && [ -f "../scenarios/$$twin.scn" ] \
-	      || { echo "$@: $$scn names no twin on its first line"; exit 1; }; \
-	   $(call RUNS,$(BUILD_DIR)/out/thread,--path test=$(CORE),$(ALL_RUNS)); \
-	   threaded="$$out/first"; what="thread/$$name"; plain="$(BUILD_DIR)/out/$$twin/first"; \
-	   if [ ! -e "$$plain/trace.txt" ]; then \
-	      scn="../scenarios/$$twin.scn"; $(call RUNS,$(BUILD_DIR)/out,--path test=$(CORE),first); \
-	   fi; \
-	   for f in trace.txt messages.log; do \
-	      cmp -s "$$plain/$$f" "$$threaded/$$f" \
-	         || { echo "$@: $$what: $$f differs from $$twin's"; exit 1; }; \
-	   done; \
-	   n=0; \
-	   for png in "$$plain"/*/c*.png; do \
-	      [ -e "$$png" ] || continue; \
-	      n=$$((n + 1)); at="$${png#$$plain/}"; \
-	      cmp -s "$$png" "$$threaded/$$at" \
-	         || { echo "$@: $$what: $$at differs from $$twin's"; exit 1; }; \
-	   done; \
-	   m=`ls "$$threaded"/*/c*.png 2>/dev/null | wc -l`; \
-	   [ "$$n" -gt 0 ] && [ "$$m" -eq "$$n" ] \
-	      || { echo "$@: $$what: $$m checkpoint pictures to $$twin's $$n"; exit 1; }; \
+	   $(call TWIN_CHECK,thread,,); \
 	done
 	@$(call MUST_FAIL,$(sort $(wildcard ../scenarios/thread/fail/*.scn)))
 endef
