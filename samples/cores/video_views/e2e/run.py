@@ -1270,6 +1270,14 @@ SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
                       'screens-shader-filter-toggle-back',
                       'screens-shader-window', 'screens-shader-window-sharp',
                       'screens-shader-window-threaded')
+# Bottom's own preset in its window, on drivers that build a window's
+# own chain once the window has drawn: until it is logged built, the
+# window draws Bottom straight from the frame, so no frame is written
+# straight in. Checked from each driver init on: a window a restarted
+# driver takes has no chain yet.
+SCREEN_OWN_WINDOW_CASES = ('screens-shader-own-window',
+                           'screens-shader-own-window-restart')
+SCREEN_OWN_WINDOW_DRIVERS = ('d3d11',)
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
@@ -1816,6 +1824,16 @@ SCREEN_OWN_CASES = [
       'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
       'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
       'until': SCREEN_A_BUILT_RE, 'logged': 0}),
+    # The same past noshader_restart's restart: the new driver takes the
+    # window
+    ('screens-shader-own-window-restart', 'noshader_restart',
+     SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': SCREEN_OWN_WINDOW_DRIVERS,
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_RESTARTED_RE, 'logged': 0}),
     ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
      {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
       'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
@@ -4450,6 +4468,15 @@ def run_screen_shader_case(retroarch, root, driver, case):
             and direct_drawn(d, WRITE_SW_RE):
         errors.append('views written straight in beside views drawn '
                       'straight from the frame')
+    if name in SCREEN_OWN_WINDOW_CASES \
+            and driver in SCREEN_OWN_WINDOW_DRIVERS:
+        for text in log_text(d).split('[Video] Set video size to:'):
+            written = WRITE_SW_RE.search(text)
+            built = SCREEN_A_BUILT_RE.search(text)
+            if written and (not built or written.start() < built.start()):
+                errors.append('views written straight in before the '
+                              'window\'s own chain was built')
+                break
     if window is not None and HDR and driver == 'vulkan':
         print('[e2e] %s: window runs not checked under HDR10' % name,
               flush=True)

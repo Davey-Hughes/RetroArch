@@ -491,11 +491,12 @@ typedef struct d3d11_chain
 /* A screen's own window: its swapchain, made at @dims, and the
  * render target on its buffer; the canvas, as the main window's, for
  * the views anaglyph and interlaced blend; its last picks, whose chains
- * the frame's settle wants */
+ * the frame's settle wants, and @picked, the screens they were for */
 struct d3d11_window
 {
    video_window_native_t native;
    video_views_picks_t   picks;
+   unsigned              picked;
    d3d11_texture_t       canvas;
    video_views_target_t  canvas_target;
    DXGISwapChain         swap_chain;
@@ -9319,6 +9320,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
             blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
+   win->picked = f->window_screens[w];
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
@@ -9466,14 +9468,15 @@ static bool d3d11_windows_stocked(const d3d11_video_t *d3d11,
    const video_windows_frame_t *f = video_info->windows;
    if (!f)
       return false;
-   /* A kept window keeps its last image; one made this frame has no
-    * picks yet */
+   /* A kept window keeps its last image; a screen its last picks were
+    * not for (a window made or taken, an inset joining) has none yet */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
-      if (f->window_keep & (1u << w))
+      const struct d3d11_window *win = &d3d11->windows.win[w];
+      if (!f->window_screens[w] || (f->window_keep & (1u << w)))
          continue;
-      if (     (d3d11->windows.held.live & (1u << w))
-            && f->window_screens[w] && d3d11->windows.win[w].picks.stocked)
+      if (     (f->window_screens[w] & ~win->picked)
+            || win->picks.stocked)
          return true;
       drawn |= f->window_screens[w];
    }
