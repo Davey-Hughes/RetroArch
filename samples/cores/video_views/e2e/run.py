@@ -1267,7 +1267,9 @@ SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
                       'screens-shader-threaded', 'screens-shader-inset',
                       'screens-shader-filter-game',
                       'screens-shader-filter-toggle',
-                      'screens-shader-filter-toggle-back')
+                      'screens-shader-filter-toggle-back',
+                      'screens-shader-window', 'screens-shader-window-sharp',
+                      'screens-shader-window-threaded')
 # A screen's Integer Scale, laid out as video_views_test's
 # test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
 # without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
