@@ -1380,19 +1380,22 @@ static void lt_post(retro_spsc_t *q, retro_eventcount_t *wake, const void *rec, 
 }
 
 /* The worker's side of a call: fn(arg) runs on retro_run's thread while
- * the worker waits for the answer. fn NULL says the frame is done, and
- * waits for nothing. */
+ * the worker waits for the answer. fn NULL says the frame is done, and is
+ * neither waited for nor timed. */
 static void lt_hand_over(void (*fn)(void *arg), void *arg)
 {
    struct lt_request r;
-   retro_perf_tick_t start = CPU_FEATURES_MARK();
-   retro_perf_tick_t took;
+   retro_perf_tick_t start, took;
    void *answer;
    r.fn  = fn;
    r.arg = arg;
-   lt_post(&lt_requests, &lt_request_wake, &r, sizeof(r));
    if (!fn)
+   {
+      lt_post(&lt_requests, &lt_request_wake, &r, sizeof(r));
       return;
+   }
+   start = CPU_FEATURES_MARK();
+   lt_post(&lt_requests, &lt_request_wake, &r, sizeof(r));
    lt_take(&lt_replies, &lt_reply_wake, &answer, sizeof(answer));
    took = CPU_FEATURES_MARK() - start;
    lt_trips++;
