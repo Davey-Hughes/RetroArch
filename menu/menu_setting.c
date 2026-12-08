@@ -4112,16 +4112,16 @@ static char setting_video_screen_display_seen[RETRO_VIDEO_VIEWS_MAX]
 /* The values as the main thread last left them, and the model and size
  * of the display each names, for a row drawn on any thread; a dropdown
  * writes its candidates into the values themselves */
-typedef struct setting_video_screen_display_shown
+typedef struct setting_video_screen_display_row
 {
    char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    char suffix[VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
-} setting_video_screen_display_shown_t;
+} setting_video_screen_display_row_t;
 typedef struct setting_video_screen_display_box
 {
    retro_atomic_int_t seq;
    retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
-         sizeof(setting_video_screen_display_shown_t))];
+         sizeof(setting_video_screen_display_row_t))];
 } setting_video_screen_display_box_t;
 static setting_video_screen_display_box_t
       setting_video_screen_display_box[RETRO_VIDEO_VIEWS_MAX];
@@ -4129,7 +4129,7 @@ static setting_video_screen_display_box_t
 /* Main thread: screen @s's row drawn on any thread holds @value */
 static void setting_video_screen_display_put(unsigned s, const char *value)
 {
-   setting_video_screen_display_shown_t shown;
+   setting_video_screen_display_row_t shown;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned count;
    const video_window_display_t *displays =
@@ -4520,7 +4520,7 @@ static size_t setting_get_string_representation_video_screen_display(
 size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
       size_t len)
 {
-   setting_video_screen_display_shown_t row;
+   setting_video_screen_display_row_t row;
    if (screen >= RETRO_VIDEO_VIEWS_MAX)
    {
       *s = '\0';
@@ -5240,9 +5240,8 @@ static size_t setting_get_string_representation_video_screen_window_pos(
 /* The stamp of each screen's published values its rows last took */
 static int setting_video_screen_shown_stamp[RETRO_VIDEO_VIEWS_MAX];
 #ifdef HAVE_VIDEO_WINDOWS
-/* The displays the Display rows last named theirs from */
-static const video_window_display_t *setting_video_screen_displays_seen;
-static unsigned setting_video_screen_displays_count;
+/* The display lists taken when the Display rows last named theirs */
+static unsigned setting_video_screen_displays_taken;
 #endif
 
 static bool setting_video_screen_xr_take(unsigned moved);
@@ -5253,17 +5252,16 @@ void menu_setting_video_screens_shown(void)
    unsigned moved = 0;
 #ifdef HAVE_VIDEO_WINDOWS
    unsigned count;
-   const video_window_display_t *displays =
-      video_driver_borrow_window_displays(&count);
+   video_driver_borrow_window_displays(&count);
    /* A new list can give a display another model or size */
-   if (     displays != setting_video_screen_displays_seen
-         || count    != setting_video_screen_displays_count)
+   if (     video_driver_window_displays_taken()
+         != setting_video_screen_displays_taken)
    {
-      setting_video_screen_displays_seen  = displays;
-      setting_video_screen_displays_count = count;
+      setting_video_screen_displays_taken =
+         video_driver_window_displays_taken();
       for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
       {
-         setting_video_screen_display_shown_t row;
+         setting_video_screen_display_row_t row;
          retro_seqlatch_read(&setting_video_screen_display_box[s].seq,
                setting_video_screen_display_box[s].words, &row,
                sizeof(row));

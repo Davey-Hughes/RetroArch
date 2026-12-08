@@ -1202,6 +1202,11 @@ const video_window_display_t *video_driver_borrow_window_displays(
    return video_driver_take_window_displays(&video_driver_st, count);
 }
 
+unsigned video_driver_window_displays_taken(void)
+{
+   return video_hdr_poll.displays;
+}
+
 /* windows_failed and windows_closed: the screens in the low byte, the
  * retry or restore count of the frames they went in above it */
 #define VIDEO_WINDOWS_FAILED_TAG(count) ((int)(((count) & 0x7fffffu) << 8))

@@ -14423,6 +14423,9 @@ static void test_screen_menu_display_repr_takes_nothing(void)
    static video_window_display_t displays[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    settings_t *settings           = config_get_ptr();
+   const video_window_display_t *seen;
+   unsigned count;
+   unsigned i;
    char s[128];
    load_fixture("");
    window_test_begin();
@@ -14447,6 +14450,21 @@ static void test_screen_menu_display_repr_takes_nothing(void)
             &video_st->window_displays.published));
    menu_setting_video_screen_display_repr(1, s, sizeof(s));
    CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1920x1080)"));
+
+   /* Lists taken while the menu is shut, the last held in the slot the
+    * rows last read */
+   seen             = video_driver_borrow_window_displays(&count);
+   displays[0].dims = VIDEO_SCALE_PACK(1280, 720);
+   for (i = 0; i < 6; i++)
+   {
+      video_driver_publish_window_displays(displays, 1);
+      if (video_driver_borrow_window_displays(&count) == seen)
+         break;
+   }
+   CHECK(i < 6);
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1280x720)"));
 
    video_driver_publish_window_displays(NULL, 0);
    settings->arrays.video_screen_display[1][0] = '\0';
