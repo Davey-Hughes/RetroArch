@@ -12110,13 +12110,14 @@ static bool d3d12_windows_stocked(const d3d12_video_t *d3d12,
    const video_windows_frame_t *f = video_info->windows;
    if (!f)
       return false;
-   /* A kept window keeps its last image */
+   /* A kept window keeps its last image; one made this frame has no
+    * picks yet */
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
    {
-      if (     !(d3d12->windows.held.live & (1u << w))
-            || (f->window_keep & (1u << w)))
+      if (f->window_keep & (1u << w))
          continue;
-      if (f->window_screens[w] && d3d12->windows.win[w].picks.stocked)
+      if (     (d3d12->windows.held.live & (1u << w))
+            && f->window_screens[w] && d3d12->windows.win[w].picks.stocked)
          return true;
       drawn |= f->window_screens[w];
    }
