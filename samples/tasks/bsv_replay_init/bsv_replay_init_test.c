@@ -461,7 +461,7 @@ static void lane_record_truncates(const char *path)
    lane_done("record_truncates", NULL);
 }
 
-/* A recording never truncates a replay already there. */
+/* A name the frontend chose never truncates a replay already there. */
 static void lane_record_refuses_existing(const char *path)
 {
    void   *data = NULL;
@@ -469,7 +469,7 @@ static void lane_record_refuses_existing(const char *path)
 
    reset_counters();
    CHECK(filestream_write_file(path, "keep", 4), "write replay file");
-   movie_start_record(&input_st, (char*)path);
+   movie_start_record_notify(&input_st, (char*)path, true, NULL, NULL);
    task_queue_check();
    CHECK(!(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING),
          "recording over an existing replay");
@@ -480,6 +480,29 @@ static void lane_record_refuses_existing(const char *path)
       movie_stop(&input_st);
    filestream_delete(path);
    lane_done("record_refuses_existing", NULL);
+}
+
+/* A path given on the command line is recorded to as asked, over a
+ * file already there. */
+static void lane_record_explicit_path(const char *path)
+{
+   void   *data = NULL;
+   int64_t len  = 0;
+
+   reset_counters();
+   CHECK(filestream_write_file(path, "keep", 4), "write replay file");
+   movie_start_record(&input_st, (char*)path);
+   task_queue_check();
+   CHECK(input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING,
+         "no recording to a path given over a file there");
+   if (input_st.bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
+      movie_stop(&input_st);
+   CHECK(     filestream_read_file(path, &data, &len)
+         && !(len == 4 && !memcmp(data, "keep", 4)),
+         "the file at the path given was not recorded to");
+   free(data);
+   filestream_delete(path);
+   lane_done("record_explicit_path", NULL);
 }
 
 /* On the threaded queue, a recording started while a state load is in
@@ -1992,6 +2015,7 @@ int main(int argc, char **argv)
    lane_record_waits_for_load(path);
    lane_record_truncates(path);
    lane_record_refuses_existing(path);
+   lane_record_explicit_path(path);
 #ifdef BSV_TEST_NETPLAY
    lane_netplay();
 #endif

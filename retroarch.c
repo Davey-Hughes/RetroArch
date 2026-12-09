@@ -4632,7 +4632,7 @@ bool command_event(enum event_command cmd, void *data)
                   ? settings->uints.replay_max_keep : 0;
                rec->show_hidden_files = settings->bools.show_hidden_files;
                if (!(res = movie_start_record_notify(input_st, replay_path,
-                     command_event_record_replay_done, rec)))
+                     true, command_event_record_replay_done, rec)))
                   free(rec);
             }
          }
