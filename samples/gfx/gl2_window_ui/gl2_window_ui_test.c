@@ -47,6 +47,10 @@ static unsigned fbos_made;
 
 static video_views_picks_t   picks;
 
+/* The menu's current shader, as the main thread reads it, at each read
+ * while an own instance is swapped in */
+static unsigned own_reads, own_reads_main;
+
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
    GLsizei i;
@@ -358,9 +362,6 @@ static void test_views_in_place(void)
          "a pass that can't read in place has its views copied");
 }
 
-/* The menu's current shader, as the main thread reads it, at each read
- * while an own instance is swapped in */
-static unsigned own_reads, own_reads_main;
 static void own_read_current(void)
 {
    if (gl.shader_data != stub_glsl_own_data)
