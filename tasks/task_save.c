@@ -731,12 +731,17 @@ void content_sweep_state_temps(const char *state_path, int64_t before)
          strip = STRLEN_CONST(RAM_STATE_TMP_SUFFIX);
       else if (string_ends_with(path, ".auto" AUTO_STATE_TMP_SUFFIX))
          strip = STRLEN_CONST(AUTO_STATE_TMP_SUFFIX);
+      /* A thumbnail's, a task's or a direct shot's */
+      else if (string_ends_with(path, ".png.direct.tmp"))
+         strip = STRLEN_CONST(".png.direct.tmp");
+      else if (string_ends_with(path, ".png.tmp"))
+         strip = STRLEN_CONST(".png.tmp");
       if (     strlen(name) < base_len + strip
             || _len - strip >= PATH_MAX_LENGTH)
          continue;
       memcpy(s, path, _len - strip);
       s[_len - strip] = '\0';
-      /* Slot 0's, a numbered slot's or the .auto: not a thumbnail */
+      /* Slot 0's, a numbered slot's or the .auto */
       rest = s + (name - path) + base_len;
       if (string_is_equal(rest, ".auto"))
          rest += STRLEN_CONST(".auto");
