@@ -27701,6 +27701,58 @@ static void test_close_worker_aside_told(void)
    }
 }
 
+/* A menu or pause flush is no close or suspend: what it hands to the
+ * file's copy job (pass 0), or to its worker behind a predecessor's
+ * copy (pass 1), is not set aside; the writer writes it. */
+static void test_menu_flush_not_set_aside(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      bool main = false;
+      autosave_t *h;
+
+      if (!pass)
+      {
+         start();
+         blanked_item(srm_path, file, sizeof(file));
+         copy_rename(true);
+         CHECK(save_files_copy_held(&main) && !main && one_job(),
+               "menu_not_aside: no job");
+         wait_copy_held();
+      }
+      else
+      {
+         periodic_takeover_start(false);
+         copy_rename(true);
+         if (!(h = start_autosave(false)))
+         {
+            copy_rename(false);
+            return;
+         }
+         autosave_lock();
+         autosave_unlock();
+         wait_copy_held();
+         CHECK(retro_atomic_load_acquire_int(&h->copy_pending),
+               "menu_not_aside: no predecessor's copy under way");
+      }
+      wram[0] = 0x51;
+      event_flush_kept_save_files(true, false);
+      CHECK(     !save_item_files.files[0].aside_handed
+            && !save_item_files.files[0].handed_rec
+            && holding("cfg/recovery", image(), 12) == (pass ? 0u : 1u),
+            pass ? "menu_not_aside: set aside behind the worker's copy"
+                 : "menu_not_aside: set aside beside the job");
+      copy_rename(false);
+      if (!pass)
+         jobs_done();
+      autosave_deinit();
+      CHECK(holds(srm_path, image(), 12), "menu_not_aside: not written");
+      event_save_items_deinit();
+   }
+}
+
 /* A save a copy job refuses while it writes its image, not a state
  * load's (that waits in the job's later slot), is kept as the item's
  * stopped image, only in memory: the close while the game is saving
@@ -29605,6 +29657,7 @@ int main(void)
    test_close_join_copies();
    test_close_job_aside_told();
    test_close_worker_aside_told();
+   test_menu_flush_not_set_aside();
    test_close_job_refused();
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();

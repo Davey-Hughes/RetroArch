@@ -6242,7 +6242,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
          }
          /* Synced: the platform may end the process before the writer
           * has written it */
-         if (handed > 0 && sync && !flush && !lend && !(strict && lent_file))
+         if (     handed > 0 && sync && !flush && !kept && !lend
+               && !(strict && lent_file))
          {
             enum save_item_receipt receipt = save_item_aside_handed(set, i,
                   data, len, drop, strict ? writer : NULL);
@@ -6352,7 +6353,8 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
                NULL);
       /* Synced: the platform may end the process before the worker
        * has written it */
-      if (took && (unpaid || copy_pending) && sync && !flush && !lend)
+      if (     took && (unpaid || copy_pending)
+            && sync && !flush && !kept && !lend)
       {
          enum save_item_receipt receipt = save_item_aside_handed(set, i,
                data, len, drop, copy_pending ? r->autosave : NULL);
