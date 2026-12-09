@@ -103,6 +103,7 @@ struct lt_config
    unsigned ports, steps, sending_count, dupe_count, payload_len;
    uint32_t seed;
    enum lt_mode mode;
+   enum retro_log_level log_level; /* link_test_log_thread's */
    const struct lt_render *render; /* NULL: the picture drawn in one part */
    uint64_t grow;                  /* the frame the picture grows in, or LT_NEVER */
    bool grow_told;
@@ -111,6 +112,8 @@ struct lt_config
    bool save_in_advance;
    bool thread;
    bool thread_broken;
+   bool thread_callbacks;
+   bool log_thread;
 };
 
 struct lt_message      /* received, applied once its landing tick is passed */
@@ -200,7 +203,8 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_restart_ticks", "Ticks restart at a load and move at a reset; off|on" },
    { "link_test_extra_flags", "Every undefined port and core flag bit set; off|on" },
    { "link_test_save_in_advance", "Saves inside an advance; off|on" },
-   { "link_test_thread",      "Emulation on a thread of its own; off|on|broken" },
+   { "link_test_thread",      "Emulation on a thread of its own; off|on|broken|callbacks" },
+   { "link_test_log_thread",  "A thread of its own that logs once; off|warn|error" },
    { "link_test_mode",        "Mode; conform|nonconform|never_advance|no_progress|stale_load|"
                               "stale_save|stale_send|stale_release|release_error|"
                               "unload_error|cold_load|host_stamp" },
@@ -287,6 +291,12 @@ static retro_spsc_t lt_requests, lt_replies;
 static retro_eventcount_t lt_request_wake, lt_reply_wake;
 static unsigned long lt_trips;
 static retro_perf_tick_t lt_trip_marks, lt_trip_longest;
+
+/* link_test_log_thread: a thread of the core's own that logs one line and
+ * ends while the frontend runs other consoles, as an emulator's disc or
+ * save-flush thread does; joined at unload */
+static sthread_t *lt_log_thread;
+static unsigned long lt_log_frame;
 #endif
 
 static uint64_t lt_mix(uint64_t x)
@@ -706,15 +716,28 @@ static void lt_read_options(void)
    if ((s = lt_option("link_test_thread")) && strcmp(s, "off"))
    {
 #ifdef HAVE_THREADS
-      if (     (!strcmp(s, "on") || !strcmp(s, "broken"))
+      if (     (!strcmp(s, "on") || !strcmp(s, "broken") || !strcmp(s, "callbacks"))
             && lt_cfg.mode == LT_CONFORM && !lt_cfg.save_in_advance)
       {
-         lt_cfg.thread        = true;
-         lt_cfg.thread_broken = !strcmp(s, "broken");
+         lt_cfg.thread           = true;
+         lt_cfg.thread_broken    = !strcmp(s, "broken");
+         lt_cfg.thread_callbacks = !strcmp(s, "callbacks");
       }
       else
 #endif
          lt_fail_option("link_test_thread", s);
+   }
+   if ((s = lt_option("link_test_log_thread")) && strcmp(s, "off"))
+   {
+#ifdef HAVE_THREADS
+      if (!strcmp(s, "warn") || !strcmp(s, "error"))
+      {
+         lt_cfg.log_thread = true;
+         lt_cfg.log_level  = !strcmp(s, "warn") ? RETRO_LOG_WARN : RETRO_LOG_ERROR;
+      }
+      else
+#endif
+         lt_fail_option("link_test_log_thread", s);
    }
    lt_read_render();
 }
@@ -1530,8 +1553,10 @@ static void lt_serve(void)
 static void lt_worker(void *data)
 {
    struct lt_stand *at;
+   int16_t quiet[2 * LT_STEP_AUDIO];
    unsigned m;
    (void)data;
+   memset(quiet, 0, sizeof(quiet));
    for (;;)
    {
       lt_take(&lt_replies, &lt_reply_wake, &at, sizeof(at));
@@ -1540,12 +1565,25 @@ static void lt_worker(void *data)
       /* broken: the attach path meets this thread too */
       if (lt_cfg.thread_broken && lt_state.frame == lt_cfg.bad_frame)
          lt_link.attach(0, lt_cfg.protocol[0], lt_cfg.rate[0]);
+      /* callbacks: two of the frontend's callbacks from this thread */
+      if (lt_cfg.thread_callbacks && lt_state.frame >= lt_cfg.bad_frame)
+      {
+         lt_audio(quiet, LT_STEP_AUDIO);
+         lt_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+      }
       for (m = 0; m < lt_cfg.steps; m++)
          lt_step(m, at);
       lt_finish(at);
       lt_hand_over(NULL, NULL);
    }
    retro_eventcount_thread_cleanup();
+}
+
+static void lt_logger(void *data)
+{
+   (void)data;
+   if (lt_log)
+      lt_log(lt_cfg.log_level, "link_test: log thread: frame %lu\n", lt_log_frame);
 }
 #endif
 
@@ -1557,6 +1595,14 @@ void retro_run(void)
    bool bad  = lt_cfg.mode != LT_CONFORM && lt_state.frame >= lt_cfg.bad_frame;
    bool dupe = lt_frame_in(lt_cfg.dupes, lt_cfg.dupe_count);
    lt_ran    = true;
+#ifdef HAVE_THREADS
+   if (lt_cfg.log_thread && !lt_log_thread && lt_state.frame == lt_cfg.bad_frame)
+   {
+      lt_log_frame = (unsigned long)lt_state.frame;
+      if (!(lt_log_thread = sthread_create(lt_logger, NULL)) && lt_log)
+         lt_log(RETRO_LOG_ERROR, "link test: link_test_log_thread: no thread\n");
+   }
+#endif
    lt_input_poll();
    if (lt_state.parked.in)
    {
@@ -2053,6 +2099,11 @@ void retro_unload_game(void)
 #ifdef HAVE_THREADS
    if (lt_cfg.thread)
       lt_stop_worker();
+   if (lt_log_thread)
+   {
+      sthread_join(lt_log_thread);
+      lt_log_thread = NULL;
+   }
 #endif
    for (p = 0; p < LT_MAX_PORTS; p++)
    {
