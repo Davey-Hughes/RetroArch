@@ -377,6 +377,19 @@ static VkImage input_image;
 static bool pipe_blends[64];
 static bool pipe_constants[64];
 
+static unsigned pictures;
+static uintptr_t last_picture;
+static video_views_rect_t last_picture_rect;
+static bool picture_whole = true;
+static bool picture_nearest;
+/* The map's nearest for the headset's draws */
+static unsigned xr_nearest;
+/* Pictures drawn with views.target set, and views.stock_pipeline at
+ * each */
+static unsigned pictures_targeted;
+static VkPipeline picture_stock[2];
+static unsigned picture_alpha;
+
 /* The last picture's screen and chain; chains' final passes, and those
  * drawn again as the real one's image_drawn picks */
 static unsigned picture_screen;
@@ -1084,19 +1097,6 @@ static bool vulkan_output_retire(vulkan_output_t *output)
    memset(output, 0, sizeof(*output));
    return true;
 }
-
-static unsigned pictures;
-static uintptr_t last_picture;
-static video_views_rect_t last_picture_rect;
-static bool picture_whole = true;
-static bool picture_nearest;
-/* The map's nearest for the headset's draws */
-static unsigned xr_nearest;
-/* Pictures drawn with views.target set, and views.stock_pipeline at
- * each */
-static unsigned pictures_targeted;
-static VkPipeline picture_stock[2];
-static unsigned picture_alpha;
 
 static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       uintptr_t image_tex, const video_views_rect_t *dst,
