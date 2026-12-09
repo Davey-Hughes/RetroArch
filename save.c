@@ -2068,13 +2068,14 @@ static bool autosave_recover(autosave_t *save, char **lent,
 }
 
 /* @image, taken at @era, whose copy failed, into @h's file's held
- * file, which its lent file *@rec becomes when one is made; else the
- * lent file goes. False when that file does not hold it. */
+ * file, written synced with @sync, which its lent file *@rec becomes
+ * when one is made; else the lent file goes. False when that file does
+ * not hold it. */
 static bool autosave_hold(autosave_t *h, char **rec, const void *image,
-      size_t len, int era)
+      size_t len, int era, bool sync)
 {
    struct save_file *f = h->file;
-   if (!save_file_hold_named(f, h->path, image, len, false, true, era,
+   if (!save_file_hold_named(f, h->path, image, len, sync, true, era,
             NULL, 0, rec))
       return false;
    autosave_lent_drop(f, rec);
@@ -2100,7 +2101,7 @@ static void autosave_job_hold(autosave_t *h, bool closing)
       autosave_lent_drop(h->file, &h->final_rec);
    if (     kept
          && autosave_hold(h, rec, image, len,
-            h->held_later ? h->later_era : h->final_era))
+            h->held_later ? h->later_era : h->final_era, false))
       return;
    /* A lent file is on disk: kept, it beats only memory */
    if (closing || !kept || (rec && *rec))
@@ -2302,7 +2303,7 @@ pay:
       if (save->job && !paid && save->file)
          save->job_held = true;
       else if (!(hold && !paid && save->file
-            && autosave_hold(save, rec, image, len, era)))
+            && autosave_hold(save, rec, image, len, era, true)))
          autosave_recover(save, rec, image, len, !paid, true);
    }
    /* An item's pay that only met a copy under way failed none */

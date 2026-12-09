@@ -130,6 +130,7 @@ static void io_test_sthread_join(sthread_t *t)
 #define realloc io_test_save_realloc
 #define filestream_atomic_in_place test_atomic_in_place
 #define filestream_write_file_atomic_synced test_write_atomic_synced
+#define filestream_write_file_atomic test_write_atomic
 #ifdef HAVE_THREADS
 void test_commit_wait(retro_eventcount_t *ec, int key);
 bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
@@ -172,6 +173,9 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
    io_test_cas((p), (expected), (desired))
 #endif
 #include "save_io_stubs.h"
+#undef filestream_write_file_atomic
+bool filestream_write_file_atomic(const char *path, const void *data,
+      int64_t size);
 #ifdef HAVE_THREADS
 #undef sthread_create
 #endif
@@ -1108,6 +1112,21 @@ bool test_write_atomic_synced(const char *path, const void *data,
       return ok;
    }
    return filestream_write_file_atomic_synced(path, data, size);
+}
+
+#ifdef HAVE_THREADS
+static uintptr_t main_thread_id;
+/* save.c's unsynced writes on a thread other than the main one */
+static retro_atomic_int_t worker_unsynced = RETRO_ATOMIC_INT_INITIALIZER(0);
+#endif
+
+bool test_write_atomic(const char *path, const void *data, int64_t size)
+{
+#ifdef HAVE_THREADS
+   if (sthread_get_current_thread_id() != main_thread_id)
+      retro_atomic_fetch_add_int(&worker_unsynced, 1);
+#endif
+   return filestream_write_file_atomic(path, data, size);
 }
 
 static int syncs(void)
@@ -24228,6 +24247,7 @@ static void test_worker_held(void)
          memset(iram, 0, sizeof(iram));
          memset(card, 0, sizeof(card));
       }
+      retro_atomic_store_release_int(&worker_unsynced, 0);
       block_copies(true);
       for (k = 1; k < 4; k++)
       {
@@ -24253,6 +24273,9 @@ static void test_worker_held(void)
                ? "worker_held: not held, or not named"
                : "worker_held: piled up, or named again");
       }
+      /* The held file stands in for the synced lent file it drops */
+      CHECK(!retro_atomic_load_acquire_int(&worker_unsynced),
+            "worker_held: the held file rewritten unsynced");
       block_copies(false);
       wram[0] = 9;
       save_unsynced();
@@ -29029,6 +29052,7 @@ int main(void)
 #ifdef HAVE_THREADS
    if (!retro_eventcount_init(&wait_ec))
       return 2;
+   main_thread_id = sthread_get_current_thread_id();
 #endif
    strlcpy(cwd, ".", sizeof(cwd));
    path_resolve_realpath(cwd, sizeof(cwd), false);
