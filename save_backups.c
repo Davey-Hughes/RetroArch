@@ -3181,7 +3181,24 @@ bool save_backups_note_folders(const char *configured, const char *used,
          || !save_folders_same(last->v[SAVE_FOLDERS_SAVES], saves)
          || !save_folders_same(last->v[SAVE_FOLDERS_STATES], sroot))
    {
-      if ((e = save_folders_add(&l)))
+      /* Roots seen before move to the end rather than repeat */
+      for (i = l.n; i-- > 0; )
+         if (     (   l.e[i].v[SAVE_FOLDERS_SAVES]
+                   || l.e[i].v[SAVE_FOLDERS_STATES])
+               && save_folders_same(l.e[i].v[SAVE_FOLDERS_SAVES], saves)
+               && save_folders_same(l.e[i].v[SAVE_FOLDERS_STATES], sroot))
+            break;
+      if (i != (size_t)-1)
+      {
+         struct save_folders_entry seen = l.e[i];
+         memmove(&l.e[i], &l.e[i + 1], (l.n - i - 1) * sizeof(*l.e));
+         e  = &l.e[l.n - 1];
+         *e = seen;
+         free(e->v[SAVE_FOLDERS_LAST_SEEN]);
+         e->v[SAVE_FOLDERS_LAST_SEEN] = strdup(stamp);
+         changed = true;
+      }
+      else if ((e = save_folders_add(&l)))
       {
          e->v[SAVE_FOLDERS_SAVES]      = strdup(saves ? saves : "");
          e->v[SAVE_FOLDERS_STATES]     = strdup(sroot ? sroot : "");

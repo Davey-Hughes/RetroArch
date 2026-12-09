@@ -3494,6 +3494,32 @@ static void folders_old_roots(void)
    filestream_delete(list);
 }
 
+/* Roots alternating between two sets keep an entry each, the one in
+ * use last */
+static void folders_alternate(void)
+{
+   unsigned k;
+   struct string_list *l;
+   const char *list = ROOT "/config/" SAVE_BACKUPS_FOLDERS_FILE;
+   filestream_delete(list);
+   set_time(10, 0, 0);
+   for (k = 0; k < 5; k++)
+   {
+      save_backups_set_roots((k & 1) ? ROOT "/other" : ROOT "/saves",
+            ROOT "/states", ROOT "/roms", ROOT "/system", ROOT "/config",
+            ROOT "/appdata", "Snes9x");
+      CHECK(save_backups_note_folders(NULL, NULL, false, false));
+   }
+   CHECK(count_of(list, "\"saves\": ") == 2);
+   l = save_backups_old_roots(false);
+   CHECK(l && l->size == 1 && string_is_equal(l->elems[0].data,
+         ROOT "/other"));
+   if (l)
+      string_list_free(l);
+   filestream_delete(list);
+   roots();
+}
+
 /* A save_folders.json that does not read whole is moved aside, never
  * written over: its entries stay, a second one beside the first. */
 static void save_folders_corrupt_kept(void)
@@ -4267,6 +4293,7 @@ int main(void)
    backup_no_time();
    folders_list();
    folders_old_roots();
+   folders_alternate();
    save_folders_corrupt_kept();
    device_tag();
    device_tag_adopted();
