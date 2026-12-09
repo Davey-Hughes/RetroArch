@@ -66,6 +66,9 @@ static fake_chain_t clone_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static const video_views_picks_t t_no_picks = { 0, 0 };
 
+/* The preset a map lends for a file; never read */
+static const char t_own_preset = 0;
+
 /* The arrange step's inputs: the core's screens, the user's store for
  * this core and the global values, resolved as the frame resolves them */
 typedef struct
@@ -3040,8 +3043,6 @@ static void t_three_set(video_views_map_t *map, video_views_layout_t *l,
 }
 
 /* Screen @s takes the file in @slot at @gen. */
-/* The preset a map lends for a file; never read */
-static const char t_own_preset = 0;
 
 static void t_own(video_views_map_t *map, unsigned s, unsigned slot, int gen)
 {
