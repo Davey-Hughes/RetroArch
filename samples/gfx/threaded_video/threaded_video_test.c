@@ -148,6 +148,12 @@ static bool                      imglane_sync_out[IMGLANE_SYNCS];
 static retro_atomic_int_t        imglane_synced;
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
+/* scrsh_hold: which loads' task-thread steps wait */
+enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3,
+   /* on the video thread: a screen load's begin, a frame */
+   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8 };
+
 /* A pass whose stages compile, so the passes compiled ahead are
  * offered */
 static const char scrsh_pass[] =
@@ -167,6 +173,8 @@ static const char scrsh_pass[] =
 static int scrsh_begun_from;
 
 static int scrsh_main_done_from;
+
+static int scrsh_alive_gen;
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -16735,12 +16743,6 @@ static void lane_movie_ring(void)
 /*   table, the main load's first.                                     */
 /* ------------------------------------------------------------------ */
 
-enum { SCRSH_A = 0, SCRSH_B, SCRSH_MAIN, SCRSH_PASS, SCRSH_FILES };
-/* scrsh_hold: which loads' task-thread steps wait */
-enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3,
-   /* on the video thread: a screen load's begin, a frame */
-   SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8 };
-
 static video_driver_t      scrsh_driver;
 static video_driver_t     *scrsh_saved_video;
 static unsigned            scrsh_saved_presets;
@@ -17847,8 +17849,6 @@ static void lane_screen_shader_posted(void)
             "posted; with the ring full asked again; refused or with "
             "no ring failed once)\n");
 }
-
-static int scrsh_alive_gen;
 
 static bool scrsh_alive_gone(void)
 {
