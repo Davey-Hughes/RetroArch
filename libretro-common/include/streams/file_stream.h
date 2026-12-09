@@ -351,8 +351,8 @@ bool filestream_write_file(const char *path, const void *data, int64_t size);
  * \c false if there was an error, in which case no temporary file
  * remains and \c path is left as it was, unless the moved-aside copy
  * could not be put back: then \c path is absent, its old contents are
- * under the aside name and the new ones were deleted with the
- * temporary file.
+ * under the aside name and the new ones are left in the temporary
+ * file, \c path with ".tmp" appended.
  */
 bool filestream_write_file_atomic(const char *path, const void *data, int64_t size);
 

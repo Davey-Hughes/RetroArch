@@ -2719,10 +2719,15 @@ static int filestream_rename_atomic(const char *old_path,
    return filestream_rename(old_path, new_path);
 }
 
-/* @temp_path is @path's temporary file, as its writer named it */
+/* @temp_path is @path's temporary file, as its writer named it.  With
+ * @drop_temp, a temporary that is not renamed into place is deleted,
+ * unless the old file could not be put back either: then it holds the
+ * only copy of the new contents. */
 static int filestream_finish_atomic_internal(const char *path,
-      const char *temp_path, bool ok, bool sync)
+      const char *temp_path, bool ok, bool sync, bool drop_temp)
 {
+   int ret = 1;
+
    if (!path || !*path || !temp_path || !*temp_path)
       return -1;
 
@@ -2744,7 +2749,6 @@ static int filestream_finish_atomic_internal(const char *path,
    if (filestream_rename_cb)
    {
       char *aside = filestream_aside_name(path);
-      int   ret   = 1;
 
       if (aside)
       {
@@ -2755,15 +2759,16 @@ static int filestream_finish_atomic_internal(const char *path,
                filestream_delete(aside);
                ret = 0;
             }
-            else
-               filestream_rename(aside, path);
+            else if (filestream_rename(aside, path) != 0)
+               drop_temp = false;
          }
          free(aside);
       }
-      return ret;
    }
 
-   return 1;
+   if (ret == 1 && drop_temp)
+      filestream_delete(temp_path);
+   return ret;
 }
 
 static int filestream_finish_atomic_suffix_internal(const char *path,
@@ -2775,7 +2780,8 @@ static int filestream_finish_atomic_suffix_internal(const char *path,
    if (     !path || !*path
          || !(temp_path = filestream_atomic_temp_path_suffix(path, suffix)))
       return -1;
-   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync);
+   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync,
+         false);
    free(temp_path);
    return ret;
 }
@@ -2783,7 +2789,8 @@ static int filestream_finish_atomic_suffix_internal(const char *path,
 int filestream_finish_atomic_temp(const char *path, const char *temp_path,
       bool ok)
 {
-   return filestream_finish_atomic_internal(path, temp_path, ok, false);
+   return filestream_finish_atomic_internal(path, temp_path, ok, false,
+         false);
 }
 
 static int filestream_finish_atomic_synced_internal(const char *path,
@@ -2808,7 +2815,7 @@ static int filestream_finish_atomic_synced_internal(const char *path,
    }
 
    if ((ret = filestream_finish_atomic_internal(path, temp_path, ok,
-               true)) == 0)
+               true, false)) == 0)
       filestream_sync_parent(path);
    free(temp_path);
    return ret;
@@ -2887,12 +2894,8 @@ static bool filestream_write_file_atomic_internal(const char *path,
       ok = false;
    if (in_place)
       return ok;
-   ret = filestream_finish_atomic_internal(path, temp_path, ok, sync);
-
-   /* Written but not renamed into place */
-   if (ret == 1)
-      filestream_delete(temp_path);
-   else if (ret == 0 && sync)
+   if ((ret = filestream_finish_atomic_internal(path, temp_path, ok, sync,
+               true)) == 0 && sync)
       filestream_sync_parent(path);
    free(temp_path);
    return ret == 0;

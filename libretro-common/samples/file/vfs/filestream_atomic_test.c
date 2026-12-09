@@ -7,8 +7,8 @@
  *                           copy already there is left untouched and
  *                           the next free aside name is used.
  *   rename_cb_put_back_fails - the old file cannot be put back either:
- *                           it is left under the aside name and the
- *                           new contents are not.
+ *                           it is left under the aside name, and the
+ *                           new contents in the temporary file.
  *   rename_cb_aside_name  - the target is moved to the first free one
  *                           of "<target>.prev", "<target>.2.prev" ...
  *   windows_locked_rename - (Windows) a target held open without
@@ -521,7 +521,8 @@ static void lane_rename_cb_put_back_fails(void)
    CHECK(!exists(TARGET), "a failed put-back left a file at the target");
    CHECK(content_is(ASIDE, "old"),
          "a failed put-back did not leave the old file under its aside name");
-   CHECK(!exists(TEMP), "a failed put-back kept the new contents");
+   CHECK(content_is(TEMP, "new"),
+         "a failed put-back deleted the new contents");
 
    clean();
    put(TARGET, "old");
