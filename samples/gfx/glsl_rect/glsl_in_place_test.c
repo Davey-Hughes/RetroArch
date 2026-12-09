@@ -29,6 +29,9 @@
 #include <EGL/egl.h>
 #endif
 
+/* What a pass's file reads as, for a preset of files; NULL none */
+static const char *file_source;
+
 /* The frontend shader_glsl.c refers to */
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
@@ -63,8 +66,6 @@ enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
       bool *is_preset) { (void)ext; *is_preset = false; return RARCH_SHADER_GLSL; }
 bool video_shader_load_preset_into_shader(const char *path,
       struct video_shader *shader) { (void)path; (void)shader; return false; }
-/* What a pass's file reads as, for a preset of files; NULL none */
-static const char *file_source;
 bool video_shader_source_read(const char *path, char **buf, int64_t *len)
 {
    (void)path;
