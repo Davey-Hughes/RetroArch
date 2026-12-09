@@ -57,12 +57,39 @@ typedef struct fake_chain
    int id;
 } fake_chain_t;
 
+typedef struct fake_drv
+{
+   int stock_made, stock_fail, synced;
+   int synced_other;   /* synced chains that are no preset's */
+   int made, retired, retire_refuses, make_fails;
+   int chains_retired, chain_refuses, last_nearest;
+   /* Own and image chains retired and pending ones freed; the last
+    * one, and its generation when retired */
+   int own_refuses, own_retired, own_freed, own_last_gen;
+   fake_chain_t *own_last;
+   /* Clones of a template tried, whether they fail, the last template */
+   int own_cloned, clone_fails;
+   fake_chain_t *clone_tpl;
+   /* Image chains made from the main preset: tries, the last one's xr,
+    * and whether they fail */
+   int image_made, image_last_xr, image_fails;
+   /* A retired chain's slot and generation (0: none) still held */
+   int held_slot, held_gen;
+   /* Templates built in the frame, whether they fail or can't be
+    * drawn, whether the driver runs no file, and the generations
+    * named */
+   int own_made, own_make_fails, undrawable, refuses_own;
+   int own_named[RETRO_VIDEO_SCREENS_MAX];
+} fake_drv_t;
+
 static fake_chain_t own_objs[RETRO_VIDEO_VIEWS_MAX];
 static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static const video_views_map_t *fake_map;
 
 static fake_chain_t clone_objs[RETRO_VIDEO_SCREENS_MAX];
+
+static fake_chain_t t_made_obj;
 
 static const video_views_picks_t t_no_picks = { 0, 0 };
 
@@ -82,6 +109,53 @@ typedef struct
    bool images;
    bool turned;
 } t_arrange_t;
+
+/* The own-chain bookkeeping of the instantiations above that keep own
+ * chains */
+typedef struct t_own_fns
+{
+   const char *name;
+   unsigned (*placed)(const video_views_layout_t *layout, bool image);
+   unsigned (*take)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned placed, unsigned images_placed);
+   bool (*settle)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, unsigned placed, unsigned images_wanted,
+         unsigned images_placed, video_views_own_tally_t *tally);
+   void (*release)(fake_drv_t *d, video_views_own_t *own,
+         const video_views_map_t *map, video_views_own_tally_t *tally);
+   void (*load_built)(video_views_own_t *own, fake_chain_t *chain,
+         unsigned slot, int gen, bool nearest, bool image, bool xr);
+   void (*load_failed)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *chain, unsigned slot, int gen);
+   unsigned (*imaged)(const video_views_layout_t *layout,
+         const video_views_map_t *map, bool all_areas, unsigned dims,
+         const video_views_picks_t *picks, fake_chain_t **chains,
+         video_views_rect_t *rects);
+   bool (*image_build)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, bool xr);
+   bool (*pick)(fake_drv_t *d, video_views_chains_t *set,
+         const video_views_map_t *map, const video_views_layout_t *layout,
+         bool game_stock, bool all_areas, unsigned dims,
+         fake_chain_t **chains, video_views_rect_t *rects,
+         video_views_picks_t *picks);
+   void (*templates)(fake_drv_t *d, video_views_own_t *own,
+         const video_views_map_t *map, video_views_own_tally_t *tally);
+   bool (*template_built)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *tpl, unsigned slot, int gen);
+   bool (*finalize)(fake_drv_t *d, video_views_own_t *own,
+         fake_chain_t *tpl, unsigned slot, int gen, bool drawable);
+   void (*settle_templates)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set, const video_views_map_t *map,
+         unsigned wanted, unsigned placed, unsigned images_wanted,
+         unsigned images_placed);
+   void (*clear)(fake_drv_t *d, video_views_own_t *own,
+         video_views_chains_t *set);
+   bool at_draw;
+   bool held;   /* VV_OWN_HELD bound */
+} t_own_fns_t;
 
 static fake_chain_t t_own_objs[8];
 
@@ -2642,31 +2716,6 @@ typedef struct fake_target
    int made;
 } fake_target_t;
 
-typedef struct fake_drv
-{
-   int stock_made, stock_fail, synced;
-   int synced_other;   /* synced chains that are no preset's */
-   int made, retired, retire_refuses, make_fails;
-   int chains_retired, chain_refuses, last_nearest;
-   /* Own and image chains retired and pending ones freed; the last
-    * one, and its generation when retired */
-   int own_refuses, own_retired, own_freed, own_last_gen;
-   fake_chain_t *own_last;
-   /* Clones of a template tried, whether they fail, the last template */
-   int own_cloned, clone_fails;
-   fake_chain_t *clone_tpl;
-   /* Image chains made from the main preset: tries, the last one's xr,
-    * and whether they fail */
-   int image_made, image_last_xr, image_fails;
-   /* A retired chain's slot and generation (0: none) still held */
-   int held_slot, held_gen;
-   /* Templates built in the frame, whether they fail or can't be
-    * drawn, whether the driver runs no file, and the generations
-    * named */
-   int own_made, own_make_fails, undrawable, refuses_own;
-   int own_named[RETRO_VIDEO_SCREENS_MAX];
-} fake_drv_t;
-
 typedef struct fake_ctx
 {
    int tag;
@@ -2862,8 +2911,6 @@ static fake_chain_t *fake_own_clone(fake_drv_t *d, fake_chain_t *tpl)
       return NULL;
    return &clone_objs[d->own_cloned++ % RETRO_VIDEO_SCREENS_MAX];
 }
-
-static fake_chain_t t_made_obj;
 
 static fake_chain_t *fake_own_make(fake_drv_t *d,
       const struct video_shader *preset, bool *drawable)
@@ -6940,53 +6987,6 @@ static void test_touch_point_inset_rotated(void)
    CHECK(video_views_touch_point(&t, 11059, 24575, &x, &y));
    CHECK(x == top_x && y == top_y);
 }
-
-/* The own-chain bookkeeping of the instantiations above that keep own
- * chains */
-typedef struct t_own_fns
-{
-   const char *name;
-   unsigned (*placed)(const video_views_layout_t *layout, bool image);
-   unsigned (*take)(fake_drv_t *d, video_views_own_t *own,
-         video_views_chains_t *set, const video_views_map_t *map,
-         unsigned placed, unsigned images_placed);
-   bool (*settle)(fake_drv_t *d, video_views_own_t *own,
-         video_views_chains_t *set, const video_views_map_t *map,
-         unsigned wanted, unsigned placed, unsigned images_wanted,
-         unsigned images_placed, video_views_own_tally_t *tally);
-   void (*release)(fake_drv_t *d, video_views_own_t *own,
-         const video_views_map_t *map, video_views_own_tally_t *tally);
-   void (*load_built)(video_views_own_t *own, fake_chain_t *chain,
-         unsigned slot, int gen, bool nearest, bool image, bool xr);
-   void (*load_failed)(fake_drv_t *d, video_views_own_t *own,
-         fake_chain_t *chain, unsigned slot, int gen);
-   unsigned (*imaged)(const video_views_layout_t *layout,
-         const video_views_map_t *map, bool all_areas, unsigned dims,
-         const video_views_picks_t *picks, fake_chain_t **chains,
-         video_views_rect_t *rects);
-   bool (*image_build)(fake_drv_t *d, video_views_own_t *own,
-         video_views_chains_t *set, const video_views_map_t *map,
-         unsigned wanted, bool xr);
-   bool (*pick)(fake_drv_t *d, video_views_chains_t *set,
-         const video_views_map_t *map, const video_views_layout_t *layout,
-         bool game_stock, bool all_areas, unsigned dims,
-         fake_chain_t **chains, video_views_rect_t *rects,
-         video_views_picks_t *picks);
-   void (*templates)(fake_drv_t *d, video_views_own_t *own,
-         const video_views_map_t *map, video_views_own_tally_t *tally);
-   bool (*template_built)(fake_drv_t *d, video_views_own_t *own,
-         fake_chain_t *tpl, unsigned slot, int gen);
-   bool (*finalize)(fake_drv_t *d, video_views_own_t *own,
-         fake_chain_t *tpl, unsigned slot, int gen, bool drawable);
-   void (*settle_templates)(fake_drv_t *d, video_views_own_t *own,
-         video_views_chains_t *set, const video_views_map_t *map,
-         unsigned wanted, unsigned placed, unsigned images_wanted,
-         unsigned images_placed);
-   void (*clear)(fake_drv_t *d, video_views_own_t *own,
-         video_views_chains_t *set);
-   bool at_draw;
-   bool held;   /* VV_OWN_HELD bound */
-} t_own_fns_t;
 
 static const t_own_fns_t t_own_fns[2] = {
    { "fake", fake_vv_own_placed, fake_vv_own_take, fake_vv_own_settle,
