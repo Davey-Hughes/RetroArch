@@ -99,6 +99,8 @@ typedef d3d11_video_t d3d12_video_t;
 static struct resource resources[256];
 static unsigned created;
 
+static int test_rotation;
+
 static void clear(struct context *ctx, struct resource *r, const float *color, ...)
 {
    unsigned i;
@@ -148,7 +150,6 @@ static void release_texture(d3d11_texture_t *t)
 /* D3D12's takes the driver too, to wait for frames in flight */
 #define d3d12_release_texture(d, t) release_texture(t)
 static unsigned glslang_format_to_dxgi(unsigned format) { return format; }
-static int test_rotation;
 static int video_driver_get_rotation_snapshot(void) { return test_rotation; }
 
 static void d3d12_generate_mipmaps(struct context *cmd,
