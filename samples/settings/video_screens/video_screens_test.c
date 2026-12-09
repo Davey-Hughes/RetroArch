@@ -138,6 +138,10 @@ static char generated_path[2048];
       } \
    } while (0)
 
+/* Two monitors, RetroArch's first, in place of the list a test found */
+static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
+static unsigned screens_test_kept_count;
+
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
       unsigned capacity)
@@ -7255,10 +7259,6 @@ static void screens_test_map(struct retro_video_views *map,
    screens[1].state = state;
    map->num_screens = 2;
 }
-
-/* Two monitors, RetroArch's first, in place of the list a test found */
-static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
-static unsigned screens_test_kept_count;
 
 static void screens_test_monitors(void)
 {
