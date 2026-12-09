@@ -6,10 +6,11 @@
  * filesystems do - rename onto an existing name fails with EEXIST -
  * and to count every call.
  *
- * vfs_rename_replace_test_3ds and _wiiu (-DRENAME_REPLACES) run the
- * same lanes on a VFS compiled with -D_3DS or -DWIIU, whose rename()
- * may replace an existing name (libctru's deletes it first), so the
- * wrapped rename replaces one; those look for a free aside name first.
+ * vfs_rename_replace_test_3ds, _wiiu and _ps2 (-DRENAME_REPLACES) run
+ * the same lanes on a VFS compiled with -D_3DS, -DWIIU or -DPS2, whose
+ * rename() may replace an existing name (libctru's deletes it first,
+ * PFS on a PS2 hard disk replaces it), so the wrapped rename replaces
+ * one; those look for a free aside name first.
  *
  * What these lanes pin, through filestream_write_file_atomic():
  *

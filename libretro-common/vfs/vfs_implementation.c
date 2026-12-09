@@ -4693,12 +4693,14 @@ static int retro_vfs_file_rename_flags(const char *old_path,
    }
 #elif defined(_3DS) || defined(PS2) || defined(WIIU) || defined(GEKKO) || defined(__PSL1GHT__) || defined(__PS3__) || defined(SWITCH)
    /* The filesystems here refuse to rename onto an existing entry -
-    * FS on 3DS and Switch, FatFs behind bdmfs_fatfs on PS2, libfat
+    * FS on 3DS and Switch, FatFs behind bdmfs_fatfs on PS2's USB
+    * drives, libfat
     * on Wii and GameCube, LV2's sys_fs_rename on PS3 - and libnx,
     * ps2sdk, libfat and PSL1GHT pass that refusal through, while libctru
     * clears the way by deleting the destination first, leaving
     * nothing on disk until the rename lands.  Wii U's FSRename()
-    * is taken to behave the same way.  So when a destination is in
+    * is taken to behave the same way, and PFS on a PS2 hard disk
+    * replaces the destination too.  So when a destination is in
     * the way, move it aside before calling rename() at all: it is
     * removed only once its replacement is in place, and put back
     * if the replacement cannot be. */
@@ -4718,9 +4720,9 @@ static int retro_vfs_file_rename_flags(const char *old_path,
          return -1;
 
       ret = -1;
-#if defined(_3DS) || defined(WIIU)
-      /* libctru's rename() would delete a file at the aside name, and
-       * Wii U's FSRename() is not known to refuse one */
+#if defined(_3DS) || defined(WIIU) || defined(PS2)
+      /* libctru's rename() and PFS would delete a file at the aside
+       * name, and Wii U's FSRename() is not known to refuse one */
       if (     rename_aside_free(aside, _len)
             && rename(new_path, aside) == 0)
 #else
