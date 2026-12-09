@@ -3753,6 +3753,8 @@ static autosave_t *autosave_main_write_handle(autosave_t *handle)
    if (!handle || autosave_quitting(handle))
       return NULL;
    retro_atomic_fetch_add_seq_cst_int(&handle->main_gen, 1);
+   /* An item's snapshot is no longer its newest image */
+   handle->snapshot_last = false;
    /* Under way, or a state load's image, which is never dropped */
    if (     retro_atomic_load_seq_cst_int(&handle->committing)
          || ((retro_atomic_load_acquire_int(&handle->flush[0])

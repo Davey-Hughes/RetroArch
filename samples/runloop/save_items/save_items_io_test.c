@@ -13333,6 +13333,48 @@ static void test_settle_handed_finished(void)
    settle_end();
 }
 
+/* A settled copy the worker wrote, then a newer image the main thread
+ * wrote itself: a check answered by the generation leaves that copy
+ * older than the file, so a state load mid-save puts back the newer
+ * image and the next save keeps it. */
+static void test_settle_main_write_newer(void)
+{
+   unsigned char s2[12];
+   autosave_t *h;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   settle_change(1);
+   capture(h);
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   wait_worker_done(h);
+   CHECK(holds(srm_path, image(), 12),
+         "settle_main_write_newer: the settled copy not written");
+   settle_change(2);
+   memcpy(s2, image(), sizeof(s2));
+   CHECK(save_files() && holds(srm_path, s2, 12),
+         "settle_main_write_newer: the save of the files not written");
+   capture(h);
+   snapshot_ready = false;
+   settle_change(3);
+   event_save_items_back_begin(true);
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   event_save_items_back_take();
+   /* retro_unserialize() */
+   settle_change(0x40);
+   event_save_items_back_put(true);
+   CHECK(!memcmp(image(), s2, sizeof(s2)),
+         "settle_main_write_newer: the older copy put back");
+   wait_worker_done(h);
+   snapshot_ready = true;
+   save_files();
+   wait_worker_done(h);
+   CHECK(holds(srm_path, s2, 12),
+         "settle_main_write_newer: the older copy written over the newer");
+   settle_end();
+}
+
 /* The checks while a kept flush is written: a generation item's fill
  * reads nothing the worker's put writes. */
 static void test_fill_beside_flush(void)
@@ -29140,6 +29182,7 @@ int main(void)
    test_settle_cap_then_close();
    test_settle_cap_orphan();
    test_settle_handed_finished();
+   test_settle_main_write_newer();
    test_settle_cap_saved_unchanged();
    test_settle_restart_torn_file();
    test_settle_restart_on_missed();
