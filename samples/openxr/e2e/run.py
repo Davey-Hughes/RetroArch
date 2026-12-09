@@ -8208,7 +8208,7 @@ CASES = [
      'settings': {'menu_driver': 'rgui', 'menu_pause_libretro': 'false'},
      'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': MENU_RESIZE,
      'check': check_menu_resize},
-    # Vulkan replays an inset's chain once for each eye.
+    # A repeat frame draws a mono inset over a stereo screen in both eyes.
     {'name': 'menu-resize-inset', 'map': '3ds',
      'options': {'video_views_test_screens': 'over'},
      'settings': {'menu_driver': 'rgui'},
