@@ -76,6 +76,8 @@ typedef struct
    bool turned;
 } t_arrange_t;
 
+static fake_chain_t t_own_objs[8];
+
 static void test_screen_defaults(void)
 {
    video_screen_xr_t screens[RETRO_VIDEO_VIEWS_MAX + 1];
@@ -6996,8 +6998,6 @@ static const t_own_fns_t t_own_fns[2] = {
      atdraw_vv_own_template_built, atdraw_vv_own_finalize,
      atdraw_vv_own_settle_templates, atdraw_vv_own_clear, true, false }
 };
-
-static fake_chain_t t_own_objs[8];
 
 /* Views 0 and 1 on screens 0 and 1, both files: slot 0 at generation 3
  * and slot 1 at 2 */
