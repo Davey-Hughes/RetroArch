@@ -52,6 +52,14 @@ static struct retro_video_screen_image t_dsl_image;
 static struct retro_video_view   t_full_views[2];
 static struct retro_video_screen t_full_screens[3];
 
+typedef struct fake_chain
+{
+   int id;
+} fake_chain_t;
+
+static fake_chain_t own_objs[RETRO_VIDEO_VIEWS_MAX];
+static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
+
 static const video_views_map_t *fake_map;
 
 /* The arrange step's inputs: the core's screens, the user's store for
@@ -2618,11 +2626,6 @@ static void test_blend(void)
 
 /* ---- the compositor, instantiated over fakes ---- */
 
-typedef struct fake_chain
-{
-   int id;
-} fake_chain_t;
-
 typedef struct fake_target
 {
    int made;
@@ -2675,8 +2678,6 @@ static struct
 static int num_draws;
 /* Presets' first, then stock */
 static fake_chain_t chain_objs[RETRO_VIDEO_VIEWS_MAX * 2];
-static fake_chain_t own_objs[RETRO_VIDEO_VIEWS_MAX];
-static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static void *fake_stock(fake_drv_t *d, bool nearest)
 {
