@@ -1934,12 +1934,6 @@ static void save_items_resolve_set(save_items_set_t *set,
    free(buf);
 }
 
-void save_items_resolve(const struct save_items_paths *paths)
-{
-   if (save_items_st.current)
-      save_items_resolve_set(save_items_st.current, paths);
-}
-
 static size_t RETRO_CALLCONV save_items_get_path(unsigned item,
       char *buf, size_t len)
 {

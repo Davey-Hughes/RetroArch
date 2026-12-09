@@ -669,11 +669,6 @@ static void test_naming(void)
    assert(!strcmp(tiny, "/saves/"));
    assert(fi.get_path(1, tiny, sizeof(tiny)) == 0);
 
-   /* Re-resolved after the names move (netplay's .netplay dir). */
-   p.savefile_dir = "/saves/.netplay";
-   save_items_resolve(&p);
-   assert(!strcmp(cur()->items[0].path, "/saves/.netplay/core/card1.mcd"));
-
    save_items_clear();
    assert(fi.get_path(0, tiny, sizeof(tiny)) == 0);
 }
@@ -778,11 +773,6 @@ static void test_legacy_names(void)
    assert(!strcmp(it->legacy[1], "/saves/Game.v1.2.old"));
    assert(!it->legacy[2]);
    assert(!cur()->items[1].legacy);
-
-   /* They move with the path. */
-   p.savefile = "/saves/.netplay/Game.v1.2.srm";
-   save_items_resolve(&p);
-   assert(!strcmp(it->legacy[0], "/saves/.netplay/Game.v1.2.sav"));
 
    save_items_clear();
 }

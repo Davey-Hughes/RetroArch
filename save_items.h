@@ -218,8 +218,6 @@ bool save_items_register(const struct retro_save_interface *iface,
  * with the legacy memories the core reports now (@live, by memory
  * type), and left out as at the call. True when it was. */
 bool save_items_check_reported(unsigned i, const bool *live);
-/* Names every item of the current set again. */
-void save_items_resolve(const struct save_items_paths *paths);
 
 void save_items_drop_previous(void);
 
