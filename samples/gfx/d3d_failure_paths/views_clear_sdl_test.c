@@ -41,6 +41,8 @@ typedef struct
    SDL_Surface *screen;
 } sdl_video_t;
 
+static video_views_picks_t picks;
+
 /* Each placement filled with its view's number plus one */
 static void sdl_vv_draw_placements(sdl_video_t *vid,
       const struct sdl_views_draw *d, const video_views_layout_t *layout,
@@ -70,7 +72,6 @@ static unsigned failures;
 #define W 16
 #define H 8
 static uint32_t buf_a[W * H], buf_b[W * H], canvas_px[W * H];
-static video_views_picks_t picks;
 
 static uint32_t at(const uint32_t *p, int x, int y) { return p[y * W + x]; }
 
