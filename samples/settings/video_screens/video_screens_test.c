@@ -150,6 +150,8 @@ static bool window_test_saved_images;
 
 static uint32_t screens_test_dsi_pixels[48 * 32];
 
+static char images_test_untouched;
+
 /* Two monitors, RetroArch's first, in place of the list a test found */
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
@@ -5510,8 +5512,6 @@ static void images_test_begin(void)
    window_test_driver.views_images     = true;
    video_state_get_ptr()->views_images = true;
 }
-
-static char images_test_untouched;
 
 /* GET_VIDEO_SCREEN_BUFFER, with data and pitch set to a marker first */
 static bool images_test_get(struct retro_video_screen_buffer *buf,
