@@ -66,6 +66,25 @@ static int      live_objects;
 
 static unsigned fence_waits, submits, lut_copies, lut_reads;
 
+/* The final pass drawn again in a frame, as an image screen is in both
+ * stereo areas of the main window and of its own: with its sizes in its
+ * UBO each draw binds a set of its own holding its sizes, never writing
+ * a set bound earlier in the frame, until none is left and it binds the
+ * first draw's; the next frame's sets are not this one's, and a second
+ * first draw in a frame hands none out again. With the
+ * sizes in push constants, or the sets not made, it binds the first
+ * draw's and makes nothing more. Teardown frees what was made. */
+static VkDescriptorSet again_bound[8];
+static unsigned again_num_bound, again_rewrites, again_pools;
+static struct { VkDescriptorSet set; VkBuffer buffer; VkDeviceSize offset; }
+   again_ubo_writes[32];
+static unsigned again_num_ubo_writes;
+static struct { VkBuffer buffer; uint8_t *memory; } again_memory[8];
+static unsigned again_num_memory;
+static struct { VkDescriptorSet set; uint32_t binding; VkImageView view; }
+   again_views[64];
+static unsigned again_num_views;
+
 MOCK_CREATE(mock_create_buffer,  VkBufferCreateInfo,  VkBuffer)
 MOCK_DESTROY(mock_destroy_buffer, VkBuffer)
 MOCK_CREATE(mock_create_sampler, VkSamplerCreateInfo, VkSampler)
@@ -843,25 +862,6 @@ static void test_lent_create_failed(
    CHECK(live_objects == objects, "a failed lent create left %d Vulkan "
          "objects", live_objects - objects);
 }
-
-/* The final pass drawn again in a frame, as an image screen is in both
- * stereo areas of the main window and of its own: with its sizes in its
- * UBO each draw binds a set of its own holding its sizes, never writing
- * a set bound earlier in the frame, until none is left and it binds the
- * first draw's; the next frame's sets are not this one's, and a second
- * first draw in a frame hands none out again. With the
- * sizes in push constants, or the sets not made, it binds the first
- * draw's and makes nothing more. Teardown frees what was made. */
-static VkDescriptorSet again_bound[8];
-static unsigned again_num_bound, again_rewrites, again_pools;
-static struct { VkDescriptorSet set; VkBuffer buffer; VkDeviceSize offset; }
-   again_ubo_writes[32];
-static unsigned again_num_ubo_writes;
-static struct { VkBuffer buffer; uint8_t *memory; } again_memory[8];
-static unsigned again_num_memory;
-static struct { VkDescriptorSet set; uint32_t binding; VkImageView view; }
-   again_views[64];
-static unsigned again_num_views;
 
 static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
       const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c)
