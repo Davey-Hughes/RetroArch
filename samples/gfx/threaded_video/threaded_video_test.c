@@ -92,6 +92,11 @@ static retro_atomic_int_t dplane_grid_period;
       } \
    } while (0)
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* The frames' layout settings */
+static video_views_layout_settings_t wlent_settings;
+#endif
+
 /* ------------------------------------------------------------------ */
 
 /* calloc() through the link's --wrap (build.sh, everywhere but Apple's
@@ -8672,9 +8677,6 @@ static void lane_views_layout_kept(void)
 /* ------------------------------------------------------------------ */
 
 #define WLENT_SENTINEL 0x5a5a5a5au
-
-/* The frames' layout settings */
-static video_views_layout_settings_t wlent_settings;
 
 /* One frame's lend and publish of window 1; whether the slot was laid
  * out again (its sentinel gone), and whether its core map was copied
