@@ -316,8 +316,15 @@ make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
 
 This build of Dolphin logs 7 warnings in each run: the five environment
 calls, the stack base and the `SYSCONF` backup. At unload it logs its link
-counters, as a warning when one is not 0. `late_calls` counts the link
-calls made after the frame's end tick by events that ran on in the same
-slice of the GameCube's CPU time, such as a command sent to a GBA; here it
-is 127. `waits_deferred` is 2: twice a GBA reply was due past the end of
-the frame, and the GameCube asked for it again in the next.
+counters; here the line is information, which the harness prints only with
+`--log-info` (`PROOF_ARGS=--log-info`). `late_calls` counts the link calls
+made after the frame's end tick that would need the bus: a tick, an
+advance, or a wait for a GBA's reply that would have to advance. It is 0;
+any other count makes the line an error, which fails the run.
+`fields_off_span` and `waits_short`, both 0, make it a warning when they
+are not. `waits_deferred`, `held_sends` and `overrun_takes` are
+information, 0 here: the waits for a GBA's reply due past the frame's end,
+which the GameCube makes again in the next frame, and the commands and the
+reads of the block the GameCube's CPU finishes after the frame's end.
+Those commands go out at the next frame's start, stamped with the ticks
+they were made at.
