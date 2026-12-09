@@ -13053,33 +13053,52 @@ static void test_start_retry(void)
 }
 
 /* An item empty when filled is tried again once its generation moves;
- * without get_generation, at every frame start. */
+ * without get_generation, an autosave interval of the core's frames
+ * later, never at every frame start. Pass 2: a blob over its max_size,
+ * which saves nothing either. */
 static void test_empty_retry(void)
 {
    struct retro_save_item items[1];
    unsigned pass, i, sizes;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       start();
       items[0]       = flash_blob();
       use_generation = !pass;
+      if (pass == 2)
+      {
+         items[0].max_size = 4;
+         memcpy(blob_state, "too long", 8);
+         blob_len          = 8;
+      }
       register_items(items, 1);
       event_load_save_files(false);
+      /* 2 s of frames at 60 fps are 120: a 1 s interval is 60. */
+      video_st.av_info.timing.fps = 60.0;
       CHECK(autosave_init(false, 1), "empty_retry: autosave_init");
       CHECK(!save_item_files.files[0].autosave, "empty_retry: a worker");
       sizes = blob_sizes;
       for (i = 0; i < 3; i++)
          event_save_items_fill(false);
-      CHECK(blob_sizes == sizes + (pass ? 3 : 0),
-            "empty_retry: not as often as it may change");
+      CHECK(blob_sizes == sizes, "empty_retry: tried every frame");
       generation++;
       event_save_items_fill(false);
       event_save_items_fill(false);
-      CHECK(blob_sizes == sizes + (pass ? 5 : 1),
+      CHECK(blob_sizes == sizes + !pass,
             "empty_retry: not once the generation moved");
+      runloop_st.core_frames += 59;
+      event_save_items_fill(false);
+      CHECK(blob_sizes == sizes + !pass,
+            "empty_retry: tried within an interval");
+      runloop_st.core_frames++;
+      event_save_items_fill(false);
+      event_save_items_fill(false);
+      CHECK(blob_sizes == sizes + 1,
+            "empty_retry: not once an interval later");
       memcpy(blob_state, "data", 4);
       blob_len = 4;
       generation++;
+      runloop_st.core_frames += 60;
       event_save_items_fill(false);
       CHECK(save_item_files.files[0].autosave != NULL,
             "empty_retry: not started once it has bytes");

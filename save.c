@@ -4596,7 +4596,10 @@ struct save_item_file
    size_t copy_crc_size;
    /* The generation at which its worker could not start */
    uint64_t start_generation;
+   /* Empty with no get_generation: the core frame of its last try */
+   unsigned start_frames;
    bool start_failed;
+   bool start_empty;
    bool start_told;
    bool generation_stuck;
    /* Copied while can_snapshot() said false, and logged */
@@ -7792,14 +7795,21 @@ static autosave_t *autosave_new_item(const save_items_set_t *set,
          RARCH_WARN("[SRAM] %s\n", msg_hash_to_str(MSG_AUTOSAVE_FAILED));
       }
    }
+   else
+   {
+      r->start_empty  = true;
+      r->start_frames = runloop_state_get_ptr()->core_frames;
+   }
    return h;
 }
 
 /* A worker for each frontend-owned item filled without one, once no
  * other writer or waiting image has its file: one writer per file.
  * One that could not start is tried again when its generation moves,
- * at its next registration, or with @fresh (a settings change). It
- * calls the core: never inside a registration. */
+ * at its next registration, or with @fresh (a settings change); an
+ * empty one with no generation, an interval of the core's frames
+ * later, as its worker would check it. It calls the core: never
+ * inside a registration. */
 static void autosave_items_start(bool fresh)
 {
    unsigned i;
@@ -7813,7 +7823,10 @@ static void autosave_items_start(bool fresh)
    for (i = 0; i < save_item_files.num; i++)
    {
       if (fresh)
+      {
          save_item_files.files[i].start_failed = false;
+         save_item_files.files[i].start_empty  = false;
+      }
       if (save_item_files.files[i].autosave)
          live++;
    }
@@ -7831,6 +7844,13 @@ static void autosave_items_start(bool fresh)
             && (     !set->iface.get_generation
                   || save_items_generation(set, i) == r->start_generation))
          continue;
+      if (     r->start_empty
+            &&   runloop_state_get_ptr()->core_frames - r->start_frames
+               <   autosave_settle_frames(
+                     video_state_get_ptr()->av_info.timing.fps)
+                 * autosave_state.interval
+                 / (AUTOSAVE_SETTLE_USEC / 1000000))
+         continue;
       if (autosave_state.num_retired + live >= autosave_state.retired_cap)
       {
          unsigned cap      = autosave_state.num_retired + live + 1;
@@ -7845,6 +7865,7 @@ static void autosave_items_start(bool fresh)
       {
          autosave_item_copy_next(r->autosave, true);
          r->start_failed = false;
+         r->start_empty  = false;
          live++;
       }
    }
@@ -8377,6 +8398,7 @@ void event_save_items_registered(void)
       {
          files[next] = save_item_files.files[i];
          files[next].start_failed = false;
+         files[next].start_empty  = false;
          if (!string_is_equal(old->items[i].item.id,
                   set->items[next].item.id))
             save_file_keep_held(save_file_at(set->items[next].path));
