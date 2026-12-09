@@ -45,6 +45,28 @@ typedef struct
 
 #define LATCH_WORDS (sizeof(((latch_t*)0)->words) / sizeof(retro_atomic_int_t))
 
+typedef struct
+{
+   latch_t *latch;
+   void *dst;
+   size_t len;
+   int stamp;
+   retro_atomic_int_t done;
+   retro_eventcount_t ec;
+} read_job_t;
+
+static retro_atomic_int_t seq;
+static retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(WORDS * sizeof(int))];
+static retro_atomic_int_t running;
+
+typedef struct
+{
+   unsigned long copies;
+   unsigned long torn;
+   unsigned long backwards;
+   unsigned long off_stamp;
+} reader_result_t;
+
 static void latch_init(latch_t *l)
 {
    unsigned i;
@@ -84,16 +106,6 @@ static void start_thread(pthread_t *thread, void *(*fn)(void*), void *arg,
       exit(1);
    }
 }
-
-typedef struct
-{
-   latch_t *latch;
-   void *dst;
-   size_t len;
-   int stamp;
-   retro_atomic_int_t done;
-   retro_eventcount_t ec;
-} read_job_t;
 
 static void *read_main(void *arg)
 {
@@ -233,18 +245,6 @@ static void test_stopped_after_even(void)
          "stopped after the even stamp: not copy 0's record");
    CHECK(stamp == 4, "stopped after the even stamp: stamp %d, not 4", stamp);
 }
-
-static retro_atomic_int_t seq;
-static retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(WORDS * sizeof(int))];
-static retro_atomic_int_t running;
-
-typedef struct
-{
-   unsigned long copies;
-   unsigned long torn;
-   unsigned long backwards;
-   unsigned long off_stamp;
-} reader_result_t;
 
 static void *reader_main(void *arg)
 {
