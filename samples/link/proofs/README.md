@@ -313,8 +313,10 @@ make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
    BIND='dolphin=/abs/path/dolphin_libretro.so mgba=/abs/path/mgba_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
 ```
 
-This build of Dolphin logs 7 warnings in each run: the five environment calls, the
-stack base and the `SYSCONF` backup. At unload it logs its link counters,
-as a warning when one is not 0. Here `waits_deferred` is 2: twice a GBA
-reply was due past the end of the frame, and the GameCube asked for it
-again in the next.
+This build of Dolphin logs 7 warnings in each run: the five environment
+calls, the stack base and the `SYSCONF` backup. At unload it logs its link
+counters, as a warning when one is not 0. `late_calls` counts the link
+calls made after the frame's end tick by events that ran on in the same
+slice of the GameCube's CPU time, such as a command sent to a GBA; here it
+is 127. `waits_deferred` is 2: twice a GBA reply was due past the end of
+the frame, and the GameCube asked for it again in the next.
