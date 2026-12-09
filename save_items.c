@@ -3152,10 +3152,18 @@ static bool save_items_live(const char *path, bool core_only, bool exact)
 {
    unsigned i;
    char *buf                   = NULL;
+   char *tidied                = NULL;
    bool live                   = false;
    const save_items_set_t *set = save_items_st.current;
    if (!set || string_is_empty(path))
       return false;
+   /* Spelled as item paths are; as given without the memory */
+   if ((tidied = (char*)malloc(PATH_MAX_LENGTH)))
+   {
+      strlcpy(tidied, path, PATH_MAX_LENGTH);
+      save_items_tidy_path(tidied);
+      path = tidied;
+   }
    for (i = 0; !live && i < set->num_items; i++)
    {
       size_t len;
@@ -3202,6 +3210,7 @@ static bool save_items_live(const char *path, bool core_only, bool exact)
       }
    }
    free(buf);
+   free(tidied);
    return live;
 }
 

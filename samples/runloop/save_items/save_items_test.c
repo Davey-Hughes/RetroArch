@@ -3074,6 +3074,25 @@ static void test_file_states(void)
    save_items_clear();
 }
 
+/* Another spelling of an item's file, as the frontend may give it. */
+static void test_live_spellings(void)
+{
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   items[0] = folder_item("f", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/core");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/Game.v1.2.sav");
+   register_fresh(items, 2, &p);
+   assert(save_items_core_written_live("/saves/core/card.bin"));
+   assert(save_items_core_written_live("/saves//core/./card.bin"));
+   assert(save_items_core_written_file("/saves/x/../core/card.bin"));
+   assert(save_items_path_is_live("/saves/Game.v1.2.sav"));
+   assert(save_items_path_is_live("/saves/./Game.v1.2.sav"));
+   assert(save_items_path_is_live("/saves//Game.v1.2.sav"));
+   assert(!save_items_core_written_live("/saves//Game.v1.2.sav"));
+   save_items_clear();
+}
+
 /* A finding of the last registration for item @i, with @verdict, whose
  * text has @part. */
 static bool found(unsigned i, unsigned verdict, const char *part)
@@ -3762,6 +3781,7 @@ int main(void)
    test_folder_root();
    test_folder_states();
    test_file_states();
+   test_live_spellings();
    test_reserved_folders();
    test_reserved_walk();
    test_memory_late();
