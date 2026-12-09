@@ -3090,7 +3090,6 @@ static void t_three_set(video_views_map_t *map, video_views_layout_t *l,
 }
 
 /* Screen @s takes the file in @slot at @gen. */
-
 static void t_own(video_views_map_t *map, unsigned s, unsigned slot, int gen)
 {
    map->own              |= 1u << s;
