@@ -100,6 +100,15 @@ static video_views_layout_settings_t wlent_settings;
 static retro_atomic_int_t imgrst_holding;
 static retro_atomic_int_t imgrst_cmd;
 
+/* Sentinels: one run means every upload posted before it has run and
+ * its completion is out for the main thread. A node is the wrapper's
+ * until its completion is delivered. */
+#define IMGLANE_SYNCS 4
+static video_thread_async_job_t  imglane_sync_job;
+static video_thread_async_load_t imglane_sync_node[IMGLANE_SYNCS];
+static bool                      imglane_sync_out[IMGLANE_SYNCS];
+static retro_atomic_int_t        imglane_synced;
+
 /* ------------------------------------------------------------------ */
 
 /* calloc() through the link's --wrap (build.sh, everywhere but Apple's
@@ -12397,15 +12406,6 @@ static bool imglane_hold_begin(void)
       retro_sleep(1);
    return retro_atomic_load_acquire_int(&imglane_holding) != 0;
 }
-
-/* Sentinels: one run means every upload posted before it has run and
- * its completion is out for the main thread. A node is the wrapper's
- * until its completion is delivered. */
-#define IMGLANE_SYNCS 4
-static video_thread_async_job_t  imglane_sync_job;
-static video_thread_async_load_t imglane_sync_node[IMGLANE_SYNCS];
-static bool                      imglane_sync_out[IMGLANE_SYNCS];
-static retro_atomic_int_t        imglane_synced;
 
 static uintptr_t imglane_sentinel(void *driver_data,
       const video_poke_interface_t *poke, void *user)
