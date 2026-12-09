@@ -178,6 +178,12 @@ static unsigned images_test_height;
 static bool images_test_rgba;
 static uint32_t images_test_words[48 * 32];
 
+#if defined(HAVE_DYNAMIC) && defined(HAVE_RUNAHEAD) && !defined(_WIN32)
+static struct retro_video_screen_buffer images_test_second_lend;
+static unsigned images_test_second_unloads;
+static bool images_test_second_held;
+#endif
+
 static unsigned upright_test_rotation;
 
 /* Two monitors, RetroArch's first, in place of the list a test found */
@@ -6497,10 +6503,6 @@ static void test_images_per_instance(void)
 }
 
 #if defined(HAVE_DYNAMIC) && defined(HAVE_RUNAHEAD) && !defined(_WIN32)
-static struct retro_video_screen_buffer images_test_second_lend;
-static unsigned images_test_second_unloads;
-static bool images_test_second_held;
-
 /* The second instance's retro_unload_game(): writes its open lend and
  * asks whether its picture is still held */
 static void images_test_second_unload_game(void)
