@@ -372,6 +372,9 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
  * size is asked of the file when wanted (vfs_descriptor_size) rather than
  * the position before every write */
 #define RFILE_HINT_SIZE_STALE (1 << 14)
+/* opened only to read: nothing to flush, and bionic's and Apple's
+ * fflush() fail such a stream */
+#define RFILE_HINT_READ_ONLY  (1 << 15)
 
 /* A stream on Windows NT opens a handle of its own rather than a C
  * runtime FILE, keeps its own position and a 64 KiB buffer, and reads
@@ -1659,6 +1662,8 @@ static libretro_vfs_implementation_file *vfs_file_open(
    if (     mode != RETRO_VFS_FILE_ACCESS_READ
          && mode != RETRO_VFS_FILE_ACCESS_WRITE)
       stream->hints |= RFILE_HINT_UPDATE;
+   else if (mode == RETRO_VFS_FILE_ACCESS_READ)
+      stream->hints |= RFILE_HINT_READ_ONLY;
 
    /* A stable open is a plain file read on the descriptor path; any
     * other mode or scheme opens as it always has */
@@ -4220,7 +4225,9 @@ int retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
             && FlushFileBuffers(stream->fh)) ? 0 : -1;
 #endif
    /* A flush keeps an update stream's position */
-   if (stream->fp && retro_vfs_file_flush_impl(stream) != 0)
+   if (     stream->fp
+         && !(stream->hints & RFILE_HINT_READ_ONLY)
+         && retro_vfs_file_flush_impl(stream) != 0)
       return -1;
 #if defined(_WIN32) && !defined(_XBOX)
    {

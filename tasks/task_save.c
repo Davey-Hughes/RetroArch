@@ -894,9 +894,7 @@ static void content_auto_state_put_back(const char *path, unsigned n,
 /* fsync of the file at @path */
 static bool content_sync_file(const char *path)
 {
-   RFILE *file = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   RFILE *file = filestream_open_for_sync(path);
    bool ok     = file && filestream_sync(file) == 0;
    if (file && filestream_close(file) != 0)
       ok = false;
@@ -2780,10 +2778,7 @@ static void auto_state_keep_settle(auto_state_keep_t *keep)
    }
    if (task_queue_is_threaded())
    {
-      RFILE *file = filestream_open(keep->compared,
-            RETRO_VFS_FILE_ACCESS_WRITE
-            | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
-            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      RFILE *file = filestream_open_for_sync(keep->compared);
       on_disk = file && filestream_sync(file) == 0;
       if (file && filestream_close(file) != 0)
          on_disk = false;

@@ -1703,6 +1703,22 @@ int filestream_sync(RFILE *stream)
    return 0;
 }
 
+RFILE *filestream_open_for_sync(const char *path)
+{
+   RFILE *file = filestream_open(path,
+         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+#ifndef _WIN32
+   /* Some SAF providers hand out no "rw" descriptor. fsync() needs no
+    * write access; FlushFileBuffers() does. A frontend VFS has no sync,
+    * so there the refusal stands. */
+   if (!file && !filestream_open_cb)
+      file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+#endif
+   return file;
+}
+
 int filestream_delete(const char *path)
 {
    if (filestream_remove_cb)
@@ -2808,9 +2824,7 @@ static int filestream_finish_atomic_synced_internal(const char *path,
 
    if (ok && !filestream_open_cb)
    {
-      RFILE *file = filestream_open(temp_path,
-            RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
-            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      RFILE *file = filestream_open_for_sync(temp_path);
       if (!file || filestream_sync(file) != 0)
          ok = false;
       if (file && filestream_close(file) != 0)

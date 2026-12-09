@@ -1858,9 +1858,7 @@ bool save_backups_recovery_settle(const char *s, bool sync, bool beside)
       path_set_mtime(s, (int64_t)time(NULL));
    if (!sync)
       return true;
-   file = filestream_open(s,
-         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   file = filestream_open_for_sync(s);
    ok   = file && filestream_sync(file) == 0;
    if (file && filestream_close(file) != 0)
       ok = false;

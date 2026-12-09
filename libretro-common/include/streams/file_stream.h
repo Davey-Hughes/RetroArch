@@ -567,6 +567,16 @@ int filestream_flush(RFILE *stream);
 int filestream_sync(RFILE *stream);
 
 /**
+ * Opens an existing file to sync it with filestream_sync(): to write,
+ * or to read where that is refused (not on Windows, where a sync needs
+ * write access, nor through a frontend VFS, which has no sync).
+ *
+ * @param path The file to open.
+ * @return The stream, or NULL.
+ */
+RFILE *filestream_open_for_sync(const char *path);
+
+/**
  * Deletes the file at the given path.
  * If the file is open by any process,
  * the behavior is platform-specific.
