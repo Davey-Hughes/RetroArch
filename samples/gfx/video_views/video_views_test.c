@@ -35,6 +35,18 @@ static int failures = 0;
    printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
    failures++; } } while (0)
 
+/* "dsi": DS packing with screens, and a VMU, screen 2, drawn from a
+ * 48x32 XRGB8888 image. Frame 256x384. */
+static struct retro_video_view         t_dsi_views[3];
+static struct retro_video_screen       t_dsi_screens[3];
+static struct retro_video_screen_image t_dsi_image;
+static uint32_t t_dsi_pixels[48 * 32];
+
+/* The "full" map: two stacked screens and a VMU, screen 2, with no
+ * view. */
+static struct retro_video_view   t_full_views[2];
+static struct retro_video_screen t_full_screens[3];
+
 static void test_screen_defaults(void)
 {
    video_screen_xr_t screens[RETRO_VIDEO_VIEWS_MAX + 1];
@@ -146,13 +158,6 @@ static void map_vb(video_views_map_t *map)
    v[1] = mkview(384, 0, 384, 224, 0, RETRO_VIDEO_VIEW_EYE_RIGHT);
    video_views_validate(v, 2, map);
 }
-
-/* "dsi": DS packing with screens, and a VMU, screen 2, drawn from a
- * 48x32 XRGB8888 image. Frame 256x384. */
-static struct retro_video_view         t_dsi_views[3];
-static struct retro_video_screen       t_dsi_screens[3];
-static struct retro_video_screen_image t_dsi_image;
-static uint32_t t_dsi_pixels[48 * 32];
 
 static void t_dsi(struct retro_video_views *in)
 {
@@ -1322,11 +1327,6 @@ static void test_select_screens_roots(void)
    CHECK(video_views_select_screens(&map, 0x5, &sub, index));
    CHECK(VIDEO_VIEWS_NIBBLE(sub.base, 1) == 0);
 }
-
-/* The "full" map: two stacked screens and a VMU, screen 2, with no
- * view. */
-static struct retro_video_view   t_full_views[2];
-static struct retro_video_screen t_full_screens[3];
 
 static struct retro_video_screen t_screen(const char *name,
       unsigned flags, unsigned state, unsigned show, unsigned base,
