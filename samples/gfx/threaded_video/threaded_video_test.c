@@ -148,7 +148,25 @@ static bool                      imglane_sync_out[IMGLANE_SYNCS];
 static retro_atomic_int_t        imglane_synced;
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* A pass whose stages compile, so the passes compiled ahead are
+ * offered */
+static const char scrsh_pass[] =
+   "#version 450\n"
+   "layout(std140,set=0,binding=0) uniform UBO{mat4 MVP;}global;\n"
+   "#pragma stage vertex\n"
+   "layout(location=0) in vec4 Position;\n"
+   "layout(location=1) in vec2 TexCoord;\n"
+   "layout(location=0) out vec2 vTexCoord;\n"
+   "void main(){gl_Position=global.MVP*Position;vTexCoord=TexCoord;}\n"
+   "#pragma stage fragment\n"
+   "layout(location=0) in vec2 vTexCoord;\n"
+   "layout(location=0) out vec4 FragColor;\n"
+   "layout(set=0,binding=2) uniform sampler2D Source;\n"
+   "void main(){FragColor=texture(Source,vTexCoord);}\n";
+
 static int scrsh_begun_from;
+
+static int scrsh_main_done_from;
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -16723,22 +16741,6 @@ enum { SCRSH_HOLD_MAIN = 1, SCRSH_HOLD_SCREEN = 2, SCRSH_HOLD_ALL = 3,
    /* on the video thread: a screen load's begin, a frame */
    SCRSH_HOLD_BEGIN = 4, SCRSH_HOLD_FRAME = 8 };
 
-/* A pass whose stages compile, so the passes compiled ahead are
- * offered */
-static const char scrsh_pass[] =
-   "#version 450\n"
-   "layout(std140,set=0,binding=0) uniform UBO{mat4 MVP;}global;\n"
-   "#pragma stage vertex\n"
-   "layout(location=0) in vec4 Position;\n"
-   "layout(location=1) in vec2 TexCoord;\n"
-   "layout(location=0) out vec2 vTexCoord;\n"
-   "void main(){gl_Position=global.MVP*Position;vTexCoord=TexCoord;}\n"
-   "#pragma stage fragment\n"
-   "layout(location=0) in vec2 vTexCoord;\n"
-   "layout(location=0) out vec4 FragColor;\n"
-   "layout(set=0,binding=2) uniform sampler2D Source;\n"
-   "void main(){FragColor=texture(Source,vTexCoord);}\n";
-
 static video_driver_t      scrsh_driver;
 static video_driver_t     *scrsh_saved_video;
 static unsigned            scrsh_saved_presets;
@@ -17578,8 +17580,6 @@ static void lane_screen_shader_blob_turns(void)
       fprintf(stderr, "[pass] screen preset blob turns lane (one stepper "
             "at a time, the main load begun mid-step)\n");
 }
-
-static int scrsh_main_done_from;
 
 static bool scrsh_main_finished(void)
 {
