@@ -54,6 +54,20 @@ static struct retro_video_screen t_full_screens[3];
 
 static const video_views_map_t *fake_map;
 
+/* The arrange step's inputs: the core's screens, the user's store for
+ * this core and the global values, resolved as the frame resolves them */
+typedef struct
+{
+   video_views_screens_t scr;
+   video_screen_prefs_t prefs;
+   video_screen_values_t global[RETRO_VIDEO_VIEWS_MAX];
+   video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
+   unsigned defaults[RETRO_VIDEO_VIEWS_MAX];
+   video_views_map_t map;
+   bool images;
+   bool turned;
+} t_arrange_t;
+
 static void test_screen_defaults(void)
 {
    video_screen_xr_t screens[RETRO_VIDEO_VIEWS_MAX + 1];
@@ -4739,20 +4753,6 @@ static void test_resolve_integer(void)
    CHECK(video_screen_prefs_resolve(&prefs, &scr, &global, 1, &out) == 0);
    CHECK(out.integer == VIDEO_SCREEN_INTEGER_ON);
 }
-
-/* The arrange step's inputs: the core's screens, the user's store for
- * this core and the global values, resolved as the frame resolves them */
-typedef struct
-{
-   video_views_screens_t scr;
-   video_screen_prefs_t prefs;
-   video_screen_values_t global[RETRO_VIDEO_VIEWS_MAX];
-   video_screen_values_t resolved[RETRO_VIDEO_VIEWS_MAX];
-   unsigned defaults[RETRO_VIDEO_VIEWS_MAX];
-   video_views_map_t map;
-   bool images;
-   bool turned;
-} t_arrange_t;
 
 /* @n screens, each SHOWN and ACTIVE, nothing set */
 static void t_arrange_begin(t_arrange_t *a, unsigned n)
