@@ -146,6 +146,8 @@ static video_views_layout_t window_test_seen_layout;
 /* Game Screen 2's headset placement the driver was handed */
 static video_screen_xr_t window_test_seen_xr;
 
+static bool window_test_saved_images;
+
 static uint32_t screens_test_dsi_pixels[48 * 32];
 
 /* Two monitors, RetroArch's first, in place of the list a test found */
@@ -1417,7 +1419,6 @@ static uint32_t window_test_saved_flags;
 static unsigned window_test_saved_dims;
 static uint32_t window_test_saved_runloop;
 static enum rarch_core_type window_test_saved_core;
-static bool window_test_saved_images;
 
 static bool window_test_frame(void *data, const void *frame, unsigned dims,
       uint64_t count, unsigned pitch, const char *msg,
