@@ -152,6 +152,11 @@ static uint32_t screens_test_dsi_pixels[48 * 32];
 
 static char images_test_untouched;
 
+static struct retro_video_screen_image images_test_image;
+static unsigned images_test_screen_flags;   /* screen 2's */
+/* The core's screens_left_out, a marker before each map */
+static unsigned images_test_left_out;
+
 /* The stand-in's textures: handles from 101, and what the last load or
  * update was given */
 static unsigned images_test_loads;
@@ -5562,11 +5567,6 @@ static void images_test_fill(const struct retro_video_screen_buffer *buf,
    if (!images_test_untouched_buf(buf))
       memset(buf->data, value, buf->pitch * buf->height);
 }
-
-static struct retro_video_screen_image images_test_image;
-static unsigned images_test_screen_flags;   /* screen 2's */
-/* The core's screens_left_out, a marker before each map */
-static unsigned images_test_left_out;
 
 /* screens_test_dsi()'s picture at @data with @serial */
 static void images_test_picture(const void *data, unsigned serial)
