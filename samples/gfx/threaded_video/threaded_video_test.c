@@ -170,6 +170,74 @@ static const char scrsh_pass[] =
    "layout(set=0,binding=2) uniform sampler2D Source;\n"
    "void main(){FragColor=texture(Source,vTexCoord);}\n";
 
+static video_driver_t      scrsh_driver;
+static video_driver_t     *scrsh_saved_video;
+static unsigned            scrsh_saved_presets;
+static bool                scrsh_saved_enable;
+static bool                scrsh_saved_menu;
+static bool                scrsh_tasks;
+/* The thread the driver's chain is on (the video thread under the
+ * wrapper) and the frontend's */
+static uintptr_t           scrsh_main;
+static uintptr_t           scrsh_front;
+/* Under the wrapper: the stub behind it */
+static retro_atomic_int_t  scrsh_wrap;
+static thread_video_t     *scrsh_thr;
+static const video_driver_t *scrsh_inner;
+/* The lane restarted the driver: the stub went with it */
+static bool                scrsh_reinit;
+static char                scrsh_files[SCRSH_FILES][PATH_MAX_LENGTH];
+/* Read by the stub's begin */
+static bool                scrsh_any_thread;
+static unsigned            scrsh_passes;
+static unsigned            scrsh_main_passes;
+/* Finalizing steps of the main load that ask for one more */
+static retro_atomic_int_t  scrsh_main_extra;
+static retro_atomic_int_t  scrsh_sink;
+/* A step on the task thread waits while its load's bit is set */
+static retro_atomic_int_t  scrsh_hold;
+static retro_atomic_int_t  scrsh_holding;
+/* Steps on the task thread now, and those that met another */
+static retro_atomic_int_t  scrsh_stepping;
+static retro_atomic_int_t  scrsh_overlaps;
+/* Steps on the main thread and offers taken or let go while a step
+ * was on the task thread; with scrsh_probe, a step here first gives a
+ * stepper started beside it time to step */
+static retro_atomic_int_t  scrsh_crossed;
+static retro_atomic_int_t  scrsh_probe;
+static retro_atomic_int_t  scrsh_offers;
+/* Loads begun, those let go, the cancel steps among them, and the
+ * main loads finished */
+static retro_atomic_int_t  scrsh_begun;
+static retro_atomic_int_t  scrsh_ended;
+static retro_atomic_int_t  scrsh_cancels;
+static retro_atomic_int_t  scrsh_main_done;
+/* Set: the held step stores built for its generation as it ends */
+static retro_atomic_int_t  scrsh_late;
+/* The main load: a pass stepped since its begin; its next begin fails;
+ * its cancel steps before any pass, beside a step on the task thread */
+static retro_atomic_int_t  scrsh_main_stepped;
+static retro_atomic_int_t  scrsh_main_refuse;
+static retro_atomic_int_t  scrsh_beside;
+/* How long a posted step held on the video thread stays held when
+ * nobody lets it go */
+static retro_atomic_int_t  scrsh_hold_ms;
+/* A screen load: its next begin fails; cancel steps on one that had
+ * already ended */
+static retro_atomic_int_t  scrsh_screen_refuse;
+static retro_atomic_int_t  scrsh_cancel_ended;
+/* Offers let go by the frontend's thread under the wrapper */
+static retro_atomic_int_t  scrsh_front_releases;
+/* The stub's frame: held now; set, it keeps its chains (no release) */
+static retro_atomic_int_t  scrsh_frame_held;
+static retro_atomic_int_t  scrsh_keep;
+/* Set before a wrapped lane begins: the stub says it draws views, so
+ * its frames get the map; and the frames that named a preset */
+static bool                scrsh_views_on;
+static retro_atomic_int_t  scrsh_frames_named;
+static video_poke_interface_t scrsh_poke;
+static const video_poke_interface_t *scrsh_poke_base;
+
 static int scrsh_begun_from;
 
 static int scrsh_main_done_from;
@@ -16742,74 +16810,6 @@ static void lane_movie_ring(void)
 /*   the load reading it, and one stepper at a time has the blob       */
 /*   table, the main load's first.                                     */
 /* ------------------------------------------------------------------ */
-
-static video_driver_t      scrsh_driver;
-static video_driver_t     *scrsh_saved_video;
-static unsigned            scrsh_saved_presets;
-static bool                scrsh_saved_enable;
-static bool                scrsh_saved_menu;
-static bool                scrsh_tasks;
-/* The thread the driver's chain is on (the video thread under the
- * wrapper) and the frontend's */
-static uintptr_t           scrsh_main;
-static uintptr_t           scrsh_front;
-/* Under the wrapper: the stub behind it */
-static retro_atomic_int_t  scrsh_wrap;
-static thread_video_t     *scrsh_thr;
-static const video_driver_t *scrsh_inner;
-/* The lane restarted the driver: the stub went with it */
-static bool                scrsh_reinit;
-static char                scrsh_files[SCRSH_FILES][PATH_MAX_LENGTH];
-/* Read by the stub's begin */
-static bool                scrsh_any_thread;
-static unsigned            scrsh_passes;
-static unsigned            scrsh_main_passes;
-/* Finalizing steps of the main load that ask for one more */
-static retro_atomic_int_t  scrsh_main_extra;
-static retro_atomic_int_t  scrsh_sink;
-/* A step on the task thread waits while its load's bit is set */
-static retro_atomic_int_t  scrsh_hold;
-static retro_atomic_int_t  scrsh_holding;
-/* Steps on the task thread now, and those that met another */
-static retro_atomic_int_t  scrsh_stepping;
-static retro_atomic_int_t  scrsh_overlaps;
-/* Steps on the main thread and offers taken or let go while a step
- * was on the task thread; with scrsh_probe, a step here first gives a
- * stepper started beside it time to step */
-static retro_atomic_int_t  scrsh_crossed;
-static retro_atomic_int_t  scrsh_probe;
-static retro_atomic_int_t  scrsh_offers;
-/* Loads begun, those let go, the cancel steps among them, and the
- * main loads finished */
-static retro_atomic_int_t  scrsh_begun;
-static retro_atomic_int_t  scrsh_ended;
-static retro_atomic_int_t  scrsh_cancels;
-static retro_atomic_int_t  scrsh_main_done;
-/* Set: the held step stores built for its generation as it ends */
-static retro_atomic_int_t  scrsh_late;
-/* The main load: a pass stepped since its begin; its next begin fails;
- * its cancel steps before any pass, beside a step on the task thread */
-static retro_atomic_int_t  scrsh_main_stepped;
-static retro_atomic_int_t  scrsh_main_refuse;
-static retro_atomic_int_t  scrsh_beside;
-/* How long a posted step held on the video thread stays held when
- * nobody lets it go */
-static retro_atomic_int_t  scrsh_hold_ms;
-/* A screen load: its next begin fails; cancel steps on one that had
- * already ended */
-static retro_atomic_int_t  scrsh_screen_refuse;
-static retro_atomic_int_t  scrsh_cancel_ended;
-/* Offers let go by the frontend's thread under the wrapper */
-static retro_atomic_int_t  scrsh_front_releases;
-/* The stub's frame: held now; set, it keeps its chains (no release) */
-static retro_atomic_int_t  scrsh_frame_held;
-static retro_atomic_int_t  scrsh_keep;
-/* Set before a wrapped lane begins: the stub says it draws views, so
- * its frames get the map; and the frames that named a preset */
-static bool                scrsh_views_on;
-static retro_atomic_int_t  scrsh_frames_named;
-static video_poke_interface_t scrsh_poke;
-static const video_poke_interface_t *scrsh_poke_base;
 
 /* Frames as the frontend's main loop runs them: the steppers' tasks are
  * retired between them */
