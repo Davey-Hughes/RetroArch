@@ -2306,6 +2306,16 @@ static bool save_find_use_target(char *target, size_t len, const char *path)
    return !link && content_write_target(target, len, path);
 }
 
+bool save_find_use_relaunches(void)
+{
+#ifdef HAVE_MENU
+   return    !runloop_state_get_ptr()->subsystem_current_count
+          && !string_is_empty(path_get(RARCH_PATH_CONTENT));
+#else
+   return false;
+#endif
+}
+
 bool save_find_use(void)
 {
    unsigned flags              = 0;
@@ -2340,10 +2350,7 @@ bool save_find_use(void)
 #ifdef HAVE_CLOUDSYNC
    busy = busy || task_cloud_sync_in_progress();
 #endif
-#ifdef HAVE_MENU
-   relaunch =    !runloop_st->subsystem_current_count
-              && !string_is_empty(path_get(RARCH_PATH_CONTENT));
-#endif
+   relaunch = save_find_use_relaunches();
    if (expected)
       expected[0] = '\0';
    if (     !expected || !path

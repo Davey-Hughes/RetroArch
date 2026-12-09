@@ -1829,6 +1829,9 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
    size_t num_listed                = l ? l->num : 0;
    size_t len                       = PATH_MAX_LENGTH + 256;
    char *alt                        = (char*)malloc(len);
+   /* A row's OK is Use This Save, which relaunches the content */
+   unsigned use_type                = save_find_use_relaunches()
+      ? MENU_SETTING_ITEM_SAVE_BACKUP : 0;
 
    for (i = 0; alt && f && i < f->num; i++)
    {
@@ -1852,8 +1855,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
          name--;
       strlcpy(shown, name, MIN(sizeof(shown), (size_t)(end - name) + 1));
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               (row->flags & SAVE_FOUND_STATE)
-               ? 0 : MENU_SETTING_ITEM_SAVE_BACKUP,
+               (row->flags & SAVE_FOUND_STATE) ? 0 : use_type,
                row->size, row->time, row->core,
                (row->flags & SAVE_FOUND_LIKELY) != 0))
          count++;
@@ -1900,8 +1902,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
          strlcpy(shown, row->time, sizeof(shown));
       /* The time is in the label */
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               MENU_SETTING_ITEM_SAVE_BACKUP, row->size, NULL, row->core,
-               false))
+               use_type, row->size, NULL, row->core, false))
          count++;
    }
    free(alt);

@@ -129,6 +129,9 @@ bool save_find_row_of(const char *path, char *expected, size_t len,
 void save_find_use_select(const char *path);
 /* CMD_EVENT_SAVE_USE. False, with one notice, when refused */
 bool save_find_use(void);
+/* Use This Save could relaunch the content: there is some, and it is
+ * no subsystem's */
+bool save_find_use_relaunches(void);
 /* Once a frame: the job, once no writer of its file writes */
 void save_find_use_check(void);
 /* A Use This Save job is pushed and its callback has not run */

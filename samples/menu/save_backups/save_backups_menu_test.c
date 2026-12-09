@@ -31,6 +31,8 @@
  *          or a failure the session as it was with one notice.
  *  found_state_row_inert  OK on a state found elsewhere: no dialog,
  *          nothing chosen, the save as it was.
+ *  no_content_rows_inert  with no content to relaunch, the same for OK
+ *          on a listed row.
  *  start_fresh*  Start Fresh after the found rows: each declined in
  *          the expected file's record, which the session's own record
  *          writes keep, and offered again only once it changed.
@@ -1963,6 +1965,46 @@ static void lane_found_state_row_inert(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* No content to relaunch, as with a core started without any: OK on a
+ * listed row shows no dialog and chooses nothing */
+static void lane_no_content_rows_inert(void)
+{
+   int at;
+   unsigned i;
+   char content[PATH_MAX_LENGTH];
+   unsigned before            = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   use_start("no_content", SAVE_BACKUP_CORE_CHANGED, NULL);
+   strlcpy(content, path_get(RARCH_PATH_CONTENT), sizeof(content));
+   path_clear(RARCH_PATH_CONTENT);
+   use_selects = 0;
+   if (row_ok("no_content_rows_inert", use.chosen))
+   {
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      at                = row_of(list, use.chosen);
+      check(at >= 0 && list->list[at].type != MENU_SETTING_ITEM_SAVE_BACKUP,
+            __LINE__, "no_content_rows_inert: the row offers Use This Save");
+      check(   menu_st->dialog_st.confirm_cmd == CMD_EVENT_NONE
+            && menu_st->dialog_st.pending_cmd == CMD_EVENT_NONE, __LINE__,
+            "no_content_rows_inert: a confirm dialog");
+      check(!use_selects, __LINE__, "no_content_rows_inert: chosen");
+      for (i = 0; i < 30; i++)
+         iterate_once();
+      queue_wait();
+      check(   file_holds(use.exp, pattern) && calls_of("unload") == 0
+            && !use_failed && !runloop_state_get_ptr()->save_load_hold,
+            __LINE__, "no_content_rows_inert: E %s A, unload %u, %u "
+            "notices, hold %u", file_holds(use.exp, pattern) ? "holds"
+            : "is not", calls_of("unload"), use_failed,
+            runloop_state_get_ptr()->save_load_hold);
+   }
+   path_set(RARCH_PATH_CONTENT, content);
+   menu_entries_flush_stack(NULL, 0);
+   use_end();
+   printf("[%s] no_content_rows_inert\n",
+         failures == before ? "ok" : "FAIL");
+}
+
 /* Two commands in one frame: the second refused */
 static void lane_use_this_save_twice(void)
 {
@@ -3515,6 +3557,7 @@ static const struct
    LANE(use_this_save_pruned_write_fails),
    LANE(use_this_save_state_refused),
    LANE(found_state_row_inert),
+   LANE(no_content_rows_inert),
    LANE(use_this_save_twice),
    LANE(use_this_save_unpaused),
    LANE(use_this_save_autosave),
