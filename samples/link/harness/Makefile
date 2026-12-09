@@ -568,7 +568,7 @@ define THREAD_CHECK
 	   --option 1 link_test_thread=on --log-info --out "$$out/option" >"$$log" 2>"$$err"; \
 	rc=$$?; cat "$$log" "$$err"; \
 	[ $$rc -eq 0 ] || { echo "$@: four_one_bus option exited $$rc"; exit 1; }; \
-	grep -q -x -e 'link_harness: option 1 link_test_thread=on' "$$log" \
+	tr -d '\r' < "$$log" | grep -q -x -e 'link_harness: option 1 link_test_thread=on' \
 	   || { echo "$@: four_one_bus option: its header does not name the option"; exit 1; }; \
 	threaded=`sed -n 's/^\(c[0-9]*\): info: link_test: thread: .*/\1/p' "$$err" | tr '\n' ' '`; \
 	[ "$$threaded" = "c1 " ] \
