@@ -855,14 +855,6 @@ static void test_lent_create_failed(
          "objects", live_objects - objects);
 }
 
-/* The final pass drawn again in a frame, as an image screen is in both
- * stereo areas of the main window and of its own: with its sizes in its
- * UBO each draw binds a set of its own holding its sizes, never writing
- * a set bound earlier in the frame, until none is left and it binds the
- * first draw's; the next frame's sets are not this one's, and a second
- * first draw in a frame hands none out again. With the
- * sizes in push constants, or the sets not made, it binds the first
- * draw's and makes nothing more. Teardown frees what was made. */
 static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
       const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c)
 {
@@ -1352,6 +1344,14 @@ static void again_replay(const struct vulkan_filter_chain_create_info *info)
          live_objects - live);
 }
 
+/* The final pass drawn again in a frame, as an image screen is in both
+ * stereo areas of the main window and of its own: with its sizes in its
+ * UBO each draw binds a set of its own holding its sizes, never writing
+ * a set bound earlier in the frame, until none is left and it binds the
+ * first draw's; the next frame's sets are not this one's, and a second
+ * first draw in a frame hands none out again. With the
+ * sizes in push constants, or the sets not made, it binds the first
+ * draw's and makes nothing more. Teardown frees what was made. */
 static void test_again(const struct vulkan_filter_chain_create_info *info)
 {
    unsigned i, j;
