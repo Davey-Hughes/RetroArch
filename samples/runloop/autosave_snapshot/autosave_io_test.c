@@ -67,6 +67,9 @@ retro_time_t cpu_features_get_time_usec(void);
 #define SAVE        "game.srm"
 #define WORKER_TEMP SAVE ".auto.tmp"
 #define CLOSE_TEMP  SAVE ".tmp"
+/* A save name with room for ".tmp" in a name's 255 bytes, and none
+ * for ".auto.tmp" */
+#define LONG_SAVE_LEN 250
 #define BIG         8192
 
 static int failures;
@@ -417,8 +420,14 @@ static struct retro_vfs_file_handle *open_files[MAX_OPEN];
 static int64_t open_written[MAX_OPEN];
 static int64_t cut_at;
 static bool refuse_rename;
-/* The worker's temporary refused, as a name too long for it is */
-static bool refuse_worker_temp;
+/* Every open of the save's files for writing refused, as in a folder
+ * that takes no writes; the main thread's still counted */
+static bool unwritable;
+/* The save the test VFS watches and its temporaries: SAVE's, or a
+ * long-named lane's (long_save()) */
+static char save_name[LONG_SAVE_LEN + 1]   = SAVE;
+static char worker_temp[LONG_SAVE_LEN + 16] = WORKER_TEMP;
+static char close_temp[LONG_SAVE_LEN + 16]  = CLOSE_TEMP;
 static unsigned write_opens;
 /* Handles open for writing on the save itself; a second one opened
  * while one is open sets save_overlap. */
@@ -486,7 +495,7 @@ static int test_cas(retro_atomic_int_t *p, int expected, int desired)
 
 static bool save_own(const char *path)
 {
-   return !strncmp(path_basename(path), SAVE, strlen(SAVE));
+   return !strncmp(path_basename(path), save_name, strlen(save_name));
 }
 
 static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
@@ -496,21 +505,24 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    struct retro_vfs_file_handle *h;
 #ifdef HAVE_THREADS
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path_basename(path), WORKER_TEMP))
+         && string_is_equal(path_basename(path), worker_temp))
       stall_here(2);
    if (     !(mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path_basename(path), SAVE))
+         && string_is_equal(path_basename(path), save_name))
       stall_here(10);
    if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
          && strstr(path, "recovery"))
       stall_here(12);
 #endif
-   if (     (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path_basename(path), WORKER_TEMP))
+   if ((mode & RETRO_VFS_FILE_ACCESS_WRITE) && save_own(path))
    {
       bool refuse;
       VFS_LOCK();
-      refuse = refuse_worker_temp;
+      refuse = unwritable;
+#ifdef HAVE_THREADS
+      if (refuse && sthread_get_current_thread_id() == main_thread)
+         main_write_opens++;
+#endif
       VFS_UNLOCK();
       if (refuse)
          return NULL;
@@ -518,7 +530,7 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    h = retro_vfs_file_open_impl(path, mode, hints);
 #ifdef HAVE_THREADS
    if (     h && (mode & RETRO_VFS_FILE_ACCESS_WRITE)
-         && string_is_equal(path_basename(path), CLOSE_TEMP)
+         && string_is_equal(path_basename(path), close_temp)
          && sthread_get_current_thread_id() != main_thread)
    {
       unsigned n;
@@ -543,7 +555,7 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
          open_written[i] = 0;
          break;
       }
-   if (string_is_equal(path_basename(path), SAVE))
+   if (string_is_equal(path_basename(path), save_name))
    {
       unsigned free_at = MAX_OPEN;
       for (i = 0; i < MAX_OPEN; i++)
@@ -558,7 +570,7 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV test_open(
    }
    VFS_UNLOCK();
 #ifdef HAVE_THREADS
-   if (     string_is_equal(path_basename(path), SAVE)
+   if (     string_is_equal(path_basename(path), save_name)
          && sthread_get_current_thread_id() != main_thread)
    {
       unsigned n;
@@ -648,7 +660,7 @@ static int RETRO_CALLCONV test_rename(const char *old_path,
       put_log[put_num++] = (char)first;
    VFS_UNLOCK();
 #ifdef HAVE_THREADS
-   if (string_is_equal(path_basename(old_path), WORKER_TEMP))
+   if (string_is_equal(path_basename(old_path), worker_temp))
       stall_here(3);
    if (     !ret && age_main_renames
          && sthread_get_current_thread_id() == main_thread)
@@ -669,7 +681,7 @@ static int RETRO_CALLCONV fat_get_mtime(const char *path, int64_t *mtime)
 {
    int ret;
 #ifdef HAVE_THREADS
-   if (string_is_equal(path_basename(path), SAVE))
+   if (string_is_equal(path_basename(path), save_name))
       stall_here(1);
 #endif
    ret = retro_vfs_get_mtime_impl(path, mtime);
@@ -715,7 +727,7 @@ static void set_vfs(int64_t cut, bool refuse)
    VFS_LOCK();
    cut_at             = cut;
    refuse_rename      = refuse;
-   refuse_worker_temp = false;
+   unwritable         = false;
    VFS_UNLOCK();
 }
 
@@ -832,6 +844,9 @@ static void clean(void)
    remove(SAVE);
    remove(WORKER_TEMP);
    remove(CLOSE_TEMP);
+   remove(save_name);
+   remove(worker_temp);
+   remove(close_temp);
    remove("game.rtc");
    clear_dir("backups");
    clear_dir("blk");
@@ -2164,7 +2179,7 @@ static void start_at(const char *path, void *ram, size_t len,
 
 static void start(void *ram, size_t len, bool compress)
 {
-   start_at(SAVE, ram, len, compress);
+   start_at(save_name, ram, len, compress);
 }
 
 static void stop(void)
@@ -2292,12 +2307,12 @@ static void lane_state_load_copy_worker(void)
 static void flush_lane_begin(const void *disk, void *ram)
 {
    clean();
-   put(SAVE, disk, BIG);
+   put(save_name, disk, BIG);
    memset(ram, 0, BIG);
    core_data = ram;
    core_size = BIG;
    path_init_savefile_new();
-   path_init_savefile_rtc(SAVE);
+   path_init_savefile_rtc(save_name);
    CHECK(event_load_save_files(false), "flush lane: no load");
    use_test_vfs(true);
    main_thread      = sthread_get_current_thread_id();
@@ -2332,7 +2347,7 @@ static void start_parked_at(const char *path, void *ram)
 
 static void start_parked(void *ram)
 {
-   start_parked_at(SAVE, ram);
+   start_parked_at(save_name, ram);
 }
 
 /* With a worker and FAT mtimes: the worker's stat after its own
@@ -3496,11 +3511,34 @@ static bool serve_until_requested(void)
    return false;
 }
 
-/* A save name with no room for ".auto.tmp" (refused here, as a
- * 250-byte one is). The worker's image is written by the main thread
- * through ".tmp" at its next check, never beside the main thread's own
- * write: a suspend's write while the image waits is not torn, nor
- * followed by an older image, a notice or a copy. */
+/* The lanes' save from here on: with @on, a name with no room for
+ * ".auto.tmp", else SAVE. False where no such name can be made. */
+static bool long_save(bool on)
+{
+   size_t len = 0;
+#ifdef _WIN32
+   /* Its path is past MAX_PATH first */
+   if (on)
+      return false;
+#endif
+   if (on)
+   {
+      len = LONG_SAVE_LEN - STRLEN_CONST(".srm");
+      memset(save_name, 'g', len);
+   }
+   strlcpy(save_name + len, on ? ".srm" : SAVE, sizeof(save_name) - len);
+   strlcpy(worker_temp, save_name, sizeof(worker_temp));
+   strlcat(worker_temp, ".auto.tmp", sizeof(worker_temp));
+   strlcpy(close_temp, save_name, sizeof(close_temp));
+   strlcat(close_temp, ".tmp", sizeof(close_temp));
+   return true;
+}
+
+/* A save name with no room for ".auto.tmp". The worker's image is
+ * written by the main thread through ".tmp" at its next check, never
+ * beside the main thread's own write: a suspend's write while the image
+ * waits is not torn, nor followed by an older image, a notice or a
+ * copy. */
 static void lane_long_name(void)
 {
    static unsigned char disk[BIG], ram[BIG], s1[BIG], s3[BIG], m5[BIG];
@@ -3509,24 +3547,23 @@ static void lane_long_name(void)
    fill_id(s1, BIG, 82, 'A');
    fill_id(s3, BIG, 83, 'C');
    fill_id(m5, BIG, 84, 'F');
+   if (!long_save(true))
+      return;
    flush_lane_begin(disk, ram);
    start(ram, BIG, false);
-   VFS_LOCK();
-   refuse_worker_temp = true;
-   VFS_UNLOCK();
 
    memcpy(ram, s1, BIG);
    autosave_check();
    CHECK(wait_parked(), "long name: the image not handed over");
-   CHECK(holds(SAVE, disk, BIG) && main_write_opens == 0,
+   CHECK(holds(save_name, disk, BIG) && main_write_opens == 0,
          "long name: written before the next check");
    synced_writes = 0;
    autosave_check();
    wait_requested();
    CHECK(synced_writes == 1, "long name: the served write not synced");
-   CHECK(holds(SAVE, s1, BIG) && main_write_opens == 1,
+   CHECK(holds(save_name, s1, BIG) && main_write_opens == 1,
          "long name: the image not written by the main thread");
-   CHECK(!exists(WORKER_TEMP) && !exists(CLOSE_TEMP),
+   CHECK(!exists(worker_temp) && !exists(close_temp),
          "long name: a temporary left");
 
    memcpy(ram, s3, BIG);
@@ -3538,21 +3575,50 @@ static void lane_long_name(void)
    CHECK(wait_parked(), "long name: the worker did not stop");
    memcpy(ram, m5, BIG);
    event_save_files(true, false, true, true, NULL, NULL);
-   CHECK(holds(SAVE, m5, BIG), "long name: the suspend's write not made");
+   CHECK(holds(save_name, m5, BIG),
+         "long name: the suspend's write not made");
    stall(5);
    CHECK(wait_parked(), "long name: the worker did not go on");
-   CHECK(holds(SAVE, m5, BIG),
+   CHECK(holds(save_name, m5, BIG),
          "long name: an older image over the suspend's write");
    stall(0);
    CHECK(serve_until_requested(), "long name: the worker did not ask again");
    autosave_check();
    wait_requested();
-   CHECK(holds(SAVE, m5, BIG), "long name: the suspend's write lost");
+   CHECK(holds(save_name, m5, BIG), "long name: the suspend's write lost");
    CHECK(written_in_order("AFF"),
          "long name: the waiting image written after the suspend's");
    CHECK(!copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
          "long name: a write of its own taken for another program's");
    CHECK(!notice_num, "long name: told");
+   flush_lane_end();
+   long_save(false);
+}
+
+/* A save folder that takes no writes (no write access, a read-only or
+ * lost mount): the worker's writes fail as any other and are told; the
+ * main thread opens nothing for them. */
+static void lane_unwritable_folder(void)
+{
+   static unsigned char disk[BIG], ram[BIG], s1[BIG];
+
+   fill_id(disk, BIG, 111, 'D');
+   fill_id(s1, BIG, 112, 'A');
+   flush_lane_begin(disk, ram);
+   start(ram, BIG, false);
+   VFS_LOCK();
+   unwritable = true;
+   VFS_UNLOCK();
+
+   memcpy(ram, s1, BIG);
+   autosave_check();
+   CHECK(serve_until_requested(), "unwritable: the worker did not ask again");
+   autosave_check();
+   CHECK(serve_until_requested(), "unwritable: the worker did not ask again");
+   CHECK(main_write_opens == 0, "unwritable: the main thread opened the save");
+   CHECK(holds(SAVE, disk, BIG), "unwritable: the save changed");
+   CHECK(notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 1,
+         "unwritable: not told once");
    flush_lane_end();
 }
 
@@ -3795,10 +3861,9 @@ static void lane_long_name_at_quit(void)
    fill_id(p1, BIG, 95, 'P');
    fill_id(p2, BIG, 96, 'Q');
    fill_id(l1, BIG, 97, 'L');
+   if (!long_save(true))
+      return;
    flush_lane_begin(disk, ram);
-   VFS_LOCK();
-   refuse_worker_temp = true;
-   VFS_UNLOCK();
    start_parked(ram);
    memcpy(ram, p1, BIG);
    event_flush_save_files(true, false, bsl);
@@ -3808,13 +3873,14 @@ static void lane_long_name_at_quit(void)
    autosave_check();
 
    stop();
-   CHECK(holds(SAVE, p2, BIG), "long name at quit: the newest not written");
+   CHECK(holds(save_name, p2, BIG),
+         "long name at quit: the newest not written");
    CHECK(written_in_order("PQ"), "long name at quit: not those in order");
    CHECK(copies("backups", SAVE_BACKUP_BEFORE_STATE_LOAD, newest,
             sizeof(newest)) == 1 && holds(newest, p1, BIG),
          "long name at quit: the first image is not in a copy");
    CHECK(quiet(), "long name at quit: a recovery file, notice or warning");
-   CHECK(!exists(WORKER_TEMP) && !exists(CLOSE_TEMP),
+   CHECK(!exists(worker_temp) && !exists(close_temp),
          "long name at quit: a temporary left");
    gate_next = false;
    gate_ec   = NULL;
@@ -3822,6 +3888,7 @@ static void lane_long_name_at_quit(void)
    use_test_vfs(false);
    path_deinit_savefile();
    clean();
+   long_save(false);
 }
 
 /* The main thread's write of a handed-over image keeps the save's
@@ -3835,28 +3902,29 @@ static void lane_long_name_keeps_stat(void)
    fill_id(disk, BIG, 91, 'D');
    fill_id(s1, BIG, 92, 'A');
    fill_id(m2, BIG, 93, 'B');
+   if (!long_save(true))
+      return;
    flush_lane_begin(disk, ram);
    start(ram, BIG, false);
-   VFS_LOCK();
-   refuse_worker_temp = true;
-   VFS_UNLOCK();
 
    memcpy(ram, s1, BIG);
    autosave_check();
    CHECK(wait_parked(), "long name stat: the image not handed over");
    /* Aged: the served write gives the save another mtime. */
-   CHECK(path_get_mtime(SAVE, &mtime) && path_set_mtime(SAVE, mtime - 60),
+   CHECK(     path_get_mtime(save_name, &mtime)
+         && path_set_mtime(save_name, mtime - 60),
          "long name stat: cannot age the save");
-   save_file_keep_stat(save_file_get(0), SAVE);
+   save_file_keep_stat(save_file_get(0), save_name);
    autosave_check();
    memcpy(ram, m2, BIG);
    event_save_files(true, false, true, true, NULL, NULL);
-   CHECK(holds(SAVE, m2, BIG), "long name stat: the save not written");
+   CHECK(holds(save_name, m2, BIG), "long name stat: the save not written");
    CHECK(!notices(MSG_SAVE_CHANGED_ELSEWHERE)
          && !copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0),
          "long name stat: the served write taken for another program's");
    CHECK(serve_until_requested(), "long name stat: the worker did not go on");
    flush_lane_end();
+   long_save(false);
 }
 
 /* Beside state loads, the worker parked: a flush of memory that
@@ -8024,6 +8092,7 @@ int main(int argc, char **argv)
    LANE(lane_long_name);
    LANE(lane_long_name_at_quit);
    LANE(lane_long_name_keeps_stat);
+   LANE(lane_unwritable_folder);
    LANE(lane_in_place_save_files);
    LANE(lane_in_place_resized);
    LANE(lane_in_place_both_out);

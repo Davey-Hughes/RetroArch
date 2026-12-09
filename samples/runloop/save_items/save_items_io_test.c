@@ -18660,34 +18660,37 @@ static bool serve_until_requested(autosave_t *h)
    return false;
 }
 
-/* An item whose worker cannot open its temporary (a name too long for
- * it; a folder stands in here): the image is handed to the main
- * thread, which writes it through "<path>.tmp" at its next check. One
- * still waiting when a save of the files writes a newer image is
- * dropped, by the item's handle: the newer image stays. */
+/* An item whose name has no room for ".auto.tmp": the image is handed
+ * to the main thread, which writes it through "<path>.tmp" at its next
+ * check. One still waiting when a save of the files writes a newer
+ * image is dropped, by the item's handle: the newer image stays. */
 static void test_item_long_name(void)
 {
-   char tmp[PATH_MAX_LENGTH], main_tmp[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH], main_tmp[PATH_MAX_LENGTH], name[251];
    unsigned char newer[12];
    struct retro_save_item items[1];
    autosave_t *h;
-   strlcpy(tmp, srm_path, sizeof(tmp));
-   strlcat(tmp, AUTOSAVE_TMP_SUFFIX, sizeof(tmp));
-   filestream_atomic_temp_name(main_tmp, sizeof(main_tmp), srm_path);
+#ifdef _WIN32
+   /* Its path is past MAX_PATH first */
+   return;
+#endif
+   memset(name, 'g', sizeof(name) - 5);
+   strlcpy(name + sizeof(name) - 5, ".srm", 5);
+   fill_pathname_join(path, dir_s, name, sizeof(path));
+   filestream_atomic_temp_name(main_tmp, sizeof(main_tmp), path);
    start();
-   items[0] = buffer_item("srm", srm_path);
+   items[0] = buffer_item("srm", path);
    register_items(items, 1);
    event_load_save_files(false);
    if (!(h = start_autosave(false)))
       return;
-   path_mkdir(tmp);
    wram[0] = 1;
    autosave_lock();
    autosave_unlock();
    CHECK(wait_parked(h), "long_name: the image not handed over");
-   CHECK(!exists(srm_path), "long_name: written before the next check");
+   CHECK(!exists(path), "long_name: written before the next check");
    CHECK(serve_until_requested(h), "long_name: the worker did not ask again");
-   CHECK(holds(srm_path, image(), 12) && !exists(main_tmp),
+   CHECK(holds(path, image(), 12) && !exists(main_tmp),
          "long_name: not written by the main thread, or a temporary left");
 
    /* A quiet check first: the change is then written at once. */
@@ -18698,18 +18701,18 @@ static void test_item_long_name(void)
    CHECK(wait_parked(h), "long_name: the second image not handed over");
    wram[0] = 3;
    memcpy(newer, image(), sizeof(newer));
-   CHECK(save_files() && holds(srm_path, newer, 12),
+   CHECK(save_files() && holds(path, newer, 12),
          "long_name: the save of the files not written");
    /* The newer image, handed to the worker too, comes back the same
     * way. */
    CHECK(serve_until_requested(h), "long_name: the worker did not ask again");
-   CHECK(holds(srm_path, newer, 12),
+   CHECK(holds(path, newer, 12),
          "long_name: an older image over the save of the files");
    CHECK(     !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
          && !notice_num,
          "long_name: a copy or a notice");
    autosave_deinit();
-   path_rmdir(tmp);
+   remove(path);
 }
 #endif
 

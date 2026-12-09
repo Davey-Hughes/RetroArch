@@ -1568,6 +1568,8 @@ struct autosave
    unsigned handoff_slot;
    bool handoff_flush;
    bool handoff_compress;
+   /* tmp_path's name may be too long to open: see autosave_tmp_long() */
+   bool tmp_long;
    char *path;
    /* "<target>.auto.tmp", then the target: content_write_target() */
    char *tmp_path;
@@ -2237,9 +2239,12 @@ pay:
       {
          int ret = autosave_write(save, image, len, save->tmp_path,
                AUTOSAVE_TMP_SUFFIX, compress);
+         /* Not opened: only a name that may be too long for it goes to
+          * the main thread */
          if (ret > 0)
-            ret = autosave_hand_over(save, image, len, gen, flush,
-                  compress);
+            ret = save->tmp_long
+               ? autosave_hand_over(save, image, len, gen, flush, compress)
+               : -1;
          dropped = ret > 0;
          written = ret == 0;
       }
@@ -2690,6 +2695,19 @@ static void autosave_job_thread(void *data)
    retro_atomic_store_release_int(&save->exited, 1);
 }
 
+/* Whether an open of "<target>.auto.tmp" can fail for the length of
+ * its name, over 255 bytes, or on Windows of its path, over MAX_PATH.
+ * Bytes, as no fewer than the UTF-16 units a file system may count. */
+static bool autosave_tmp_long(const char *target)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   if (strlen(target) + STRLEN_CONST(AUTOSAVE_TMP_SUFFIX) > 259)
+      return true;
+#endif
+   return strlen(path_basename(target))
+      + STRLEN_CONST(AUTOSAVE_TMP_SUFFIX) > 255;
+}
+
 /**
  * autosave_new_writer:
  * @path            : path to autosave file
@@ -2870,6 +2888,7 @@ static autosave_t *autosave_new_writer(const char *path,
    memcpy(handle->tmp_path + path_len + sizeof(AUTOSAVE_TMP_SUFFIX), to,
          path_len + 1);
    free(target);
+   handle->tmp_long = autosave_tmp_long(handle->target);
 
    /* At least a byte: malloc(0) may return NULL. */
    if (!(buf = image ? image : malloc(len ? len : 1)))

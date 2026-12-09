@@ -340,6 +340,12 @@ const char *path_basename_nocompression(const char *path)
    return path;
 }
 
+const char *path_basename(const char *path)
+{
+   const char *slash = strrchr(path, '/');
+   return slash ? slash + 1 : path;
+}
+
 bool path_is_absolute(const char *path)
 {
    return path && path[0] == '/';
