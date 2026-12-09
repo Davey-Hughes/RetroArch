@@ -45,6 +45,8 @@ extern float    stub_media_aspect;
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
 
+static video_views_picks_t   picks;
+
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
    GLsizei i;
@@ -119,7 +121,6 @@ static int fails;
 static gl2_t                 gl;
 static video_frame_info_t    vi;
 static video_windows_frame_t frame;
-static video_views_picks_t   picks;
 
 /* Window 1 up at WIN_DIMS, the menu open and laid out for it at @dims */
 static void setup(unsigned dims, bool wait)
