@@ -1352,15 +1352,16 @@ static bool save_backups_holds(const char *copy, const void *data,
 
 /* Writes @data as a copy of @path into @dir, its path in @s; with
  * @move, renames @path there instead, or names the copy owed when that
- * fails. With @skip_same, nothing is written when the newest copy is
- * this core's, made on this device, and holds it; @of_file: @data is
- * @path's bytes. @seq as in save_backups_copy_image(). *@unpruned: a
- * copy due to go stays. */
+ * fails, its name's claim then in *@owed (else let go). With
+ * @skip_same, nothing is written when the newest copy is this core's,
+ * made on this device, and holds it; @of_file: @data is @path's bytes.
+ * @seq as in save_backups_copy_image(). *@unpruned: a copy due to go
+ * stays. */
 static enum save_backup_result save_backups_write_copy(char *s, size_t len,
       const char *dir, const char *path, const char *core,
       enum save_backup_reason reason, const void *data, size_t data_len,
       bool move, bool skip_same, bool of_file, bool sync, unsigned *seq,
-      bool *no_room, struct string_list **due, bool *unpruned)
+      bool *no_room, struct string_list **due, bool *unpruned, int *owed)
 {
    struct save_backups_copies c;
    enum save_backup_result result = SAVE_BACKUP_FAILED;
@@ -1369,6 +1370,8 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    int claim                      = -1;
 
    s[0] = '\0';
+   if (owed)
+      *owed = -1;
    if (!save_backups_list_copies(&c, dir, path, core))
       goto end;
 
@@ -1396,6 +1399,11 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    {
       if (filestream_rename(path, s) != 0)
       {
+         if (owed)
+         {
+            *owed = claim;
+            claim = -1;
+         }
          result = SAVE_BACKUP_COPY_OWED;
          goto end;
       }
@@ -1606,7 +1614,7 @@ static enum save_backup_result save_backups_copy_seq(const char *dir,
    }
    result = save_backups_write_copy(made, PATH_MAX_LENGTH, dir, path,
          core, reason, data, len, false, true, buf != NULL, sync, seq,
-         no_room, NULL, NULL);
+         no_room, NULL, NULL, NULL);
    free(buf);
    free(made);
    return result;
@@ -1622,12 +1630,16 @@ enum save_backup_result save_backups_copy_to(const char *dir,
 
 enum save_backup_result save_backups_move_begin(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason,
-      char *s, size_t len, struct string_list **due, bool *unpruned)
+      char *s, size_t len, struct string_list **due, bool *unpruned,
+      int *claim)
 {
+   if (claim)
+      *claim = -1;
    if (!path_is_valid(path))
       return SAVE_BACKUP_NO_FILE;
    return save_backups_write_copy(s, len, dir, path, core, reason,
-         NULL, 0, true, false, false, false, NULL, NULL, due, unpruned);
+         NULL, 0, true, false, false, false, NULL, NULL, due, unpruned,
+         claim);
 }
 
 enum save_backup_result save_backups_move_to(const char *dir,
@@ -1636,18 +1648,20 @@ enum save_backup_result save_backups_move_to(const char *dir,
 {
    enum save_backup_result result;
    char *made;
+   int claim;
    if (!path_is_valid(path))
       return SAVE_BACKUP_NO_FILE;
    if (!(made = (char*)malloc(PATH_MAX_LENGTH)))
       return SAVE_BACKUP_FAILED;
    result = save_backups_write_copy(made, PATH_MAX_LENGTH, dir, path,
          core, reason, NULL, 0, true, false, false, false, NULL, NULL,
-         NULL, unpruned);
+         NULL, unpruned, &claim);
    if (result == SAVE_BACKUP_COPY_OWED)
    {
       result = (  save_backups_copy_synced(path, made)
                && save_backups_move_finish(path, made))
          ? SAVE_BACKUP_MADE : SAVE_BACKUP_FAILED;
+      save_backups_unclaim(claim);
       if (     result == SAVE_BACKUP_MADE
             && !save_backups_retain_made(dir, path, core, reason, made)
             && unpruned)
@@ -1979,7 +1993,7 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
    if (beside && save_backups_dir(dir, PATH_MAX_LENGTH, path))
       made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
-            NULL, NULL, NULL, NULL)
+            NULL, NULL, NULL, NULL, NULL)
          == SAVE_BACKUP_MADE;
    for (i = SAVE_BACKUPS_ROOT_CONFIG;
          !made && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
@@ -1990,7 +2004,7 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
             SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
       if ((made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
-            NULL, NULL, NULL, NULL)
+            NULL, NULL, NULL, NULL, NULL)
          == SAVE_BACKUP_MADE))
       {
          if (told)
@@ -2271,7 +2285,7 @@ size_t save_backups_recover_places(char *s, size_t len, const char *path,
       if (     !string_is_empty(dirs[i])
             && save_backups_write_copy(s, len, dirs[i], path, p->core,
                SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
-               NULL, NULL, NULL, NULL) == SAVE_BACKUP_MADE)
+               NULL, NULL, NULL, NULL, NULL) == SAVE_BACKUP_MADE)
          return strlen(s);
    if (len)
       s[0] = '\0';

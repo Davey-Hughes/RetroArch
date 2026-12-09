@@ -177,6 +177,18 @@ static bool test_path_is_valid(const char *path)
    return valid;
 }
 
+/* Runs once just before a copy's temporary opens */
+static void (*in_open)(void);
+
+static RFILE *test_open_atomic(const char *path)
+{
+   void (*run)(void) = in_open;
+   in_open           = NULL;
+   if (run)
+      run();
+   return filestream_open_atomic(path);
+}
+
 #define path_is_valid test_path_is_valid
 #define rtime_localtime test_localtime
 #define strftime test_strftime
@@ -190,6 +202,7 @@ static bool test_path_is_valid(const char *path)
 #define filestream_sync test_sync
 #define retro_vfs_dir_sync_impl test_dir_sync
 #define dir_list_new test_dir_list_new
+#define filestream_open_atomic test_open_atomic
 #if defined(SAVE_BACKUPS_PATH_MAX) && !defined(_WIN32)
 /* Win32's limit as from a run folder no deeper than RUN_UNITS: main()
  * adds what this one has past that, so the lanes pass from any folder.
@@ -213,6 +226,7 @@ static long path_max = SAVE_BACKUPS_PATH_MAX;
 #undef filestream_sync
 #undef retro_vfs_dir_sync_impl
 #undef dir_list_new
+#undef filestream_open_atomic
 
 #define ROOT "save_backups_test_files"
 
@@ -1529,7 +1543,7 @@ static void retention_due(void)
    }
    CHECK(save_backups_move_begin(dir, ROOT "/ret/Game.srm",
          SAVE_BACKUPS_CORE_CLOUD_SYNC, SAVE_BACKUP_REPLACED, s, sizeof(s),
-         &due, NULL) == SAVE_BACKUP_MADE);
+         &due, NULL, NULL) == SAVE_BACKUP_MADE);
    CHECK(due && due->size == 1 && path_is_valid(due->elems[0].data)
          && holds(due->elems[0].data, "r0"));
    CHECK(count_files(dir) == 11);
@@ -1901,7 +1915,7 @@ static void retention_thin_due(void)
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP, 0);
    set_time(13, 0, 0);
    CHECK(save_backups_move_begin(RET, ROOT "/ret/Game.srm", NULL,
-         SAVE_BACKUP_MID_SAVE, s, sizeof(s), &due, NULL)
+         SAVE_BACKUP_MID_SAVE, s, sizeof(s), &due, NULL, NULL)
          == SAVE_BACKUP_MADE);
    CHECK(due && due->size == 1 && same_path(due->elems[0].data, a));
    CHECK(path_is_valid(a) && path_is_valid(b));
@@ -3354,6 +3368,32 @@ static void names_taken_once(void)
    CHECK(strstr(first, " - 0001-") && !strstr(second_copy, " - 0001-"));
 }
 
+static void copy_owed_meanwhile(void)
+{
+   CHECK(save_backups_copy_to(ROOT "/owed/backups",
+         ROOT "/owed/Game.state.auto", NULL, SAVE_BACKUP_NOT_LOADED,
+         "second", 6, false) == SAVE_BACKUP_MADE);
+}
+
+/* A copy a failed rename owes holds its name until its temporary is
+ * there: a writer meanwhile takes another */
+static void owed_copy_name_held(void)
+{
+   save_backups_set_roots(ROOT "/owed", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   set_time(17, 30, 0);
+   put(ROOT "/owed/Game.state.auto", "first");
+   rename_fails = true;
+   in_open      = copy_owed_meanwhile;
+   CHECK(save_backups_move_to(ROOT "/owed/backups",
+         ROOT "/owed/Game.state.auto", NULL, SAVE_BACKUP_NOT_LOADED, NULL)
+         == SAVE_BACKUP_MADE);
+   rename_fails = false;
+   CHECK(!in_open);
+   CHECK(!path_is_valid(ROOT "/owed/Game.state.auto"));
+   CHECK(count_state_reason(ROOT "/owed/backups", "not-loaded") == 2);
+}
+
 /* No copy without its time in its name. */
 static void backup_no_time(void)
 {
@@ -4223,6 +4263,7 @@ int main(void)
    backup_sync();
    recovery_held_sync();
    names_taken_once();
+   owed_copy_name_held();
    backup_no_time();
    folders_list();
    folders_old_roots();

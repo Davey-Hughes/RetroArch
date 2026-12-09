@@ -2407,6 +2407,7 @@ bool save_find_use(void)
 static bool save_find_use_set_aside(struct save_find_use *u)
 {
    unsigned i;
+   int claim;
    enum save_backup_result r = SAVE_BACKUP_FAILED;
    char *s                   = NULL;
    if (!*u->state || !path_is_valid(u->state))
@@ -2420,7 +2421,7 @@ static bool save_find_use_set_aside(struct save_find_use *u)
       if (string_is_empty(dir))
          continue;
       r = save_backups_move_begin(dir, u->state, u->state_places.core,
-            SAVE_BACKUP_REPLACED, s, PATH_MAX_LENGTH, NULL, NULL);
+            SAVE_BACKUP_REPLACED, s, PATH_MAX_LENGTH, NULL, NULL, &claim);
       /* Across drives: copied synced, then it goes */
       if (r == SAVE_BACKUP_COPY_OWED)
          r = (  save_backups_copy_synced(u->state, s)
@@ -2430,6 +2431,7 @@ static bool save_find_use_set_aside(struct save_find_use *u)
          retro_vfs_dir_sync_impl(dir);
       else if (r == SAVE_BACKUP_FAILED && i)
          path_rmdir(dir);
+      save_backups_unclaim(claim);
    }
    if (r == SAVE_BACKUP_MADE)
    {

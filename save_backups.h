@@ -154,12 +154,15 @@ enum save_backup_result save_backups_move_to(const char *dir,
 
 /* save_backups_move_to() up to the copy: renames @path into @dir, or
  * when that fails returns COPY_OWED with the copy's path in @s and
- * nothing written. With @due, the copies retention would delete after
- * a rename go into *@due (a new list when NULL) for the caller to
- * delete; only those it can't take are deleted here. */
+ * nothing written, its name held by *@claim (let go here with NULL)
+ * until save_backups_unclaim(), once the copy's temporary is there.
+ * With @due, the copies retention would delete after a rename go into
+ * *@due (a new list when NULL) for the caller to delete; only those it
+ * can't take are deleted here. */
 enum save_backup_result save_backups_move_begin(const char *dir,
       const char *path, const char *core, enum save_backup_reason reason,
-      char *s, size_t len, struct string_list **due, bool *unpruned);
+      char *s, size_t len, struct string_list **due, bool *unpruned,
+      int *claim);
 
 /* Copies @path to @to a piece at a time, synced and renamed into place
  * as an atomic synced write is. Its temporary is opened first and goes

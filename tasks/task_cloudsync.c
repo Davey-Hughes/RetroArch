@@ -2066,7 +2066,7 @@ static enum save_backup_result task_cloud_sync_backup_file(
 #if defined(TCS_MOVE_WORKER)
    result = save_backups_move_begin(new_dir, file->path,
          SAVE_BACKUPS_CORE_CLOUD_SYNC, reason, new_path, PATH_MAX_LENGTH,
-         &due, &unpruned);
+         &due, &unpruned, NULL);
    if (due)
       task_cloud_sync_prune_push(sync_state, file->path, due);
    if (     result == SAVE_BACKUP_COPY_OWED
