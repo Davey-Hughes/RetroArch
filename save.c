@@ -9624,7 +9624,9 @@ bool event_save_find_files(struct save_find_input *in)
       retro_ctx_memory_info_t mem;
       struct save_find_file *f = &in->files[n];
       unsigned type            = task_save_files->elems[i].attr.i;
-      if (save_items_legacy_retired(type))
+      /* A core item's file is never the frontend's to write */
+      if (     save_items_legacy_retired(type)
+            || save_items_core_written_live(task_save_files->elems[i].data))
          continue;
       mem.id   = type;
       mem.data = NULL;
