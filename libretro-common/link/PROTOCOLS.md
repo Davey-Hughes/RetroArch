@@ -73,19 +73,23 @@ message of another length or kind is ignored.
 | 10-11 | 0 | 0 |
 
 The GameCube sends at 200000 bit/s and ends with a 6.5 us stop bit; the Game
-Boy Advance sends at 250000 bit/s and ends with a 14 us stop bit. Each term
-of a time below is rounded down on the clock it is counted in, on its own.
+Boy Advance sends at 250000 bit/s and ends with a 14 us stop bit. In a time
+below, a side's bytes together are one term and its stop bit another, and
+each term is rounded down on its own, on the clock it is counted in.
 
-- A CMD is stamped at its landing: the transfer's start on the GameCube, plus
-  the GameCube's bytes and its stop bit.
+- A CMD is stamped where it has crossed the wire: the transfer's start on the
+  GameCube, plus the GameCube's bytes and its stop bit.
 - A REPLY is stamped at the CMD's landing tick, as `recv_msg` gives it, plus
   the Game Boy Advance's bytes and its stop bit on the Game Boy Advance's
   clock. A command it does not know gets 0 bytes, 770 cycles after the
   landing.
 - The GameCube reads at the transfer's start plus the whole transfer: both
-  sides' bytes and both stop bits. It takes the REPLY that has landed by then.
+  sides' bytes and both stop bits. It takes the REPLY that has landed by then,
+  and drops one that landed before the transfer's start. For a command the
+  Game Boy Advance does not know, it reads at the start plus 29403 ticks, and
+  the empty REPLY lands at the start plus 44904 or later, after the read.
 
-| Command | GameCube bytes | Game Boy Advance bytes | CMD landing, ticks after the start | REPLY stamp, cycles after the landing | Read, ticks after the start |
+| Command | GameCube bytes | Game Boy Advance bytes | CMD stamp, ticks after the start | REPLY stamp, cycles after the landing | Read, ticks after the start |
 | --- | --- | --- | --- | --- | --- |
 | RESET, STATUS | 1 | 3 | 22599 | 1844 | 76059 |
 | READ | 1 | 5 | 22599 | 2918 | 107163 |
@@ -94,8 +98,8 @@ of a time below is rounded down on the clock it is counted in, on its own.
 A REPLY to one of these then lands at least 6 ticks before the read. Rounding
 a sum once instead adds a cycle, about 29 ticks, and some land after it.
 
-The GameCube's port promises its local tick plus 22599, the shortest CMD
-landing: no transfer starts before its local tick. The Game Boy Advance's
+The GameCube's port promises its local tick plus 22599, the soonest CMD
+stamp: no transfer starts before its local tick. The Game Boy Advance's
 port promises 770 cycles, the shortest REPLY, past the earlier of the port's
 latest grant (its local tick while the grant is unbounded) and the landing
 of the first CMD it holds unanswered, and never less than its last promise.
