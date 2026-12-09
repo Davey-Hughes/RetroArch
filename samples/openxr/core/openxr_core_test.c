@@ -743,6 +743,11 @@ static uint8_t  t_vk_mem[VIDEO_XR_CURSOR_W * VIDEO_XR_CURSOR_H * 4];
 static VkResult t_vk_fence = VK_SUCCESS;
 static unsigned t_vk_waits, t_vk_live;
 
+#ifdef HAVE_OPENXR_GL
+/* Where t_gl_draw's inset is in its slot's image; negative for none. */
+static double t_gl_inset_x = -1.0;
+#endif
+
 int video_driver_get_screen_names(video_views_names_t *out)
 {
    *out = t_names;
@@ -7387,9 +7392,6 @@ static unsigned t_gl_shown(XrSwapchain *first)
    slock_unlock(t_gate_lock);
    return n;
 }
-
-/* Where t_gl_draw's inset is in its slot's image; negative for none. */
-static double t_gl_inset_x = -1.0;
 
 /* The video thread's draw: slot's targets marked gen, published with a
  * quad for slot and one for another slot, which the slot's image must
