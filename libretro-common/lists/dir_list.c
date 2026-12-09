@@ -511,6 +511,11 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          bool pend_append = frame->pend_append;
          size_t pend_len  = frame->pend_len;
 
+         /* A root read only part-way fails, as dir_list_read_ctx()
+          * fails it; a child's error is ignored there too. */
+         if (iter->depth == 1 && retro_dirent_error(entry))
+            goto fail;
+
          retro_closedir(entry);
          iter->depth--;
 

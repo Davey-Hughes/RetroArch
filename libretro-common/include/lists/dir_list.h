@@ -114,8 +114,8 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
  *
  * @return 1 when the walk has completed (the list now equals what
  * dir_list_new() would have produced, pre-sort), 0 when yielding with
- * work remaining, -1 on allocation failure (the walk is abandoned;
- * free the iterator).
+ * work remaining, -1 on allocation failure or when @dir could not be
+ * read to its end (the walk is abandoned; free the iterator).
  **/
 int dir_list_iter_step(dir_list_iter_t *iter,
       bool (*within_budget)(void *userdata), void *userdata);

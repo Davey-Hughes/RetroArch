@@ -2,7 +2,8 @@
  * when the folder could not be read to its end, false at its end.
  *
  *   dir_list_midway_error - a folder whose read fails part-way is not
- *                           listed: dir_list_new() returns NULL.
+ *                           listed: dir_list_new() returns NULL, and
+ *                           the resumable walk fails.
  *
  * vfs_implementation.c is compiled into this file so that a test can
  * break a handle underneath the next read, as a failing disk would. */
@@ -80,6 +81,7 @@ int main(void)
    struct RDIR        *rdir;
    struct string_list *list;
    struct string_list  init_list = {0};
+   dir_list_iter_t    *iter;
    unsigned            i;
 
    path_mkdir(dir_name);
@@ -125,9 +127,21 @@ int main(void)
    CHECK(!dir_list_initialize(&init_list, dir_name, NULL, false, true,
          false, false));
    string_list_deinitialize(&init_list);
+   reads = 0;
+   list  = string_list_new();
+   iter  = dir_list_iter_new(dir_name, NULL, false, true, false, false, list);
+   CHECK(iter && dir_list_iter_step(iter, NULL, NULL) == -1);
+   dir_list_iter_free(iter);
+   string_list_free(list);
    break_at = -1;
    list = dir_list_new(dir_name, NULL, false, true, false, false);
    CHECK(list && list->size == 3);
+   string_list_free(list);
+   list = string_list_new();
+   iter = dir_list_iter_new(dir_name, NULL, false, true, false, false, list);
+   CHECK(iter && dir_list_iter_step(iter, NULL, NULL) == 1
+         && list->size == 3);
+   dir_list_iter_free(iter);
    string_list_free(list);
 
    for (i = 0; i < 3; i++)
