@@ -10050,28 +10050,37 @@ static void test_blanked_item_copied(void)
          "blanked: written over without its copy");
 }
 
-/* A refused rename keeps the old file whole; the image is recovered,
- * and written at the next save. */
+/* A refused rename keeps the old file whole and leaves no temporary,
+ * compressed or not; the image is recovered, and written at the next
+ * save. */
 static void test_item_write_keeps_old_on_failed_rename(void)
 {
    unsigned char file[12];
+   char tmp[PATH_MAX_LENGTH];
    struct retro_save_item items[1];
+   unsigned c;
 
-   start();
-   fill_bytes(file, sizeof(file), 0x70);
-   put(srm_path, file, sizeof(file));
-   items[0] = buffer_item("srm", srm_path);
-   register_items(items, 1);
-   event_load_save_files(false);
-   wram[0] = 1;
-   refuse_rename(srm_path);
-   CHECK(!save_files(), "failed_rename: written");
-   refuse_rename(NULL);
-   CHECK(     holds(srm_path, file, sizeof(file))
-         && holding(BACKUPS, image(), 12) == 1 && errors() == 1,
-         "failed_rename: the old file not kept, or the image lost");
-   CHECK(save_files() && holds(srm_path, image(), 12),
-         "failed_rename: not written after");
+   for (c = 0; c < 2; c++)
+   {
+      start();
+      fill_bytes(file, sizeof(file), 0x70);
+      put(srm_path, file, sizeof(file));
+      items[0] = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 1;
+      refuse_rename(srm_path);
+      CHECK(!event_save_files(true, c != 0, true, true, NULL, NULL),
+            "failed_rename: written");
+      refuse_rename(NULL);
+      filestream_atomic_temp_name(tmp, sizeof(tmp), srm_path);
+      CHECK(!exists(tmp), "failed_rename: the temporary was left");
+      CHECK(     holds(srm_path, file, sizeof(file))
+            && holding(BACKUPS, image(), 12) == 1 && errors() == 1,
+            "failed_rename: the old file not kept, or the image lost");
+      CHECK(save_files() && holds(srm_path, image(), 12),
+            "failed_rename: not written after");
+   }
 }
 
 /* A file changed outside RetroArch since the load is copied

@@ -336,13 +336,23 @@ video_driver_state_t *video_state_get_ptr(void)
 
 static unsigned synced_writes;
 
+/* As task_save.c's, counting synced writes */
 bool content_finish_tmp(const char *path, bool ok, bool sync)
 {
+   int  ret;
+   char tmp_path[PATH_MAX_LENGTH];
    if (sync)
       synced_writes++;
-   return (sync
-         ? filestream_finish_atomic_synced(path, ok)
-         : filestream_finish_atomic(path, ok)) == 0;
+   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+      return (sync
+            ? filestream_finish_atomic_synced(path, ok)
+            : filestream_finish_atomic(path, ok)) == 0;
+   ret = sync
+      ? filestream_finish_atomic_synced(path, ok)
+      : filestream_finish_atomic_temp(path, tmp_path, ok);
+   if (ret == 1 && path_is_valid(path))
+      filestream_delete(tmp_path);
+   return ret == 0;
 }
 
 /* As task_save.c's: a link's target */
@@ -1801,15 +1811,16 @@ static void lane_late_core(void)
    clean();
 }
 
-/* A full disk at close: the old file stays, no temporary is left and
- * the image goes to a recovery file. */
+/* A full disk or a refused rename at close, compressed or not: the
+ * old file stays, no temporary is left and the image goes to a
+ * recovery file. */
 static void lane_close_full_disk(void)
 {
    static unsigned char disk[BIG], ram[BIG];
    char newest[PATH_MAX_LENGTH];
    unsigned c;
 
-   for (c = 0; c < 2; c++)
+   for (c = 0; c < 4; c++)
    {
       clean();
       fill(disk, BIG, 1);
@@ -1820,8 +1831,8 @@ static void lane_close_full_disk(void)
       path_init_savefile_new();
       path_init_savefile_rtc(SAVE);
       use_test_vfs(true);
-      set_vfs(4096, false);
-      event_save_files(true, c != 0, true, true, NULL, NULL);
+      set_vfs(c < 2 ? 4096 : 0, c >= 2);
+      event_save_files(true, (c & 1) != 0, true, true, NULL, NULL);
       set_vfs(0, false);
       use_test_vfs(false);
       CHECK(holds(SAVE, disk, BIG), "close_full_disk: the save changed");

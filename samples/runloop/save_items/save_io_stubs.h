@@ -63,11 +63,21 @@ static void ran(double fps)
    event_save_items_ran();
 }
 
+/* As task_save.c's */
 bool content_finish_tmp(const char *path, bool ok, bool sync)
 {
-   return (sync
-         ? filestream_finish_atomic_synced(path, ok)
-         : filestream_finish_atomic(path, ok)) == 0;
+   int  ret;
+   char tmp_path[PATH_MAX_LENGTH];
+   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+      return (sync
+            ? filestream_finish_atomic_synced(path, ok)
+            : filestream_finish_atomic(path, ok)) == 0;
+   ret = sync
+      ? filestream_finish_atomic_synced(path, ok)
+      : filestream_finish_atomic_temp(path, tmp_path, ok);
+   if (ret == 1 && path_is_valid(path))
+      filestream_delete(tmp_path);
+   return ret == 0;
 }
 
 #endif
