@@ -42,6 +42,11 @@ static struct retro_video_screen       t_dsi_screens[3];
 static struct retro_video_screen_image t_dsi_image;
 static uint32_t t_dsi_pixels[48 * 32];
 
+/* "dsl": dsi plus "Gel", screen 3, a MULTIPLY LAYER over Top drawn from
+ * a 48x32 XRGB8888 image. A fifth screen is spare. */
+static struct retro_video_screen       t_dsl_screens[5];
+static struct retro_video_screen_image t_dsl_image;
+
 /* The "full" map: two stacked screens and a VMU, screen 2, with no
  * view. */
 static struct retro_video_view   t_full_views[2];
@@ -191,11 +196,6 @@ static void map_dsi(video_views_map_t *map)
    t_dsi(&in);
    video_views_validate_map(&in, map, NULL);
 }
-
-/* "dsl": dsi plus "Gel", screen 3, a MULTIPLY LAYER over Top drawn from
- * a 48x32 XRGB8888 image. A fifth screen is spare. */
-static struct retro_video_screen       t_dsl_screens[5];
-static struct retro_video_screen_image t_dsl_image;
 
 static void t_dsl(struct retro_video_views *in)
 {
