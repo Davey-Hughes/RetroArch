@@ -50,13 +50,17 @@ static void check(int ok, const char *what)
 
 static void test_stat(void)
 {
-   int64_t size = -1;
-   int     r    = retro_vfs_stat_saf(TREE, "/big.bin", &size);
+   int64_t size  = -1;
+   int64_t mtime = -1;
+   int     r     = retro_vfs_stat_saf(TREE, "/big.bin", &size, &mtime);
    check(r == RETRO_VFS_STAT_IS_VALID && size == 5000000000LL, "stat of a file gives its size");
-   r = retro_vfs_stat_saf(TREE, "/roms", NULL);
+   check(mtime == 1700000000LL, "stat of a file gives its mtime in seconds");
+   mtime = -1;
+   r = retro_vfs_stat_saf(TREE, "/roms", NULL, &mtime);
    check(r == (RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY), "stat of a directory");
+   check(mtime == -1, "an mtime the provider does not know is left alone");
    size = 7;
-   r = retro_vfs_stat_saf(TREE, "/missing", &size);
+   r = retro_vfs_stat_saf(TREE, "/missing", &size, NULL);
    check(r == 0 && size == 7, "stat of a missing path is 0 and leaves the size alone");
 }
 
@@ -110,9 +114,9 @@ static void test_mutations(void)
    check(retro_vfs_file_open_saf(TREE, "/newdir/new.srm", RETRO_VFS_FILE_ACCESS_WRITE) >= 0, "open for write creates");
    check(retro_vfs_file_open_saf(TREE, "/missing.srm", RETRO_VFS_FILE_ACCESS_READ) == -1, "open for read of a missing file");
    check(retro_vfs_file_rename_saf(TREE, "/newdir/new.srm", TREE, "/newdir/old.srm") == 0, "rename");
-   check(retro_vfs_stat_saf(TREE, "/newdir/old.srm", &size) == RETRO_VFS_STAT_IS_VALID && size == 0, "renamed file is there");
+   check(retro_vfs_stat_saf(TREE, "/newdir/old.srm", &size, NULL) == RETRO_VFS_STAT_IS_VALID && size == 0, "renamed file is there");
    check(retro_vfs_file_remove_saf(TREE, "/newdir/old.srm") == 0, "remove");
-   check(retro_vfs_stat_saf(TREE, "/newdir/old.srm", NULL) == 0, "removed file is gone");
+   check(retro_vfs_stat_saf(TREE, "/newdir/old.srm", NULL, NULL) == 0, "removed file is gone");
 }
 
 int main(void)

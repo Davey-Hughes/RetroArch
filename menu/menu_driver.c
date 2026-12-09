@@ -807,6 +807,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
        * list, and should be excluded from the search */
       if (   (entry.type == FILE_TYPE_SCAN_DIRECTORY)
           || (entry.type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
+          || (entry.type == FILE_TYPE_SAVE_SEARCH_DIRECTORY)
           || (entry.type == FILE_TYPE_USE_DIRECTORY)
           || (entry.type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
           || (entry.type == FILE_TYPE_PARENT_DIRECTORY))
@@ -7649,6 +7650,8 @@ void retroarch_menu_running(void)
    menu_input_t *menu_input        = &menu_st->input_state;
 
    menu_event_starts_afresh = true;
+
+   runloop_flush_save_files();
 
    if (menu)
    {

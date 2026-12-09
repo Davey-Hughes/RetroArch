@@ -34,7 +34,13 @@
  *   1. Ownership tracks the save file list exactly - nothing is owned
  *      before the list exists or after the deinit chain frees it, and
  *      matching ignores case so a path that differs only in case still
- *      reads as owned.  A false negative here is the data loss.
+ *      reads as owned.  A false negative here is the data loss.  Save
+ *      items' files are owned too, and a departed item's until its
+ *      last image is written; while the load is held for a sync, only
+ *      the files a core writes itself are, and while discovery or a Use
+ *      This Save job holds it, the session's save files too.  A Use
+ *      This Save job's file is owned until its callback, with or
+ *      without content.
  *
  *   2. file_list_search() resolves a full portable manifest key to its
  *      own entry even where a longer key shares it as a prefix.  The
@@ -62,20 +68,79 @@
  * path_init_savefile_new() creates at content load and
  * path_deinit_savefile() frees once save RAM has been written out. */
 static struct string_list *task_save_files = NULL;
+/* Stands in for runloop_state_get_ptr()->name.savestate. */
+static char name_savestate[64] = "/home/u/states/foo.state";
+/* Stands in for runloop_state_get_ptr()->save_load_hold and its bits. */
+enum
+{
+   SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
+   SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
+   SAVE_LOAD_HOLD_REPLACED   = (1 << 2)
+};
+static unsigned save_load_hold = 0;
+/* Stand in for a registered item's file, one the core writes itself,
+ * a departed item's file (save.c's orphan list) and one its retired
+ * writer still writes (save_file_open()). */
+static const char *item_file   = NULL;
+static const char *core_file   = NULL;
+static const char *orphan_file = NULL;
+static const char *writer_file = NULL;
+/* Stands in for save.c's content_savefile_replacing. */
+static const char *replacing_file = NULL;
 
-/* Verbatim copy of save.c::content_savefile_is_live(). */
+static bool save_items_core_written_live(const char *path)
+{
+   return core_file && string_is_equal_noncase(core_file, path);
+}
+
+static bool save_items_path_is_live(const char *path)
+{
+   return   save_items_core_written_live(path)
+         || (item_file && string_is_equal_noncase(item_file, path));
+}
+
+/* Copy of save.c::content_savefile_is_live(), the state, the hold and
+ * the save items read from the stand-ins above. */
 static bool content_savefile_is_live(const char *path)
 {
-   size_t i;
+   size_t i, _len;
+   const char *state;
 
-   if (!task_save_files || string_is_empty(path))
+   if (string_is_empty(path))
+      return false;
+   if (replacing_file && string_is_equal_noncase(replacing_file, path))
+      return true;
+   if (save_load_hold)
+   {
+      if (save_load_hold
+            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED))
+      {
+         if (save_items_path_is_live(path))
+            return true;
+         for (i = 0; task_save_files && i < task_save_files->size; i++)
+            if (string_is_equal_noncase(task_save_files->elems[i].data, path))
+               return true;
+      }
+      return save_items_core_written_live(path);
+   }
+   if (save_items_path_is_live(path))
+      return true;
+   if (orphan_file && string_is_equal_noncase(orphan_file, path))
+      return true;
+   if (writer_file && string_is_equal_noncase(writer_file, path))
+      return true;
+   if (!task_save_files)
       return false;
 
    for (i = 0; i < task_save_files->size; i++)
       if (string_is_equal_noncase(task_save_files->elems[i].data, path))
          return true;
 
-   return false;
+   state = name_savestate;
+   _len  = strlen(state);
+   return   _len
+         && string_starts_with_case_insensitive(path, state)
+         && string_is_equal_noncase(path + _len, ".auto");
 }
 
 static int failures = 0;
@@ -126,6 +191,14 @@ static void test_ownership_window(void)
    check(!content_savefile_is_live("/home/u/states/foo.state"),
          "save states are not owned");
    check(!content_savefile_is_live(""), "an empty path is not owned");
+   check(content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "the session's auto state is owned");
+   check(content_savefile_is_live("/home/u/STATES/foo.state.AUTO"),
+         "the auto state differing only in case is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state1.auto"),
+         "another state's auto file is not owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto2"),
+         "the auto state extended is not owned");
 
    /* The deinit chain writes save RAM out and then frees the list, which
     * is what releases the files to the next sync. */
@@ -134,6 +207,77 @@ static void test_ownership_window(void)
 
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "ownership is released once the list is torn down");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "the auto state is released with it");
+}
+
+static void test_items_and_hold(void)
+{
+   union string_list_elem_attr attr;
+
+   attr.i = 0;
+
+   printf("save items and the load hold\n");
+
+   item_file   = "/home/u/saves/foo.flash";
+   core_file   = "/home/u/saves/foo/card.mcd";
+   orphan_file = "/home/u/saves/old.eep";
+   check(content_savefile_is_live("/home/u/SAVES/FOO.FLASH"),
+         "a save item's file is owned");
+   check(content_savefile_is_live(core_file),
+         "a file the core writes itself is owned");
+   check(content_savefile_is_live(orphan_file),
+         "a departed item's file is owned until its last image is written");
+   writer_file = "/home/u/saves/old.sav";
+   check(content_savefile_is_live(writer_file),
+         "a departed item's file is owned until its writer is freed");
+
+   task_save_files = string_list_new();
+   string_list_append(task_save_files, "/home/u/saves/foo.srm", attr);
+   save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   check(!content_savefile_is_live("/home/u/saves/foo.srm"),
+         "held: save RAM is not owned, nothing loaded it");
+   check(!content_savefile_is_live(item_file),
+         "held: a save item's file the frontend loads is not owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "held: the auto state is not owned");
+   check(content_savefile_is_live(core_file),
+         "held: a file the core writes itself is owned");
+   save_load_hold = SAVE_LOAD_HOLD_DISCOVERY;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "discovery: save RAM is owned, discovery may copy into it");
+   check(content_savefile_is_live(item_file),
+         "discovery: a save item's file is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "discovery: the auto state is not owned");
+   save_load_hold = SAVE_LOAD_HOLD_REPLACED;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "Use This Save: save RAM is owned, the job writes it");
+   check(content_savefile_is_live(item_file),
+         "Use This Save: a save item's file is owned");
+   check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "Use This Save: the auto state is not owned");
+   save_load_hold = 0;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "save RAM is owned once the hold ends");
+
+   string_list_free(task_save_files);
+   task_save_files = NULL;
+   item_file       = NULL;
+   core_file       = NULL;
+   orphan_file     = NULL;
+   writer_file     = NULL;
+
+   replacing_file  = "/home/u/saves/foo.srm";
+   check(content_savefile_is_live("/home/u/SAVES/foo.srm"),
+         "a Use This Save job's file is owned with no content");
+   save_load_hold  = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   check(content_savefile_is_live("/home/u/saves/foo.srm"),
+         "held: a Use This Save job's file is owned");
+   save_load_hold  = 0;
+   replacing_file  = NULL;
+   check(!content_savefile_is_live("/home/u/saves/foo.srm"),
+         "the job's file is released at its callback");
 }
 
 static void append_entry(file_list_t *list, size_t idx,
@@ -225,6 +369,7 @@ static void test_unlistable_directory_is_not_empty(void)
 int main(void)
 {
    test_ownership_window();
+   test_items_and_hold();
    test_manifest_key_lookup();
    test_unlistable_directory_is_not_empty();
 

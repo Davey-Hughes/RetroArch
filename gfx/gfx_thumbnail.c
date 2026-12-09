@@ -3839,6 +3839,23 @@ size_t gfx_thumbnail_get_content_dir(gfx_thumbnail_path_data_t *path_data,
    return strlcpy(s, path_basename_nocompression(tmp_buf), len);
 }
 
+#ifdef HAVE_MENU
+/* Whether slot @slot of state @state is there; @s is scratch of
+ * PATH_MAX_LENGTH. */
+static bool gfx_savestate_thumbnail_has_state(char *s, const char *state,
+      int slot)
+{
+   int n = 0;
+   if (slot > 0)
+      n = snprintf(s, PATH_MAX_LENGTH, "%s%d", state, slot);
+   else if (slot < 0)
+      fill_pathname_join_delim(s, state, "auto", '.', PATH_MAX_LENGTH);
+   else
+      strlcpy(s, state, PATH_MAX_LENGTH);
+   return n >= 0 && n < PATH_MAX_LENGTH && path_is_valid(s);
+}
+#endif
+
 /* Gets the common savestate thumbnail path. */
 void gfx_savestate_thumbnail_get_path(
       char *s, size_t len,
@@ -3867,9 +3884,8 @@ void gfx_savestate_thumbnail_get_path(
 
       if (entry && *entry->path)
       {
-         size_t _len;
-         /* Three path buffers in one heap block: even at the console
-          * PATH_MAX_LENGTH of 512 the set is most of a 2 KiB stack
+         /* Four path buffers in one heap block: even at the console
+          * PATH_MAX_LENGTH of 512 the set is all of a 2 KiB stack
           * budget, and this runs from the menu task path.  On
           * allocation failure the thumbnail path is simply not
           * resolved -- the caller already treats an empty result as
@@ -3877,75 +3893,56 @@ void gfx_savestate_thumbnail_get_path(
          struct gfx_ss_thumb_paths
          {
             char new_path[PATH_MAX_LENGTH];
-            char entry_basename[PATH_MAX_LENGTH];
-            char new_savestate_dir[PATH_MAX_LENGTH];
+            char kept[PATH_MAX_LENGTH];
+            char state[PATH_MAX_LENGTH];
+            char scratch[PATH_MAX_LENGTH];
          } *pb = (struct gfx_ss_thumb_paths*)calloc(1, sizeof(*pb));
          char *new_path          = pb ? pb->new_path : NULL;
-         char *entry_basename    = pb ? pb->entry_basename : NULL;
-         char *new_savestate_dir = pb ? pb->new_savestate_dir : NULL;
+         char *kept              = pb ? pb->kept : NULL;
          settings_t *settings    = config_get_ptr();
          const char *core        = runloop_st->system.info.library_name;
-         bool sorted             = false;
          char *delim;
 
          if (!pb)
             return;
 
-         /* The configured folder, as a content load starts from: the
-          * current one is whatever the last content was redirected to,
-          * or empty when none has run. */
-         strlcpy(new_savestate_dir, dir_get_ptr(RARCH_DIR_SAVESTATE),
-               PATH_MAX_LENGTH);
-
          fill_pathname_expand_special(new_path, entry->path, PATH_MAX_LENGTH);
          if ((delim = (char*)path_get_archive_delim(new_path)))
          {
             *delim = '\0';
+            /* A load leaves out the member's folders in the archive,
+             * or keeps them when that name is another game's: states
+             * are looked for in the first place, then the second */
             if (!runloop_st->system.info.block_extract)
             {
                path_basedir(new_path);
-               fill_pathname_dir(new_path, entry->path, "", PATH_MAX_LENGTH);
+               strlcpy(kept, new_path, PATH_MAX_LENGTH);
+               fill_pathname_dir(kept, entry->path, "", PATH_MAX_LENGTH);
+               fill_pathname_dir(new_path,
+                     path_basename_nocompression(entry->path), "",
+                     PATH_MAX_LENGTH);
+               path_remove_extension(kept);
             }
          }
          path_remove_extension(new_path);
+         if (string_is_equal(kept, new_path))
+            *kept = '\0';
 
-         _len = strlcpy(entry_basename, path_basename(new_path), PATH_MAX_LENGTH);
-         _len = strlcpy_lit(entry_basename + _len, ".state", PATH_MAX_LENGTH - _len);
-
-         if (settings->bools.savestates_in_content_dir || !*new_savestate_dir)
-            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
-
-         _len = strcspn(new_path, "/\\");
-
-         if (     *new_savestate_dir
-               && core && *core
-               && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
-               && !(   settings->bools.sort_savestates_by_content_enable
-                    && _len && new_path[_len - 1] == ':'
-                    && path_basename(new_path) == new_path + _len + 1))
+         runloop_savestate_name_for_basename(settings, new_path, core,
+               pb->state, PATH_MAX_LENGTH);
+         if (     *kept
+               && !gfx_savestate_thumbnail_has_state(pb->scratch,
+                     pb->state, state_slot))
          {
-            if (settings->bools.sort_savestates_by_content_enable)
-            {
-               _len = fill_pathname_slash(new_savestate_dir, PATH_MAX_LENGTH);
-               fill_pathname_parent_dir_name(new_savestate_dir + _len,
-                     new_path, PATH_MAX_LENGTH - _len);
-            }
-            if (settings->bools.sort_savestates_enable)
-               fill_pathname_join(new_savestate_dir, new_savestate_dir,
-                     core, PATH_MAX_LENGTH);
-            sorted =    settings->bools.sort_savestates_enable
-                     || settings->bools.sort_savestates_by_content_enable;
+            runloop_savestate_name_for_basename(settings, kept, core,
+                  pb->scratch, PATH_MAX_LENGTH);
+            if (     !string_is_equal(pb->scratch, pb->state)
+                  && gfx_savestate_thumbnail_has_state(kept,
+                        pb->scratch, state_slot))
+               strlcpy(pb->state, pb->scratch, PATH_MAX_LENGTH);
          }
 
-         /* A load creates a sorted folder; an unsorted one that is
-          * missing leaves states named after the content, beside it */
-         if (!sorted && !path_is_directory(new_savestate_dir))
-            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
-
-         fill_pathname_join_special(new_path,
-               new_savestate_dir, entry_basename, PATH_MAX_LENGTH);
-
-         state_name = new_path;
+         state_name = pb->state;
          owned      = pb;
       }
    }
