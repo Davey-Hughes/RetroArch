@@ -3129,7 +3129,7 @@ static void autosave_replace(unsigned i,
       autosave_state.list[i] = handle;
    }
    else
-      old->retry_time = cpu_features_get_time_usec()
+      old->retry_time = runloop_state_get_ptr()->iter_time
          + (retro_time_t)old->interval * 1000000;
 }
 
@@ -3354,7 +3354,7 @@ void autosave_check(void)
       if (autosave_quitting(handle))
       {
          if (     handle->retry_time
-               && cpu_features_get_time_usec() < handle->retry_time)
+               && runloop_state_get_ptr()->iter_time < handle->retry_time)
             continue;
          core_get_memory(&mem_info);
          content_mark_sized(i, &mem_info);

@@ -2088,8 +2088,13 @@ bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
    return false;
 }
 
+/* Reads of the clock on the main thread */
+static unsigned main_clock_reads;
+
 retro_time_t test_time_usec(void)
 {
+   if (sthread_get_current_thread_id() == main_thread)
+      main_clock_reads++;
    return now_usec;
 }
 
@@ -5561,15 +5566,17 @@ static void lane_no_join_running(void)
 static void lane_create_retry(void)
 {
    static unsigned char a[64], c[128];
-   unsigned i, before;
+   unsigned i, before, reads;
 
    clean();
    memset(a, 1, sizeof(a));
    memset(c, 1, sizeof(c));
-   core_data = a;
-   core_size = sizeof(a);
-   now_usec  = 1000000;
-   slots[0]  = autosave_new(SAVE, a, sizeof(a), 1, false,
+   core_data   = a;
+   core_size   = sizeof(a);
+   now_usec    = 1000000;
+   main_thread = sthread_get_current_thread_id();
+   runloop_st.iter_time = 1000000;
+   slots[0]    = autosave_new(SAVE, a, sizeof(a), 1, false,
          RETRO_MEMORY_SAVE_RAM, false, NULL);
    CHECK(slots[0] != NULL, "create_retry: autosave_new failed");
    autosave_state.list = slots;
@@ -5586,11 +5593,17 @@ static void lane_create_retry(void)
       autosave_unlock();
    }
    CHECK(creates == before + 1, "create_retry: tried again at every check");
-   now_usec += 999999;
-   autosave_lock();
-   autosave_unlock();
+   /* The iteration's time, not the clock, tells when it is due */
+   reads = main_clock_reads;
+   runloop_st.iter_time += 999999;
+   for (i = 0; i < 10; i++)
+   {
+      autosave_lock();
+      autosave_unlock();
+   }
    CHECK(creates == before + 1, "create_retry: tried again within the interval");
-   now_usec += 1;
+   CHECK(main_clock_reads == reads, "create_retry: a check read the clock");
+   runloop_st.iter_time += 1;
    for (i = 0; i < 10; i++)
    {
       autosave_lock();
@@ -5599,7 +5612,7 @@ static void lane_create_retry(void)
    CHECK(creates == before + 2, "create_retry: not tried once per interval");
 
    fail_create = false;
-   now_usec   += 1000000;
+   runloop_st.iter_time += 1000000;
    autosave_lock();
    autosave_unlock();
    CHECK(creates == before + 3 && slots[0] && !autosave_quitting(slots[0]),
