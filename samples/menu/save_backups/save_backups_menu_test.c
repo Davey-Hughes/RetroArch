@@ -2137,6 +2137,57 @@ static void lane_use_this_save_other_content(void)
          failures == before ? "ok" : "FAIL");
 }
 
+/* Closed during the job, whose write of E then fails after the old
+ * .state.auto went aside: still one notice, naming its folder */
+static void lane_use_this_save_fails_after_close(void)
+{
+   unsigned kept;
+   char dir[PATH_MAX_LENGTH];
+   char told[PATH_MAX_LENGTH];
+   char rec[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   rec[0]          = '\0';
+   use_start("use_fails_closed", SAVE_BACKUP_CORE_CHANGED, NULL);
+   if (!task_queue_is_threaded())
+   {
+      use_end();
+      printf("[ok] use_this_save_fails_after_close (no task thread: the "
+            "job ends before a close)\n");
+      return;
+   }
+   vfs_refuse_set(use.exp, "", "");
+   vfs_slow_arm(use.exp, false);
+   save_find_use_select(use.chosen);
+   use_command();
+   check(vfs_slow_wait(), __LINE__,
+         "use_this_save_fails_after_close: the job never read E");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   retro_atomic_store_relaxed_int(&vfs_slow_release, 1);
+   queue_wait();
+   save_backups_place_dir(dir, sizeof(dir), use.state,
+         SAVE_BACKUPS_PLACE_COPIES, true);
+   check(   file_holds(use.exp, pattern) && calls_of("load") == use.loads
+         && save_backups_find_recovery(rec, sizeof(rec), use.exp, INT64_MIN)
+         && file_holds(rec, changed), __LINE__,
+         "use_this_save_fails_after_close: E %s A, %u loads, B %s kept",
+         file_holds(use.exp, pattern) ? "holds" : "is not",
+         calls_of("load"), *rec ? "is" : "is not");
+   check(   use_failed == 1 && !path_is_valid(use.state)
+         && state_copies(use.state, NULL, 0, false, &kept) == 1
+         && use_notice_moved(use_notice, told, sizeof(told))
+         && save_files_path_equal(told, dir), __LINE__,
+         "use_this_save_fails_after_close: %u notices, .state.auto %s, "
+         "notice \"%s\"; want it moved to %s", use_failed,
+         path_is_valid(use.state) ? "there" : "gone", use_notice, dir);
+   check(!runloop_state_get_ptr()->save_load_hold, __LINE__,
+         "use_this_save_fails_after_close: hold %u",
+         runloop_state_get_ptr()->save_load_hold);
+   use_end();
+   printf("[%s] use_this_save_fails_after_close\n",
+         failures == before ? "ok" : "FAIL");
+}
+
 /* Auto-load on, auto-save off: after the relaunch's close the next
  * launch loads B, no old state over it */
 static void lane_use_this_save_load_only(void)
@@ -3471,6 +3522,7 @@ static const struct
    LANE(use_this_save_reopen_after_job),
    LANE(use_this_save_next_launch),
    LANE(use_this_save_other_content),
+   LANE(use_this_save_fails_after_close),
    LANE(use_this_save_load_only),
    LANE(use_this_save_state_in_flight),
    LANE(use_this_save_ram_state),

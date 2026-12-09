@@ -2271,13 +2271,11 @@ static void save_find_use_notice(const char *why, const char *chosen,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
-/* Before the unload: the session runs on as it was, but for an auto
- * state already set aside */
+/* The save stays as it was, but for an auto state already set aside */
 static void save_find_use_failed(const struct save_find_use *u)
 {
    char *name = NULL;
    char *dir  = u->state_kept ? strdup(u->state_kept) : NULL;
-   runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
    if (u->kept)
       RARCH_LOG("[Save] \"%s\" kept as \"%s\".\n", u->chosen, u->kept);
    if (dir && (name = (char*)path_basename_nocompression(dir)) > dir)
@@ -2540,10 +2538,13 @@ static void save_find_use_callback(retro_task_t *task, void *task_data,
    {
       if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_USE_JOB)
          runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+      if (!u->ok)
+         save_find_use_failed(u);
       return;
    }
    if (!u->ok)
    {
+      runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
       save_find_use_failed(u);
       return;
    }
@@ -2605,6 +2606,7 @@ void save_find_use_check(void)
          || !(task = task_init()))
    {
       content_savefile_set_replacing(NULL);
+      runloop_save_load_release(SAVE_LOAD_HOLD_REPLACED);
       save_find_use_failed(u);
       save_find_use_free(u);
       return;
