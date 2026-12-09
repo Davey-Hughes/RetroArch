@@ -349,6 +349,11 @@ typedef struct
 static unsigned allocations, destructions, warnings, failures;
 static unsigned fail_allocation;
 
+/* The blend each pipeline made was made with, and whether its blend
+ * constants are dynamic, by its number */
+static bool pipe_blends[64];
+static bool pipe_constants[64];
+
 static void vulkan_init_render_target(struct vk_image *img, unsigned dims,
       VkFormat format, VkRenderPass pass, test_context_t *context)
 {
@@ -846,10 +851,6 @@ static const uint32_t stock_rect_hdr_frag[] = { 0x07230203 };
 #define spirv_alpha_blend_frag_size sizeof(spirv_alpha_blend_frag)
 #define spirv_stock_rect_frag_size sizeof(spirv_stock_rect_frag)
 #define spirv_hdr_frag_size sizeof(spirv_hdr_frag)
-/* The blend each pipeline made was made with, and whether its blend
- * constants are dynamic, by its number */
-static bool pipe_blends[64];
-static bool pipe_constants[64];
 
 static VkResult test_create_render_pass(VkDevice device,
       const VkRenderPassCreateInfo *info, const VkAllocationCallbacks *alloc,
