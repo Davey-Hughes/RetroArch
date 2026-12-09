@@ -550,6 +550,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL t_get_proc(XrInstance i,
 /* ---- the module, as it ships ---- */
 #include "../../../input/common/input_openxr.c"
 
+/* The layout the window draws the core's views with: none, the frame
+ * drawn whole, unless a case gives one. */
+static const video_views_layout_t *t_layout;
+
 /* ---- the frontend and the frame around it ---- */
 static retro_time_t t_clock = 1000000;
 retro_time_t cpu_features_get_time_usec(void) { return t_clock; }
@@ -653,9 +657,6 @@ bool video_driver_get_viewport_info(struct video_viewport *vp)
    *vp = t_vp;
    return true;
 }
-/* The layout the window draws the core's views with: none, the frame
- * drawn whole, unless a case gives one. */
-static const video_views_layout_t *t_layout;
 const video_views_layout_t *video_driver_get_views_layout(void)
 {
    return t_layout;
