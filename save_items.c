@@ -210,6 +210,7 @@ static void save_items_read_item(struct retro_save_item *out,
 }
 
 static bool save_items_safe_name(const char *s);
+static bool save_items_part_end_dropped(const char *path);
 static void save_items_tidy_path(char *s);
 
 /* @path as save_items_tidy_path() leaves it, in @buf of PATH_MAX_LENGTH;
@@ -789,6 +790,12 @@ static void save_items_check_item(save_items_check_t *c,
                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
                      "%s: this root needs a path",
                      src->path ? "\"\"" : "NULL");
+            else if (   src->root != RETRO_SAVE_ROOT_ABSOLUTE
+                     && save_items_part_end_dropped(tidied))
+               save_items_find(c, i, src, RETRO_SAVE_FIELD_PATH,
+                     RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                     "\"%s\": no part of it ends in '.' or ' ', which "
+                     "Windows drops", src->path);
             break;
          case RETRO_SAVE_ROOT_CONTENT_FILE:
             indexed = true;
@@ -826,6 +833,19 @@ static void save_items_check_item(save_items_check_t *c,
                "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
                "\"%s\": the save directory's \"%s\" folder is kept for "
                "the frontend's own files", src->path, reserved);
+      if (     src->storage != RETRO_SAVE_STORAGE_IN_CONTENT
+            && src->root < RETRO_SAVE_ROOT_CONTENT_FILE
+            && src->legacy_paths)
+         for (k = 0; src->legacy_paths[k]; k++)
+            if (save_items_part_end_dropped(
+                  save_items_tidied(buf, src->legacy_paths[k])))
+            {
+               save_items_find(c, i, src, RETRO_SAVE_FIELD_LEGACY_PATHS,
+                     RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                     "\"%s\": no part of it ends in '.' or ' ', which "
+                     "Windows drops", src->legacy_paths[k]);
+               break;
+            }
       free(buf);
    }
 
@@ -939,6 +959,30 @@ static bool save_items_safe_char(char c)
 {
    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
       || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+}
+
+/* A part of relative @path, other than "." and "..", ends in '.' or
+ * ' ', which Windows drops. An absolute path's folders may be the
+ * user's, so it has none. */
+static bool save_items_part_end_dropped(const char *path)
+{
+   const char *s;
+   const char *part;
+   if (!path || path_is_absolute(path))
+      return false;
+   for (s = part = path; ; s++)
+   {
+      if (*s && *s != '/' && *s != '\\')
+         continue;
+      if (     s > part
+            && (s[-1] == '.' || s[-1] == ' ')
+            && !(s - part == 1 && part[0] == '.')
+            && !(s - part == 2 && part[0] == '.' && part[1] == '.'))
+         return true;
+      if (!*s)
+         return false;
+      part = s + 1;
+   }
 }
 
 /* Safe characters only, so no separator, and not "." or "..": joined

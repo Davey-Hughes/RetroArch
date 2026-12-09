@@ -136,6 +136,9 @@ static struct retro_save_item item_named(const char *id)
 
 /* The .srm of plain_paths(), as an earlier name. */
 static const char *const legacy_srm[] = { "srm", NULL };
+/* Earlier names Windows would read without their last '.' or ' '. */
+static const char *const dropped_ext[] = { "sav.", NULL };
+static const char *const dropped_dir[] = { "old /x.sav", NULL };
 
 /* An item no check finds anything in. */
 static struct retro_save_item clean_item(const char *id)
@@ -1496,6 +1499,74 @@ static void test_rules(void)
          RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"../x\": under "
          "ROOT_FRONTEND it is an extension of letters, digits, '_', '-' "
          "and '.'. See libretro.h, retro_save_item::path." LEFT);
+   /* Windows drops a part's last '.' or ' ', so "slot1 " would be
+    * "slot1" there; the frontend's own folders may end in one. */
+   items[0] = clean_item("x");
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "./slot1/../x.sav";
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   iface_of(&iface, items, 1);
+   save_items_clear();
+   p.savefile_dir = "/Games Inc./saves";
+   p.save_root    = "/Games Inc./saves";
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   assert(!strcmp(cur()->items[0].path, "/Games Inc./saves/x.sav"));
+   p = plain_paths();
+   items[0].root = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path = "/Games Inc./x.sav";
+   iface_of(&iface, items, 1);
+   save_items_clear();
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   items[0].root = RETRO_SAVE_ROOT_SYSTEM_DIR;
+   iface_of(&iface, items, 1);
+   save_items_clear();
+   assert(save_items_register(&iface, &p));
+   assert(save_items_state_get_ptr()->num_issues == 0);
+   items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path = "slot1 /x.sav";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"slot1 /x.sav\": no part "
+         "of it ends in '.' or ' ', which Windows drops. See libretro.h, "
+         "retro_save_item::path." LEFT);
+   items[0].root = RETRO_SAVE_ROOT_SYSTEM_DIR;
+   items[0].path = "card.";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"card.\": no part of it "
+         "ends in '.' or ' ', which Windows drops. See libretro.h, "
+         "retro_save_item::path." LEFT);
+   items[0].path = "dc/.../vmu.bin";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"dc/.../vmu.bin\": no "
+         "part of it ends in '.' or ' ', which Windows drops. See "
+         "libretro.h, retro_save_item::path." LEFT);
+   items[0].root = RETRO_SAVE_ROOT_CONTENT_DIR;
+   items[0].path = "Data .\\x.sav";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"Data .\\x.sav\": no "
+         "part of it ends in '.' or ' ', which Windows drops. See "
+         "libretro.h, retro_save_item::path." LEFT);
+   items[0] = clean_item("x");
+   items[0].legacy_paths = dropped_ext;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_LEGACY_PATHS,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "legacy_paths = \"sav.\": no "
+         "part of it ends in '.' or ' ', which Windows drops. See "
+         "libretro.h, retro_save_item::legacy_paths." LEFT);
+   items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path          = "x.sav";
+   items[0].legacy_paths  = dropped_dir;
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_LEGACY_PATHS,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "legacy_paths = \"old /x.sav\": "
+         "no part of it ends in '.' or ' ', which Windows drops. See "
+         "libretro.h, retro_save_item::legacy_paths." LEFT);
    items[0] = clean_item("x");
    items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
    items[0].path = NULL;
@@ -3148,11 +3219,11 @@ static void test_dot_dot(void)
 {
    static const char *const old[] = { "old/../Old.sav", NULL };
    static const char *const paths[] = { "a/b/../../c.sav", "../x.sav",
-      "x/..y/z.sav", ".../z.sav", "a/./../b/.././c.sav", "/../x.sav",
+      "x/..y/z.sav", "a/./../b/.././c.sav", "/../x.sav",
       "/saves/x/../../y.sav", "a/b/..", "../../../y.sav",
       "../../backups/x.sav", "./../backups/x.sav" };
    static const char *const want[]  = { "/saves/c.sav", "/x.sav",
-      "/saves/x/..y/z.sav", "/saves/.../z.sav", "/saves/c.sav", "/x.sav",
+      "/saves/x/..y/z.sav", "/saves/c.sav", "/x.sav",
       "/y.sav", "/saves/a", "/y.sav", "/backups/x.sav", "/backups/x.sav" };
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();

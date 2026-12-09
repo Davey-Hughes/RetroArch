@@ -8274,7 +8274,10 @@ struct retro_save_item
 
    /** Under \c RETRO_SAVE_ROOT_FRONTEND, the extension without a dot ("srm").
     * Under other roots, a path relative to the root, or absolute. Ignored
-    * under \c RETRO_SAVE_ROOT_CONTENT_FILE. */
+    * under \c RETRO_SAVE_ROOT_CONTENT_FILE. Windows drops a trailing '.' or
+    * ' ', so a frontend leaves out an item whose extension, or a part of a
+    * relative path other than "." and "..", ends in one, here or in
+    * \c legacy_paths. */
    const char *path;
 
    /**
