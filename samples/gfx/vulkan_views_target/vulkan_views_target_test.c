@@ -354,6 +354,21 @@ static unsigned fail_allocation;
 static bool pipe_blends[64];
 static bool pipe_constants[64];
 
+/* Stock draws, those with views.target set, and the last one's source,
+ * views.alpha, sampler and viewport; whole: it took the source whole
+ * with the headset's mvp */
+static unsigned stock_draws, stock_targeted, stock_alpha;
+static struct vk_texture *stock_src;
+static VkSampler stock_sampler;
+static VkViewport stock_vp;
+static bool stock_whole;
+
+/* Window 1's slots: one lent, one published */
+static video_window_layout_t win_slots[2];
+static unsigned win_next, win_last, win_publishes;
+/* What a repeat lays the window out as */
+static video_views_layout_t win_laid;
+
 static void vulkan_init_render_target(struct vk_image *img, unsigned dims,
       VkFormat format, VkRenderPass pass, test_context_t *context)
 {
@@ -1127,15 +1142,6 @@ static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
    }
 }
 
-/* Stock draws, those with views.target set, and the last one's source,
- * views.alpha, sampler and viewport; whole: it took the source whole
- * with the headset's mvp */
-static unsigned stock_draws, stock_targeted, stock_alpha;
-static struct vk_texture *stock_src;
-static VkSampler stock_sampler;
-static VkViewport stock_vp;
-static bool stock_whole;
-
 static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       const struct retro_video_view *v, const VkViewport *vp,
       const VkRect2D *sci, const math_matrix_4x4 *mvp, VkSampler sampler)
@@ -1155,12 +1161,6 @@ static void vulkan_views_draw_stock(vk_t *vk, struct vk_texture *src,
       && sci->extent.width  == (uint32_t)vp->width
       && sci->extent.height == (uint32_t)vp->height;
 }
-
-/* Window 1's slots: one lent, one published */
-static video_window_layout_t win_slots[2];
-static unsigned win_next, win_last, win_publishes;
-/* What a repeat lays the window out as */
-static video_views_layout_t win_laid;
 
 static const video_window_layout_t *video_driver_published_window_layout(
       unsigned window)
