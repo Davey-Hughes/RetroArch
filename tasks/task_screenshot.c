@@ -113,7 +113,8 @@ struct screenshot_task_state
    size_t   png_size;
    /* the file's temporary, its suffix; NULL written in place */
    const char *suffix;
-   /* take_screenshot_cancel() named its file; frame thread only */
+   /* take_screenshot_cancel() named its file; set before the cancel,
+    * read once the cancel is seen */
    bool dropped;
    char filename[PATH_MAX_LENGTH];
    char shotname[NAME_MAX_LENGTH];
@@ -416,6 +417,15 @@ static bool screenshot_within_budget(void *ud)
 }
 #endif
 
+/* Dropped by content_drop_thumbnail(), which deleted its file: the
+ * name may be a newer shot's by now */
+static bool screenshot_task_dropped(retro_task_t *task,
+      const screenshot_task_state_t *state)
+{
+   return    (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+          && state->dropped;
+}
+
 static void task_screenshot_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -453,6 +463,8 @@ static void task_screenshot_handler(retro_task_t *task)
       }
       if (r == 0)
          return;
+      if (screenshot_task_dropped(task, state))
+         goto task_finished;
       ret = screenshot_png_end(state, r == 1);
    }
 #else
@@ -525,7 +537,8 @@ task_finished:
     * state beside it */
    if (     state
          && (state->flags & SS_TASK_FLAG_SAVESTATE)
-         && !(state->flags & SS_TASK_FLAG_WRITTEN))
+         && !(state->flags & SS_TASK_FLAG_WRITTEN)
+         && !screenshot_task_dropped(task, state))
       filestream_delete(state->filename);
 
    if (state && (state->flags & SS_TASK_FLAG_CLAIM))
@@ -596,10 +609,6 @@ static void task_screenshot_callback(retro_task_t *task,
 {
    screenshot_task_state_t *state = task
       ? (screenshot_task_state_t*)task->state : NULL;
-
-   /* what a step under way at the cancel wrote, before the next shot */
-   if (state && state->dropped)
-      filestream_delete(state->filename);
 
    /* this one's claim went as it finished */
    screenshots_release_held();
