@@ -4090,8 +4090,10 @@ static int tcs_followup_mode = -1;
  * queue, where a content load runs. Frame thread only. */
 static unsigned tcs_in_flight = 0;
 
-/* task_cloud_sync_held(). Frame thread only. */
-static unsigned tcs_held = 0;
+/* task_cloud_sync_held(), known once read from the roots file or set by
+ * a sync. Frame thread only. */
+static unsigned tcs_held       = 0;
+static bool     tcs_held_known = false;
 
 static bool task_push_cloud_sync_with_mode(int conflict_resolution,
       retro_task_callback_t cb, void *cb_data);
@@ -4109,14 +4111,17 @@ static void task_cloud_sync_cb(retro_task_t *task, void *task_data,
    }
 
    /* A sync that did not write its roots file leaves the last count */
-   if (     sync_state && sync_state->held_written
-         && tcs_held != sync_state->held_count)
+   if (sync_state && sync_state->held_written)
    {
-      tcs_held = sync_state->held_count;
+      tcs_held_known = true;
+      if (tcs_held != sync_state->held_count)
+      {
+         tcs_held = sync_state->held_count;
 #ifdef HAVE_MENU
-      menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                                   | MENU_ST_FLAG_PREVENT_POPULATE;
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                      | MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
+      }
    }
 
    if (tcs_in_flight)
@@ -4395,6 +4400,23 @@ bool task_cloud_sync_in_progress(void)
 
 unsigned task_cloud_sync_held(void)
 {
+   /* Before a sync of this process: as an earlier one left it */
+   if (!tcs_held_known)
+   {
+      char                path[PATH_MAX_LENGTH];
+      char                server[33];
+      struct string_list *roots      = NULL;
+      struct string_list *held       = NULL;
+      bool                unreadable = false;
+      tcs_held_known = true;
+      if (     task_cloud_sync_read_roots(
+                  config_get_ptr()->paths.directory_core_assets, &roots,
+                  server, &held, &unreadable, path, sizeof(path))
+            && held)
+         tcs_held = (unsigned)held->size;
+      string_list_free(roots);
+      string_list_free(held);
+   }
    return tcs_held;
 }
 

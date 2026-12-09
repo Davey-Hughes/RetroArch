@@ -873,8 +873,8 @@ bool task_push_cloud_sync(retro_task_callback_t cb, void *user_data);
 void task_cloud_sync_set_paused(bool paused);
 /* A sync was pushed and has not called back yet. Main thread. */
 bool task_cloud_sync_in_progress(void);
-/* The files the last sync to write its roots file kept on the server;
- * 0 before one did this session. Main thread. */
+/* The files the last sync to write its roots file kept on the server,
+ * in this session or an earlier one. Main thread. */
 unsigned task_cloud_sync_held(void);
 /* At the content load, the temps under <core assets>/cloud_backups
  * last changed before @before; none while a sync runs, which may own

@@ -178,7 +178,9 @@ void RARCH_WARN(const char *fmt, ...)
 }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
-settings_t *config_get_ptr(void) { return NULL; }
+/* NULL but in a lane that reads the settings */
+static settings_t *test_settings;
+settings_t *config_get_ptr(void) { return test_settings; }
 /* For a lane that lists its folders as the frontend does: the main
  * config's save and state folders and the ones in use. */
 static char main_saves[256], live_saves[256];
@@ -1416,6 +1418,21 @@ static void held_count_failed_sync(bool threaded)
    CHECK(!sync_saves(threaded, root));
    fail_fetch = NULL;
    CHECK(task_cloud_sync_held() == 20);
+}
+
+/* After a restart, before any sync: the count the roots file keeps */
+static void held_count_restart(bool threaded)
+{
+   static settings_t settings;
+   char root[256];
+   held_count_sync(threaded, "heldrestart", root, sizeof(root));
+   tcs_held       = 0;
+   tcs_held_known = false;
+   strlcpy(settings.paths.directory_core_assets, assets,
+         sizeof(settings.paths.directory_core_assets));
+   test_settings = &settings;
+   CHECK(task_cloud_sync_held() == 20);
+   test_settings = NULL;
 }
 
 /* In the manifest at @path: 0 when @key is absent, 1 when it is
@@ -3270,6 +3287,7 @@ static const struct lane lanes[] = {
    { "sync_held_no_memory",       held_no_memory },
    { "sync_held_count_published", held_count_published },
    { "sync_held_count_failed_sync", held_count_failed_sync },
+   { "sync_held_count_restart",   held_count_restart },
    { "sync_subfolder_gone_held",  subfolder_gone },
    { "sync_ignored_not_missing",  ignored_not_missing },
    { "sync_in_use_backups_override", in_use_backups_override },
