@@ -4006,7 +4006,8 @@ struct retro_calendar_time_interface
  *   items' buffers in \c retro_unload_game. A \c SET_SAVE_INTERFACE call
  *   from inside \c retro_unload_game returns \c true and changes nothing:
  *   the frontend writes the items registered when \c retro_unload_game was
- *   called.
+ *   called. A call from \c retro_deinit also returns \c true and changes
+ *   nothing.
  * - Save states. These rules apply to the state loads a user asks for
  *   (from a file or from memory, an undone load included) and to the first
  *   state a replay loads: its start state, loaded when it starts playing
