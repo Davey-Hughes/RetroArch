@@ -26229,6 +26229,36 @@ static void test_compression_restart_locked(void)
    event_save_items_deinit();
 }
 
+/* A mode change that comes due while Use This Save holds the saves:
+ * autosave starts again once the hold ends, as when that Use fails. */
+static void test_compression_restart_held(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   autosave_lock();
+   autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_REPLACED;
+   autosave_unlock();
+   CHECK(     autosave_state.restart && autosave_state.list
+         && save_item_files.files[0].autosave == h,
+         "restart_held: restarted while held");
+   runloop_st.save_load_hold = 0;
+   autosave_check();
+   CHECK(     restarted() && autosave_state.list
+         && save_item_files.files[0].autosave,
+         "restart_held: not restarted once the hold ended");
+   autosave_state.restart = false;
+   autosave_deinit();
+   event_save_items_deinit();
+}
+
 /* A change of the compression mode while an item's worker is held in
  * its image's rename (pass 0), a copy job in its copy with an image
  * handed to it (pass 1), or a worker in the copy it makes before its
@@ -29424,6 +29454,7 @@ int main(void)
    test_state_load_refused_retired();
    test_compression_restart();
    test_compression_restart_locked();
+   test_compression_restart_held();
    test_compression_carried();
    test_restart_unwritten();
    test_restart_taken_up();

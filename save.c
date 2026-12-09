@@ -3277,13 +3277,15 @@ void autosave_deinit_carry(void)
    autosave_state.load_started = true;
 }
 
-/* autosave_restart()'s, once no join waits for a write. */
+/* autosave_restart()'s, once no join waits for a write and no hold
+ * of the saves would keep autosave from starting again. */
 static void autosave_restart_check(void)
 {
    unsigned i;
    unsigned interval    = autosave_state.restart_interval;
    unsigned compression = autosave_state.restart_compression;
-   if (!autosave_state.restart || autosave_items_writing())
+   if (     !autosave_state.restart || autosave_items_writing()
+         || runloop_state_get_ptr()->save_load_hold)
       return;
    for (i = 0; i < autosave_state.num; i++)
       if (autosave_state.list[i] && autosave_writing(autosave_state.list[i]))
