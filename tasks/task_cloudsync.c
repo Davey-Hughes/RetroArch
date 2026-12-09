@@ -502,12 +502,12 @@ static void task_cloud_sync_roots_filename(char *s, size_t len,
 
 /* The roots file in @out, NULL when there is none or it can't be
  * read, and then @unreadable; the server it names in @server (33
- * bytes), and with @held the keys it held. False when out of memory. */
+ * bytes), and with @held the keys it held. @path, @path_len long, is
+ * the caller's buffer for its name. False when out of memory. */
 static bool task_cloud_sync_read_roots(const char *dir_core_assets,
       struct string_list **out, char *server, struct string_list **held,
-      bool *unreadable)
+      bool *unreadable, char *path, size_t path_len)
 {
-   char                path[PATH_MAX_LENGTH];
    void               *buf   = NULL;
    int64_t             len   = 0;
    char               *name  = NULL;
@@ -517,7 +517,7 @@ static bool task_cloud_sync_read_roots(const char *dir_core_assets,
    enum rjson_type     type;
 
    *out = NULL;
-   task_cloud_sync_roots_filename(path, sizeof(path), dir_core_assets);
+   task_cloud_sync_roots_filename(path, path_len, dir_core_assets);
    if (!path_is_valid(path))
       return true;
    if (!filestream_read_file(path, &buf, &len) || !len)
@@ -960,7 +960,8 @@ static void task_cloud_sync_read_local_manifest(task_cloud_sync_state_t *sync_st
    if (!task_cloud_sync_read_roots(sync_state->dir_core_assets,
             &sync_state->roots, server,
             sync_state->conflict_resolution == 4
-            ? &sync_state->held_before : NULL, &unreadable))
+            ? &sync_state->held_before : NULL, &unreadable,
+            manifest_path, sizeof(manifest_path)))
    {
       sync_state->failures = true;
       task_cloud_sync_phase_set(sync_state, CLOUD_SYNC_PHASE_END);
