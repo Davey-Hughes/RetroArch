@@ -62,6 +62,8 @@ static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static const video_views_map_t *fake_map;
 
+static fake_chain_t clone_objs[RETRO_VIDEO_SCREENS_MAX];
+
 static const video_views_picks_t t_no_picks = { 0, 0 };
 
 /* The arrange step's inputs: the core's screens, the user's store for
@@ -79,6 +81,8 @@ typedef struct
 } t_arrange_t;
 
 static fake_chain_t t_own_objs[8];
+
+static fake_chain_t t_tpl_objs[2];
 
 static void test_screen_defaults(void)
 {
@@ -2847,8 +2851,6 @@ static void fake_own_free(fake_drv_t *d, fake_chain_t *c)
    d->own_freed++;
    d->own_last = c;
 }
-
-static fake_chain_t clone_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static fake_chain_t *fake_own_clone(fake_drv_t *d, fake_chain_t *tpl)
 {
@@ -7481,8 +7483,6 @@ static void t_own_image_filter(const t_own_fns_t *f)
       CHECK(   !picks.image[2] && !set.image[2] && d.own_retired == 1
             && tally.count[2] == 1 && (own.want_nearest & (1u << 2)));
 }
-
-static fake_chain_t t_tpl_objs[2];
 
 static void t_own_frame(const t_own_fns_t *f, fake_drv_t *d,
       video_views_own_t *own, video_views_chains_t *set,
