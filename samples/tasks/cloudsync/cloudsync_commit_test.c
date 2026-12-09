@@ -1295,6 +1295,7 @@ static void sweep_lane(void)
    };
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    union string_list_elem_attr attr;
+   nbio_budget_t b;
    char dir[160], stale[256], path[256];
    unsigned i;
 #if defined(TCS_MOVE_WORKER)
@@ -1303,6 +1304,7 @@ static void sweep_lane(void)
    char to[256], temp[260];
 #endif
    attr.i = 0;
+   task_nbio_slice_open(&b);
    st->dirlist = string_list_new();
    string_list_append(st->dirlist, "saves", attr);
    st->dirlist->elems[0].userdata = strdup(directory);
@@ -1317,7 +1319,7 @@ static void sweep_lane(void)
       snprintf(path, sizeof(path), "%s/%s", dir, kept[i]);
       CHECK(filestream_write_file(path, "x", 1));
    }
-   task_cloud_sync_sweep_temps(st);
+   CHECK(task_cloud_sync_sweep_temps(st, &b));
    CHECK(!path_is_valid(stale));
    for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++)
    {
@@ -1344,7 +1346,7 @@ static void sweep_lane(void)
       retro_sleep(1);
    CHECK(path_is_valid(temp));
 #endif
-   task_cloud_sync_sweep_temps(st);
+   CHECK(task_cloud_sync_sweep_temps(st, &b));
    CHECK(path_is_valid(stale));
    filestream_delete(stale);
 #if defined(TCS_MOVE_WORKER)

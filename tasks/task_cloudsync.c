@@ -2693,50 +2693,83 @@ static void task_cloud_sync_moves_abandon(task_cloud_sync_state_t *sync_state)
 }
 #endif
 
+/* One entry of the sweep: the next name in the deepest open directory,
+ * which deletes a copy's temporary file or opens a subdirectory, or the
+ * end of that directory. A directory that can't be read is left. */
+static void task_cloud_sync_sweep_step(task_cloud_sync_state_t *sync_state)
+{
+   struct tcs_walk_dir    *top  = &sync_state->walk[sync_state->walk_depth - 1];
+   char                   *path = CS_WALK_PATH(sync_state);
+   struct save_backup_name parsed;
+   char                    name[256];
+   const char             *base;
+   size_t                  _len;
+
+   if (!retro_readdir(top->dir))
+   {
+      retro_closedir(top->dir);
+      sync_state->walk_depth--;
+      return;
+   }
+   base = retro_dirent_get_name(top->dir);
+   if (     (base[0] == '.' || base[0] == '$')
+         && (base[1] == '\0' || (base[1] == '.' && base[2] == '\0')))
+      return;
+
+   _len = top->len;
+   if (_len && path[_len - 1] != '/' && path[_len - 1] != '\\')
+      path[_len++] = '/';
+   _len += strlcpy(path + _len, base, PATH_MAX_LENGTH - _len);
+   if (_len >= PATH_MAX_LENGTH)
+      return;
+   if (retro_dirent_is_dir(top->dir, NULL))
+   {
+      task_cloud_sync_walk_push(sync_state, _len);
+      return;
+   }
+
+   _len = strlen(base);
+   if (     _len <= STRLEN_CONST(CS_TEMP_SUFFIX)
+         || !string_is_equal(base + _len - STRLEN_CONST(CS_TEMP_SUFFIX),
+               CS_TEMP_SUFFIX))
+      return;
+   _len -= STRLEN_CONST(CS_TEMP_SUFFIX);
+   if (_len >= sizeof(name))
+      return;
+   memcpy(name, base, _len);
+   name[_len] = '\0';
+   if (     save_backups_parse(name, &parsed)
+         && parsed.core_len == STRLEN_CONST(SAVE_BACKUPS_CORE_CLOUD_SYNC)
+         && !strncmp(name + parsed.core_off, SAVE_BACKUPS_CORE_CLOUD_SYNC,
+               parsed.core_len))
+      filestream_delete(path);
+}
+
 /* Deletes the temporary files of backup copies in backups/cloud-sync
- * that never finished, as the atomic writer names them. Only at the
- * first sync of a process: each is from a process that ended mid-copy,
- * and none of this one's copies can be in flight before that sync's
- * diff. */
-static void task_cloud_sync_sweep_temps(task_cloud_sync_state_t *sync_state)
+ * that never finished, as the atomic writer names them, as many entries
+ * per run as @b allows. Only at the first sync of a process: each is
+ * from a process that ended mid-copy, and none of this one's copies can
+ * be in flight before that sync's diff. False until it is through. */
+static bool task_cloud_sync_sweep_temps(task_cloud_sync_state_t *sync_state,
+      nbio_budget_t *b)
 {
    static bool swept = false;
-   size_t i;
-   struct string_list *list = NULL;
-   char *dir;
 
    if (swept)
-      return;
+      return true;
+   if (     !sync_state->walk_bufs
+         && (sync_state->walk_bufs = (char*)malloc(4 * PATH_MAX_LENGTH))
+         && task_cloud_sync_backup_root(sync_state,
+               CS_WALK_PATH(sync_state), PATH_MAX_LENGTH))
+      task_cloud_sync_walk_push(sync_state,
+            strlen(CS_WALK_PATH(sync_state)));
+   while (sync_state->walk_depth && task_nbio_slice_within_budget(b, 0, 0))
+      task_cloud_sync_sweep_step(sync_state);
+   if (sync_state->walk_depth)
+      return false;
+   task_cloud_sync_walk_free(sync_state);
    swept = true;
-   if (!(dir = (char*)malloc(DIR_MAX_LENGTH)))
-      return;
-   if (task_cloud_sync_backup_root(sync_state, dir, DIR_MAX_LENGTH))
-      list = dir_list_new(dir, "tmp", false, true, false, true);
-   free(dir);
-   for (i = 0; list && i < list->size; i++)
-   {
-      struct save_backup_name parsed;
-      char        name[256];
-      const char *base = path_basename_nocompression(list->elems[i].data);
-      size_t      _len = strlen(base);
-
-      if (     _len <= STRLEN_CONST(CS_TEMP_SUFFIX)
-            || !string_is_equal(base + _len - STRLEN_CONST(CS_TEMP_SUFFIX),
-                  CS_TEMP_SUFFIX))
-         continue;
-      _len -= STRLEN_CONST(CS_TEMP_SUFFIX);
-      if (_len >= sizeof(name))
-         continue;
-      memcpy(name, base, _len);
-      name[_len] = '\0';
-      if (     !save_backups_parse(name, &parsed)
-            || parsed.core_len != STRLEN_CONST(SAVE_BACKUPS_CORE_CLOUD_SYNC)
-            || strncmp(name + parsed.core_off, SAVE_BACKUPS_CORE_CLOUD_SYNC,
-                  parsed.core_len))
-         continue;
-      filestream_delete(list->elems[i].data);
-   }
-   string_list_free(list);
+   return true;
 }
 
 /* Hands a download to the task thread to hash a chunk at a time. The
@@ -3988,7 +4021,8 @@ static void task_cloud_sync_task_step(retro_task_t *task,
    switch (task_cloud_sync_phase_get(sync_state))
    {
       case CLOUD_SYNC_PHASE_BEGIN:
-         task_cloud_sync_sweep_temps(sync_state);
+         if (!task_cloud_sync_sweep_temps(sync_state, b))
+            break;
          task_cloud_sync_waiting_set(sync_state, 1);
          if (!cloud_sync_begin(task_cloud_sync_begin_handler, task))
          {
