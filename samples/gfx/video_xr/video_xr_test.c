@@ -38,6 +38,11 @@ static int failures = 0;
 
 #define NEAR(a, b) (fabs((double)(a) - (double)(b)) < 1e-3)
 
+/* "dsi": DS packing with screens, and a VMU, screen 2, drawn from a
+ * 48x32 XRGB8888 picture landed as texture 77, generation 3. Frame
+ * 256x384. */
+static uint32_t xr_dsi_pixels[48 * 32];
+
 static struct retro_video_view mkview(unsigned x, unsigned y,
       unsigned w, unsigned h, unsigned screen, unsigned eye)
 {
@@ -8966,11 +8971,6 @@ static void test_xr_place_window_inset(void)
          &set, rects);
    CHECK(set.num_quads == 1 && set.num_insets == 0);
 }
-
-/* "dsi": DS packing with screens, and a VMU, screen 2, drawn from a
- * 48x32 XRGB8888 picture landed as texture 77, generation 3. Frame
- * 256x384. */
-static uint32_t xr_dsi_pixels[48 * 32];
 
 static void map_dsi(video_views_map_t *map)
 {
