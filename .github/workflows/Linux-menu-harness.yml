@@ -174,7 +174,7 @@ jobs:
     name: Build and run the menu navigation harness
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential zlib1g-dev ccache strace p7zip-full
+      APT_PKGS: build-essential zlib1g-dev ccache
     timeout-minutes: 25
 
     steps:
@@ -284,173 +284,6 @@ jobs:
           samples/runloop/cloudsync_unload/build.sh
           ./samples/runloop/cloudsync_unload/cloudsync_unload_test
           make -C samples/runloop/cloudsync_unload clean
-
-      - name: Build and run save_ordering_test
-        shell: bash
-        run: |
-          set -eu
-          # A core's save items are filled before loaded() and the
-          # first retro_run(), and written after retro_unload_game()
-          # and before retro_deinit(), on a close, a content switch
-          # and a quit. The second run has save.c, runloop.c and
-          # save_items.c, which hold the close, the save writers and
-          # the core's SETs, built with the sanitizers: nothing may
-          # read a save file's record or an item's buffer after the
-          # close frees it.
-          #
-          # Shares the non-Qt build made above.
-          samples/runloop/save_ordering/build.sh
-          ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
-          SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
-          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
-            ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
-          make -C samples/runloop/save_ordering clean
-
-      - name: Build and run save_backups_test
-        shell: bash
-        run: |
-          set -eu
-          # save_backups.c: copy folders, names read back, copy
-          # numbers, the identical-copy skip, retention and the
-          # recovery-file chain, with and without HAVE_THREADS.
-          make -C samples/runloop/save_backups clean check
-          UBSAN_OPTIONS=halt_on_error=1 \
-            make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
-          make -C samples/runloop/save_backups clean
-
-      - name: Build and run the autosave tests
-        shell: bash
-        run: |
-          set -eu
-          # save.c's autosave worker: snapshots taken on the main thread
-          # only; writes through a temporary of its own, so a full disk
-          # or a refused rename keeps the old save whole; nothing written
-          # for an unchanged save; memory a core moves or resizes
-          # followed.  The close write, with and without HAVE_THREADS.
-          # The cadence of a save that keeps changing, and config.def.h's
-          # default interval with and without threads.  A content load
-          # sweeps the save's leftover temporaries and some copies',
-          # those older than the session, while the save is there.
-          make -C samples/runloop/autosave_snapshot clean check
-          UBSAN_OPTIONS=halt_on_error=1 \
-            make -C samples/runloop/autosave_snapshot clean check SANITIZER=address,undefined
-          make -C samples/runloop/autosave_snapshot clean
-
-      - name: Run the save end-to-end lanes
-        shell: bash
-        run: |
-          set -eu
-          # The binary built above, null drivers, every folder in a run
-          # folder: an autosave on a full disk (file size limit) keeps
-          # the old save whole, and a launch with an unchanged save
-          # writes nothing to it (strace); a save that does not read at
-          # load, that a core reports late or that is not loaded on
-          # request is copied before the first write over it, also by
-          # the network command's unsynced SAVE_FILES, which says so
-          # when that copy fails and whether the image went to a
-          # recovery file, stays in memory or, with an RTC file, both,
-          # and one longer than the core's memory before the first
-          # shorter write;
-          # unsaved progress from a failed write is announced at the
-          # next load, also when the session wrote the save after it;
-          # the progress a state load rolls back, and a save
-          # another RetroArch wrote meanwhile, are backed up, and Save
-          # Backup Retention decides which copies stay; with saves
-          # off, a netplay host stopped in the game writes nothing;
-          # pausing and opening the menu write a changed save at once;
-          # a save folder missing at launch stays the configured one,
-          # and the default stands in for one gone at a content load,
-          # with a game override loaded too; with saving off for want
-          # of a folder, the session's save goes to a recovery file in
-          # the config folder once it changed from the first frame,
-          # and only once while unchanged; relative save and state
-          # folders are under the config file's folder, not the one
-          # RetroArch started in, also for the default config file and
-          # one named without a folder; an archive member sorted by
-          # content keeps the save in the folder it was sorted to before,
-          # also when that folder holds only a save item's file,
-          # and members with one name in two folders keep their folders,
-          # in a zip and in a 7z;
-          # a quit, Unload Core or another content's load writes the auto
-          # state once, after a state write still in flight, also with a
-          # quit during the close (auto save in a game override only
-          # too), and with the saves held by a cloud sync writes none
-          # and does not wait; Unload Core goes by the
-          # game override the content loaded with: the .auto it did not
-          # load is kept, and the savestate bypass still saves.
-          # A save missing at load is looked for while the frame loop
-          # answers commands and the core waits, and offered once; the
-          # only one, in another core's folder of the system with a
-          # record of this content, is copied before the core runs.
-          # Use This Save in the Quick Menu's Save Backups asks first,
-          # then puts the backup back and relaunches the game.
-          # The kill-mid-write lane and its runs under load stay local.
-          # The harness builds above removed the binary to read its link
-          # line.
-          make -j$(nproc)
-          make -C samples/runloop/save_e2e
-          python3 samples/runloop/save_e2e/run.py --retroarch ./retroarch \
-             --run-dir "$RUNNER_TEMP/save_e2e" \
-             --lane autosave_full_disk --lane no_rewrite_at_launch \
-             --lane unreadable_backed_up --lane late_core_backed_up \
-             --lane noload_save_backed_up --lane explicit_save_copies \
-             --lane explicit_save_copy_fails \
-             --lane explicit_save_blob_absent_rtc \
-             --lane explicit_save_hold_fails \
-             --lane explicit_save_held_and_memory \
-             --lane cut_copy_old_core --lane recovery_announced \
-             --lane recovery_announced_after_write \
-             --lane state_load_copy --lane retention_setting \
-             --lane changed_elsewhere \
-             --lane nosave_netplay_disconnect --lane flush_points \
-             --lane config_keeps_folder --lane folder_check_each_load \
-             --lane folder_check_override --lane folder_off_recovers \
-             --lane folder_off_unchanged --lane relative_paths \
-             --lane relative_config_no_folder \
-             --lane relative_default_config \
-             --lane archive_member_old_folder \
-             --lane archive_member_old_folder_item \
-             --lane archive_member_same_name \
-             --lane archive_member_same_name_7z \
-             --lane quit_after_held_state --lane unload_after_held_state \
-             --lane load_after_held_state --lane close_while_held \
-             --lane quit_during_unload --lane quit_during_unload_override \
-             --lane unload_override_kept \
-             --lane unload_override_after_held \
-             --lane unload_bypass_after_held \
-             --lane auto_load_ignored --lane auto_state_same \
-             --lane content_switch_auto_save --lane symlink_save_kept \
-             --lane owed_copy_fails_then_kill \
-             --lane find_hold_main_loop --lane find_sibling_core \
-             --lane use_this_save
-          make -C samples/runloop/save_e2e clean
-
-      - name: Build and run save_paths_test
-        shell: bash
-        run: |
-          set -eu
-          # runloop.c over a real folder: ROM folders named backups or
-          # records, a netplay client with no folder, a save folder
-          # gone at a load, an archive member named without its folders
-          # and the old save folders it keeps using, and a save asked
-          # for from another thread.
-          make -C samples/runloop/save_paths clean check
-          UBSAN_OPTIONS=halt_on_error=1 \
-            make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
-          make -C samples/runloop/save_paths clean
-
-      - name: Build and run the save_items harness
-        shell: bash
-        run: |
-          set -eu
-          # save_items.c's registry of a core's save items -
-          # negotiation, validation, matching by id, naming and file
-          # conflicts - under ASan and UBSan.  It builds on its own,
-          # not from the build above.
-          make -C samples/runloop/save_items clean
-          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
-            make -C samples/runloop/save_items SANITIZER=address,undefined check
-          make -C samples/runloop/save_items clean
 
       - name: Build and run menu_playlist_nav_test
         shell: bash
@@ -771,16 +604,6 @@ jobs:
           ./samples/menu/core_info_page/core_info_page_test
           make -C samples/menu/core_info_page clean
 
-      - name: Build and run save_backups_menu_test
-        shell: bash
-        run: |
-          set -eu
-          # Save Backups: the Quick Menu entry, its list, Use This Save,
-          # Start Fresh and the searched folder.
-          samples/menu/save_backups/build.sh
-          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
-          make -C samples/menu/save_backups clean
-
       - name: Build and run load_content_filter_test
         shell: bash
         run: |
@@ -863,6 +686,260 @@ jobs:
           set -eu
           make -j$(nproc)
           python3 samples/gfx/hdr_metadata/live.py --retroarch ./retroarch --log-dir /tmp/hdr-metadata-live
+
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ccache -sv
+
+      - name: Save ccache
+        # Only master's pushes keep a cache: pull requests restore
+        # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+
+  save-harness:
+    name: Build and run the save harnesses
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential zlib1g-dev ccache strace p7zip-full
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build RetroArch headless
+        shell: bash
+        run: |
+          set -eu
+          # The menu harness's build: the harnesses below link its
+          # objects and the end-to-end lanes run its binary.
+          ./configure --disable-qt --disable-x11 \
+                      --disable-opengl --disable-opengl_core \
+                      --disable-opengl1 --disable-vulkan \
+                      --disable-cheevos \
+                      --disable-ffmpeg
+          make -j$(nproc)
+
+      - name: Build and run save_ordering_test
+        shell: bash
+        run: |
+          set -eu
+          # A core's save items are filled before loaded() and the
+          # first retro_run(), and written after retro_unload_game()
+          # and before retro_deinit(), on a close, a content switch
+          # and a quit. The second run has save.c, runloop.c and
+          # save_items.c, which hold the close, the save writers and
+          # the core's SETs, built with the sanitizers: nothing may
+          # read a save file's record or an item's buffer after the
+          # close frees it.
+          #
+          # Shares the non-Qt build made above.
+          samples/runloop/save_ordering/build.sh
+          ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering"
+          SANITIZER=address,undefined samples/runloop/save_ordering/build.sh
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+            ./samples/runloop/save_ordering/save_ordering_test "$RUNNER_TEMP/save_ordering_asan"
+          make -C samples/runloop/save_ordering clean
+
+      - name: Build and run save_backups_test
+        shell: bash
+        run: |
+          set -eu
+          # save_backups.c: copy folders, names read back, copy
+          # numbers, the identical-copy skip, retention and the
+          # recovery-file chain, with and without HAVE_THREADS.
+          make -C samples/runloop/save_backups clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_backups clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_backups clean
+
+      - name: Build and run the autosave tests
+        shell: bash
+        run: |
+          set -eu
+          # save.c's autosave worker: snapshots taken on the main thread
+          # only; writes through a temporary of its own, so a full disk
+          # or a refused rename keeps the old save whole; nothing written
+          # for an unchanged save; memory a core moves or resizes
+          # followed.  The close write, with and without HAVE_THREADS.
+          # The cadence of a save that keeps changing, and config.def.h's
+          # default interval with and without threads.  A content load
+          # sweeps the save's leftover temporaries and some copies',
+          # those older than the session, while the save is there.
+          make -C samples/runloop/autosave_snapshot clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/autosave_snapshot clean check SANITIZER=address,undefined
+          make -C samples/runloop/autosave_snapshot clean
+
+      - name: Run the save end-to-end lanes
+        shell: bash
+        run: |
+          set -eu
+          # The binary built above, null drivers, every folder in a run
+          # folder: an autosave on a full disk (file size limit) keeps
+          # the old save whole, and a launch with an unchanged save
+          # writes nothing to it (strace); a save that does not read at
+          # load, that a core reports late or that is not loaded on
+          # request is copied before the first write over it, also by
+          # the network command's unsynced SAVE_FILES, which says so
+          # when that copy fails and whether the image went to a
+          # recovery file, stays in memory or, with an RTC file, both,
+          # and one longer than the core's memory before the first
+          # shorter write;
+          # unsaved progress from a failed write is announced at the
+          # next load, also when the session wrote the save after it;
+          # the progress a state load rolls back, and a save
+          # another RetroArch wrote meanwhile, are backed up, and Save
+          # Backup Retention decides which copies stay; with saves
+          # off, a netplay host stopped in the game writes nothing;
+          # pausing and opening the menu write a changed save at once;
+          # a save folder missing at launch stays the configured one,
+          # and the default stands in for one gone at a content load,
+          # with a game override loaded too; with saving off for want
+          # of a folder, the session's save goes to a recovery file in
+          # the config folder once it changed from the first frame,
+          # and only once while unchanged; relative save and state
+          # folders are under the config file's folder, not the one
+          # RetroArch started in, also for the default config file and
+          # one named without a folder; an archive member sorted by
+          # content keeps the save in the folder it was sorted to before,
+          # also when that folder holds only a save item's file,
+          # and members with one name in two folders keep their folders,
+          # in a zip and in a 7z;
+          # a quit, Unload Core or another content's load writes the auto
+          # state once, after a state write still in flight, also with a
+          # quit during the close (auto save in a game override only
+          # too), and with the saves held by a cloud sync writes none
+          # and does not wait; Unload Core goes by the
+          # game override the content loaded with: the .auto it did not
+          # load is kept, and the savestate bypass still saves.
+          # A save missing at load is looked for while the frame loop
+          # answers commands and the core waits, and offered once; the
+          # only one, in another core's folder of the system with a
+          # record of this content, is copied before the core runs.
+          # Use This Save in the Quick Menu's Save Backups asks first,
+          # then puts the backup back and relaunches the game.
+          # The kill-mid-write lane and its runs under load stay local.
+          make -C samples/runloop/save_e2e
+          python3 samples/runloop/save_e2e/run.py --retroarch ./retroarch \
+             --run-dir "$RUNNER_TEMP/save_e2e" \
+             --lane autosave_full_disk --lane no_rewrite_at_launch \
+             --lane unreadable_backed_up --lane late_core_backed_up \
+             --lane noload_save_backed_up --lane explicit_save_copies \
+             --lane explicit_save_copy_fails \
+             --lane explicit_save_blob_absent_rtc \
+             --lane explicit_save_hold_fails \
+             --lane explicit_save_held_and_memory \
+             --lane cut_copy_old_core --lane recovery_announced \
+             --lane recovery_announced_after_write \
+             --lane state_load_copy --lane retention_setting \
+             --lane changed_elsewhere \
+             --lane nosave_netplay_disconnect --lane flush_points \
+             --lane config_keeps_folder --lane folder_check_each_load \
+             --lane folder_check_override --lane folder_off_recovers \
+             --lane folder_off_unchanged --lane relative_paths \
+             --lane relative_config_no_folder \
+             --lane relative_default_config \
+             --lane archive_member_old_folder \
+             --lane archive_member_old_folder_item \
+             --lane archive_member_same_name \
+             --lane archive_member_same_name_7z \
+             --lane quit_after_held_state --lane unload_after_held_state \
+             --lane load_after_held_state --lane close_while_held \
+             --lane quit_during_unload --lane quit_during_unload_override \
+             --lane unload_override_kept \
+             --lane unload_override_after_held \
+             --lane unload_bypass_after_held \
+             --lane auto_load_ignored --lane auto_state_same \
+             --lane content_switch_auto_save --lane symlink_save_kept \
+             --lane owed_copy_fails_then_kill \
+             --lane find_hold_main_loop --lane find_sibling_core \
+             --lane use_this_save
+          make -C samples/runloop/save_e2e clean
+
+      - name: Build and run save_paths_test
+        shell: bash
+        run: |
+          set -eu
+          # runloop.c over a real folder: ROM folders named backups or
+          # records, a netplay client with no folder, a save folder
+          # gone at a load, an archive member named without its folders
+          # and the old save folders it keeps using, and a save asked
+          # for from another thread.
+          make -C samples/runloop/save_paths clean check
+          UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
+          make -C samples/runloop/save_paths clean
+
+      - name: Build and run the save_items harness
+        shell: bash
+        run: |
+          set -eu
+          # save_items.c's registry of a core's save items -
+          # negotiation, validation, matching by id, naming and file
+          # conflicts - under ASan and UBSan.  It builds on its own,
+          # not from the build above.
+          make -C samples/runloop/save_items clean
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_items SANITIZER=address,undefined check
+          make -C samples/runloop/save_items clean
+
+      - name: Build and run save_backups_menu_test
+        shell: bash
+        run: |
+          set -eu
+          # Save Backups: the Quick Menu entry, its list, Use This Save,
+          # Start Fresh and the searched folder.
+          samples/menu/save_backups/build.sh
+          ./samples/menu/save_backups/save_backups_menu_test "$RUNNER_TEMP/save_backups_menu"
+          make -C samples/menu/save_backups clean
 
       - name: ccache statistics
         if: ${{ !cancelled() }}
