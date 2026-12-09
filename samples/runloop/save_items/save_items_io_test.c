@@ -8311,6 +8311,13 @@ static struct retro_vfs_interface rename_iface;
 static bool record_hooked;
 static retro_atomic_int_t record_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t record_refuse  = RETRO_ATOMIC_INT_INITIALIZER(0);
+#ifdef HAVE_THREADS
+/* While set, the next record write runs record_during once its rename
+ * has landed, its write still under way */
+static retro_atomic_int_t record_during_armed =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static void (*record_during)(void);
+#endif
 
 static bool blob_order_hooked;
 static bool blob_order_deny_recovery;
@@ -8467,6 +8474,10 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
          return -1;
       if (!(ret = retro_vfs_file_rename_impl(old_path, new_path)))
          retro_atomic_fetch_add_int(&record_renames, 1);
+#ifdef HAVE_THREADS
+      if (retro_atomic_cas_int(&record_during_armed, 1, 0))
+         record_during();
+#endif
       return ret;
    }
    if (     retro_atomic_load_acquire_int(&renames_counted)
@@ -28543,6 +28554,60 @@ static void test_record_late_item(void)
    rec_clear(card_path);
 }
 
+#ifdef HAVE_THREADS
+static struct save_file *record_close_file;
+
+/* The close, while a worker writes the record: a record that names
+ * version 2 replaces it, and the close's write finds that one under way */
+static void record_close_during(void)
+{
+   struct save_file *f           = record_close_file;
+   const struct save_record *cur = (const struct save_record*)
+      retro_atomic_load_acquire_ptr(&f->record);
+   struct save_file_record *r    = (struct save_file_record*)
+      calloc(1, sizeof(*r));
+   if (!r || !cur || !save_backups_record_copy(&r->record, cur))
+   {
+      CHECK(0, "record_republished: no record to replace");
+      free(r);
+      return;
+   }
+   free(r->record.core_version);
+   r->record.core_version = strdup("2");
+   save_file_record_republish(f, r);
+   save_file_record_write(f, true);
+}
+
+/* A record replaced while a worker writes the old one is written too,
+ * though no later write lands */
+static void test_record_republished_while_written(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+   start();
+   record_hook(true);
+   record_session("1");
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   record_close_file = h->file;
+   record_during     = record_close_during;
+   retro_atomic_store_release_int(&record_during_armed, 1);
+   wram[0] = 1;
+   capture(h);
+   capture(h);
+   autosave_deinit();
+   CHECK(!retro_atomic_load_acquire_int(&record_during_armed),
+         "record_republished: the worker wrote no record");
+   retro_atomic_store_release_int(&record_during_armed, 0);
+   CHECK(record_writes() == 2 && rec_core_is(srm_path, "2"),
+         "record_republished: the record replaced meanwhile not written");
+   rec_clear(srm_path);
+}
+#endif
+
 /* A content session of item @id of type @format at sav_path, under
  * core version @version: loaded (@late: registered after the load),
  * byte 1 set to @byte, written */
@@ -29466,6 +29531,9 @@ int main(void)
    test_record_name_too_long_no_debt();
    test_record_off();
    test_record_late_item();
+#ifdef HAVE_THREADS
+   test_record_republished_while_written();
+#endif
    test_type_record_relaunch();
    test_type_relaunch_same();
    test_type_record_carries_type();

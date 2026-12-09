@@ -392,34 +392,42 @@ static struct save_file *save_file_get(unsigned slot)
 
 /* Writes @f's record, synced, when it is owed and no other thread is
  * writing it: at the close (@at_close) what the main thread's writes
- * owe, else what any write owes. A failed write stays owed. */
+ * owe, else what any write owes. A failed write stays owed; a record
+ * republished during the write is written after it. */
 static void save_file_record_write(struct save_file *f, bool at_close)
 {
    int due;
+   bool written;
    const struct save_record *r;
-   do
+   for (;;)
    {
-      due = retro_atomic_load_acquire_int(&f->record_due);
-      if (     (due & SAVE_RECORD_WRITING)
-            || !(   (due & SAVE_RECORD_AGAIN)
-                 || (   !(due & SAVE_RECORD_WRITTEN)
-                     && (!at_close || (due & SAVE_RECORD_DUE)))))
+      do
+      {
+         due = retro_atomic_load_acquire_int(&f->record_due);
+         if (     (due & SAVE_RECORD_WRITING)
+               || !(   (due & SAVE_RECORD_AGAIN)
+                    || (   !(due & SAVE_RECORD_WRITTEN)
+                        && (!at_close || (due & SAVE_RECORD_DUE)))))
+            return;
+      } while (!retro_atomic_cas_int(&f->record_due, due,
+               (due | SAVE_RECORD_WRITING) & ~SAVE_RECORD_AGAIN));
+      r = (const struct save_record*)retro_atomic_load_acquire_ptr(
+            &f->record);
+      if ((written = r && save_backups_record_write(f->record_path, r, NULL,
+               true)))
+         retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_WRITTEN);
+      else
+      {
+         retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);
+         if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECORD_WARNED)
+               & SAVE_FILE_RECORD_WARNED))
+            RARCH_WARN("[SRAM] Could not write the save record \"%s\".\n",
+                  f->record_path);
+      }
+      due = retro_atomic_fetch_and_int(&f->record_due, ~SAVE_RECORD_WRITING);
+      if (!written || !(due & SAVE_RECORD_AGAIN))
          return;
-   } while (!retro_atomic_cas_int(&f->record_due, due,
-            (due | SAVE_RECORD_WRITING) & ~SAVE_RECORD_AGAIN));
-   r = (const struct save_record*)retro_atomic_load_acquire_ptr(
-         &f->record);
-   if (r && save_backups_record_write(f->record_path, r, NULL, true))
-      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_WRITTEN);
-   else
-   {
-      retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);
-      if (!(retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECORD_WARNED)
-            & SAVE_FILE_RECORD_WARNED))
-         RARCH_WARN("[SRAM] Could not write the save record \"%s\".\n",
-               f->record_path);
    }
-   retro_atomic_fetch_and_int(&f->record_due, ~SAVE_RECORD_WRITING);
 }
 
 /* After a write of @f's file landed. A writer thread (@worker) writes
