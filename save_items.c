@@ -831,6 +831,13 @@ static void save_items_check_item(save_items_check_t *c,
             src->scope);
       it->scope = RETRO_SAVE_SCOPE_UNKNOWN;
    }
+   /* Its file would be named as this content's own */
+   else if (   src->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+            && !(save_items_st.features & RETRO_SAVE_FEATURE_FOREIGN))
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE,
+            RETRO_SAVE_VERDICT_LEFT_OUT, "RETRO_SAVE_FEATURE_FOREIGN",
+            "%u: OTHER_CONTENT needs RETRO_SAVE_FEATURE_FOREIGN negotiated",
+            src->scope);
    if (src->role > RETRO_SAVE_ROLE_CACHE)
    {
       save_items_find(c, i, src, RETRO_SAVE_FIELD_ROLE,

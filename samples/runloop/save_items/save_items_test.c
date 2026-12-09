@@ -1633,6 +1633,15 @@ static void test_rules(void)
          "retro_save_scope value; read as UNKNOWN. See libretro.h, "
          "retro_save_item::scope. Ignored.");
    assert(cur()->items[0].item.scope == RETRO_SAVE_SCOPE_UNKNOWN);
+   /* Without FOREIGN, another game's save would be named as this
+    * content's. */
+   items[0] = clean_item("x");
+   items[0].scope = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_SCOPE,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "scope = 6: OTHER_CONTENT needs "
+         "RETRO_SAVE_FEATURE_FOREIGN negotiated. See libretro.h, "
+         "RETRO_SAVE_FEATURE_FOREIGN." LEFT);
    items[0] = clean_item("x");
    items[0].role = 9;
    iface_of(&iface, items, 1);
