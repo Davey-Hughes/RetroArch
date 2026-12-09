@@ -1093,10 +1093,10 @@ static bool save_file_owes(struct save_file *f, const void *data,
 
 /* The copies @f owes, made from @path as it is: false when one failed
  * or another payer is making it, with what is unpaid in @unpaid; @data,
- * @hold, @era, @changed and @skip as in save_file_pay(). */
+ * @hold, @era, @changed, @met and @skip as in save_file_pay(). */
 static bool save_file_pay_owed(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync, bool hold, int era,
-      bool *changed, int *unpaid, int skip)
+      bool *changed, int *unpaid, bool *met, int skip)
 {
    unsigned r;
    int owed = retro_atomic_load_acquire_int(&f->owed) & SAVE_FILE_OWED;
@@ -1122,7 +1122,11 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
             break;
       }
       if (now & mark)
+      {
+         if (met)
+            *met = true;
          return false;
+      }
       if (!(now & (1 << r)))
          continue;
       /* One core-changed copy pays the record's and a type change's */
@@ -1199,13 +1203,14 @@ static bool save_file_pay_owed(struct save_file *f, const char *path,
  * and with @hold @data, taken at @era, goes to save_file_hold() and the
  * failure is raised; without it, the caller tells where @data went or
  * raises it.
- * @unpaid, when given, then holds the reasons still owed. Without
- * @copy (a write inside a frame) nothing is copied. @changed is
+ * @unpaid, when given, then holds the reasons still owed; @met, when
+ * given, is set if another payer was making one. Without @copy (a
+ * write inside a frame) nothing is copied. @changed is
  * cleared when the file was gone by its changed-elsewhere copy. The
  * reasons in @skip stay owed, unpaid, unless another payer is at them. */
 static bool save_file_pay(struct save_file *f, const char *path,
       const void *data, size_t len, bool copy, bool sync, bool hold,
-      int era, bool *changed, int *unpaid, int skip)
+      int era, bool *changed, int *unpaid, bool *met, int skip)
 {
    /* A copy of the primary cannot pay for a departed type's image. */
    if (f && retro_atomic_load_acquire_int(&f->type_images))
@@ -1232,7 +1237,7 @@ static bool save_file_pay(struct save_file *f, const char *path,
       return false;
    }
    return save_file_pay_owed(f, path, data, len, sync, hold, era, changed,
-         unpaid, skip);
+         unpaid, met, skip);
 }
 
 /* An image of @f's file copied for @why: @f owes that copy no more,
@@ -2153,6 +2158,7 @@ static void autosave_put(autosave_t *save, const void *image, size_t len,
 {
    bool changed;
    bool paid;
+   bool met   = false;
    int unpaid = 0;
    bool torn  = !settled && save->item != SAVE_ITEMS_NONE;
    if (     save->unwritten && !len
@@ -2213,9 +2219,11 @@ pay:
    if (!drop)
       paid = save_file_pay(save->file, save->path, image, len,
             true, true, !flush, era, &changed,
-            flush && save->item != SAVE_ITEMS_NONE ? &unpaid : NULL, 0);
+            flush && save->item != SAVE_ITEMS_NONE ? &unpaid : NULL, &met,
+            0);
    else if ((paid = save_file_pay(save->file, save->path, image,
-               len - drop, true, true, false, era, &changed, &unpaid, 0)))
+               len - drop, true, true, false, era, &changed, &unpaid, &met,
+               0)))
       len -= drop;
    else if (unpaid == (1 << SAVE_BACKUP_CUT))
    {
@@ -2306,9 +2314,8 @@ pay:
             && autosave_hold(save, rec, image, len, era, true)))
          autosave_recover(save, rec, image, len, !paid, true);
    }
-   /* An item's pay that only met a copy under way failed none */
-   else if (     !paid && save->file
-            && (unpaid || save->item == SAVE_ITEMS_NONE))
+   /* A pay that only met a copy under way failed none */
+   else if (!paid && save->file && !met)
       retro_atomic_fetch_or_int(&save->file->flags, SAVE_FILE_BACKUP_FAILED);
    return;
 
@@ -2698,7 +2705,7 @@ static void autosave_job_thread(void *data)
          && !(retro_atomic_load_acquire_int(&save->final_state)
             & AUTOSAVE_FLUSH_COPY_ONLY))
       save_file_pay_owed(save->file, save->path, NULL, 0, true, false,
-            save_file_era(save->file), &changed, NULL, 0);
+            save_file_era(save->file), &changed, NULL, NULL, 0);
    while (!autosave_take_final(save))
       ;
    retro_atomic_store_release_int(&save->exited, 1);
@@ -4305,7 +4312,7 @@ static bool content_save_image(struct save_file *f, const char *path,
    if (     !paid
          || !save_file_pay(f, path, data, len,
                copy, sync, kept || (!sync && !flush), save_file_era(f),
-               &changed, NULL, skip))
+               &changed, NULL, NULL, skip))
    {
 #ifdef HAVE_THREADS
       /* The worker is making a copy this write owes: it writes this
@@ -5952,7 +5959,7 @@ static bool save_item_write(struct save_file *f, const char *path,
          save_file_owe(f, SAVE_BACKUP_CUT);
       save_file_owe_torn(f, torn);
       if (save_file_pay(f, path, data, len - *drop, copy, sync, false,
-            save_file_era(f), &changed, &unpaid, 0))
+            save_file_era(f), &changed, &unpaid, NULL, 0))
          len -= *drop;
 #ifdef HAVE_THREADS
       /* Its worker is making a copy this write owes: it writes this
