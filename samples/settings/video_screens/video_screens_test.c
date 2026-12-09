@@ -178,6 +178,8 @@ static unsigned images_test_height;
 static bool images_test_rgba;
 static uint32_t images_test_words[48 * 32];
 
+static unsigned upright_test_rotation;
+
 /* Two monitors, RetroArch's first, in place of the list a test found */
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
@@ -7155,8 +7157,6 @@ static void test_screens_image_turned(void)
    runloop_st->system.rotation = core_rotation;
    window_test_end();
 }
-
-static unsigned upright_test_rotation;
 
 static void upright_test_set_rotation(void *data, unsigned rotation)
 {
