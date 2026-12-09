@@ -138,6 +138,14 @@ static char generated_path[2048];
       } \
    } while (0)
 
+static video_views_layout_settings_t window_test_settings;
+/* The map and the placement count the driver was handed */
+static video_views_map_t window_test_seen_views;
+static unsigned window_test_seen_placed;
+static video_views_layout_t window_test_seen_layout;
+/* Game Screen 2's headset placement the driver was handed */
+static video_screen_xr_t window_test_seen_xr;
+
 /* Two monitors, RetroArch's first, in place of the list a test found */
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
@@ -1398,13 +1406,6 @@ static uint32_t window_test_flags;
 static unsigned window_test_frames;
 static const video_windows_frame_t *window_test_handed;
 static video_windows_frame_t window_test_seen;
-static video_views_layout_settings_t window_test_settings;
-/* The map and the placement count the driver was handed */
-static video_views_map_t window_test_seen_views;
-static unsigned window_test_seen_placed;
-static video_views_layout_t window_test_seen_layout;
-/* Game Screen 2's headset placement the driver was handed */
-static video_screen_xr_t window_test_seen_xr;
 static video_driver_t window_test_driver;
 static video_poke_interface_t window_test_poke;
 static video_driver_t *window_test_saved_video;
