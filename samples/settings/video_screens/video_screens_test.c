@@ -146,6 +146,8 @@ static video_views_layout_t window_test_seen_layout;
 /* Game Screen 2's headset placement the driver was handed */
 static video_screen_xr_t window_test_seen_xr;
 
+static uint32_t screens_test_dsi_pixels[48 * 32];
+
 /* Two monitors, RetroArch's first, in place of the list a test found */
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
@@ -5263,8 +5265,6 @@ static void screens_test_full(struct retro_video_views *map,
    map->screens     = screens;
    map->num_screens = 3;
 }
-
-static uint32_t screens_test_dsi_pixels[48 * 32];
 
 /* "dsi": two stacked screens and a VMU, screen 2, drawn from a 48x32
  * XRGB8888 image */
