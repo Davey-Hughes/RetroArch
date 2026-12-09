@@ -58,6 +58,66 @@ static unsigned failures = 0;
       } \
    } while (0)
 
+/* A pass named by #pragma name, with a parameter and a history frame;
+ * the next reads its output and feedback by that name. */
+static const char named_slang[] =
+      "#version 450\n"
+      "layout(set = 0, binding = 0, std140) uniform UBO\n"
+      "{\n"
+      "   mat4 MVP;\n"
+      "} global;\n"
+      "layout(push_constant) uniform Push\n"
+      "{\n"
+      "   float STRENGTH;\n"
+      "} params;\n"
+      "#pragma parameter STRENGTH \"Strength\" 0.5 0.0 1.0 0.1\n"
+      "#pragma name First\n"
+      "#pragma stage vertex\n"
+      "layout(location = 0) in vec4 Position;\n"
+      "layout(location = 1) in vec2 TexCoord;\n"
+      "layout(location = 0) out vec2 vTexCoord;\n"
+      "void main()\n"
+      "{\n"
+      "   gl_Position = global.MVP * Position;\n"
+      "   vTexCoord   = TexCoord;\n"
+      "}\n"
+      "#pragma stage fragment\n"
+      "layout(location = 0) in vec2 vTexCoord;\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "layout(set = 0, binding = 3) uniform sampler2D OriginalHistory1;\n"
+      "void main()\n"
+      "{\n"
+      "   FragColor = params.STRENGTH * texture(Source, vTexCoord)\n"
+      "         + texture(OriginalHistory1, vTexCoord);\n"
+      "}\n";
+
+static const char reader_slang[] =
+      "#version 450\n"
+      "layout(set = 0, binding = 0, std140) uniform UBO\n"
+      "{\n"
+      "   mat4 MVP;\n"
+      "} global;\n"
+      "#pragma stage vertex\n"
+      "layout(location = 0) in vec4 Position;\n"
+      "layout(location = 1) in vec2 TexCoord;\n"
+      "layout(location = 0) out vec2 vTexCoord;\n"
+      "void main()\n"
+      "{\n"
+      "   gl_Position = global.MVP * Position;\n"
+      "   vTexCoord   = TexCoord;\n"
+      "}\n"
+      "#pragma stage fragment\n"
+      "layout(location = 0) in vec2 vTexCoord;\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D First;\n"
+      "layout(set = 0, binding = 3) uniform sampler2D FirstFeedback;\n"
+      "void main()\n"
+      "{\n"
+      "   FragColor = texture(First, vTexCoord)\n"
+      "         + texture(FirstFeedback, vTexCoord);\n"
+      "}\n";
+
 /* --- the SPIR-V cache: always a miss, nothing kept ------------------ */
 
 /* A key that tells the lanes' sources apart, since the blob table
@@ -236,66 +296,6 @@ static const char viewer_push_slang[] =
       "layout(location=0) in vec2 uv;\n"
       "layout(location=0) out vec4 colour;\n"
       "void main() { colour=texture(Source,uv); }\n";
-
-/* A pass named by #pragma name, with a parameter and a history frame;
- * the next reads its output and feedback by that name. */
-static const char named_slang[] =
-      "#version 450\n"
-      "layout(set = 0, binding = 0, std140) uniform UBO\n"
-      "{\n"
-      "   mat4 MVP;\n"
-      "} global;\n"
-      "layout(push_constant) uniform Push\n"
-      "{\n"
-      "   float STRENGTH;\n"
-      "} params;\n"
-      "#pragma parameter STRENGTH \"Strength\" 0.5 0.0 1.0 0.1\n"
-      "#pragma name First\n"
-      "#pragma stage vertex\n"
-      "layout(location = 0) in vec4 Position;\n"
-      "layout(location = 1) in vec2 TexCoord;\n"
-      "layout(location = 0) out vec2 vTexCoord;\n"
-      "void main()\n"
-      "{\n"
-      "   gl_Position = global.MVP * Position;\n"
-      "   vTexCoord   = TexCoord;\n"
-      "}\n"
-      "#pragma stage fragment\n"
-      "layout(location = 0) in vec2 vTexCoord;\n"
-      "layout(location = 0) out vec4 FragColor;\n"
-      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
-      "layout(set = 0, binding = 3) uniform sampler2D OriginalHistory1;\n"
-      "void main()\n"
-      "{\n"
-      "   FragColor = params.STRENGTH * texture(Source, vTexCoord)\n"
-      "         + texture(OriginalHistory1, vTexCoord);\n"
-      "}\n";
-
-static const char reader_slang[] =
-      "#version 450\n"
-      "layout(set = 0, binding = 0, std140) uniform UBO\n"
-      "{\n"
-      "   mat4 MVP;\n"
-      "} global;\n"
-      "#pragma stage vertex\n"
-      "layout(location = 0) in vec4 Position;\n"
-      "layout(location = 1) in vec2 TexCoord;\n"
-      "layout(location = 0) out vec2 vTexCoord;\n"
-      "void main()\n"
-      "{\n"
-      "   gl_Position = global.MVP * Position;\n"
-      "   vTexCoord   = TexCoord;\n"
-      "}\n"
-      "#pragma stage fragment\n"
-      "layout(location = 0) in vec2 vTexCoord;\n"
-      "layout(location = 0) out vec4 FragColor;\n"
-      "layout(set = 0, binding = 2) uniform sampler2D First;\n"
-      "layout(set = 0, binding = 3) uniform sampler2D FirstFeedback;\n"
-      "void main()\n"
-      "{\n"
-      "   FragColor = texture(First, vTexCoord)\n"
-      "         + texture(FirstFeedback, vTexCoord);\n"
-      "}\n";
 
 bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
 {
