@@ -349,6 +349,11 @@ typedef struct
 static unsigned allocations, destructions, warnings, failures;
 static unsigned fail_allocation;
 
+/* The own chains whose last pass writes HDR10 or HDR16 by its format */
+static vulkan_filter_chain_t *writes_hdr10, *writes_hdr16;
+
+static unsigned retargets;
+
 /* The waiting free, and the one that leaves the submissions be */
 static unsigned chains_waited, chains_freed;
 
@@ -435,9 +440,6 @@ static bool vulkan_chain_emits_hdr16(vk_t *vk, vulkan_filter_chain_t *chain)
    return emits_hdr16;
 }
 
-/* The own chains whose last pass writes HDR10 or HDR16 by its format */
-static vulkan_filter_chain_t *writes_hdr10, *writes_hdr16;
-
 static bool vulkan_filter_chain_emits_hdr10(vulkan_filter_chain_t *chain)
 {
    return chain == writes_hdr10;
@@ -447,8 +449,6 @@ static bool vulkan_filter_chain_emits_hdr16(vulkan_filter_chain_t *chain)
 {
    return chain == writes_hdr16;
 }
-
-static unsigned retargets;
 
 static bool vulkan_filter_chain_update_swapchain_info(
       vulkan_filter_chain_t *chain,
