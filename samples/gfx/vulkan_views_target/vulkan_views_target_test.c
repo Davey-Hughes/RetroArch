@@ -354,6 +354,11 @@ static unsigned fail_allocation;
 static bool pipe_blends[64];
 static bool pipe_constants[64];
 
+/* Fills, the last one's alpha and mvp and those with views.target set;
+ * fills counts the solid ones */
+static unsigned fill_calls, fill_alpha, fills_targeted;
+static const math_matrix_4x4 *fill_mvp;
+
 /* Stock draws, those with views.target set, and the last one's source,
  * views.alpha, sampler and viewport; whole: it took the source whole
  * with the headset's mvp */
@@ -1121,11 +1126,6 @@ static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
    if (cut->pos != dst->pos || cut->dims != dst->dims)
       picture_whole = false;
 }
-
-/* Fills, the last one's alpha and mvp and those with views.target set;
- * fills counts the solid ones */
-static unsigned fill_calls, fill_alpha, fills_targeted;
-static const math_matrix_4x4 *fill_mvp;
 
 static void vulkan_views_fill(vk_t *vk, const video_views_rect_t *cut,
       const math_matrix_4x4 *mvp, unsigned alpha)
