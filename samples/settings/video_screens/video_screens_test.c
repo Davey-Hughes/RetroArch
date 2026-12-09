@@ -184,6 +184,10 @@ static unsigned images_test_second_unloads;
 static bool images_test_second_held;
 #endif
 
+static char layer_test_log_path[2048];
+
+static unsigned layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+
 static unsigned upright_test_rotation;
 
 /* Two monitors, RetroArch's first, in place of the list a test found */
@@ -6732,8 +6736,6 @@ static void test_images_lend_open(void)
    window_test_end();
 }
 
-static char layer_test_log_path[2048];
-
 /* How many times the log file holds @text */
 static unsigned layer_test_logged(const char *text)
 {
@@ -6813,8 +6815,6 @@ static void test_screens_left_out_repeat_frame(void)
    CHECK(!screens_test_image_placed(2, 0));
    window_test_end();
 }
-
-static unsigned layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
 
 /* images_test_set()'s map plus "Gel", screen 3: a layer_test_blend LAYER
  * on Top, or SHOWN without @layer, drawn from @gel or with NULL from a
