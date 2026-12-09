@@ -16,6 +16,8 @@
  *  sections_and_rows  the list: a header per section that has rows,
  *          each row named for the screen, its path in the label slot
  *          and its sublabel.
+ *  unsaved_rows_name_core  recovery files of two saves of one name
+ *          share the recovery folder: each Unsaved row names its core.
  *  list_shrinks_while_open  the open list loses a deleted copy's row
  *          within 60 frames; the selection stays inside it.
  *  apply_held_deletions  Cloud Sync's Resolve Kept Files row only while
@@ -921,15 +923,15 @@ static void lane_sections_and_rows(void)
             l ? (unsigned)l->num_backups : 0);
       if (l && l->num_backups == 2)
       {
-         /* Spec 5.17: a backup's sublabel is its path, size and core;
-          * a recovery file's its path and size */
+         /* A backup's or a recovery file's sublabel: its path, size and
+          * core */
          check_row(list, 6, l->rows[0].path, "8192 B, save_e2e",
                " - replaced");
          check_row(list, 7, l->rows[1].path, "8192 B, save_e2e",
                " - core-changed");
       }
       check_header(list, 8, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
-      check_row(list, 9, rec, "8192 B", "");
+      check_row(list, 9, rec, "8192 B, save_e2e", "");
       for (i = 0; i < list->size; i++)
          check(   !strchr(list->list[i].path, '/')
                && !strchr(list->list[i].path, '\\'), __LINE__,
@@ -958,6 +960,42 @@ static void lane_sections_and_rows(void)
    session_close();
 
    printf("[%s] sections_and_rows\n", failures == before ? "ok" : "FAIL");
+}
+
+/* Recovery files of two saves of one name, by two cores, in the one
+ * recovery folder: each Unsaved row names its core */
+static void lane_unsaved_rows_name_core(void)
+{
+   char bin[PATH_MAX_LENGTH];
+   char exp[PATH_MAX_LENGTH];
+   char mine[PATH_MAX_LENGTH];
+   char other[PATH_MAX_LENGTH];
+   file_list_t *list;
+   unsigned before = failures;
+
+   file_put(exp, saves_dir, "two_cores", "srm");
+   unsaved_put(mine, exp, "two_cores");
+   fill_pathname_basedir(other, mine, sizeof(other));
+   fill_pathname_join(other, other, "two_cores - 2026-11-03 15-00-01 - "
+         "0002-kqmz - Other Core - unsaved.srm", sizeof(other));
+   filestream_write_file(other, pattern, SRM_SIZE);
+   session_start("two_cores", bin);
+   list = backups_list();
+   check(list && list->size == 3, __LINE__,
+         "unsaved_rows_name_core: %u rows, want 3",
+         list ? (unsigned)list->size : 0);
+   if (list && list->size == 3)
+   {
+      check_header(list, 0, MENU_ENUM_LABEL_VALUE_SAVE_BACKUPS_UNSAVED);
+      check_row(list, 1, other, "8192 B, Other Core", "");
+      check_row(list, 2, mine, "8192 B, save_e2e", "");
+   }
+   file_list_free(list);
+   session_close();
+   filestream_delete(mine);
+   filestream_delete(other);
+   printf("[%s] unsaved_rows_name_core\n",
+         failures == before ? "ok" : "FAIL");
 }
 
 /* The menu shows Save Backups' list, built */
@@ -3408,6 +3446,7 @@ static const struct
    LANE(entry_shown_when_needed),
    LANE(entry_after_copy),
    LANE(sections_and_rows),
+   LANE(unsaved_rows_name_core),
    LANE(list_shrinks_while_open),
 #ifdef HAVE_CLOUDSYNC
    LANE(apply_held_deletions),

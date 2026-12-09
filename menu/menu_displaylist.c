@@ -1898,10 +1898,10 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                   (enum save_backup_reason)row->reason));
       else
          strlcpy(shown, row->time, sizeof(shown));
-      /* The time is in the label; a recovery file names no core */
+      /* The time is in the label */
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               MENU_SETTING_ITEM_SAVE_BACKUP, row->size, NULL,
-               row->kind == SAVE_LISTED_BACKUP ? row->core : NULL, false))
+               MENU_SETTING_ITEM_SAVE_BACKUP, row->size, NULL, row->core,
+               false))
          count++;
    }
    free(alt);
