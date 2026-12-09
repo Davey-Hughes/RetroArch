@@ -221,6 +221,17 @@ static screens_test_combo_t screens_test_combos[8];
 static unsigned screens_test_combos_count;
 #endif
 
+/* The table's fixture presets in the shader directory, run as a slang
+ * driver runs them, Video Shaders on */
+static char screens_saved_shader_dir[PATH_MAX_LENGTH];
+static unsigned screens_saved_presets;
+static bool screens_saved_shader_enable;
+
+#ifdef HAVE_THREADS
+static const struct video_shader *screens_seen_preset;
+static int screens_seen_gen;
+#endif
+
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
       unsigned capacity)
@@ -16577,12 +16588,6 @@ static void screens_test_shader_map(struct retro_video_views *map,
          &values);
 }
 
-/* The table's fixture presets in the shader directory, run as a slang
- * driver runs them, Video Shaders on */
-static char screens_saved_shader_dir[PATH_MAX_LENGTH];
-static unsigned screens_saved_presets;
-static bool screens_saved_shader_enable;
-
 static void screens_test_presets_begin(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -16736,9 +16741,6 @@ static void test_screen_shader_no_screens(void)
 }
 
 #ifdef HAVE_THREADS
-static const struct video_shader *screens_seen_preset;
-static int screens_seen_gen;
-
 /* screens_test_shader_map() with a user On and a.slangp on screen 0, as
  * drawn */
 static bool screens_test_shader_seen(void)
