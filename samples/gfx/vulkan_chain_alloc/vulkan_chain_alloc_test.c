@@ -64,6 +64,8 @@ static int      live_objects;
          const VkAllocationCallbacks *a) \
    { (void)d; (void)a; if (h != VK_NULL_HANDLE) live_objects--; }
 
+static unsigned fence_waits, submits, lut_copies, lut_reads;
+
 MOCK_CREATE(mock_create_buffer,  VkBufferCreateInfo,  VkBuffer)
 MOCK_DESTROY(mock_destroy_buffer, VkBuffer)
 MOCK_CREATE(mock_create_sampler, VkSamplerCreateInfo, VkSampler)
@@ -673,7 +675,6 @@ static void test_final_targets(struct vulkan_filter_chain *chain)
 }
 
 /* ---- A screen's lent preset ---- */
-static unsigned fence_waits, submits, lut_copies, lut_reads;
 
 /* Any path: one pixel */
 bool image_texture_load(struct texture_image *img, const char *path)
