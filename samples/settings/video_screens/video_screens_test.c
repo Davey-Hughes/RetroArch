@@ -152,6 +152,27 @@ static uint32_t screens_test_dsi_pixels[48 * 32];
 
 static char images_test_untouched;
 
+/* The stand-in's textures: handles from 101, and what the last load or
+ * update was given */
+static unsigned images_test_loads;
+static unsigned images_test_updates;
+static unsigned images_test_unloads;
+static bool images_test_load_fails;
+/* The order of the loads, unloads and the driver's free: the count of
+ * these calls at the last of each */
+static unsigned images_test_seq;
+static unsigned images_test_load_at;
+static unsigned images_test_unload_at;
+static unsigned images_test_free_at;
+static uintptr_t images_test_next_tex;
+static uintptr_t images_test_updated;
+static uintptr_t images_test_unloaded;
+static const void *images_test_pixels;
+static unsigned images_test_width;
+static unsigned images_test_height;
+static bool images_test_rgba;
+static uint32_t images_test_words[48 * 32];
+
 /* Two monitors, RetroArch's first, in place of the list a test found */
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
@@ -5784,27 +5805,6 @@ static void test_images_unload(void)
    CHECK(images_test_hand(buf.data, 1));
    window_test_end();
 }
-
-/* The stand-in's textures: handles from 101, and what the last load or
- * update was given */
-static unsigned images_test_loads;
-static unsigned images_test_updates;
-static unsigned images_test_unloads;
-static bool images_test_load_fails;
-/* The order of the loads, unloads and the driver's free: the count of
- * these calls at the last of each */
-static unsigned images_test_seq;
-static unsigned images_test_load_at;
-static unsigned images_test_unload_at;
-static unsigned images_test_free_at;
-static uintptr_t images_test_next_tex;
-static uintptr_t images_test_updated;
-static uintptr_t images_test_unloaded;
-static const void *images_test_pixels;
-static unsigned images_test_width;
-static unsigned images_test_height;
-static bool images_test_rgba;
-static uint32_t images_test_words[48 * 32];
 
 static void images_test_record(const struct texture_image *ti)
 {
