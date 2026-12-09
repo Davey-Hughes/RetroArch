@@ -763,6 +763,12 @@ static void save_items_check_item(save_items_check_t *c,
                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
                      "\"%s\": under ROOT_FRONTEND it is the extension "
                      "without a dot (\"%s\")", src->path, src->path + 1);
+            /* Windows drops it: "srm." would name the .srm */
+            else if (src->path[strlen(src->path) - 1] == '.')
+               save_items_find(c, i, src, RETRO_SAVE_FIELD_PATH,
+                     RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                     "\"%s\": under ROOT_FRONTEND it is an extension that "
+                     "does not end in '.', which Windows drops", src->path);
             break;
          case RETRO_SAVE_ROOT_CONTENT_DIR:
             indexed = true;

@@ -1477,6 +1477,13 @@ static void test_rules(void)
          RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \".srm\": under "
          "ROOT_FRONTEND it is the extension without a dot (\"srm\"). See "
          "libretro.h, retro_save_item::path." LEFT);
+   /* "Game.srm." would be the .srm on Windows. */
+   items[0].path = "srm.";
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"srm.\": under "
+         "ROOT_FRONTEND it is an extension that does not end in '.', which "
+         "Windows drops. See libretro.h, retro_save_item::path." LEFT);
    items[0].path = NULL;
    iface_of(&iface, items, 1);
    expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
