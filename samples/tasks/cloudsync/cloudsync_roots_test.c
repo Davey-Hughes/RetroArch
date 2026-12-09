@@ -3122,6 +3122,37 @@ static void empty_download(bool threaded)
 static void empty_listed(bool threaded)
 { download_kept_out_lane(threaded, "", true); }
 
+/* That download on a device with no copy of its own is placed there,
+ * but the server manifest keeps what it listed: the devices holding
+ * the listed copy keep it. */
+static void mismatch_not_spread(bool threaded)
+{
+   char root_a[256], root_b[264], root_c[264];
+   lane_dirs("mismatch_spread", threaded, root_a, sizeof(root_a));
+   snprintf(root_b, sizeof(root_b), "%s-b", root_a);
+   snprintf(root_c, sizeof(root_c), "%s-c", root_a);
+   CHECK(path_mkdir(root_b));
+   CHECK(path_mkdir(root_c));
+   put(root_a, "a.srm", "1");
+   CHECK(sync_saves(threaded, root_a));
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   other_device(false);
+   put(srv, "saves/a.srm", "X");
+   third_device(true);
+   CHECK(sync_saves(threaded, root_c));
+   CHECK(holds(root_c, "a.srm", "X"));
+   third_device(false);
+   other_device(true);
+   CHECK(sync_saves(threaded, root_b));
+   CHECK(fetches == 0);
+   CHECK(holds(root_b, "a.srm", "1"));
+   other_device(false);
+   CHECK(sync_saves(threaded, root_a));
+   CHECK(fetches == 0);
+   CHECK(holds(root_a, "a.srm", "1"));
+}
+
 /* Killed after A's copy went to its backups and before the download
  * was moved in: the next sync finishes the download, no conflict. */
 static void rafetching_here(bool threaded)
@@ -3291,6 +3322,7 @@ static const struct lane lanes[] = {
    { "sync_empty_download_kept_out", empty_download },
    { "sync_rafetching_counts_as_here", rafetching_here },
    { "sync_empty_listed_kept_out", empty_listed },
+   { "sync_mismatch_new_device_not_spread", mismatch_not_spread },
    { "sync_rafetching_new_fetched", rafetching_new },
    { "sync_rafetching_retried",   rafetching_retry },
    { "sync_rafetching_retried_keep_local", rafetching_retry_kl },

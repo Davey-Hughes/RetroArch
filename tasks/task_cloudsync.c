@@ -2336,15 +2336,21 @@ typedef struct tcs_fetched
    char                          *path;  /* in the same block */
 } tcs_fetched_t;
 
-/* What a complete download leaves in the manifests. */
+/* What a complete download leaves in the manifests. A body the server
+ * manifest does not list corrects it only under Keep Server: placed
+ * where there was no copy, it must not replace the listed copy on
+ * every other device. */
 static void task_cloud_sync_fetched(task_cloud_sync_state_t *sync_state,
       struct item_file *server_file, const char *path, const char *hash)
 {
+   const char *listed  = CS_FILE_HASH(server_file);
+   bool        correct = sync_state->conflict_resolution == 2
+         && !string_is_equal(hash, listed);
    RARCH_LOG(CSPFX "Successfully fetched \"%s\".\n", path);
    task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, false);
-   task_cloud_sync_add_to_updated_manifest(sync_state, path, hash, true);
-   /* if the file fetched from the server does not match its own hash, the manifest needs to be updated */
-   if (!string_is_equal(hash, CS_FILE_HASH(server_file)))
+   task_cloud_sync_add_to_updated_manifest(sync_state, path,
+         correct ? hash : listed, true);
+   if (correct)
       sync_state->need_manifest_uploaded = true;
    sync_state->downloads++;
 }
@@ -2968,13 +2974,12 @@ static void task_cloud_sync_fetch_server_file(task_cloud_sync_state_t *sync_stat
 
    /* there is a weird thing that can happen, where the server file changes but
     * the manifest does not have the updated hash. in that case when the file is
-    * downloaded we have an opportunity to check that the hash matches and
-    * update the server manifest, and correct the issue (over a local copy
-    * only under Keep Server: otherwise a conflict, see
-    * task_cloud_sync_fetch_commit()). to do this the server
-    * manifest cannot be updated early; only on error or after the download is
-    * successful. on error just add to the updated manifest without marking
-    * need_manifest_uplaod. */
+    * downloaded we have an opportunity to check that the hash matches and,
+    * under Keep Server only, update the server manifest to correct the issue
+    * (see task_cloud_sync_fetch_commit() and task_cloud_sync_fetched()). to
+    * do this the server manifest cannot be updated early; only on error or
+    * after the download is successful. on error just add to the updated
+    * manifest without marking need_manifest_uplaod. */
 
    if (task_cloud_sync_should_ignore_file(key))
    {
