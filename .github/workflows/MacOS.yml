@@ -121,8 +121,8 @@ jobs:
         # the ordinary read, missing file, upload and delete paths, and
         # that deletes and uploads keep deleted/<path>-<time> with
         # destructive sync off (not for destructive sync or the
-        # manifest), replacing a copy from the same second, and fail
-        # when the copy can't be kept.
+        # manifest), under a name of its own beside a copy from the
+        # same second, and fail when the copy can't be kept.
         cd samples/network/icloud_drive
         make clean check SANITIZER=address,undefined
 

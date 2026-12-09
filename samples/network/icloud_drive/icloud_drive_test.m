@@ -301,8 +301,8 @@ static void test_delete(void)
    CHECK(access(cloud, F_OK) != 0, "delete: cloud file must be gone");
 }
 
-/* A copy of @file kept as <docs>/deleted/<dir>/<file>-<yymmdd-hhmmss>
- * holds @text */
+/* A copy of @file kept as <docs>/deleted/<dir>/<file>-<yymmdd-hhmmss>,
+ * with -2 to -9 or not, holds @text */
 static bool kept_holds(const char *dir, const char *file, const char *text)
 {
    char           kept[320], path[640];
@@ -315,13 +315,17 @@ static bool kept_holds(const char *dir, const char *file, const char *text)
    if (!(d = opendir(kept)))
       return false;
    while (!found && (de = readdir(d)))
+   {
+      size_t rest = strlen(de->d_name);
       if (     !strncmp(de->d_name, file, len)
             && de->d_name[len] == '-'
-            && strlen(de->d_name + len) == 14)
+            && (     rest == len + 14
+                  || (rest == len + 16 && de->d_name[len + 14] == '-')))
       {
          snprintf(path, sizeof(path), "%s/%s", kept, de->d_name);
          found = file_is(path, text);
       }
+   }
    closedir(d);
    return found;
 }
@@ -430,8 +434,8 @@ static void test_backup_utf8(void)
          "a UTF-8 name must be kept under the same name in deleted/saves");
 }
 
-/* Two keeps of one file in the same second both succeed; each replaces
- * the copy kept before it, as WebDAV's COPY does. */
+/* Keeps of one file in the same second all succeed, each under a name
+ * of its own: none replaces the copy kept before it. */
 static void test_backup_same_second(void)
 {
    report_t r1 = {0}, r2 = {0}, rd = {0};
@@ -457,8 +461,8 @@ static void test_backup_same_second(void)
    CHECK(file_is(cloud, "local-g2"),
          "a second update in the same second must put the new data in place");
    CHECK(    kept_holds("saves", "kg.srm", "local-g1")
-         && !kept_holds("saves", "kg.srm", "server-g"),
-         "a second update in the same second must replace the copy kept before it");
+         &&  kept_holds("saves", "kg.srm", "server-g"),
+         "a second update in the same second must keep the copy kept before it");
    filestream_close(rfile);
 
    icloud_drive_delete("saves/kg.srm", on_report, &rd);
@@ -466,8 +470,10 @@ static void test_backup_same_second(void)
    check_once("delete, third keep in the same second", &rd, true);
    CHECK(access(cloud, F_OK) != 0,
          "a delete in the same second: cloud file must be gone");
-   CHECK(kept_holds("saves", "kg.srm", "local-g2"),
-         "a delete in the same second must replace the copy kept before it");
+   CHECK(    kept_holds("saves", "kg.srm", "local-g2")
+         &&  kept_holds("saves", "kg.srm", "local-g1")
+         &&  kept_holds("saves", "kg.srm", "server-g"),
+         "a delete in the same second must keep the copies kept before it");
    fixed_now = 0;
 }
 

@@ -48,14 +48,16 @@ static NSURL *icloud_drive_backup_url(const char *path)
 }
 
 /* Moves, or copies, the file at @url to deleted/@path-<yymmdd-hhmmss>,
- * replacing a copy kept there in the same second, as WebDAV's COPY
- * does; nothing there is nothing to keep.  Called off the main thread,
- * as it looks up the container. */
+ * then -2 to -9 when a copy kept in the same second, or at a time the
+ * clock has gone back to, has the name; nothing there is nothing to
+ * keep.  Called off the main thread, as it looks up the container. */
 static bool icloud_drive_backup(NSURL *url, const char *path, bool copy)
 {
    NSFileManager *fm    = [NSFileManager defaultManager];
    NSError       *error = nil;
+   NSString      *name;
    NSURL         *backup;
+   unsigned       n;
 
    if (![fm fileExistsAtPath:url.path])
       return true;
@@ -64,10 +66,18 @@ static bool icloud_drive_backup(NSURL *url, const char *path, bool copy)
       RARCH_DBG("[iCloudDrive] iCloud is not available for %s\n", path);
       return false;
    }
+   name = backup.path;
+   for (n = 2; [fm fileExistsAtPath:backup.path]; n++)
+   {
+      if (n > 9)
+      {
+         RARCH_DBG("[iCloudDrive] No free name to keep %s\n", path);
+         return false;
+      }
+      backup = [NSURL fileURLWithPath:[name stringByAppendingFormat:@"-%u", n]];
+   }
    if (     ![fm createDirectoryAtURL:[backup URLByDeletingLastPathComponent]
                withIntermediateDirectories:YES attributes:nil error:&error]
-         || (     [fm fileExistsAtPath:backup.path]
-               && ![fm removeItemAtURL:backup error:&error])
          || !(copy
                ? [fm copyItemAtURL:url toURL:backup error:&error]
                : [fm moveItemAtURL:url toURL:backup error:&error]))
