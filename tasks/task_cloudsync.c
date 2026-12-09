@@ -2745,30 +2745,46 @@ static void task_cloud_sync_sweep_step(task_cloud_sync_state_t *sync_state)
       filestream_delete(path);
 }
 
-/* Deletes the temporary files of backup copies in backups/cloud-sync
- * that never finished, as the atomic writer names them, as many entries
- * per run as @b allows. Only at the first sync of a process: each is
- * from a process that ended mid-copy, and none of this one's copies can
- * be in flight before that sync's diff. False until it is through. */
+/* The folder the sweep walks @i-th, in @s: the synced save folder's
+ * backups/cloud-sync, then <core assets>/cloud_backups. False for none. */
+static bool task_cloud_sync_sweep_root(task_cloud_sync_state_t *sync_state,
+      unsigned i, char *s, size_t len)
+{
+   if (!i)
+      return task_cloud_sync_backup_root(sync_state, s, len);
+   if (string_is_empty(sync_state->dir_core_assets))
+      return false;
+   fill_pathname_join_special(s, sync_state->dir_core_assets,
+         "cloud_backups", len);
+   return true;
+}
+
+/* Deletes the temporary files of backup copies that never finished, as
+ * the atomic writer names them, in backups/cloud-sync and in
+ * <core assets>/cloud_backups, as many entries per run as @b allows.
+ * Only at the first sync of a process: each is from a process that
+ * ended mid-copy, and none of this one's copies can be in flight before
+ * that sync's diff. False until it is through. */
 static bool task_cloud_sync_sweep_temps(task_cloud_sync_state_t *sync_state,
       nbio_budget_t *b)
 {
-   static bool swept = false;
+   static unsigned swept = 0;
 
-   if (swept)
-      return true;
-   if (     !sync_state->walk_bufs
-         && (sync_state->walk_bufs = (char*)malloc(4 * PATH_MAX_LENGTH))
-         && task_cloud_sync_backup_root(sync_state,
-               CS_WALK_PATH(sync_state), PATH_MAX_LENGTH))
-      task_cloud_sync_walk_push(sync_state,
-            strlen(CS_WALK_PATH(sync_state)));
-   while (sync_state->walk_depth && task_nbio_slice_within_budget(b, 0, 0))
-      task_cloud_sync_sweep_step(sync_state);
-   if (sync_state->walk_depth)
-      return false;
-   task_cloud_sync_walk_free(sync_state);
-   swept = true;
+   while (swept < 2)
+   {
+      if (     !sync_state->walk_bufs
+            && (sync_state->walk_bufs = (char*)malloc(4 * PATH_MAX_LENGTH))
+            && task_cloud_sync_sweep_root(sync_state, swept,
+                  CS_WALK_PATH(sync_state), PATH_MAX_LENGTH))
+         task_cloud_sync_walk_push(sync_state,
+               strlen(CS_WALK_PATH(sync_state)));
+      while (sync_state->walk_depth && task_nbio_slice_within_budget(b, 0, 0))
+         task_cloud_sync_sweep_step(sync_state);
+      if (sync_state->walk_depth)
+         return false;
+      task_cloud_sync_walk_free(sync_state);
+      swept++;
+   }
    return true;
 }
 
@@ -4452,43 +4468,6 @@ unsigned task_cloud_sync_held(void)
       string_list_free(held);
    }
    return tcs_held;
-}
-
-void task_cloud_sync_sweep_backup_temps(const char *dir_core_assets,
-      int64_t before)
-{
-   /* Listed with no sync in flight: no temp older than the session
-    * appears there later */
-   static char swept[DIR_MAX_LENGTH];
-   size_t i;
-   struct string_list *list = NULL;
-   char *dir;
-
-   if (string_is_empty(dir_core_assets))
-      return;
-   if (task_cloud_sync_in_progress())
-   {
-      swept[0] = '\0';
-      return;
-   }
-   if (     string_is_equal(swept, dir_core_assets)
-         || !(dir = (char*)malloc(DIR_MAX_LENGTH)))
-      return;
-   fill_pathname_join_special(dir, dir_core_assets, "cloud_backups",
-         DIR_MAX_LENGTH);
-   list = dir_list_new(dir, "tmp", false, true, false, true);
-   free(dir);
-   for (i = 0; list && i < list->size; i++)
-   {
-      int64_t mtime = 0;
-      if (     string_ends_with(list->elems[i].data, CS_TEMP_SUFFIX)
-            && path_get_mtime(list->elems[i].data, &mtime)
-            && mtime < before)
-         filestream_delete(list->elems[i].data);
-   }
-   if (list)
-      strlcpy(swept, dir_core_assets, sizeof(swept));
-   string_list_free(list);
 }
 
 bool task_push_cloud_sync(retro_task_callback_t cb, void *cb_data)

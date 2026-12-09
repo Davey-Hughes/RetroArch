@@ -6711,11 +6711,6 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
 
    content_sweep_state_temps(runloop_st->name.savestate,
          event_save_session_start());
-#ifdef HAVE_CLOUDSYNC
-   task_cloud_sync_sweep_backup_temps(
-         settings->paths.directory_core_assets,
-         event_save_session_start());
-#endif
 
    /* So the slots follow the folders as a startup sync left them,
     * unless one was picked meanwhile */

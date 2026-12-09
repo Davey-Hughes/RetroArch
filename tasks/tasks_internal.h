@@ -876,11 +876,6 @@ bool task_cloud_sync_in_progress(void);
 /* The files the last sync to write its roots file kept on the server,
  * in this session or an earlier one. Main thread. */
 unsigned task_cloud_sync_held(void);
-/* At the content load, the temps under <core assets>/cloud_backups
- * last changed before @before; none while a sync runs, which may own
- * one. */
-void task_cloud_sync_sweep_backup_temps(const char *dir_core_assets,
-      int64_t before);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
 void task_push_cloud_sync_upload_all(void);

@@ -31,7 +31,8 @@
  *    nested and hidden files, ignored names left out, two roots; a root
  *    that cannot be read still stops the sync;
  *  - the first sync's sweep of the temporaries of unfinished backup
- *    copies walks backups/cloud-sync within the grant as well;
+ *    copies walks backups/cloud-sync and <core assets>/cloud_backups
+ *    within the grant as well;
  *  - an ignored name on the server only is not fetched;
  *  - a core's save items, in the real registry, sync as save RAM does:
  *    walked and uploaded from the save directory, their write temps,
@@ -772,47 +773,65 @@ static void walk_lane(void)
    if (system(cmd) != 0) { }
 }
 
+/* The temporaries of @n unfinished cloud sync copies in @sub: made, or
+ * counted where they are left */
+static unsigned sweep_temps(const char *sub, unsigned n, bool make)
+{
+   char     path[400];
+   unsigned k, left = 0;
+   for (k = 0; k < n; k++)
+   {
+      snprintf(path, sizeof(path),
+            "%s/g%04u - 2026-11-07 09-00-00 - cloud-sync - deleted.srm.tmp",
+            sub, k);
+      if (make)
+         write_file(path, 4, k);
+      else if (path_is_valid(path))
+         left++;
+   }
+   return left;
+}
+
 /* The first sync of a process deletes the temporaries of backup copies
- * that never finished in backups/cloud-sync, as many entries per run as
- * the grant allows, instead of listing the whole tree in one run. */
+ * that never finished in backups/cloud-sync and in <core
+ * assets>/cloud_backups, as many entries per run as the grant allows,
+ * instead of listing the whole tree in one run. */
 static void sweep_lane(void)
 {
-   char     root[160], sub[256], path[400], notes[400];
-   unsigned i, k, left = 0;
+   char     root[160], assets[160], sub[256], old[256];
+   char     notes[400], old_notes[400];
+   unsigned i;
    task_cloud_sync_state_t *st;
    retro_task_t *task;
 
    snprintf(root, sizeof(root), "%s/sweep_saves", dir);
    snprintf(sub, sizeof(sub), "%s/backups/cloud-sync/saves/core", root);
    path_mkdir(sub);
-   for (k = 0; k < 300; k++)
-   {
-      snprintf(path, sizeof(path),
-            "%s/g%04u - 2026-11-07 09-00-00 - cloud-sync - deleted.srm.tmp",
-            sub, k);
-      write_file(path, 4, k);
-   }
+   sweep_temps(sub, 300, true);
    snprintf(notes, sizeof(notes), "%s/notes.tmp", sub);
    write_file(notes, 4, 1);
+   snprintf(assets, sizeof(assets), "%s/sweep_assets", dir);
+   snprintf(old, sizeof(old), "%s/cloud_backups/saves/core", assets);
+   path_mkdir(old);
+   sweep_temps(old, 100, true);
+   snprintf(old_notes, sizeof(old_notes), "%s/notes.tmp", old);
+   write_file(old_notes, 4, 1);
 
    st   = walk_state(root, NULL);
+   strlcpy(st->dir_core_assets, assets, sizeof(st->dir_core_assets));
    task = task_init();
    task_cloud_sync_phase_set(st, CLOUD_SYNC_PHASE_BEGIN);
    task_cloud_sync_task_setup(task, st, "Cloud Sync in progress");
    grant = 10; runs = 0; max_granted = 0; begins = 0;
    for (i = 0; i < 10000 && !begins; i++)
       task_cloud_sync_task_handler(task);
-   for (k = 0; k < 300; k++)
-   {
-      snprintf(path, sizeof(path),
-            "%s/g%04u - 2026-11-07 09-00-00 - cloud-sync - deleted.srm.tmp",
-            sub, k);
-      if (path_is_valid(path))
-         left++;
-   }
-   check("sweep: every unfinished copy's temporary deleted", left == 0);
-   check("sweep: another file kept", path_is_valid(notes));
-   check("sweep: spread over runs, not listed in one", runs >= 300 / 11);
+   check("sweep: every unfinished copy's temporary deleted",
+         sweep_temps(sub, 300, false) == 0);
+   check("sweep: ... and those in cloud_backups",
+         sweep_temps(old, 100, false) == 0);
+   check("sweep: another file kept",
+         path_is_valid(notes) && path_is_valid(old_notes));
+   check("sweep: spread over runs, not listed in one", runs >= 400 / 11);
    check("sweep: no run past its grant", max_granted <= 11);
    task_cloud_sync_cleanup(task);
    free(task->title);
@@ -827,6 +846,13 @@ static void sweep_lane(void)
    snprintf(sub, sizeof(sub), "%s/backups", root);
    path_rmdir(sub);
    path_rmdir(root);
+   filestream_delete(old_notes);
+   path_rmdir(old);
+   snprintf(old, sizeof(old), "%s/cloud_backups/saves", assets);
+   path_rmdir(old);
+   snprintf(old, sizeof(old), "%s/cloud_backups", assets);
+   path_rmdir(old);
+   path_rmdir(assets);
 }
 
 /* A game whose core registers save items: Game.eep beside its save RAM,
