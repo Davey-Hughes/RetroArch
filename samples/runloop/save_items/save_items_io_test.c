@@ -13229,6 +13229,50 @@ static void test_item_writer_retired_at_set(void)
    autosave_deinit();
 }
 
+/* Use This Save holds the saves while the core's SET_SAVE_INTERFACE
+ * closes an item: its last image waits with the held saves, and its
+ * retired writer writes nothing over the save put back. Pass 1: the
+ * game is saving then, and the worker holds a settled copy it has not
+ * written, as a settling wait leaves it. */
+static void test_item_closed_while_replaced(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char chosen[12];
+      struct retro_save_item items[1];
+      autosave_t *h;
+      start();
+      use_can_snapshot = pass == 1;
+      items[0]         = buffer_item("srm", srm_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!(h = start_autosave(false)))
+         return;
+      if (pass)
+      {
+         h->snapshot_last = true;
+         h->snapshot_put  = false;
+         h->settled       = true;
+         h->snapshot_gen  = retro_atomic_load_relaxed_int(&h->main_gen);
+         snapshot_ready   = false;
+      }
+      wram[0] = 1;
+      runloop_st.save_load_hold |= SAVE_LOAD_HOLD_REPLACED;
+      fill_bytes(chosen, sizeof(chosen), 0x40);
+      put(srm_path, chosen, sizeof(chosen));
+      register_items(NULL, 0);
+      CHECK(save_item_files.num_orphans == 1,
+            "closed_replaced: the last image not held back");
+      retired_gone();
+      CHECK(holds(srm_path, chosen, sizeof(chosen)),
+            pass ? "closed_replaced: the settled copy written over the save"
+                 : "closed_replaced: the last image written over the save");
+      runloop_st.save_load_hold &= ~SAVE_LOAD_HOLD_REPLACED;
+      autosave_deinit();
+   }
+}
+
 /* A menu or pause flush hands an item to its worker. */
 static void test_item_worker_flush(void)
 {
@@ -29418,6 +29462,7 @@ int main(void)
    test_start_retry_settings();
    test_item_save_files_mid_worker_write();
    test_item_writer_retired_at_set();
+   test_item_closed_while_replaced();
    test_item_worker_flush();
    test_fill_beside_flush();
    test_refused_final_progress();

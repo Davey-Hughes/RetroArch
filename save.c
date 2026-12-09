@@ -8137,6 +8137,10 @@ static void save_item_file_close(const save_items_set_t *old,
    bool settled;
    bool keep                  = r->taken_up
       && save_items_frontend_owned(it);
+   /* Use This Save is replacing the file: the image waits as an
+    * orphan, which only the saves it holds write */
+   bool held                  = (runloop_state_get_ptr()->save_load_hold
+         & SAVE_LOAD_HOLD_REPLACED) != 0;
 #ifdef HAVE_THREADS
    autosave_t *h              = r->autosave;
 
@@ -8144,7 +8148,7 @@ static void save_item_file_close(const save_items_set_t *old,
       save_files_given_back(it->item.legacy_memory);
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
-   if (     h && !(r->file && save_file_type_owed(r->file))
+   if (     h && !held && !(r->file && save_file_type_owed(r->file))
          && save_item_left_out_memory(it, set)
             == RETRO_SAVE_NO_LEGACY_MEMORY)
    {
@@ -8250,7 +8254,8 @@ static void save_item_file_close(const save_items_set_t *old,
     * written first, and a stopped worker's is recovered */
    if (!(settled = save_items_can_snapshot(old, i)))
    {
-      save_item_owe_finished(r, it->path, 0);
+      if (!held)
+         save_item_owe_finished(r, it->path, 0);
       if (r->stopped)
          save_item_stopped_recover(r, it->path);
    }
