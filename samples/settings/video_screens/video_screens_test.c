@@ -608,11 +608,34 @@ static void test_save_dir_config(void)
    CHECK(saved_dir_is(saved_path, "savefile_directory", saves));
    CHECK(saved_dir_is(saved_path, "savestate_directory", states));
 
+   /* A minimal save keeps them too, and they load back. */
+   config_get_ptr()->bools.config_save_minimal = true;
+   CHECK(config_save_file(saved_path));
+   CHECK(saved_dir_is(saved_path, "savefile_directory", saves));
+   CHECK(saved_dir_is(saved_path, "savestate_directory", states));
+   path_set(RARCH_PATH_CONFIG, saved_path);
+   config_load();
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVEFILE_CONFIGURED), saves));
+   CHECK(string_is_equal(dir_get_ptr(RARCH_DIR_SAVESTATE_CONFIGURED),
+            states));
+
    load_fixture("savefile_directory = \"default\"\n"
          "savestate_directory = \"default\"\n");
    CHECK(config_save_file(saved_path));
    CHECK(saved_dir_is(saved_path, "savefile_directory", "default"));
    CHECK(saved_dir_is(saved_path, "savestate_directory", "default"));
+
+   /* "default" is the default: a minimal save leaves it out. */
+   config_get_ptr()->bools.config_save_minimal = true;
+   CHECK(config_save_file(saved_path));
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(!config_get_entry(conf, "savefile_directory"));
+      CHECK(!config_get_entry(conf, "savestate_directory"));
+      config_file_free(conf);
+   }
 
    load_fixture(text);
    path_set(RARCH_PATH_BASENAME, "save_dir_game.rom");

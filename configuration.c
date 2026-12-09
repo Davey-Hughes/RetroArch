@@ -11005,7 +11005,11 @@ bool config_save_file(const char *path)
          {
             if (!path_settings[i].ptr || !*path_settings[i].ptr)
                value = "default";
-            if (minimal && (!default_value || !*default_value))
+            /* The save folder rows read one global in both tables;
+             * their default is unset. */
+            if (     minimal
+                  && (   !default_value || !*default_value
+                      || default_value == path_settings[i].ptr))
                default_value = "default";
          }
 
