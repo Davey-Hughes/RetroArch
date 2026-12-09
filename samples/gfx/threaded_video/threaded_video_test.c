@@ -147,6 +147,10 @@ static video_thread_async_load_t imglane_sync_node[IMGLANE_SYNCS];
 static bool                      imglane_sync_out[IMGLANE_SYNCS];
 static retro_atomic_int_t        imglane_synced;
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+static int scrsh_begun_from;
+#endif
+
 /* ------------------------------------------------------------------ */
 
 /* calloc() through the link's --wrap (build.sh, everywhere but Apple's
@@ -17228,8 +17232,6 @@ static void scrsh_frames_until(bool (*done)(void), unsigned n)
          retro_sleep(1);
    }
 }
-
-static int scrsh_begun_from;
 
 static bool scrsh_frame_built0(void)
 {
