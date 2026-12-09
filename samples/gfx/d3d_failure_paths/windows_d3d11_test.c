@@ -100,6 +100,10 @@ static int live_objects;
 static int warnings;
 #define RARCH_WARN(...) (warnings++)
 
+/* A frame through d3d11_windows_draw: window 1 wanted; @main_imaged,
+ * the image screens the main window ran */
+static unsigned main_imaged;
+
 static ULONG Release(void *object)
 {
    fake_obj *o = (fake_obj*)object;
@@ -520,9 +524,6 @@ static void reset(unsigned flags)
    info.windows           = &frame;
 }
 
-/* A frame through d3d11_windows_draw: window 1 wanted; @main_imaged,
- * the image screens the main window ran */
-static unsigned main_imaged;
 static void run_frame(bool views, d3d11_chain_t *const *main_chains,
       bool direct)
 {
