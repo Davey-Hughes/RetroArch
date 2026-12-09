@@ -852,6 +852,8 @@ static void clean(void)
    clear_dir("blk");
    clear_dir("cfg/recovery");
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   /* As the content's close: the next load is a content load's own */
+   event_save_items_deinit();
    notice_num = 0;
    VFS_LOCK();
    put_num = 0;

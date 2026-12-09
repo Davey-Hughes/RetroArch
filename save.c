@@ -5891,6 +5891,16 @@ bool event_save_items_fill_pending(void)
    return save_item_files.fill_pending;
 }
 
+bool event_save_items_loaded(void)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   for (i = 0; save_item_files.loaded && set && i < set->num_items; i++)
+      if (save_items_frontend_owned(&set->items[i]))
+         return true;
+   return false;
+}
+
 void event_save_items_ran(void)
 {
    unsigned i;
@@ -9682,8 +9692,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    bool ret = false;
 
 #ifdef HAVE_THREADS
-   /* The next autosave start is the load's own */
-   autosave_state.load_started = false;
+   /* The next autosave start is the load's own, not a LOAD_FILES' */
+   if (!save_item_files.loaded)
+      autosave_state.load_started = false;
 #endif
    if (!task_save_files)
       return false;

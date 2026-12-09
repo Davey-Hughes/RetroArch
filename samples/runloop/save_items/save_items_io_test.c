@@ -13139,6 +13139,27 @@ static void test_start_retry_settings(void)
    }
 }
 
+/* A network LOAD_FILES after the content load's: the items are filled
+ * only at that load, and autosave's next start from off is not taken
+ * for the load's own. */
+static void test_load_files_mid_session(void)
+{
+   struct retro_save_item items[1];
+   start();
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 1),
+         "load_files: autosave_apply");
+   CHECK(     !event_load_save_files(false)
+         && event_save_items_loaded(), "load_files: loaded again");
+   CHECK(autosave_state.load_started,
+         "load_files: the next start taken for the load's own");
+   register_items(NULL, 0);
+   CHECK(!event_save_items_loaded(), "load_files: no items to load");
+   autosave_deinit();
+}
+
 /* A save of the files while the worker renames an older image: that
  * image lands, then the newer one again, before the worker asks. */
 static void test_item_save_files_mid_worker_write(void)
@@ -29341,6 +29362,7 @@ int main(void)
    test_start_after_empty();
    test_start_retry();
    test_empty_retry();
+   test_load_files_mid_session();
    test_start_retry_settings();
    test_item_save_files_mid_worker_write();
    test_item_writer_retired_at_set();
