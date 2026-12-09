@@ -100,6 +100,44 @@ static video_views_layout_settings_t wlent_settings;
 static retro_atomic_int_t imgrst_holding;
 static retro_atomic_int_t imgrst_cmd;
 
+#define IMGLANE_TAG    0x6000
+#define IMGLANE_MAX    128
+#define IMGLANE_FRAMES 256
+
+static const video_driver_t          *imglane_inner;
+static video_driver_t                 imglane_driver;
+static const video_poke_interface_t  *imglane_base;
+static video_poke_interface_t         imglane_poke;
+static const video_poke_interface_t  *imglane_saved_poke;
+static bool                           imglane_saved_images;
+/* 0 down, 1 under the wrapper, 2 on the driver's own poke */
+static int                            imglane_mode;
+static uintptr_t                      imglane_main;
+/* The video thread's; the main thread reads them once the ring is
+ * drained, or once imglane_unloads or imglane_landings has moved */
+static uint32_t      imglane_content[IMGLANE_MAX + 1];
+static int           imglane_unload_drawn[IMGLANE_MAX + 1];
+static unsigned      imglane_loads;
+static uint32_t      imglane_landed[IMGLANE_FRAMES];
+static uintptr_t     imglane_drawn_tex[IMGLANE_FRAMES];
+static uint8_t       imglane_drawn_gen[IMGLANE_FRAMES];
+static uint32_t      imglane_drawn_content[IMGLANE_FRAMES];
+static retro_atomic_int_t imglane_landings;
+static retro_atomic_int_t imglane_drawn;
+static retro_atomic_int_t imglane_unloads;
+/* By tag, loaded and not unloaded: the main thread waits on it */
+static retro_atomic_int_t imglane_live[IMGLANE_MAX + 1];
+/* Texture calls that made the main thread wait: on it, or marshalled */
+static retro_atomic_int_t imglane_waits;
+static retro_atomic_int_t imglane_unload_main;
+/* Frames drawn naming a texture not loaded */
+static retro_atomic_int_t imglane_dead;
+/* Unloads of a texture the redraw's box named */
+static retro_atomic_int_t imglane_boxed;
+static retro_atomic_int_t imglane_holding;
+static retro_atomic_int_t imglane_hold_go;
+static uint32_t           imglane_px[48 * 32];
+
 /* Sentinels: one run means every upload posted before it has run and
  * its completion is out for the main thread. A node is the wrapper's
  * until its completion is delivered. */
@@ -12024,44 +12062,6 @@ static void lane_screen_image_restart(void)
 /*   only after the frames that name it, and never while the redraw's  */
 /*   box names it.                                                     */
 /* ------------------------------------------------------------------ */
-
-#define IMGLANE_TAG    0x6000
-#define IMGLANE_MAX    128
-#define IMGLANE_FRAMES 256
-
-static const video_driver_t          *imglane_inner;
-static video_driver_t                 imglane_driver;
-static const video_poke_interface_t  *imglane_base;
-static video_poke_interface_t         imglane_poke;
-static const video_poke_interface_t  *imglane_saved_poke;
-static bool                           imglane_saved_images;
-/* 0 down, 1 under the wrapper, 2 on the driver's own poke */
-static int                            imglane_mode;
-static uintptr_t                      imglane_main;
-/* The video thread's; the main thread reads them once the ring is
- * drained, or once imglane_unloads or imglane_landings has moved */
-static uint32_t      imglane_content[IMGLANE_MAX + 1];
-static int           imglane_unload_drawn[IMGLANE_MAX + 1];
-static unsigned      imglane_loads;
-static uint32_t      imglane_landed[IMGLANE_FRAMES];
-static uintptr_t     imglane_drawn_tex[IMGLANE_FRAMES];
-static uint8_t       imglane_drawn_gen[IMGLANE_FRAMES];
-static uint32_t      imglane_drawn_content[IMGLANE_FRAMES];
-static retro_atomic_int_t imglane_landings;
-static retro_atomic_int_t imglane_drawn;
-static retro_atomic_int_t imglane_unloads;
-/* By tag, loaded and not unloaded: the main thread waits on it */
-static retro_atomic_int_t imglane_live[IMGLANE_MAX + 1];
-/* Texture calls that made the main thread wait: on it, or marshalled */
-static retro_atomic_int_t imglane_waits;
-static retro_atomic_int_t imglane_unload_main;
-/* Frames drawn naming a texture not loaded */
-static retro_atomic_int_t imglane_dead;
-/* Unloads of a texture the redraw's box named */
-static retro_atomic_int_t imglane_boxed;
-static retro_atomic_int_t imglane_holding;
-static retro_atomic_int_t imglane_hold_go;
-static uint32_t           imglane_px[48 * 32];
 
 static bool imglane_ours(uintptr_t id)
 {
