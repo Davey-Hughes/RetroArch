@@ -198,6 +198,9 @@ static unsigned screens_test_kept_count;
 static char screens_config_dir[2048];
 static char screens_kept_config_dir[PATH_MAX_LENGTH];
 
+/* The table's fixture presets, in the output dir */
+static char screens_preset_dir[PATH_MAX_LENGTH];
+
 /* Screen 1's window as a context keeps it, for the geometry below */
 static video_window_common_t screens_test_window;
 static video_window_native_t screens_test_native;
@@ -8600,9 +8603,6 @@ static void test_screen_shader_unload_paths(void)
    filestream_delete(path);
    screens_file_end();
 }
-
-/* The table's fixture presets, in the output dir */
-static char screens_preset_dir[PATH_MAX_LENGTH];
 
 static void screens_presets_write(void)
 {
