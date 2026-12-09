@@ -1806,20 +1806,22 @@ static void lane_use_this_save_chosen_gone(void)
          failures == before ? "ok" : "FAIL");
 }
 
-/* Keep Newest 1: the replaced copy prunes C, which the job read first */
-static void lane_use_this_save_chosen_pruned(void)
+/* Keep Newest 1: the replaced copy prunes nothing, C included */
+static void lane_use_this_save_chosen_kept(void)
 {
    unsigned before = failures;
-   use_start("use_pruned", SAVE_BACKUP_PREVIOUS_SESSION, NULL);
+   use_start("use_kept", SAVE_BACKUP_PREVIOUS_SESSION, NULL);
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
    save_find_use_select(use.chosen);
    use_command();
    use_run(use.loads + 1);
-   check(calls_of("load") == use.loads + 1 && file_holds(use.exp, changed),
-         __LINE__, "use_this_save_chosen_pruned: %u loads, E %s B",
-         calls_of("load"), file_holds(use.exp, changed) ? "holds" : "is not");
+   check(   calls_of("load") == use.loads + 1 && file_holds(use.exp, changed)
+         && path_is_valid(use.chosen), __LINE__,
+         "use_this_save_chosen_kept: %u loads, E %s B, C %s",
+         calls_of("load"), file_holds(use.exp, changed) ? "holds" : "is not",
+         path_is_valid(use.chosen) ? "kept" : "gone");
    use_end();
-   printf("[%s] use_this_save_chosen_pruned\n",
+   printf("[%s] use_this_save_chosen_kept\n",
          failures == before ? "ok" : "FAIL");
 }
 
@@ -2310,8 +2312,8 @@ static void lane_use_this_save_sync_held(void)
    printf("[%s] use_this_save_sync_held\n", failures == before ? "ok" : "FAIL");
 }
 
-/* Cancelled once its replaced copy is made (a quit's drain), Keep Newest
- * 1 having pruned C: B is in E or in a recovery file */
+/* Cancelled once its replaced copy is made (a quit's drain), under Keep
+ * Newest 1: C is kept, and B is in E or in a recovery file */
 static void lane_use_this_save_cancelled(void)
 {
    bool was;
@@ -2328,7 +2330,7 @@ static void lane_use_this_save_cancelled(void)
    for (i = 0; i < 20
          && !copies_of(use.exp, "replaced", pattern, &holding); i++)
       task_queue_check();
-   check(holding == 1 && !path_is_valid(use.chosen), __LINE__,
+   check(holding == 1 && path_is_valid(use.chosen), __LINE__,
          "use_this_save_cancelled: %u replaced copies hold A, C %s", holding,
          path_is_valid(use.chosen) ? "kept" : "pruned");
    task_queue_reset();
@@ -3419,7 +3421,7 @@ static const struct
    LANE(use_this_save_fails),
    LANE(use_this_save_backup_fails),
    LANE(use_this_save_chosen_gone),
-   LANE(use_this_save_chosen_pruned),
+   LANE(use_this_save_chosen_kept),
    LANE(use_this_save_pruned_write_fails),
    LANE(use_this_save_state_refused),
    LANE(found_state_row_inert),

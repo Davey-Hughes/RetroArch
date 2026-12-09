@@ -1107,13 +1107,12 @@ static bool save_backups_retained(const struct save_backups_copies *c,
             && string_is_equal(c->ext, ".state.auto")));
 }
 
-/* A copy Use This Save set aside of an auto state (named with @core):
- * never pruned, outside every timeline */
-static bool save_backups_kept_state(const struct save_backups_copies *c,
-      enum save_backup_reason reason, const char *core, size_t core_len)
+/* A copy Use This Save made of the save or auto state it replaced
+ * (named with @core): never pruned, outside every timeline */
+static bool save_backups_kept_replaced(enum save_backup_reason reason,
+      const char *core, size_t core_len)
 {
    return reason == SAVE_BACKUP_REPLACED
-      && string_is_equal(c->ext, ".state.auto")
       && !(  core_len == STRLEN_CONST(SAVE_BACKUPS_CORE_CLOUD_SYNC)
           && !memcmp(core, SAVE_BACKUPS_CORE_CLOUD_SYNC, core_len));
 }
@@ -1255,7 +1254,7 @@ static bool save_backups_retain(struct save_backups_copies *c,
       if (!c->mine[i])
          continue;
       name = path_basename_nocompression(list->elems[i].data);
-      if (save_backups_kept_state(c, names[i].reason,
+      if (save_backups_kept_replaced(names[i].reason,
                name + names[i].core_off, names[i].core_len))
          in = false;
       else if (cloud)
@@ -1413,7 +1412,7 @@ static enum save_backup_result save_backups_write_copy(char *s, size_t len,
    save_backups_changed();
 
    if (     save_backups_retained(&c, reason)
-         && !save_backups_kept_state(&c, reason, c.field,
+         && !save_backups_kept_replaced(reason, c.field,
                c.field ? strlen(c.field) : 0)
          && !save_backups_retain(&c, reason, keep, c.stamp, NULL, due)
          && unpruned)
@@ -1563,7 +1562,7 @@ bool save_backups_retain_made(const char *dir, const char *path,
    bool ok = save_backups_list_copies(&c, dir, path, core);
    save_backups_changed();
    if (     ok && save_backups_retained(&c, reason)
-         && !save_backups_kept_state(&c, reason, c.field,
+         && !save_backups_kept_replaced(reason, c.field,
                c.field ? strlen(c.field) : 0))
    {
       struct save_backup_name made_name;

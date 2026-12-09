@@ -1642,6 +1642,37 @@ static void retention_used_state_kept(void)
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
 }
 
+/* The save Use This Save replaces is kept as its auto state is: a
+ * state load's copy in the same bucket, the session's first, never
+ * thins it */
+static void retention_used_save_kept(void)
+{
+   unsigned mode, seq;
+   struct save_backups_places p;
+   const char *game = ROOT "/usedsave/Game.srm";
+   char dir[]       = ROOT "/usedsave/backups";
+   save_backups_set_roots(ROOT "/usedsave", NULL, NULL, NULL, NULL, NULL,
+         "Snes9x");
+   for (mode = 0; mode < 2; mode++)
+   {
+      save_backups_set_retention(mode ? SAVE_BACKUPS_RETAIN_THIN
+            : SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+      put(game, mode ? "old1" : "old0");
+      set_time(15 + (int)mode, 0, 5);
+      CHECK(save_backups_places_of(game, &p));
+      CHECK(save_backups_copy_image_places(game, &p, SAVE_BACKUP_REPLACED,
+            mode ? "old1" : "old0", 4, true) == SAVE_BACKUP_MADE);
+      save_backups_places_free(&p);
+      put(game, mode ? "used1" : "used0");
+      set_time(15 + (int)mode, 0, 20);
+      seq = 0;
+      CHECK(save_backups_copy_file_at(game, SAVE_BACKUP_BEFORE_STATE_LOAD,
+            true, &seq, NULL) == SAVE_BACKUP_MADE);
+      CHECK(count_reason(dir, "replaced") == mode + 1);
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+}
+
 /* A copy of Game.srm holding @text, made at 2026-@mon-@day
  * @hour-@minute-@sec */
 static void thin_make(int mon, int day, int hour, int minute, int sec,
@@ -1870,7 +1901,7 @@ static void retention_thin_due(void)
    save_backups_set_retention(SAVE_BACKUPS_RETAIN_THIN, SAVE_BACKUPS_KEEP, 0);
    set_time(13, 0, 0);
    CHECK(save_backups_move_begin(RET, ROOT "/ret/Game.srm", NULL,
-         SAVE_BACKUP_REPLACED, s, sizeof(s), &due, NULL)
+         SAVE_BACKUP_MID_SAVE, s, sizeof(s), &due, NULL)
          == SAVE_BACKUP_MADE);
    CHECK(due && due->size == 1 && same_path(due->elems[0].data, a));
    CHECK(path_is_valid(a) && path_is_valid(b));
@@ -2198,7 +2229,7 @@ static void retention_call_sites(void)
                   == SAVE_BACKUP_MADE);
             break;
          case 4:
-            CHECK(save_backups_move_to(RET, game, NULL, SAVE_BACKUP_REPLACED,
+            CHECK(save_backups_move_to(RET, game, NULL, SAVE_BACKUP_MID_SAVE,
                   NULL) == SAVE_BACKUP_MADE);
             break;
          default:
@@ -4142,6 +4173,7 @@ int main(void)
    retention_setter_rejects();
    retention_changed_elsewhere_kept();
    retention_used_state_kept();
+   retention_used_save_kept();
    retention_secs();
    retention_thin_buckets();
    retention_thin_max_age();

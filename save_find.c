@@ -2453,7 +2453,7 @@ static bool save_find_use_write(const struct save_find_use *u)
 /* One read or one write a call: the chosen file, the save, the save's
  * "replaced" copy, the old auto state aside, the chosen bytes over the
  * save. A cancel ends it before the copy; after it, as a failed step,
- * it keeps the chosen bytes in a recovery file, since the copy may have
+ * it keeps the chosen bytes in a recovery file, since retention may have
  * pruned their file. */
 static void save_find_use_handler(retro_task_t *task)
 {
