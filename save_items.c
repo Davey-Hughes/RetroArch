@@ -2831,6 +2831,11 @@ void save_items_unloading(void)
    save_items_st.unloading = true;
 }
 
+void save_items_loading(void)
+{
+   save_items_st.unloading = false;
+}
+
 void save_items_clear(void)
 {
    free(save_items_st.save_dir);
@@ -2857,7 +2862,7 @@ void save_items_clear(void)
    save_items_st.asked         = false;
    save_items_st.unasked_told  = false;
    save_items_st.thread_told   = false;
-   save_items_st.unloading     = false;
+   save_items_st.unloading     = true;
    free(save_items_st.core);
    save_items_st.core          = NULL;
    save_items_issues_free();

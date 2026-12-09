@@ -827,6 +827,7 @@ static bool host_load(const char *text)
    info.path = run.content;
    info.data = text;
    info.size = strlen(text);
+   save_items_loading();
    path_init_savefile_new();
    path_init_savefile_rtc(run.primary);
    if (!retro_load_game(&info))

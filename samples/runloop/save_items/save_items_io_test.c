@@ -801,6 +801,7 @@ static void relaunch(void)
    segs[0].size   = sizeof(wram);
    segs[1].data   = iram;
    segs[1].size   = sizeof(iram);
+   save_items_loading();
    path_init_savefile_new();
 }
 
@@ -5463,6 +5464,46 @@ static void test_unload_set_keeps_buffer(void)
    /* retro_deinit() */
    free(old);
    free(moved);
+}
+
+/* A SET from retro_deinit() changes nothing: the set would outlive the
+ * core's library. The next core's .srm is its save RAM's again. */
+static void test_deinit_set_ignored(void)
+{
+   unsigned char on_disk[sizeof(legacy_ram)];
+   struct retro_save_item items[1];
+
+   start();
+   path_init_savefile_rtc(srm_path);
+   items[0]               = buffer_item("srm", srm_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_unloading(true, false);
+   /* retro_unload_game() */
+   event_save_items_final(true, false, false);
+   event_save_items_deinit();
+   save_items_clear();
+   /* retro_deinit() */
+   use_frontend_event = true;
+   register_items(items, 1);
+   CHECK(!save_items_state_get_ptr()->current,
+         "deinit_set: a set registered from retro_deinit()");
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(!events_heard, "deinit_set: an event told to the closed core");
+
+   /* The next core keeps its save RAM the legacy way */
+   save_items_loading();
+   path_deinit_savefile();
+   path_init_savefile_new();
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(on_disk, sizeof(on_disk), 0x30);
+   put(srm_path, on_disk, sizeof(on_disk));
+   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         "deinit_set: the next core's save RAM retired");
+   CHECK(event_load_save_files(false)
+         && !memcmp(legacy_ram, on_disk, sizeof(on_disk)),
+         "deinit_set: the next core's .srm not loaded");
 }
 
 #define KEPT "Kept the last finished save"
@@ -29325,6 +29366,7 @@ int main(void)
    test_cut_in_unload();
    test_unload_set_frozen();
    test_unload_set_keeps_buffer();
+   test_deinit_set_ignored();
    test_snapshot_close_unthreaded();
    test_unthreaded_kept_across_frames();
    test_loaded_kept();

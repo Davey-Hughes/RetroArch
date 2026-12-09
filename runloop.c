@@ -4305,7 +4305,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          save_items_check_caller(runloop_st->system.info.library_name,
                false);
 #endif
-         /* Inside retro_unload_game(): changes nothing (libretro.h) */
+         /* Inside retro_unload_game() (libretro.h) or retro_deinit():
+          * changes nothing */
          if (save_items_state_get_ptr()->unloading)
             return true;
          runloop_save_items_paths(runloop_st, &paths);
@@ -8646,6 +8647,8 @@ bool runloop_event_init_core(
 
    /* Set save redirection paths */
    runloop_path_set_redirect(settings, old_savefile_dir, old_savestate_dir);
+
+   save_items_loading();
 
    /* Set core environment.  A core declares no-game support from
     * retro_set_environment, so the flag starts clear for this one. */

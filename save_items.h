@@ -141,7 +141,8 @@ typedef struct save_items_state
    /* A SET without that GET, or off the core's thread, was logged. */
    bool unasked_told;
    bool thread_told;
-   /* retro_unload_game() began: a SET changes nothing. */
+   /* From retro_unload_game() until the next core is set up: a SET
+    * changes nothing, as one from retro_deinit() would outlive the core. */
    bool unloading;
    /* The core's name, for the lines save.c logs. */
    char *core;
@@ -273,9 +274,13 @@ const char *save_items_take_left_out(void);
 bool save_items_can_register(void);
 
 /* retro_unload_game() begins: no SET changes anything until
- * save_items_clear(). */
+ * save_items_loading(). */
 void save_items_unloading(void);
 
+/* A core is set up for content: its SET registers again. */
+void save_items_loading(void);
+
+/* Ends the set; no SET changes anything until save_items_loading(). */
 void save_items_clear(void);
 
 /* Bytes item @i of @set holds now: its segments and kept tail, or
