@@ -553,6 +553,35 @@ typedef struct gl2_renderchain_data
    uint8_t flags;
 } gl2_renderchain_data_t;
 
+#ifdef GL2_VIEWS
+/* A screen's own GLSL preset: a second instance of the backend, built
+ * from the slot's lent preset, and the targets its passes draw into.
+ * They take the main preset's place in gl2_t while a view of its
+ * screens is drawn, so its passes run as the main preset's do. One a
+ * slot: its views take references. */
+typedef struct gl2_views_own
+{
+   void *shader_data;
+   void *renderchain;       /* &chain, the main one's while swapped in */
+   gl2_renderchain_data_t chain;
+   struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
+   GLuint fbo_feedback;
+   GLuint fbo_feedback_texture;
+   GLuint tex_min_filter;
+   GLuint tex_mag_filter;
+   GLenum wrap_mode;
+   unsigned fbo_feedback_pass;
+   unsigned refs;
+   unsigned serial;         /* as views.chain_serial counts it */
+   /* The frame its in-place rewrite was last read in, and the filter */
+   unsigned in_place_frame;
+   uint32_t flags;          /* of GL2_VIEWS_OWN_FLAGS */
+   bool first_filtered;     /* its first pass sets a filter */
+   bool in_place_read;
+   bool in_place_nearest;
+} gl2_views_own_t;
+#endif
+
 /* TODO: Move viewport side effects to the caller: it's a source of bugs. */
 
 typedef struct
@@ -6110,33 +6139,6 @@ static void gl2_views_publish(gl2_t *gl)
 /* The frame's, which writing a view into its copy reads from the chain */
 #define GL2_VIEWS_FRAME_FLAGS (GL2_CHAIN_FLAG_EGL_IMAGES \
       | GL2_CHAIN_FLAG_FRAME_SWIZZLE)
-
-/* A screen's own GLSL preset: a second instance of the backend, built
- * from the slot's lent preset, and the targets its passes draw into.
- * They take the main preset's place in gl2_t while a view of its
- * screens is drawn, so its passes run as the main preset's do. One a
- * slot: its views take references. */
-typedef struct gl2_views_own
-{
-   void *shader_data;
-   void *renderchain;       /* &chain, the main one's while swapped in */
-   gl2_renderchain_data_t chain;
-   struct video_fbo_rect fbo_rect[GFX_MAX_SHADERS];
-   GLuint fbo_feedback;
-   GLuint fbo_feedback_texture;
-   GLuint tex_min_filter;
-   GLuint tex_mag_filter;
-   GLenum wrap_mode;
-   unsigned fbo_feedback_pass;
-   unsigned refs;
-   unsigned serial;         /* as views.chain_serial counts it */
-   /* The frame its in-place rewrite was last read in, and the filter */
-   unsigned in_place_frame;
-   uint32_t flags;          /* of GL2_VIEWS_OWN_FLAGS */
-   bool first_filtered;     /* its first pass sets a filter */
-   bool in_place_read;
-   bool in_place_nearest;
-} gl2_views_own_t;
 
 /* @own and the main preset exchange their places in @gl */
 static void gl2_views_own_swap(gl2_t *gl, gl2_views_own_t *own)
