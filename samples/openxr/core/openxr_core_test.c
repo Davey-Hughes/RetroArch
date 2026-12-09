@@ -727,6 +727,22 @@ XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance i,
 /* The core's screen names, as video_driver.c gives them any thread. */
 static video_views_names_t t_names;
 static int t_names_stamp;
+
+/* The frame loop's own check, at a frame's start before its wait: in
+ * edit mode, the only place the tags show, a dot whose names are older
+ * than the stamp is made again, then not until the stamp moves and a
+ * second has passed; outside edit mode, with a dot without tags, or no
+ * dot, never. The counting remake bakes the stamp, as the hosts' do. */
+static unsigned t_remakes, t_remake_waits;
+static bool t_remake_late;
+
+/* A dot filled all the way: every call succeeds, the staging maps to
+ * t_vk_mem and the fences answer t_vk_fence. The buffers, memory,
+ * pools and fences made are live until they go. */
+static uint8_t  t_vk_mem[VIDEO_XR_CURSOR_W * VIDEO_XR_CURSOR_H * 4];
+static VkResult t_vk_fence = VK_SUCCESS;
+static unsigned t_vk_waits, t_vk_live;
+
 int video_driver_get_screen_names(video_views_names_t *out)
 {
    *out = t_names;
@@ -4925,13 +4941,6 @@ done:
    slock_free(lock);
 }
 
-/* The frame loop's own check, at a frame's start before its wait: in
- * edit mode, the only place the tags show, a dot whose names are older
- * than the stamp is made again, then not until the stamp moves and a
- * second has passed; outside edit mode, with a dot without tags, or no
- * dot, never. The counting remake bakes the stamp, as the hosts' do. */
-static unsigned t_remakes, t_remake_waits;
-static bool t_remake_late;
 static void t_cursor_remake(void *user)
 {
    openxr_frame_t *f = (openxr_frame_t*)user;
@@ -5028,12 +5037,6 @@ static void test_cursor_remake_once(void)
    t_names_stamp = 0;
 }
 
-/* A dot filled all the way: every call succeeds, the staging maps to
- * t_vk_mem and the fences answer t_vk_fence. The buffers, memory,
- * pools and fences made are live until they go. */
-static uint8_t  t_vk_mem[VIDEO_XR_CURSOR_W * VIDEO_XR_CURSOR_H * 4];
-static VkResult t_vk_fence = VK_SUCCESS;
-static unsigned t_vk_waits, t_vk_live;
 static VkResult VKAPI_PTR t_vk_buffer(VkDevice d,
       const VkBufferCreateInfo *i, const VkAllocationCallbacks *a,
       VkBuffer *out)
