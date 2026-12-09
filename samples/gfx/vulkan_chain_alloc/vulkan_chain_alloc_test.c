@@ -1028,6 +1028,114 @@ static void again_free(struct vulkan_filter_chain *chain)
    slang_chain_free(chain);
 }
 
+MOCK_CREATE(mock_create_set_layout, VkDescriptorSetLayoutCreateInfo,
+      VkDescriptorSetLayout)
+MOCK_DESTROY(mock_destroy_set_layout, VkDescriptorSetLayout)
+MOCK_CREATE(mock_create_pipeline_layout, VkPipelineLayoutCreateInfo,
+      VkPipelineLayout)
+MOCK_DESTROY(mock_destroy_pipeline_layout, VkPipelineLayout)
+
+static void VKAPI_CALL mock_gpu_properties(VkPhysicalDevice gpu,
+      VkPhysicalDeviceProperties *p)
+{
+   (void)gpu;
+   memset(p, 0, sizeof(*p));
+   p->limits.minUniformBufferOffsetAlignment = 256;
+}
+
+/* The swapchain's image count grown with the chain kept: the final
+ * pass's sets go with its pool and are made again at the new count,
+ * and nothing made is left */
+static void again_grown(const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i;
+   int live;
+   Texture tex;
+   VkDescriptorSet sets[INDICES];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct vulkan_filter_chain_swapchain_info grown;
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last;
+   PFN_vkCreateDescriptorSetLayout   create_set_layout;
+   PFN_vkDestroyDescriptorSetLayout  destroy_set_layout;
+   PFN_vkCreatePipelineLayout        create_pipeline_layout;
+   PFN_vkDestroyPipelineLayout       destroy_pipeline_layout;
+   PFN_vkGetPhysicalDeviceProperties gpu_properties;
+
+   memset(&tex, 0, sizeof(tex));
+   tex.texture.dims = VIDEO_SCALE_PACK(64, 32);
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again grown: a chain");
+   if (!chain)
+      return;
+   create_set_layout             = vkCreateDescriptorSetLayout;
+   destroy_set_layout            = vkDestroyDescriptorSetLayout;
+   create_pipeline_layout        = vkCreatePipelineLayout;
+   destroy_pipeline_layout       = vkDestroyPipelineLayout;
+   gpu_properties                = vkGetPhysicalDeviceProperties;
+   vkCreateDescriptorSetLayout   = mock_create_set_layout;
+   vkDestroyDescriptorSetLayout  = mock_destroy_set_layout;
+   vkCreatePipelineLayout        = mock_create_pipeline_layout;
+   vkDestroyPipelineLayout       = mock_destroy_pipeline_layout;
+   vkGetPhysicalDeviceProperties = mock_gpu_properties;
+   last = chain->passes[PASSES - 1];
+   again_setup(chain, unread, sets, ubo, push, true);
+   slang_chain_notify_sync_index(chain, INDICES - 1);
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 100.0f, true);
+   CHECK(again_pools == 1, "again grown: %u pools made, want 1",
+         again_pools);
+
+   /* Kept: every pass built, against the same pass and format; the
+    * pass's sets and the chain's UBO made by the growth */
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = (VkPipeline)(uintptr_t)(0x700 + i);
+   chain->alias_initialized = true;
+   last->sets               = NULL;
+   chain->common.ubo.buffer = VK_NULL_HANDLE;
+   chain->common.ubo_mapped = NULL;
+   grown                    = chain->swapchain_info;
+   grown.num_indices        = INDICES + 1;
+   CHECK(   slang_chain_update_swapchain_info(chain, grown)
+         && last->num_sync_indices == INDICES + 1 && !last->again_sets,
+         "again grown: kept at %u sync indices, its sets %p",
+         last->num_sync_indices, (void*)last->again_sets);
+
+   slang_chain_notify_sync_index(chain, INDICES);
+   again_num_bound = 0;
+   again_rewrites  = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 120.0f, true);
+   CHECK(   again_num_bound == 2 && again_bound[1] != again_bound[0]
+         && again_ubo_float(again_bound[1], 0) == 120.0f
+         && again_rewrites == 0,
+         "again grown: the new index's again draw bound %p at %g",
+         (void*)(uintptr_t)again_bound[1],
+         again_ubo_float(again_bound[1], 0));
+   CHECK(again_pools == PASSES + 2, "again grown: %u pools made, want %u",
+         again_pools, PASSES + 2);
+
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = VK_NULL_HANDLE;
+   memset(&last->reflection, 0, sizeof(last->reflection));
+   last->set_layout  = VK_NULL_HANDLE;
+   last->push.buffer = NULL;
+   slang_chain_free(chain);
+   vkCreateDescriptorSetLayout   = create_set_layout;
+   vkDestroyDescriptorSetLayout  = destroy_set_layout;
+   vkCreatePipelineLayout        = create_pipeline_layout;
+   vkDestroyPipelineLayout       = destroy_pipeline_layout;
+   vkGetPhysicalDeviceProperties = gpu_properties;
+   CHECK(live_objects == live, "again grown: %d Vulkan objects left",
+         live_objects - live);
+}
+
 /* Drawn again after the first draw swapped the feedback, the final pass
  * reads what the first draw read: the previous pass's output as the
  * frame left it, not the framebuffer the swap gave that pass */
@@ -1373,6 +1481,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
    again_free(chain);
    CHECK(live_objects == live, "again failed: %d Vulkan objects left",
          live_objects - live);
+   again_grown(info);
    again_reads(info);
    again_replay(info);
    vkBindBufferMemory = mock_bind_buffer_memory;
