@@ -357,6 +357,21 @@ static unsigned retargets;
 /* The waiting free, and the one that leaves the submissions be */
 static unsigned chains_waited, chains_freed;
 
+struct vulkan_filter_chain_texture
+{
+   VkImage image;
+   VkImageView view;
+   VkImageLayout layout;
+   unsigned dims;
+   unsigned padded_dims;
+   unsigned origin;
+   VkFormat format;
+};
+
+/* The last chain given an input, and its image */
+static vulkan_filter_chain_t *input_chain;
+static VkImage input_image;
+
 /* The blend each pipeline made was made with, and whether its blend
  * constants are dynamic, by its number */
 static bool pipe_blends[64];
@@ -666,21 +681,6 @@ static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *chain,
    (void)cmd;
    frames_ended++;
 }
-
-struct vulkan_filter_chain_texture
-{
-   VkImage image;
-   VkImageView view;
-   VkImageLayout layout;
-   unsigned dims;
-   unsigned padded_dims;
-   unsigned origin;
-   VkFormat format;
-};
-
-/* The last chain given an input, and its image */
-static vulkan_filter_chain_t *input_chain;
-static VkImage input_image;
 
 static void vulkan_filter_chain_set_input_texture(
       vulkan_filter_chain_t *chain,
