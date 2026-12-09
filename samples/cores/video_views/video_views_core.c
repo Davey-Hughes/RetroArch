@@ -417,6 +417,23 @@ static bool max_raised;
 /* image_lend_open's buffer, lent in the first retro_run(). */
 static const void *vmu_lent;
 
+/* The rules mode's maps: the ds map with three screens, which each case
+ * changes in one way. As samples/gfx/video_views/video_views_test.c's
+ * full map. */
+static struct retro_video_view   scr_views[2];
+static struct retro_video_screen scr_screens[RETRO_VIDEO_SCREENS_MAX];
+static struct retro_video_screen_image scr_image;
+static uint32_t scr_pixels[48 * 32];
+static uint32_t scr_large[513 * 32];
+
+/* The image modes' picture, and the core's own rows of it, padded as a
+ * core's may be. */
+#define VMU_W     48
+#define VMU_H     32
+#define VMU_PITCH 200
+static struct retro_video_screen_image vmu_image;
+static uint32_t vmu_own[VMU_PITCH / sizeof(uint32_t) * VMU_H];
+
 static void fallback_log(enum retro_log_level level, const char *fmt, ...)
 {
    va_list va;
@@ -2163,15 +2180,6 @@ static void change_map(void)
          frames_run);
 }
 
-/* The rules mode's maps: the ds map with three screens, which each case
- * changes in one way. As samples/gfx/video_views/video_views_test.c's
- * full map. */
-static struct retro_video_view   scr_views[2];
-static struct retro_video_screen scr_screens[RETRO_VIDEO_SCREENS_MAX];
-static struct retro_video_screen_image scr_image;
-static uint32_t scr_pixels[48 * 32];
-static uint32_t scr_large[513 * 32];
-
 static struct retro_video_screen mkscreen(const char *name, unsigned flags,
       unsigned state, unsigned show, unsigned base, float size,
       unsigned anchor, float opacity, unsigned order, unsigned owners,
@@ -2892,14 +2900,6 @@ static void gel_screen(struct retro_video_views *in)
    scr_image_screen(in);
    in->num_screens = 3;
 }
-
-/* The image modes' picture, and the core's own rows of it, padded as a
- * core's may be. */
-#define VMU_W     48
-#define VMU_H     32
-#define VMU_PITCH 200
-static struct retro_video_screen_image vmu_image;
-static uint32_t vmu_own[VMU_PITCH / sizeof(uint32_t) * VMU_H];
 
 /* Red, blue over white, magenta; mirrored, blue, red over magenta,
  * white. The X byte is 0. */
