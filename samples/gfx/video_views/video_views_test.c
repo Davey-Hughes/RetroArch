@@ -47,6 +47,8 @@ static uint32_t t_dsi_pixels[48 * 32];
 static struct retro_video_view   t_full_views[2];
 static struct retro_video_screen t_full_screens[3];
 
+static const video_views_map_t *fake_map;
+
 static void test_screen_defaults(void)
 {
    video_screen_xr_t screens[RETRO_VIDEO_VIEWS_MAX + 1];
@@ -2743,8 +2745,6 @@ static void fake_fill(fake_drv_t *d, const fake_ctx_t *x,
    draws[num_draws].alpha = alpha;
    num_draws++;
 }
-
-static const video_views_map_t *fake_map;
 
 static const video_views_map_t *fake_image_map(fake_drv_t *d,
       const fake_ctx_t *x)
