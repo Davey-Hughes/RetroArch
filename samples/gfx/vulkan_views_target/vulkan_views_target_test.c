@@ -377,6 +377,12 @@ static VkImage input_image;
 static bool pipe_blends[64];
 static bool pipe_constants[64];
 
+/* The last picture's screen and chain; chains' final passes, and those
+ * drawn again as the real one's image_drawn picks */
+static unsigned picture_screen;
+static vulkan_filter_chain_t *picture_chain;
+static unsigned picture_passes, picture_agains;
+
 /* Fills, the last one's alpha and mvp and those with views.target set;
  * fills counts the solid ones */
 static unsigned fill_calls, fill_alpha, fills_targeted;
@@ -1091,12 +1097,6 @@ static unsigned xr_nearest;
 static unsigned pictures_targeted;
 static VkPipeline picture_stock[2];
 static unsigned picture_alpha;
-
-/* The last picture's screen and chain; chains' final passes, and those
- * drawn again as the real one's image_drawn picks */
-static unsigned picture_screen;
-static vulkan_filter_chain_t *picture_chain;
-static unsigned picture_passes, picture_agains;
 
 static void vulkan_views_draw_image(vk_t *vk, unsigned screen,
       uintptr_t image_tex, const video_views_rect_t *dst,
