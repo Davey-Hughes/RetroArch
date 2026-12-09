@@ -142,6 +142,14 @@ static char generated_path[2048];
 static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
 static unsigned screens_test_kept_count;
 
+/* $CONFIG for the per-core screen files, under the fixture dir */
+static char screens_config_dir[2048];
+static char screens_kept_config_dir[PATH_MAX_LENGTH];
+
+/* Screen 1's window as a context keeps it, for the geometry below */
+static video_window_common_t screens_test_window;
+static video_window_native_t screens_test_native;
+
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
       unsigned capacity)
@@ -7763,10 +7771,6 @@ static void test_screens_core_default_bits(void)
    screens_test_core_done();
 }
 
-/* $CONFIG for the per-core screen files, under the fixture dir */
-static char screens_config_dir[2048];
-static char screens_kept_config_dir[PATH_MAX_LENGTH];
-
 static void screens_file_path(const char *name, char *path, size_t len)
 {
    char dir[2048];
@@ -9718,10 +9722,6 @@ static void test_window_bounds_per_core(void)
    window_test_end();
    screens_test_core_done();
 }
-
-/* Screen 1's window as a context keeps it, for the geometry below */
-static video_window_common_t screens_test_window;
-static video_window_native_t screens_test_native;
 
 static video_window_common_t *screens_test_window_at(unsigned screen)
 {
