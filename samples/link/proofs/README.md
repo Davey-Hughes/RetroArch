@@ -282,9 +282,10 @@ GBAs running the client, whose boot mode byte the `expect` lines read,
 `title` the title screen, and `play` the four Links in the first level.
 
 Neither core's link support is merged upstream. The proof binds
-`dolphin`, built from Davey's `link-109` branch of libretro Dolphin, and
-`mgba`, built from his `link-joy` branch of mGBA, each from the root of
-its checkout:
+`dolphin`, built from the `link-109` branch of Davey's Dolphin fork,
+https://github.com/Davey-Hughes/dolphin, and `mgba`, built from the
+`link-joy` branch of his mGBA fork, https://github.com/Davey-Hughes/mgba,
+each from the root of its checkout:
 
 ```sh
 cmake -S . -B build -G Ninja -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
