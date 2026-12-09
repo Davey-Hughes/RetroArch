@@ -16,6 +16,14 @@
 #include <streams/image_texture_file.h>
 #include <glsym/glsym.h>
 
+/* The main preset's instance, as gl2_shader_init makes it */
+void *stub_glsl_main_data;
+
+/* An own instance's: one earlier frame read, stub_glsl_own_read called
+ * at each read */
+void *stub_glsl_own_data;
+void (*stub_glsl_own_read)(void);
+
 void RARCH_LOG(const char *fmt, ...)  { va_list ap; va_start(ap, fmt); printf("      [log] "); vprintf(fmt, ap); va_end(ap); }
 void RARCH_WARN(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("      [warn] "); vprintf(fmt, ap); va_end(ap); }
 void RARCH_ERR(const char *fmt, ...)  { va_list ap; va_start(ap, fmt); printf("      [err] "); vprintf(fmt, ap); va_end(ap); }
@@ -170,14 +178,8 @@ bool video_windows_usable(const gfx_ctx_window_driver_t *windows)
 static void stub_glsl_use(void *data, void *shader_data, unsigned index,
       bool set_active)
 { (void)data; (void)shader_data; (void)index; (void)set_active; }
-/* The main preset's instance, as gl2_shader_init makes it */
-void *stub_glsl_main_data;
 static void *stub_glsl_init(void *data, const char *path)
 { (void)data; (void)path; return stub_glsl_main_data; }
-/* An own instance's: one earlier frame read, stub_glsl_own_read called
- * at each read */
-void *stub_glsl_own_data;
-void (*stub_glsl_own_read)(void);
 static unsigned stub_glsl_prev_textures(void *data)
 {
    if (!data || data != stub_glsl_own_data)
