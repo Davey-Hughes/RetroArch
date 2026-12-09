@@ -221,6 +221,43 @@ static struct
    const float *mvp;
 } chain_pass;
 
+struct vk_window
+{
+   vulkan_output_t output;
+   video_views_layout_t *layout;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t picks;
+   unsigned imaged;
+   struct vk_image hdr;
+   video_views_target_t hdr_target;
+   bool hdr_fp16;
+};
+
+/* What a window's screens drew: its placements, with the pass's
+ * pipelines, direct and the chains' final target at the call, and its
+ * FP16 image's quad */
+static struct
+{
+   unsigned placements;
+   bool target, direct;
+   unsigned direct_mask, chains_skip;
+   VkPipeline stock, blend, fill;
+   VkRenderPass chains_pass, chains_target;
+   unsigned quads;
+   const struct vk_image *quad_img;
+   VkFormat quad_format;
+   VkPipeline quad_pipeline;
+} drew;
+
+/* A window FP16 image's makes and drops; a make gives fp16.made */
+static struct { unsigned ensures, drops; bool made; } fp16;
+
+/* What the view chains' preset writes */
+static struct { bool hdr10, hdr16; } emits;
+
+/* A blank inset at x 48, y 24, 16x8, with its output's projection */
+static math_matrix_4x4 fill_mvp;
+
 static void vulkan_filter_chain_set_scissor(vulkan_filter_chain_t *chain,
       const VkRect2D *sci)
 {
@@ -242,17 +279,6 @@ static void vulkan_filter_chain_build_viewport_pass_again(
    chain_pass.again++;
    chain_pass.mvp = mvp;
 }
-struct vk_window
-{
-   vulkan_output_t output;
-   video_views_layout_t *layout;
-   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
-   video_views_picks_t picks;
-   unsigned imaged;
-   struct vk_image hdr;
-   video_views_target_t hdr_target;
-   bool hdr_fp16;
-};
 
 /* The draw the fake took, the blend constants set after how many
  * binds, and the quads and clears a fill took */
@@ -275,22 +301,6 @@ static struct
 } last;
 static struct vk_vertex vbo_mem[4];
 static unsigned failures;
-
-/* What a window's screens drew: its placements, with the pass's
- * pipelines, direct and the chains' final target at the call, and its
- * FP16 image's quad */
-static struct
-{
-   unsigned placements;
-   bool target, direct;
-   unsigned direct_mask, chains_skip;
-   VkPipeline stock, blend, fill;
-   VkRenderPass chains_pass, chains_target;
-   unsigned quads;
-   const struct vk_image *quad_img;
-   VkFormat quad_format;
-   VkPipeline quad_pipeline;
-} drew;
 
 static void vulkan_vv_draw_placements(vk_t *vk,
       const struct vulkan_views_draw_ctx *d,
@@ -326,8 +336,6 @@ static void vulkan_window_quad(vk_t *vk, const struct vk_image *img,
    drew.quad_pipeline = pipeline;
 }
 
-/* A window FP16 image's makes and drops; a make gives fp16.made */
-static struct { unsigned ensures, drops; bool made; } fp16;
 static bool vulkan_vv_target_ensure(vk_t *vk, video_views_target_t *t,
       struct vk_image *target, unsigned dims)
 {
@@ -414,8 +422,6 @@ static void vkCmdClearAttachments(VkCommandBuffer c, unsigned n,
    last.clear_rect = r->rect;
    last.clears++;
 }
-/* What the view chains' preset writes */
-static struct { bool hdr10, hdr16; } emits;
 struct video_shader;
 static bool vulkan_chain_emits_hdr10(vk_t *vk, vulkan_filter_chain_t *chain)
 {
@@ -513,8 +519,6 @@ static void draw(void)
    draw_sampled(false);
 }
 
-/* A blank inset at x 48, y 24, 16x8, with its output's projection */
-static math_matrix_4x4 fill_mvp;
 static void fill(unsigned alpha)
 {
    video_views_rect_t cut;
