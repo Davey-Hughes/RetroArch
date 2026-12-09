@@ -150,6 +150,22 @@ static char screens_kept_config_dir[PATH_MAX_LENGTH];
 static video_window_common_t screens_test_window;
 static video_window_native_t screens_test_native;
 
+#ifdef HAVE_COMPANION_WIMP
+/* A desktop companion's combo box for a screen row: as Qt's do, it shows
+ * the row's value when it paints, and writes it when that is not what it
+ * showed */
+typedef struct screens_test_combo
+{
+   rarch_setting_t *row;
+   char text[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned value;
+   unsigned bit;
+} screens_test_combo_t;
+
+static screens_test_combo_t screens_test_combos[8];
+static unsigned screens_test_combos_count;
+#endif
+
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
       unsigned capacity)
@@ -14474,20 +14490,6 @@ static void test_screen_menu_display_repr_takes_nothing(void)
 }
 
 #ifdef HAVE_COMPANION_WIMP
-/* A desktop companion's combo box for a screen row: as Qt's do, it shows
- * the row's value when it paints, and writes it when that is not what it
- * showed */
-typedef struct screens_test_combo
-{
-   rarch_setting_t *row;
-   char text[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   unsigned value;
-   unsigned bit;
-} screens_test_combo_t;
-
-static screens_test_combo_t screens_test_combos[8];
-static unsigned screens_test_combos_count;
-
 static void screens_test_combos_paint(void *data)
 {
    unsigned i;
