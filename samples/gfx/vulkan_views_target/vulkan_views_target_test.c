@@ -349,6 +349,9 @@ typedef struct
 static unsigned allocations, destructions, warnings, failures;
 static unsigned fail_allocation;
 
+/* The waiting free, and the one that leaves the submissions be */
+static unsigned chains_waited, chains_freed;
+
 /* The blend each pipeline made was made with, and whether its blend
  * constants are dynamic, by its number */
 static bool pipe_blends[64];
@@ -513,8 +516,6 @@ static void vulkan_filter_chain_set_inverse_tonemap(
 
 /* The view chains whose final passes' other targets were forgotten */
 static unsigned targets_forgotten;
-/* The waiting free, and the one that leaves the submissions be */
-static unsigned chains_waited, chains_freed;
 void vulkan_filter_chain_free(vulkan_filter_chain_t *chain)
 {
    (void)chain;
