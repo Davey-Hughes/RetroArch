@@ -16,7 +16,7 @@ gives its own. Repositories named RetroXR/... are on github.com, branch
 | --- | --- | --- | --- |
 | `ethernet` | Ethernet II frames: PlayStation 2 Network Adapter, GameCube Broadband Adapter | PS2: 36864000; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/ps2 `pcsx2/DEV9/link_eth.cpp`; RetroXR/dolphin `Source/Core/DolphinLibretro/EthernetLink.cpp` |
 | `gb-sio` | Game Boy and Game Boy Color serial port | 8388608 | Gambatte `libgambatte/libretro/link_serial.cpp`, below |
-| `gba-joy` | Game Boy Advance link port in JOY Bus mode, the GameCube's GBA cable | mGBA: 16777216; Dolphin: 486000000 (GameCube), 729000000 (Wii) | RetroXR/mgba `src/platform/libretro/sio_netlink.c`; RetroXR/dolphin `Source/Core/DolphinLibretro/GBALink.cpp` |
+| `gba-joy` | Game Boy Advance link port in JOY Bus mode, the GameCube's GBA cable | mGBA: 16777216; Dolphin: 486000000 | mGBA and Dolphin, below |
 | `gba-sio` | Game Boy Advance serial port | 16777216 | RetroXR/mgba `src/platform/libretro/sio_netlink.c` |
 | `gbc-ir` | Game Boy Color infrared port | 8388608 | Gambatte `libgambatte/libretro/link_infrared.cpp`, below |
 | `gg-ext` | Game Gear EXT port | 53693175 (NTSC), 53203424 (PAL) | RetroXR/Genesis-Plus-GX `libretro/gg_link.c` |
