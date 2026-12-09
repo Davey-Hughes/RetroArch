@@ -1691,12 +1691,15 @@ int filestream_sync(RFILE *stream)
    /* The VFS interface has no sync. */
    if (filestream_open_cb)
       return 0;
+   /* As filestream_flush() */
+   filestream_rbuf_discard(stream);
    if (retro_vfs_file_sync_impl(
             (libretro_vfs_implementation_file*)stream->hfile) != 0)
    {
       stream->err_flag = true;
       return -1;
    }
+   stream->last_io = FILESTREAM_LAST_IO_NONE;
    return 0;
 }
 

@@ -4219,7 +4219,8 @@ int retro_vfs_file_sync_impl(libretro_vfs_implementation_file *stream)
       return (vfs_native_flush(stream) == 0
             && FlushFileBuffers(stream->fh)) ? 0 : -1;
 #endif
-   if (stream->fp && fflush(stream->fp) != 0)
+   /* A flush keeps an update stream's position */
+   if (stream->fp && retro_vfs_file_flush_impl(stream) != 0)
       return -1;
 #if defined(_WIN32) && !defined(_XBOX)
    {
