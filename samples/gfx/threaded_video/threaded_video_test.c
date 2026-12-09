@@ -97,6 +97,9 @@ static retro_atomic_int_t dplane_grid_period;
 static video_views_layout_settings_t wlent_settings;
 #endif
 
+static retro_atomic_int_t imgrst_holding;
+static retro_atomic_int_t imgrst_cmd;
+
 /* ------------------------------------------------------------------ */
 
 /* calloc() through the link's --wrap (build.sh, everywhere but Apple's
@@ -11868,9 +11871,6 @@ static void lane_surface_update(void)
 /*   done but not delivered, or not yet taken by the video thread -    */
 /*   leaves no texture of the old driver loaded.                       */
 /* ------------------------------------------------------------------ */
-
-static retro_atomic_int_t imgrst_holding;
-static retro_atomic_int_t imgrst_cmd;
 
 /* Video thread: keeps the thread from the in-list until a command is
  * sent, and says which. Bounded, so a command that never comes fails
