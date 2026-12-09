@@ -114,6 +114,14 @@ static struct
    bool pending;                /* a reinit asked for and not yet made */
 } video_hdr_poll;
 
+#ifdef HAVE_SLANG
+/* The main load's start, put off while a screen preset's load had work
+ * on another thread: the let go of what was listed before its begin,
+ * and its stepper */
+static bool video_driver_shader_release_held;
+static bool video_driver_shader_stepper_held;
+#endif
+
 /* Float <-> bits, for the overlay viewport's atomic fields. */
 static INLINE int video_float_bits(float f)
 {
@@ -2094,14 +2102,6 @@ static bool video_driver_shader_loads_away(video_driver_state_t *video_st,
          away = true;
    return away;
 }
-
-#ifdef HAVE_SLANG
-/* The main load's start, put off while a screen preset's load had work
- * on another thread: the let go of what was listed before its begin,
- * and its stepper */
-static bool video_driver_shader_release_held;
-static bool video_driver_shader_stepper_held;
-#endif
 
 void video_driver_shader_deferred_release(shader_load_deferred_t *d)
 {
