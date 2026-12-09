@@ -3010,6 +3010,70 @@ static void register_fresh(const struct retro_save_item *items, unsigned n,
    assert(save_items_register(&iface, p));
 }
 
+/* A file item at one of the frontend's own files of the content. */
+static void test_file_states(void)
+{
+   const save_items_state_t *st = save_items_state_get_ptr();
+   struct retro_save_interface iface;
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/states/Game.v1.2.state");
+   iface_of(&iface, items, 1);
+   expect_finding(&iface, true, 0, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = \"/states/Game.v1.2.state\": "
+         "\"/states/Game.v1.2.state\" is a file the frontend writes for "
+         "savestates, and a file has one writer. " OWNERSHIP LEFT);
+
+   /* Saves and states in one folder. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_FRONTEND, "state");
+   p.savestate = "/saves/Game.v1.2.state";
+   register_counted(items, 1, &p, 1, 1);
+   assert(cur()->items[0].left_out);
+   assert(strstr(st->issues[0].text, "\"/saves/Game.v1.2.state\" is a file"));
+   p = plain_paths();
+
+   /* A core's own file, the auto state, a thumbnail, an entry state,
+    * a replay, the disk index and a write temp. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/states/Game.v1.2.state.auto");
+   items[0].storage      = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments     = NULL;
+   items[0].flags        = 0;
+   items[0].base_hash    = NULL;
+   items[0].write_timing = RETRO_SAVE_WRITE_UNKNOWN;
+   register_counted(items, 1, &p, 1, 1);
+   assert(cur()->items[0].left_out);
+   items[0].path = "/states/Game.v1.2.state3.png";
+   register_counted(items, 1, &p, 1, 1);
+   assert(cur()->items[0].left_out);
+   items[0].path = "/states/Game.v1.2.state0.entry";
+   register_counted(items, 1, &p, 1, 1);
+   assert(strstr(st->issues[0].text, "loads as an entry state"));
+   items[0].path = "/states/Game.v1.2.replay";
+   register_counted(items, 1, &p, 1, 1);
+   assert(strstr(st->issues[0].text, "writes for replays"));
+   items[0].root = RETRO_SAVE_ROOT_FRONTEND;
+   items[0].path = "LDCI";
+   register_counted(items, 1, &p, 1, 1);
+   assert(strstr(st->issues[0].text, "writes for the disk index"));
+   items[0].root = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path = "/states/Game.v1.2.state7.tmp";
+   register_counted(items, 1, &p, 1, 1);
+   assert(cur()->items[0].left_out);
+
+   /* Another name, or none to collide with. */
+   items[0].path = "/states/Game.v1.2.sav";
+   register_counted(items, 1, &p, 0, 0);
+   assert(!cur()->items[0].left_out);
+   items[0].path = "/states/Game.v1.2.state";
+   p.savestate   = NULL;
+   register_counted(items, 1, &p, 0, 0);
+   assert(!cur()->items[0].left_out);
+   save_items_clear();
+}
+
 /* A finding of the last registration for item @i, with @verdict, whose
  * text has @part. */
 static bool found(unsigned i, unsigned verdict, const char *part)
@@ -3697,6 +3761,7 @@ int main(void)
    test_folder_match_cost();
    test_folder_root();
    test_folder_states();
+   test_file_states();
    test_reserved_folders();
    test_reserved_walk();
    test_memory_late();

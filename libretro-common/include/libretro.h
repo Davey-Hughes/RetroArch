@@ -3912,12 +3912,12 @@ struct retro_calendar_time_interface
  *   \c .srm or \c .rtc name, or a \c CORE_FOLDER item holding that file
  *   or its write temp, while the core reports that memory through
  *   \c retro_get_memory_size at the call and no item names it in
- *   \c legacy_memory, as the frontend writes that file too; and a
- *   \c CORE_FOLDER item holding another of the frontend's files of the
- *   content: its savestates and their thumbnails, entry states, replays,
- *   the disk index, and the write temps of these. A write temp is the
- *   file's name plus ".tmp" or ".auto.tmp". The core excludes such a file,
- *   or names the memory in \c legacy_memory. A frontend checks that
+ *   \c legacy_memory, as the frontend writes that file too; and an item
+ *   at another of the frontend's files of the content, or a \c CORE_FOLDER
+ *   item holding one: its savestates and their thumbnails, entry states,
+ *   replays, the disk index, and the write temps of these. A write temp is
+ *   the file's name plus ".tmp" or ".auto.tmp". The core excludes such a
+ *   file, or names the memory in \c legacy_memory. A frontend checks that
  *   memory again when it first fills the items after the call that added
  *   the item (see Ordering at load), core-written or not, and leaves such
  *   an item out then: from that point, before the next \c retro_run,

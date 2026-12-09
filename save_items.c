@@ -1638,9 +1638,10 @@ static bool save_items_holds_legacy(const save_item_t *f, const char *name,
          ends, buf + PATH_MAX_LENGTH);
 }
 
-/* Whether folder item @f holds @base plus a slot and one of @ends:
- * each of @forms, then the numbers @from to 999, where the slot
- * hotkeys wrap. Then @buf, of three PATH_MAX_LENGTH parts, names it. */
+/* Whether item @f has @base plus a slot and one of @ends, as
+ * save_items_has_file() says: each of @forms, then the numbers @from
+ * to 999, where the slot hotkeys wrap. Then @buf, of three
+ * PATH_MAX_LENGTH parts, names it. */
 static bool save_items_holds_slot(const save_item_t *f, const char *base,
       const char *const *forms, unsigned from, const char *const *ends,
       char *buf)
@@ -1650,7 +1651,10 @@ static bool save_items_holds_slot(const save_item_t *f, const char *base,
    strlcpy(buf, base, PATH_MAX_LENGTH);
    save_items_tidy_path(buf);
    len = strlen(buf);
-   if (len + 16 >= PATH_MAX_LENGTH || !save_items_inside(buf, f->path))
+   if (     len + 16 >= PATH_MAX_LENGTH
+         || !(f->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+            ? save_items_inside(buf, f->path)
+            : string_starts_with_case_insensitive(f->path, buf)))
       return false;
    for (; *forms; forms++)
       if (save_items_holds_ends(f, buf,
@@ -1664,9 +1668,9 @@ static bool save_items_holds_slot(const save_item_t *f, const char *base,
    return false;
 }
 
-/* Whether folder item @f holds a file the frontend writes or reads for
- * this content beside its .srm and .rtc: then @buf, as for
- * save_items_holds_slot(), names it, and the result says what for. */
+/* Whether item @f is, or its folder holds, a file the frontend writes
+ * or reads for this content beside its .srm and .rtc: then @buf, as
+ * for save_items_holds_slot(), names it, and the result says what for. */
 static const char *save_items_holds_own(const save_item_t *f,
       const struct save_items_paths *paths, char *buf)
 {
@@ -1696,10 +1700,11 @@ static const char *save_items_holds_own(const save_item_t *f,
    return NULL;
 }
 
-/* Leaves out a folder item that holds a file the frontend writes
- * itself, as that writer is not an item: the live .srm and .rtc, this
- * content's savestates, thumbnails, entry states, replays and disk
- * index, and the write temps of these. */
+/* Leaves out an item at a file the frontend writes itself, or a folder
+ * holding one, as that writer is not an item: this content's
+ * savestates, thumbnails, entry states, replays and disk index, the
+ * write temps of these and, for a folder, the live .srm and .rtc
+ * (save_items_check_legacy() checks a file's). */
 static void save_items_check_frontend_files(save_items_check_t *c,
       save_items_set_t *set, const struct save_items_paths *paths)
 {
@@ -1710,10 +1715,12 @@ static void save_items_check_frontend_files(save_items_check_t *c,
    {
       const char *what;
       save_item_t *it = &set->items[i];
+      bool folder     = it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
       if (     it->left_out || !it->path
-            || it->item.storage != RETRO_SAVE_STORAGE_CORE_FOLDER)
+            || (   !folder && !save_items_frontend_owned(it)
+                && it->item.storage != RETRO_SAVE_STORAGE_CORE_FILE))
          continue;
-      for (t = 0; names && t < 2; t++)
+      for (t = 0; folder && names && t < 2; t++)
       {
          unsigned mem = t ? RETRO_MEMORY_RTC : RETRO_MEMORY_SAVE_RAM;
          if (     save_items_memory_retired(set, mem)
@@ -1730,12 +1737,19 @@ static void save_items_check_frontend_files(save_items_check_t *c,
       }
       if (it->left_out || !(what = save_items_holds_own(it, paths, buf)))
          continue;
-      save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-            RETRO_SAVE_VERDICT_LEFT_OUT,
-            "SET_SAVE_INTERFACE, \"Ownership\"",
-            "\"%s\": the folder holds \"%s\", which the frontend %s, "
-            "and a file has one writer; exclude it", it->item.path, buf,
-            what);
+      if (folder)
+         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+               RETRO_SAVE_VERDICT_LEFT_OUT,
+               "SET_SAVE_INTERFACE, \"Ownership\"",
+               "\"%s\": the folder holds \"%s\", which the frontend %s, "
+               "and a file has one writer; exclude it", it->item.path, buf,
+               what);
+      else
+         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+               RETRO_SAVE_VERDICT_LEFT_OUT,
+               "SET_SAVE_INTERFACE, \"Ownership\"",
+               "\"%s\": \"%s\" is a file the frontend %s, and a file has "
+               "one writer", it->item.path, buf, what);
       it->left_out = true;
    }
    free(names);
