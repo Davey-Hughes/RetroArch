@@ -62,6 +62,8 @@ static fake_chain_t image_objs[RETRO_VIDEO_SCREENS_MAX];
 
 static const video_views_map_t *fake_map;
 
+static const video_views_picks_t t_no_picks = { 0, 0 };
+
 /* The arrange step's inputs: the core's screens, the user's store for
  * this core and the global values, resolved as the frame resolves them */
 typedef struct
@@ -2874,8 +2876,6 @@ static fake_chain_t *fake_image_create(fake_drv_t *d, unsigned screen,
    d->image_last_xr = xr ? 1 : 0;
    return d->image_fails ? NULL : &image_objs[screen];
 }
-
-static const video_views_picks_t t_no_picks = { 0, 0 };
 
 #define VV_FN(name)                     fake_vv_##name
 #define VV_DRV                          fake_drv_t
