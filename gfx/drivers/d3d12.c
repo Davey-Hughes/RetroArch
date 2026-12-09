@@ -1193,6 +1193,20 @@ typedef struct
 #endif
 } d3d12_video_t;
 
+/* An inset at its opacity, by the blend factor */
+static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_factor_desc = {
+   TRUE,
+   FALSE,
+   D3D12_BLEND_BLEND_FACTOR,
+   D3D12_BLEND_INV_BLEND_FACTOR,
+   D3D12_BLEND_OP_ADD,
+   D3D12_BLEND_BLEND_FACTOR,
+   D3D12_BLEND_INV_BLEND_FACTOR,
+   D3D12_BLEND_OP_ADD,
+   D3D12_LOGIC_OP_NOOP,
+   D3D12_COLOR_WRITE_ENABLE_ALL,
+};
+
 /* Every present of the swapchain, with Driver Pacing's markers
  * around it: the frame's own, or one out of band on the same frame */
 static void d3d12_present(d3d12_video_t *d3d12, unsigned sync_interval,
@@ -1289,20 +1303,6 @@ static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_disable_desc = {
    D3D12_BLEND_OP_ADD,
    D3D12_BLEND_SRC_ALPHA,
    D3D12_BLEND_INV_SRC_ALPHA,
-   D3D12_BLEND_OP_ADD,
-   D3D12_LOGIC_OP_NOOP,
-   D3D12_COLOR_WRITE_ENABLE_ALL,
-};
-
-/* An inset at its opacity, by the blend factor */
-static D3D12_RENDER_TARGET_BLEND_DESC d3d12_blend_factor_desc = {
-   TRUE,
-   FALSE,
-   D3D12_BLEND_BLEND_FACTOR,
-   D3D12_BLEND_INV_BLEND_FACTOR,
-   D3D12_BLEND_OP_ADD,
-   D3D12_BLEND_BLEND_FACTOR,
-   D3D12_BLEND_INV_BLEND_FACTOR,
    D3D12_BLEND_OP_ADD,
    D3D12_LOGIC_OP_NOOP,
    D3D12_COLOR_WRITE_ENABLE_ALL,
