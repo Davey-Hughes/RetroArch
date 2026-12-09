@@ -51,6 +51,12 @@ static video_views_picks_t   picks;
  * while an own instance is swapped in */
 static unsigned own_reads, own_reads_main;
 
+/* What a preset's views draw, in order: P a view's pass (or the
+ * preset's first pass given back at the end), F a translucent blank
+ * inset's fill */
+static char     drawn_order[16];
+static unsigned drawn_len;
+
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
    GLsizei i;
@@ -552,12 +558,6 @@ static void test_views_image(void)
    stub_glsl_own_data = NULL;
    free(own);
 }
-
-/* What a preset's views draw, in order: P a view's pass (or the
- * preset's first pass given back at the end), F a translucent blank
- * inset's fill */
-static char     drawn_order[16];
-static unsigned drawn_len;
 
 static void order_shader_use(void *data, void *shader_data, unsigned index,
       bool set_active)
