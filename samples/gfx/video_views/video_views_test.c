@@ -1399,6 +1399,23 @@ static void test_layout_session(void)
    CHECK(l.placements[2].view == 3 && rect_is(&l.placements[2].dst, 960, 540, 720, 540));
    p.exclude_screens = 0;
 
+   /* A screen left out leaves its console's cell as an excluded one
+    * does. */
+   map.left_out = 1u << 1;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 3);
+   CHECK(l.placements[0].view == 0 && rect_is(&l.placements[0].dst, 240, 270, 720, 540));
+   CHECK(l.placements[1].view == 2 && rect_is(&l.placements[1].dst, 960,   0, 720, 540));
+   CHECK(l.placements[2].view == 3 && rect_is(&l.placements[2].dst, 960, 540, 720, 540));
+
+   /* Both its screens left out, the first console leaves the grid. */
+   map.left_out = 3;
+   video_views_layout(&p, &l);
+   CHECK(l.num_placements == 2);
+   CHECK(l.placements[0].view == 2 && rect_is(&l.placements[0].dst, 600,   0, 720, 540));
+   CHECK(l.placements[1].view == 3 && rect_is(&l.placements[1].dst, 600, 540, 720, 540));
+   map.left_out = 0;
+
    /* Integer scaling: each screen at twice its size. */
    p.scale_integer = true;
    video_views_layout(&p, &l);

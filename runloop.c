@@ -5148,10 +5148,16 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!data)
             return false;
          *(unsigned*)data = video_driver_views_status();
+         /* A session takes each console's views alone */
+         if (core_session_pending() >= 2)
+            *(unsigned*)data &= RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
          break;
 
       case RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER:
-         if (!data)
+         /* A session's consoles would share one store */
+         if (!data || core_session_pending() >= 2)
             return false;
          return video_screen_images_lend(
                (struct retro_video_screen_buffer*)data,

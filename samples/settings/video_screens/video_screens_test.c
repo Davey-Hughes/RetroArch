@@ -25,6 +25,7 @@
 #include "../../../gfx/video_windows.h"
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
+#include "../../../core_session.h"
 #include "../../../paths.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../menu/menu_setting.h"
@@ -5278,6 +5279,78 @@ static void test_status_images(void)
    CHECK((video_driver_views_status() & both)
          == RETRO_VIDEO_VIEWS_STATUS_SCREENS);
    window_test_end();
+}
+
+/* A session takes each console's views alone: no screen information and
+ * no lends, while the loaded core's screen choices stay its own */
+static void test_session_screens(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   const unsigned views_only      = RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   bool core_loaded               = prefs->core_loaded;
+   bool in_use                    = prefs->in_use;
+   retro_environment_t env[2];
+   struct retro_video_screen_buffer buf;
+   struct retro_video_views map;
+   unsigned status;
+   unsigned left_out;
+   unsigned k;
+
+   env[0] = runloop_environment_cb;
+   env[1] = core_session_environment[1];
+   window_test_begin();
+   window_test_flags      = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   video_st->views_images = true;
+   CHECK(env[0](RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS, &status));
+   CHECK(status & RETRO_VIDEO_VIEWS_STATUS_IMAGES);
+
+   /* Two screens with views and a third, an image, without */
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = 4;
+   views[0].height = views[1].height = 2;
+   views[1].x      = 4;
+   views[1].screen = 1;
+   memset(screens, 0, sizeof(screens));
+   memset(&map, 0, sizeof(map));
+   map.views            = views;
+   map.num_views        = 2;
+   map.flags            = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.num_screens      = 3;
+   map.screens          = screens;
+   map.screens_left_out = &left_out;
+
+   core_session_count = 2;
+   prefs->core_loaded = true;
+   for (k = 0; k < 2; k++)
+   {
+      status = ~0u;
+      CHECK(env[k](RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS, &status));
+      CHECK(     (status & RETRO_VIDEO_VIEWS_STATUS_PRESENTS)
+            && !(status & ~views_only));
+      memset(&buf, 0, sizeof(buf));
+      buf.screen = 2;
+      buf.width  = 16;
+      buf.height = 16;
+      buf.format = RETRO_PIXEL_FORMAT_XRGB8888;
+      CHECK(!env[k](RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER, &buf));
+      left_out      = ~0u;
+      prefs->in_use = false;
+      CHECK(env[k](RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map));
+      CHECK(left_out == 1u << 2);
+      CHECK(prefs->in_use);
+   }
+   core_session_count = 0;
+   video_driver_session_end();
+   prefs->core_loaded = core_loaded;
+   prefs->in_use      = in_use;
+   window_test_end();
+#endif
 }
 
 /* Two stacked screens and a VMU, screen 2, with no view */
@@ -18771,6 +18844,7 @@ int main(int argc, char **argv)
    test_fallback_no_input();
    test_status_screens();
    test_status_images();
+   test_session_screens();
    test_views_screens_frontend();
    test_screens_images_gone();
    test_images_get();

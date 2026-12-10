@@ -14314,6 +14314,17 @@ bool video_driver_session_set_views(unsigned console,
       return false;
    video_st->session_maps[console] = map;
    video_st->session_map_dirty     = true;
+   /* Taken as views alone: a screen without a view has no place */
+   if (     (views->flags & RETRO_VIDEO_VIEWS_FLAG_SCREENS)
+         && views->screens_left_out)
+   {
+      unsigned n = MIN(views->num_screens, RETRO_VIDEO_SCREENS_MAX);
+      *views->screens_left_out = ((1u << n) - 1)
+         & ~((1u << map.num_screens) - 1);
+   }
+   /* The consoles run the loaded core: its screen choices apply */
+   if (map.num_views && video_st->screen_prefs.core_loaded)
+      video_st->screen_prefs.in_use = true;
    return true;
 }
 
