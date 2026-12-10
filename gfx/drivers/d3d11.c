@@ -8922,6 +8922,8 @@ static bool d3d11_views_setup(d3d11_video_t *d3d11,
    if (frame && !offscreen)
       d3d11_vv_target_drop(d3d11, &d3d11->views.canvas_target,
             &d3d11->views.canvas);
+   /* Without a preset every view is drawn from the frame alike */
+   hdr = hdr && !stock;
    /* A rolling scanline is drawn by the frame's own draw. */
    views = video_info->views.num_views
       && d3d11_views_allowed(d3d11)
