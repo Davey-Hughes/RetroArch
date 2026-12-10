@@ -54,10 +54,12 @@ and a CLOCK not taken within that is dropped.
 
 ## gba-joy
 
-Defined by mGBA and Dolphin. A bus joins two ports: a GameCube controller
-port and a Game Boy Advance's link port. The GameCube's port counts its CPU's
-ticks, 486000000 Hz, and the Game Boy Advance's port its CPU's cycles,
-16777216 Hz.
+Defined by mGBA and Dolphin, and proved on the `link-joy` branch of
+Davey-Hughes/mgba and the `link-109` branch of Davey-Hughes/dolphin, with
+Dolphin in single core and in dual core. A bus joins two ports: a GameCube
+controller port and a Game Boy Advance's link port. The GameCube's port
+counts its CPU's ticks, 486000000 Hz, and the Game Boy Advance's port its
+CPU's cycles, 16777216 Hz.
 
 Every message is 12 bytes, sent to every peer (`RETRO_LINK_BROADCAST`). The
 GameCube sends CMD, and the Game Boy Advance answers each with one REPLY. A
