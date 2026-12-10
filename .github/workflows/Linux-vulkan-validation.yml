@@ -194,7 +194,7 @@ jobs:
     name: Threaded-video harness on Vulkan (lavapipe, validation layer)
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxinerama-dev libxrandr-dev libxxf86vm-dev libxv-dev xvfb x11-utils zlib1g-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers vulkan-tools libasound2-dev libgl1-mesa-dri libgl-dev imagemagick ccache
+      APT_PKGS: build-essential libxkbcommon-dev libx11-xcb-dev libxcb1-dev libxinerama-dev libxrandr-dev libxxf86vm-dev libxv-dev xvfb x11-utils zlib1g-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers vulkan-tools libasound2-dev libgl1-mesa-dri libgl-dev imagemagick libsdl2-dev ccache
     timeout-minutes: 75
 
     steps:
@@ -245,11 +245,13 @@ jobs:
 
       - name: Configure
         # Non-Qt, as the harness requires (with Qt, main() lives in
-        # ui_qt.o). Everything else at its default so the Vulkan driver
-        # is built with every path a release build has.
+        # ui_qt.o). Select SDL2 for the music visualizer below, which
+        # plays through SDL2's dummy audio driver; other defaults keep
+        # every Vulkan path a release build has.
         run: |
-          ./configure --disable-qt
+          ./configure --disable-qt --enable-sdl2 --disable-sdl3
           grep -q '^HAVE_VULKAN = 1' config.mk
+          grep -q '^HAVE_SDL2 = 1' config.mk
 
       - name: Build with VULKAN_DEBUG=1
         # VULKAN_DEBUG enables VK_LAYER_KHRONOS_validation and the
