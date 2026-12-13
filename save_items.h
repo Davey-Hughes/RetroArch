@@ -70,6 +70,10 @@ RETRO_BEGIN_DECLS
 typedef void (*save_items_done_t)(const char *id, unsigned op,
       unsigned result, void *user);
 
+/* Called for each core-written item whose netplay redirect was refused,
+ * failed, or impossible (no redirect callback, or .netplay dir unavailable). */
+typedef void (*save_items_redirected_t)(const char *label, void *user);
+
 typedef struct save_item
 {
    /* Every string, list and the segment array belong to the set;
@@ -77,6 +81,8 @@ typedef struct save_item
    struct retro_save_item item;
    /* Resolved path; NULL when the item has none. */
    char *path;
+   /* Netplay-redirected destination path; NULL when not redirected. */
+   char *redirect;
    /* Resolved legacy_paths, NULL-terminated; NULL when none. */
    char **legacy;
    /* What a longer file held past a buffer item's segments, written
@@ -97,6 +103,9 @@ typedef struct save_item
    bool left_out;
    /* Core notified RETRO_SAVE_EVENT_CONTENTS_CHANGED; cleared on copy. */
    bool changed;
+   /* Refused, failed, or saves_off warning already delivered once this
+    * session for this id + path. */
+   bool redirect_warned;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
@@ -169,8 +178,11 @@ typedef struct save_items_state
    /* The save root, tidied: the folders the frontend keeps in it hold
     * no item's files. NULL when not known. */
    char *save_dir;
+   /* Netplay session redirect target directory, tidied; NULL when none. */
+   char *redirect_dir;
    /* The blob_size, blob_save, get_generation, can_snapshot, request,
-    * get_result or frontend_event call in progress, by name; NULL when none. */
+    * get_result, redirect or frontend_event call in progress, by name;
+    * NULL when none. */
    const char *callback;
    /* The newest event raised inside one of those calls, reported by
     * save_items_ran() */
@@ -178,6 +190,10 @@ typedef struct save_items_state
    unsigned event;
    unsigned requests;
    bool event_pending;
+   /* Part A11: netplay client session has .netplay unavailable. */
+   bool redirect_saves_off;
+   /* Core called GET_SAVE_FRONTEND_INTERFACE as RETRO_SAVE_INSTANCE_READ_ONLY. */
+   bool read_only;
 } save_items_state_t;
 
 /* What names an item's file, as runloop sees it when asked. */
@@ -336,6 +352,21 @@ void save_items_poll(void);
 /* Returns whether item @i has a pending CONTENTS_CHANGED notification. */
 bool save_items_is_changed(unsigned i);
 void save_items_clear_changed(unsigned i);
+
+/* Sets the netplay session redirect state.
+ * @dir != NULL: redirectable core items (CORE_FILE/CORE_FOLDER rooted in
+ *   SYSTEM_DIR, CONTENT_DIR, or ABSOLUTE) are redirected into @dir;
+ *   refusals/failures/missing callback invoke @cb once per item.
+ * @dir == NULL && @saves_off == true (Part A11: .netplay mkdir failed):
+ *   no redirect is attempted; every non-left-out CORE_FILE/CORE_FOLDER
+ *   item (including SAVE_DIR) invokes @cb once so the user is warned.
+ * @dir == NULL && @saves_off == false: clears netplay redirect state. */
+void save_items_redirect_session(const char *dir, bool saves_off,
+      save_items_redirected_t cb, void *user);
+
+/* Applies the active session redirect (or saves_off warning) to items
+ * added or moved by the latest SET_SAVE_INTERFACE. */
+void save_items_redirect_new(save_items_redirected_t cb, void *user);
 
 /* After retro_run(): reports an event that waited. */
 void save_items_ran(void);

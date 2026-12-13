@@ -189,6 +189,7 @@ static void save_items_set_free(save_items_set_t *set)
    {
       save_items_free_item(&set->items[i].item);
       free(set->items[i].path);
+      free(set->items[i].redirect);
       save_items_strv_free((const char *const *)set->items[i].legacy);
       free(set->items[i].tail);
    }
@@ -2047,7 +2048,10 @@ bool save_items_get_frontend_interface(
       save_items_st.features    = fi->features;
       save_items_st.compression = compression;
       save_items_st.asked       = true;
+      save_items_st.read_only   = false;
    }
+   else if (instance == RETRO_SAVE_INSTANCE_READ_ONLY)
+      save_items_st.read_only   = true;
    fi->get_path          = save_items_get_path;
    fi->notify            = instance == RETRO_SAVE_INSTANCE_PRIMARY
       ? save_items_notify : save_items_notify_secondary;
@@ -2564,6 +2568,19 @@ static void save_items_check_kept(save_items_check_t *c,
    free(buf);
 }
 
+static bool save_items_redirectable(const save_item_t *it, bool saves_off)
+{
+   if (     it->left_out
+         || (   it->item.storage != RETRO_SAVE_STORAGE_CORE_FILE
+             && it->item.storage != RETRO_SAVE_STORAGE_CORE_FOLDER))
+      return false;
+   if (saves_off)
+      return true;
+   return   it->item.root == RETRO_SAVE_ROOT_SYSTEM_DIR
+         || it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
+         || it->item.root == RETRO_SAVE_ROOT_ABSOLUTE;
+}
+
 bool save_items_register(const struct retro_save_interface *iface,
       const struct save_items_paths *paths)
 {
@@ -2687,6 +2704,18 @@ bool save_items_register(const struct retro_save_interface *iface,
                      && set->items[i].item.storage == cur->items[j].item.storage
                      && string_is_equal(set->items[i].path, cur->items[j].path))
                   set->items[i].changed = true;
+               if (     save_items_redirectable(&set->items[i],
+                           save_items_st.redirect_saves_off)
+                     && set->items[i].item.storage == cur->items[j].item.storage
+                     && string_is_equal(set->items[i].path, cur->items[j].path)
+                     && (   set->items[i].path
+                         || string_is_equal(set->items[i].item.path,
+                            cur->items[j].item.path)))
+               {
+                  set->items[i].redirect        = cur->items[j].redirect;
+                  cur->items[j].redirect        = NULL;
+                  set->items[i].redirect_warned = cur->items[j].redirect_warned;
+               }
                /* Only a buffer keeps a tail: a blob leaves it in the
                 * replaced item's last image. */
                if (     set->items[i].path
@@ -2981,12 +3010,16 @@ void save_items_clear(void)
 {
    save_items_set_t *cur = save_items_st.current;
    free(save_items_st.save_dir);
+   free(save_items_st.redirect_dir);
    free(save_items_st.savefile_dir);
    free(save_items_st.state_dir);
    free(save_items_st.content_dir);
    free(save_items_st.system_dir);
-   save_items_st.save_dir     = NULL;
-   save_items_st.savefile_dir = NULL;
+   save_items_st.save_dir           = NULL;
+   save_items_st.redirect_dir       = NULL;
+   save_items_st.redirect_saves_off = false;
+   save_items_st.read_only          = false;
+   save_items_st.savefile_dir       = NULL;
    save_items_st.state_dir    = NULL;
    save_items_st.content_dir  = NULL;
    save_items_st.system_dir   = NULL;
@@ -3118,6 +3151,258 @@ void save_items_clear_changed(unsigned i)
    save_items_set_t *set = save_items_st.current;
    if (set && i < set->num_items)
       set->items[i].changed = false;
+}
+
+static bool save_items_redirect_used(const save_items_set_t *set,
+      unsigned skip, const char *dst)
+{
+   unsigned k;
+   for (k = 0; k < set->num_items; k++)
+   {
+      const save_item_t *other;
+      if (k == skip)
+         continue;
+      other = &set->items[k];
+      if (     (other->redirect && string_is_equal_noncase(other->redirect, dst))
+            || (!other->left_out && other->path
+               && string_is_equal_noncase(other->path, dst)))
+         return true;
+   }
+   return false;
+}
+
+static bool save_items_redirect_dest(const save_items_set_t *set, unsigned i,
+      const char *dir, char *dst, size_t dst_len)
+{
+   const save_item_t *it = &set->items[i];
+   const char *src       = it->path ? it->path : it->item.path;
+   const char *raw_base  = !string_is_empty(src) ? path_basename(src) : NULL;
+   char base[NAME_MAX_LENGTH];
+   char ext[NAME_MAX_LENGTH];
+   char cand[NAME_MAX_LENGTH];
+   char suffix[32];
+   size_t dir_len, max_name, base_len, ext_len;
+   const char *dot;
+   unsigned n;
+   bool has_sep;
+
+   if (string_is_empty(dir) || !dst || dst_len < 4)
+      return false;
+   dir_len = strlen(dir);
+   has_sep = dir[dir_len - 1] == '/' || dir[dir_len - 1] == '\\';
+   if (dir_len + (has_sep ? 0 : 1) + 2 > dst_len)
+      return false;
+   max_name = dst_len - 1 - dir_len - (has_sep ? 0 : 1);
+   if (max_name >= NAME_MAX_LENGTH)
+      max_name = NAME_MAX_LENGTH - 1;
+
+   if (     string_is_empty(raw_base)
+         || string_is_equal(raw_base, ".")
+         || string_is_equal(raw_base, ".."))
+      raw_base = !string_is_empty(it->item.id) ? it->item.id : "save";
+
+   dot = strrchr(raw_base, '.');
+   if (dot == raw_base)
+      dot = NULL;
+   if (dot && strlen(dot) < NAME_MAX_LENGTH - 16)
+   {
+      strlcpy(ext, dot, sizeof(ext));
+      ext_len = strlen(ext);
+      while (ext_len > 0 && (ext[ext_len - 1] == '.'
+               || ext[ext_len - 1] == ' '))
+         ext[--ext_len] = '\0';
+      base_len = (size_t)(dot - raw_base);
+   }
+   else
+   {
+      ext[0]   = '\0';
+      ext_len  = 0;
+      base_len = strlen(raw_base);
+   }
+
+   if (base_len >= sizeof(base))
+      base_len = sizeof(base) - 1;
+   memcpy(base, raw_base, base_len);
+   base[base_len] = '\0';
+
+   for (n = 0; n < (unsigned)base_len; n++)
+      if (base[n] == '/' || base[n] == '\\' || base[n] == ':')
+         base[n] = '_';
+   for (n = 0; n < (unsigned)ext_len; n++)
+      if (ext[n] == '/' || ext[n] == '\\' || ext[n] == ':')
+         ext[n] = '_';
+
+   if (!ext_len)
+   {
+      while (base_len > 0 && (base[base_len - 1] == '.'
+               || base[base_len - 1] == ' '))
+         base[--base_len] = '\0';
+      if (string_is_equal(base, ".") || string_is_equal(base, ".."))
+         base_len = 0;
+   }
+
+   if (!base_len && !ext_len)
+   {
+      strlcpy(base, "save", sizeof(base));
+      base_len = 4;
+   }
+
+   for (n = 1; n <= set->num_items + 2; n++)
+   {
+      size_t suf_len, avail, take;
+      if (n == 1)
+      {
+         suffix[0] = '\0';
+         suf_len   = 0;
+      }
+      else
+      {
+         snprintf(suffix, sizeof(suffix), "-%u", n);
+         suf_len = strlen(suffix);
+      }
+      if (max_name < suf_len + ext_len + (base_len ? 1 : 0))
+         return false;
+      avail = max_name - suf_len - ext_len;
+      take  = base_len < avail ? base_len : avail;
+      memcpy(cand, base, take);
+      memcpy(cand + take, suffix, suf_len);
+      memcpy(cand + take + suf_len, ext, ext_len);
+      cand[take + suf_len + ext_len] = '\0';
+
+      if (n == 1 && !ext_len)
+      {
+         size_t clen = strlen(cand);
+         while (clen > 0 && (cand[clen - 1] == '.' || cand[clen - 1] == ' '))
+            cand[--clen] = '\0';
+         if (!clen || string_is_equal(cand, ".") || string_is_equal(cand, ".."))
+            strlcpy(cand, "save", sizeof(cand));
+      }
+
+      if (     string_is_equal(cand, ".")
+            || string_is_equal(cand, "..")
+            || save_items_part_end_dropped(cand))
+         continue;
+
+      if (has_sep)
+         snprintf(dst, dst_len, "%s%s", dir, cand);
+      else
+         snprintf(dst, dst_len, "%s/%s", dir, cand);
+      if (!save_items_redirect_used(set, i, dst))
+         return true;
+   }
+   return false;
+}
+
+static void save_items_redirect_apply(save_items_redirected_t cb, void *user)
+{
+   unsigned i;
+   char *dst;
+   save_items_set_t *set = save_items_st.current;
+   bool saves_off        = save_items_st.redirect_saves_off;
+   const char *dir       = save_items_st.redirect_dir;
+
+   if (!set || save_items_st.read_only || (!saves_off && !dir))
+      return;
+
+   dst = !saves_off ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
+   for (i = 0; save_items_st.current == set && i < set->num_items; i++)
+   {
+      save_item_t *it  = &set->items[i];
+      const char *name;
+      const char *was;
+      unsigned res;
+
+      if (     !save_items_redirectable(it, saves_off)
+            || it->redirect || it->redirect_warned)
+         continue;
+
+      name = it->item.label ? it->item.label : it->item.id;
+      if (saves_off)
+      {
+         it->redirect_warned = true;
+         if (cb)
+            cb(name, user);
+         continue;
+      }
+
+      if (     !set->iface.redirect || !dst
+            || !save_items_redirect_dest(set, i, dir, dst, PATH_MAX_LENGTH))
+      {
+         it->redirect_warned = true;
+         if (cb)
+            cb(name, user);
+         continue;
+      }
+
+      was                    = save_items_st.callback;
+      save_items_st.callback = "redirect";
+      res                    = set->iface.redirect(i, dst);
+      save_items_st.callback = was;
+      if (save_items_st.current != set)
+         break;
+
+      if (res == RETRO_SAVE_RESULT_DONE)
+      {
+         if (!(it->redirect = strdup(dst)))
+         {
+            RARCH_ERR("[SRAM] No memory for redirected path of \"%s\".\n",
+                  save_items_id(&it->item));
+            it->redirect_warned = true;
+            if (cb)
+               cb(name, user);
+         }
+      }
+      else
+      {
+         it->redirect_warned = true;
+         if (cb)
+            cb(name, user);
+      }
+   }
+   free(dst);
+}
+
+void save_items_redirect_session(const char *dir, bool saves_off,
+      save_items_redirected_t cb, void *user)
+{
+   char *tidied          = NULL;
+   const char *new_dir   = NULL;
+   save_items_set_t *cur = save_items_st.current;
+   bool changed;
+
+   if (!saves_off && !string_is_empty(dir))
+   {
+      tidied  = (char*)malloc(PATH_MAX_LENGTH);
+      new_dir = tidied ? save_items_tidied(tidied, dir) : dir;
+   }
+
+   changed = save_items_st.redirect_saves_off != saves_off
+      || !string_is_equal(save_items_st.redirect_dir, new_dir);
+
+   if (changed)
+   {
+      unsigned i;
+      free(save_items_st.redirect_dir);
+      save_items_st.redirect_dir       = new_dir ? strdup(new_dir) : NULL;
+      save_items_st.redirect_saves_off = saves_off;
+      for (i = 0; cur && i < cur->num_items; i++)
+      {
+         free(cur->items[i].redirect);
+         cur->items[i].redirect        = NULL;
+         cur->items[i].redirect_warned = false;
+      }
+   }
+   free(tidied);
+
+   if (!save_items_st.redirect_saves_off && !save_items_st.redirect_dir)
+      return;
+
+   save_items_redirect_apply(cb, user);
+}
+
+void save_items_redirect_new(save_items_redirected_t cb, void *user)
+{
+   save_items_redirect_apply(cb, user);
 }
 
 size_t save_items_blob_size(const save_items_set_t *set, unsigned i)

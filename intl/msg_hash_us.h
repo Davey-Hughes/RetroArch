@@ -34424,6 +34424,10 @@ MSG_HASH(
    "Couldn't use that save; the auto state was moved to %s."
    )
 MSG_HASH(
+   MSG_SAVE_ITEM_NETPLAY_SHARED,
+   "%s could not be redirected for netplay; changes may affect your own save."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

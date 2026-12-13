@@ -2444,6 +2444,18 @@ void runloop_save_items_notice(const char *name)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
 
+static void runloop_save_items_redirected(const char *label, void *user)
+{
+   char msg[512];
+   (void)user;
+   snprintf(msg, sizeof(msg),
+         msg_hash_to_str(MSG_SAVE_ITEM_NETPLAY_SHARED),
+         label ? label : "");
+   RARCH_WARN("[SRAM] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
@@ -4324,6 +4336,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          while ((left_out = save_items_take_left_out()))
             runloop_save_items_notice(left_out);
          event_save_items_registered();
+         save_items_redirect_new(runloop_save_items_redirected, NULL);
          save_items_drop_previous();
          break;
       }
@@ -14017,6 +14030,9 @@ void runloop_path_set_redirect(settings_t *settings,
    bool sort_savestates_by_content   = settings->bools.sort_savestates_by_content_enable;
    bool savefiles_in_content_dir     = settings->bools.savefiles_in_content_dir;
    bool savestates_in_content_dir    = settings->bools.savestates_in_content_dir;
+#ifdef HAVE_NETWORKING
+   bool netplay_dir_failed           = false;
+#endif
 
    content_dir_name[0] = '\0';
 
@@ -14234,6 +14250,7 @@ void runloop_path_set_redirect(settings_t *settings,
             && !path_mkdir(new_savefile_dir))
       {
          path_basedir(new_savefile_dir);
+         netplay_dir_failed = true;
          /* The client's saves would land on the user's own: none are
           * written this session. */
          if (!(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
@@ -14243,6 +14260,17 @@ void runloop_path_set_redirect(settings_t *settings,
          }
       }
    }
+
+   if (runloop_netplay_client())
+   {
+      bool netplay_off = runloop_netplay_saves_off
+         || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE
+         || netplay_dir_failed;
+      save_items_redirect_session(netplay_off ? NULL : new_savefile_dir,
+            netplay_off, runloop_save_items_redirected, NULL);
+   }
+   else
+      save_items_redirect_session(NULL, false, NULL, NULL);
 #endif
 
    if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))

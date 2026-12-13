@@ -4311,6 +4311,388 @@ static void test_notify_events(void)
    assert(!save_items_is_changed(0));
 }
 
+struct mock_redirect_log
+{
+   unsigned item;
+   char path[PATH_MAX_LENGTH];
+};
+
+static struct mock_redirect_log redir_calls_log[16];
+static unsigned redir_calls;
+static unsigned redir_next_result;
+static bool redir_refuse_item[16];
+static bool redir_fail_item[16];
+static bool redir_call_can_register;
+static bool redir_can_register_ret;
+
+static char redir_warned_labels[16][128];
+static unsigned redir_warned_calls;
+static void *redir_warned_last_user;
+
+static void reset_redirect_mocks(void)
+{
+   memset(redir_calls_log, 0, sizeof(redir_calls_log));
+   redir_calls             = 0;
+   redir_next_result       = RETRO_SAVE_RESULT_DONE;
+   memset(redir_refuse_item, 0, sizeof(redir_refuse_item));
+   memset(redir_fail_item, 0, sizeof(redir_fail_item));
+   redir_call_can_register = false;
+   redir_can_register_ret  = true;
+   memset(redir_warned_labels, 0, sizeof(redir_warned_labels));
+   redir_warned_calls      = 0;
+   redir_warned_last_user  = NULL;
+}
+
+static unsigned RETRO_CALLCONV mock_redirect(unsigned item, const char *path)
+{
+   if (redir_calls < ARRAY_SIZE(redir_calls_log))
+   {
+      redir_calls_log[redir_calls].item = item;
+      strlcpy(redir_calls_log[redir_calls].path, path ? path : "",
+            sizeof(redir_calls_log[redir_calls].path));
+   }
+   redir_calls++;
+   if (redir_call_can_register)
+      redir_can_register_ret = save_items_can_register();
+   if (item < ARRAY_SIZE(redir_refuse_item) && redir_refuse_item[item])
+      return RETRO_SAVE_RESULT_REFUSED;
+   if (item < ARRAY_SIZE(redir_fail_item) && redir_fail_item[item])
+      return RETRO_SAVE_RESULT_FAILED;
+   return redir_next_result;
+}
+
+static void redirect_warn_cb(const char *label, void *user)
+{
+   if (redir_warned_calls < ARRAY_SIZE(redir_warned_labels))
+      strlcpy(redir_warned_labels[redir_warned_calls], label ? label : "",
+            sizeof(redir_warned_labels[redir_warned_calls]));
+   redir_warned_calls++;
+   redir_warned_last_user = user;
+}
+
+static struct retro_save_item core_item(const char *id, const char *label,
+      unsigned storage, unsigned root, const char *path)
+{
+   struct retro_save_item it = clean_item(id);
+   it.label        = label;
+   it.storage      = storage;
+   it.root         = root;
+   it.path         = path;
+   it.segments     = NULL;
+   it.num_segments = 0;
+   return it;
+}
+
+static void test_redirect(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[10];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   const save_items_set_t *kept_set;
+   int marker1 = 1;
+   int marker2 = 2;
+
+   /* 1. Only non-left_out CORE_FILE/CORE_FOLDER under SYSTEM_DIR, CONTENT_DIR,
+    * and ABSOLUTE are redirected when @dir != NULL. */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   items[0] = core_item("sys_f", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   items[1] = core_item("cnt_d", "Content Dir", RETRO_SAVE_STORAGE_CORE_FOLDER,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "vmu");
+   items[2] = core_item("abs_f", "Abs File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/opt/shared/ini.cfg");
+   items[3] = core_item("sav_f", "Save Dir File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SAVE_DIR, "in_save.bin");
+   items[4] = clean_item("buf");
+   items[4].path = "srm";
+   items[5] = core_item("ext_f", NULL, RETRO_SAVE_STORAGE_EXTERNAL,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/ext/x.bin");
+   items[6] = core_item("nop_f", NULL, RETRO_SAVE_STORAGE_NOT_PERSISTED,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "tmp.bin");
+   items[7] = core_item("in_c", NULL, RETRO_SAVE_STORAGE_IN_CONTENT,
+         RETRO_SAVE_ROOT_CONTENT_FILE, NULL);
+   items[8] = core_item("bad_core", "Bad", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, NULL);
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[8].left_out);
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 3);
+   assert(redir_calls_log[0].item == 0
+         && !strcmp(redir_calls_log[0].path, "/saves/.netplay/card.bin"));
+   assert(redir_calls_log[1].item == 1
+         && !strcmp(redir_calls_log[1].path, "/saves/.netplay/vmu"));
+   assert(redir_calls_log[2].item == 2
+         && !strcmp(redir_calls_log[2].path, "/saves/.netplay/ini.cfg"));
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/vmu"));
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/ini.cfg"));
+   assert(!cur()->items[3].redirect && !cur()->items[4].redirect
+         && !cur()->items[5].redirect && !cur()->items[6].redirect
+         && !cur()->items[7].redirect && !cur()->items[8].redirect);
+   assert(redir_warned_calls == 0);
+   assert(!strcmp(save_items_state_get_ptr()->redirect_dir, "/saves/.netplay"));
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   /* 2. Carry-over on re-registration with same id & same path: not re-asked;
+    * newly added or moved items are redirected by save_items_redirect_new(). */
+   reset_redirect_mocks();
+   items[1].path = "vmu2";
+   items[9] = core_item("late_f", "Late File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "late.sav");
+   iface_of(&iface, items, 10);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!cur()->items[1].redirect);
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/ini.cfg"));
+   save_items_redirect_new(redirect_warn_cb, &marker2);
+   assert(redir_calls == 2);
+   assert(redir_calls_log[0].item == 1
+         && !strcmp(redir_calls_log[0].path, "/saves/.netplay/vmu2"));
+   assert(redir_calls_log[1].item == 9
+         && !strcmp(redir_calls_log[1].path, "/saves/.netplay/late.sav"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/vmu2"));
+   assert(!strcmp(cur()->items[9].redirect, "/saves/.netplay/late.sav"));
+   assert(redir_warned_calls == 0);
+
+   /* 3. Review Focus #1: SET inside redirect() is refused and records finding. */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = core_item("sys_f", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   iface_of(&iface, items, 1);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   kept_set                = cur();
+   redir_call_can_register = true;
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(!redir_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "redirect()"));
+
+   /* 4. REFUSED, FAILED, and NULL redirect callback invoke cb once with
+    * label ? label : id, and do not re-warn on same id + path. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("id_refused", "Refused Card",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("id_failed", NULL,
+         RETRO_SAVE_STORAGE_CORE_FOLDER, RETRO_SAVE_ROOT_CONTENT_DIR, "bdir");
+   iface_of(&iface, items, 2);
+   iface.redirect     = mock_redirect;
+   redir_refuse_item[0] = true;
+   redir_fail_item[1]   = true;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 2);
+   assert(!cur()->items[0].redirect && !cur()->items[1].redirect);
+   assert(redir_warned_calls == 2);
+   assert(!strcmp(redir_warned_labels[0], "Refused Card"));
+   assert(!strcmp(redir_warned_labels[1], "id_failed"));
+   assert(redir_warned_last_user == &marker1);
+
+   /* Re-register same id + path: already warned once this session. */
+   reset_redirect_mocks();
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(redir_warned_calls == 0);
+
+   /* iface.redirect == NULL warns once for redirectable items only. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("sys_nil", "No Redirect",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("sav_nil", "In Save Dir",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, "b.bin");
+   iface_of(&iface, items, 2);
+   iface.redirect = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker2);
+   assert(redir_warned_calls == 1);
+   assert(!strcmp(redir_warned_labels[0], "No Redirect"));
+   assert(redir_warned_last_user == &marker2);
+
+   /* 5. Part A11 (@dir == NULL, @saves_off == true): every non-left_out
+    * CORE_FILE/CORE_FOLDER including SAVE_DIR warns once, redirect not called. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("sys_a11", "Sys A11",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("sav_a11", "SaveDir A11",
+         RETRO_SAVE_STORAGE_CORE_FOLDER, RETRO_SAVE_ROOT_SAVE_DIR, "dir");
+   items[2] = core_item("bad_a11", "LeftOut A11",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, NULL);
+   items[3] = clean_item("buf_a11");
+   items[3].path = "srm";
+   iface_of(&iface, items, 4);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[2].left_out);
+   save_items_redirect_session(NULL, true, redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(save_items_state_get_ptr()->redirect_saves_off);
+   assert(redir_warned_calls == 2);
+   assert(!strcmp(redir_warned_labels[0], "Sys A11"));
+   assert(!strcmp(redir_warned_labels[1], "SaveDir A11"));
+
+   /* Late registration under saves_off warns on new item, not old ones. */
+   reset_redirect_mocks();
+   items[4] = core_item("late_a11", NULL,
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, "c.bin");
+   iface_of(&iface, items, 5);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker2);
+   assert(redir_calls == 0);
+   assert(redir_warned_calls == 1);
+   assert(!strcmp(redir_warned_labels[0], "late_a11"));
+
+   /* 6. Read-only instance never calls redirect (libretro.h:4082-4083). */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = core_item("ro_sys", "RO Sys",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   iface_of(&iface, items, 1);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(!cur()->items[0].redirect);
+   assert(redir_warned_calls == 0);
+
+   /* 7. Clearing redirect state via session(NULL, false) and save_items_clear(). */
+   save_items_clear();
+   reset_redirect_mocks();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(save_items_state_get_ptr()->redirect_dir != NULL);
+   save_items_redirect_session(NULL, false, NULL, NULL);
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   save_items_clear();
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   save_items_redirect_session(NULL, true, redirect_warn_cb, &marker1);
+   save_items_clear();
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+}
+
+static void test_redirect_basename_collision(void)
+{
+   struct retro_save_interface iface;
+   struct retro_save_item items[9];
+   struct save_items_paths p = plain_paths();
+   char long_src[NAME_MAX_LENGTH + 32];
+   char long_src2[NAME_MAX_LENGTH + 32];
+   int marker = 1;
+   size_t n;
+
+   save_items_clear();
+   reset_redirect_mocks();
+
+   /* Review Focus #4: distinct items sharing basename under @dir get
+    * unique destinations (<dir>/card.bin, <dir>/card-2.bin, etc.). */
+   items[0] = core_item("c1", "Card A", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirA/card.bin");
+   items[1] = core_item("c2", "Card B", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirB/card.bin");
+   items[2] = core_item("c3", "Card C", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "dirC/CARD.BIN");
+   items[3] = core_item("n1", "NVRAM A", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirA/nvram");
+   items[4] = core_item("n2", "NVRAM B", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirB/nvram");
+   items[5] = core_item("d1", "Trailing dot", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/abs.");
+   items[6] = core_item("d2", "Trailing space", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/abs ");
+   strcpy(long_src, "/tmp/");
+   memset(long_src + 5, 'a', NAME_MAX_LENGTH + 8);
+   strcpy(long_src + 5 + NAME_MAX_LENGTH + 8, ".bin");
+   strcpy(long_src2, "/opt/");
+   memcpy(long_src2 + 5, long_src + 5, NAME_MAX_LENGTH + 13);
+   items[7] = core_item("l1", "Long 1", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, long_src);
+   items[8] = core_item("l2", "Long 2", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, long_src2);
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker);
+   assert(redir_calls == 9);
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/card-2.bin"));
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/CARD-3.BIN"));
+   assert(!strcmp(cur()->items[3].redirect, "/saves/.netplay/nvram"));
+   assert(!strcmp(cur()->items[4].redirect, "/saves/.netplay/nvram-2"));
+   assert(cur()->items[5].redirect != NULL);
+   assert(cur()->items[6].redirect != NULL);
+   assert(strcmp(cur()->items[5].redirect, cur()->items[6].redirect) != 0);
+   n = strlen("/saves/.netplay/");
+   assert(cur()->items[5].redirect[strlen(cur()->items[5].redirect) - 1] != '.');
+   assert(cur()->items[6].redirect[strlen(cur()->items[6].redirect) - 1] != ' ');
+   assert(strlen(cur()->items[7].redirect + n) < NAME_MAX_LENGTH);
+   assert(strlen(cur()->items[8].redirect + n) < NAME_MAX_LENGTH);
+   assert(strcmp(cur()->items[7].redirect, cur()->items[8].redirect) != 0);
+   assert(redir_warned_calls == 0);
+
+   /* Late-registered colliding item avoids already-assigned redirects. */
+   reset_redirect_mocks();
+   items[8] = core_item("c4", "Card D", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirD/card.bin");
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker);
+   assert(redir_calls == 1);
+   assert(!strcmp(cur()->items[8].redirect, "/saves/.netplay/card-4.bin"));
+
+   save_items_clear();
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -4366,6 +4748,8 @@ int main(void)
    test_requests();
    test_requests_drop_and_clear();
    test_notify_events();
+   test_redirect();
+   test_redirect_basename_collision();
    printf("save_items_test: OK\n");
    return 0;
 }
