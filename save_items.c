@@ -3153,6 +3153,22 @@ void save_items_clear_changed(unsigned i)
       set->items[i].changed = false;
 }
 
+static bool save_items_redirect_same_path(const char *a, const char *b)
+{
+   if (!a || !b)
+      return a == b;
+   for (; *a && *b; a++, b++)
+   {
+      unsigned char ca = (unsigned char)*a;
+      unsigned char cb = (unsigned char)*b;
+      if ((ca == '/' || ca == '\\') && (cb == '/' || cb == '\\'))
+         continue;
+      if (tolower(ca) != tolower(cb))
+         return false;
+   }
+   return !*a && !*b;
+}
+
 static bool save_items_redirect_used(const save_items_set_t *set,
       unsigned skip, const char *dst)
 {
@@ -3163,9 +3179,9 @@ static bool save_items_redirect_used(const save_items_set_t *set,
       if (k == skip)
          continue;
       other = &set->items[k];
-      if (     (other->redirect && string_is_equal_noncase(other->redirect, dst))
+      if (     (other->redirect && save_items_redirect_same_path(other->redirect, dst))
             || (!other->left_out && other->path
-               && string_is_equal_noncase(other->path, dst)))
+               && save_items_redirect_same_path(other->path, dst)))
          return true;
    }
    return false;
@@ -3185,9 +3201,15 @@ static bool save_items_redirect_dest(const save_items_set_t *set, unsigned i,
    const char *dot;
    unsigned n;
    bool has_sep;
+   char sep;
 
    if (string_is_empty(dir) || !dst || dst_len < 4)
       return false;
+   sep = PATH_DEFAULT_SLASH_C();
+   if (strchr(dir, '\\') && !strchr(dir, '/'))
+      sep = '\\';
+   else if (strchr(dir, '/'))
+      sep = '/';
    dir_len = strlen(dir);
    has_sep = dir[dir_len - 1] == '/' || dir[dir_len - 1] == '\\';
    if (dir_len + (has_sep ? 0 : 1) + 2 > dst_len)
@@ -3286,7 +3308,7 @@ static bool save_items_redirect_dest(const save_items_set_t *set, unsigned i,
       if (has_sep)
          snprintf(dst, dst_len, "%s%s", dir, cand);
       else
-         snprintf(dst, dst_len, "%s/%s", dir, cand);
+         snprintf(dst, dst_len, "%s%c%s", dir, sep, cand);
       if (!save_items_redirect_used(set, i, dst))
          return true;
    }

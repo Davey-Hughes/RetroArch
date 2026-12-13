@@ -4690,6 +4690,36 @@ static void test_redirect_basename_collision(void)
    assert(redir_calls == 1);
    assert(!strcmp(cur()->items[8].redirect, "/saves/.netplay/card-4.bin"));
 
+   /* Windows backslash dir and backslash other->path collision check. */
+   save_items_clear();
+   reset_redirect_mocks();
+   p.savefile_dir = "C:\\saves\\snes\\.netplay";
+   items[0] = clean_item("win_buf");
+   items[0].root = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path = "C:\\saves\\snes\\.netplay\\card.bin";
+   items[1] = core_item("win_sav", "Save Dir", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SAVE_DIR, "save.bin");
+   items[2] = core_item("win_c1", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   items[3] = core_item("win_c2", "Sys Save", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "sub/SAVE.BIN");
+   items[4] = core_item("win_ok", "Other", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "other.bin");
+   iface_of(&iface, items, 5);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("C:\\saves\\snes\\.netplay", false,
+         redirect_warn_cb, &marker);
+   assert(redir_calls == 3);
+   assert(!cur()->items[0].redirect && !cur()->items[1].redirect);
+   assert(!strcmp(cur()->items[2].redirect,
+            "C:\\saves\\snes\\.netplay\\card-2.bin"));
+   assert(!strcmp(cur()->items[3].redirect,
+            "C:\\saves\\snes\\.netplay\\SAVE-2.BIN"));
+   assert(!strcmp(cur()->items[4].redirect,
+            "C:\\saves\\snes\\.netplay\\other.bin"));
+
    save_items_clear();
 }
 
