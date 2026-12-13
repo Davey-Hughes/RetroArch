@@ -29268,6 +29268,155 @@ static void test_save_files_absent_rtc_receipt(void)
          "absent_rtc: empty subsystem core-owned only returned true");
 }
 
+#ifdef HAVE_THREADS
+/* CONTENTS_CHANGED wakes autosave across unchanged generation, settles
+ * past AUTOSAVE_ASK_CHECK, preserves changed while can_snapshot() says
+ * false, and wakes items parked in start_failed or start_empty. */
+static void test_notify_contents_changed(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned saves;
+   int w;
+
+   /* 1. Unchanged-generation gate + can_snapshot() false preservation. */
+   start();
+   use_generation   = true;
+   generation       = 1;
+   use_can_snapshot = true;
+   snapshot_ready   = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_changed: get_frontend_interface");
+   if (!(h = start_autosave(false)))
+      return;
+
+   wram[0] = 0x11;
+   capture(h);
+   CHECK(!exists(srm_path), "notify_changed: copied without notify");
+
+   snapshot_ready = false;
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   CHECK(save_items_is_changed(0), "notify_changed: not marked changed");
+   autosave_check();
+   CHECK(     save_items_is_changed(0) && !exists(srm_path)
+         && retro_atomic_load_acquire_int(&h->snapshot_requested),
+         "notify_changed: cleared changed before snapshot");
+
+   snapshot_ready = true;
+   capture(h);
+   CHECK(!save_items_is_changed(0), "notify_changed: not cleared after copy");
+   CHECK(holds(srm_path, image(), 12),
+         "notify_changed: updated file not written");
+   autosave_deinit();
+
+   /* 2. AUTOSAVE_ASK_CHECK quiet shortcut bypass (interval <= settle). */
+   generation = 1;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_changed: get_frontend_interface settle");
+   w = writes();
+   wram[0]        = 0x22;
+   snapshot_ready = false;
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   capture(h);
+   CHECK(save_items_is_changed(0) && writes() == w,
+         "notify_changed: settle cleared changed while can_snapshot false");
+
+   snapshot_ready = true;
+   capture(h);
+   CHECK(!save_items_is_changed(0) && !h->checked,
+         "notify_changed: took AUTOSAVE_ASK_CHECK quiet shortcut");
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+         "notify_changed: settled write missing");
+   settle_end();
+
+   /* 3. autosave_items_start() wakes item parked in start_failed. */
+   start();
+   use_generation = true;
+   generation     = 1;
+   items[0]       = flash_blob();
+   memcpy(blob_state, "data", 4);
+   blob_len       = 4;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_start_failed: get_frontend_interface");
+   blob_fail_save = true;
+   saves          = blob_saves;
+   CHECK(autosave_init(false, 1), "notify_start_failed: autosave_init");
+   CHECK(     !save_item_files.files[0].autosave
+         && save_item_files.files[0].start_failed
+         && blob_saves == saves + 1,
+         "notify_start_failed: not parked");
+   blob_fail_save = false;
+   event_save_items_fill(false);
+   CHECK(!save_item_files.files[0].autosave,
+         "notify_start_failed: woke without notify");
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   event_save_items_fill(false);
+   CHECK(     save_item_files.files[0].autosave != NULL
+         && !save_item_files.files[0].start_failed
+         && !save_items_is_changed(0),
+         "notify_start_failed: did not wake on CONTENTS_CHANGED");
+   autosave_deinit();
+
+   /* 4. autosave_items_start() wakes item parked in start_empty. */
+   start();
+   use_generation              = false;
+   items[0]                    = flash_blob();
+   blob_len                    = 0;
+   video_st.av_info.timing.fps = 60.0;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_start_empty: get_frontend_interface");
+   CHECK(autosave_init(false, 1), "notify_start_empty: autosave_init");
+   CHECK(     !save_item_files.files[0].autosave
+         && save_item_files.files[0].start_empty,
+         "notify_start_empty: not parked");
+   memcpy(blob_state, "wake", 4);
+   blob_len = 4;
+   event_save_items_fill(false);
+   CHECK(!save_item_files.files[0].autosave,
+         "notify_start_empty: woke before interval without notify");
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   event_save_items_fill(false);
+   CHECK(     save_item_files.files[0].autosave != NULL
+         && !save_item_files.files[0].start_empty
+         && !save_items_is_changed(0),
+         "notify_start_empty: did not wake on CONTENTS_CHANGED");
+   autosave_deinit();
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -29827,6 +29976,9 @@ int main(void)
    test_type_record_waits_for_writer();
 #endif
    test_save_files_absent_rtc_receipt();
+#ifdef HAVE_THREADS
+   test_notify_contents_changed();
+#endif
 
    save_items_clear();
    event_save_items_deinit();

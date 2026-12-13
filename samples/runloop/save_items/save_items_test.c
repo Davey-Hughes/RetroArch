@@ -196,7 +196,8 @@ static void test_negotiate(void)
    assert(fi.item_flags == SAVE_ITEMS_ITEM_FLAGS);
    assert(fi.item_flags == 0xfff);
    assert(fi.features == SAVE_ITEMS_FEATURES);
-   assert(fi.features == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+   assert(fi.features == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+         | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
    assert(fi.get_path && fi.notify);
 
    /* The frontend only clears bits. */
@@ -721,13 +722,15 @@ static void test_legacy_load_feature(void)
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
-         == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+         == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
-         == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+         == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
 
    /* Called only with the bit negotiated and the callback set. */
    items[0] = item_named("srm");
@@ -3816,6 +3819,498 @@ static void test_legacy_case(void)
    save_items_clear();
 }
 
+static unsigned req_calls;
+static unsigned req_last_item;
+static unsigned req_last_op;
+static unsigned req_next_result;
+static bool req_call_can_register;
+static bool req_can_register_ret;
+
+static unsigned res_calls;
+static unsigned res_last_item;
+static unsigned res_last_op;
+static unsigned res_next_result;
+static bool res_call_can_register;
+static bool res_can_register_ret;
+
+static unsigned done_calls;
+static char done_last_id[64];
+static unsigned done_last_op;
+static unsigned done_last_result;
+static void *done_last_user;
+static unsigned done_saw_requests;
+static bool done_do_chain;
+static unsigned done_chain_item;
+static unsigned done_chain_op;
+static bool done_do_clear;
+static bool done_do_drop_previous;
+
+static unsigned RETRO_CALLCONV mock_request(unsigned item, unsigned op)
+{
+   req_calls++;
+   req_last_item = item;
+   req_last_op   = op;
+   if (req_call_can_register)
+   {
+      req_call_can_register = false;
+      req_can_register_ret  = save_items_can_register();
+   }
+   return req_next_result;
+}
+
+static unsigned RETRO_CALLCONV mock_get_result(unsigned item, unsigned op)
+{
+   res_calls++;
+   res_last_item = item;
+   res_last_op   = op;
+   if (res_call_can_register)
+   {
+      res_call_can_register = false;
+      res_can_register_ret  = save_items_can_register();
+   }
+   return res_next_result;
+}
+
+static void reset_request_mocks(void)
+{
+   req_calls             = 0;
+   req_last_item         = SAVE_ITEMS_NONE;
+   req_last_op           = SAVE_ITEMS_NONE;
+   req_next_result       = RETRO_SAVE_RESULT_DONE;
+   req_call_can_register = false;
+   req_can_register_ret  = true;
+   res_calls             = 0;
+   res_last_item         = SAVE_ITEMS_NONE;
+   res_last_op           = SAVE_ITEMS_NONE;
+   res_next_result       = RETRO_SAVE_RESULT_PENDING;
+   res_call_can_register = false;
+   res_can_register_ret  = true;
+   done_calls            = 0;
+   done_last_id[0]       = '\0';
+   done_last_op          = SAVE_ITEMS_NONE;
+   done_last_result      = SAVE_ITEMS_NONE;
+   done_last_user        = NULL;
+   done_saw_requests     = 999;
+   done_do_chain         = false;
+   done_chain_item       = 0;
+   done_chain_op         = RETRO_SAVE_OP_FLUSH;
+   done_do_clear         = false;
+   done_do_drop_previous = false;
+}
+
+static void req_done_cb(const char *id, unsigned op, unsigned result,
+      void *user)
+{
+   done_calls++;
+   strlcpy(done_last_id, id ? id : "", sizeof(done_last_id));
+   done_last_op      = op;
+   done_last_result  = result;
+   done_last_user    = user;
+   done_saw_requests = save_items_state_get_ptr()->requests;
+   if (done_do_chain)
+   {
+      done_do_chain = false;
+      assert(save_items_request(done_chain_item, done_chain_op,
+            req_done_cb, user) == RETRO_SAVE_RESULT_PENDING);
+   }
+   if (done_do_drop_previous)
+   {
+      done_do_drop_previous = false;
+      save_items_drop_previous();
+   }
+   if (done_do_clear)
+   {
+      done_do_clear = false;
+      save_items_clear();
+   }
+}
+
+static void test_requests(void)
+{
+   static const unsigned sync_results[] = {
+      RETRO_SAVE_RESULT_DONE,
+      RETRO_SAVE_RESULT_FAILED,
+      RETRO_SAVE_RESULT_REFUSED,
+      RETRO_SAVE_RESULT_UNSUPPORTED
+   };
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   const save_items_set_t *kept_set;
+   int marker1 = 1;
+   int marker2 = 2;
+   unsigned k;
+
+   save_items_clear();
+   reset_request_mocks();
+
+   /* Lookup & eligibility before negotiation. */
+   items[0]              = clean_item("a");
+   items[0].path         = "srm";
+   items[1]              = clean_item("b");
+   items[1].path         = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   items[2]              = clean_item("bad");
+   items[2].segments     = NULL;
+   iface_of(&iface, items, 3);
+   iface.request         = mock_request;
+   iface.get_result      = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   assert(save_items_find_id("a") == 0);
+   assert(save_items_find_id("b") == 1);
+   assert(save_items_find_id("bad") == SAVE_ITEMS_NONE);
+   assert(save_items_find_id("missing") == SAVE_ITEMS_NONE);
+   assert(save_items_find_id(NULL) == SAVE_ITEMS_NONE);
+
+   /* Without RETRO_SAVE_FEATURE_REQUESTS negotiated, requests are refused. */
+   header_fill_frontend(&fi);
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD;
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(!save_items_can_request(0));
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(req_calls == 0 && done_calls == 0);
+
+   /* Negotiate REQUESTS and EVENTS on primary. */
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_can_request(0));
+   assert(save_items_can_request(1));
+   assert(!save_items_can_request(2));
+   assert(!save_items_can_request(3));
+   assert(!save_items_can_request(SAVE_ITEMS_NONE));
+   assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* Synchronous results return directly without calling done. */
+   for (k = 0; k < ARRAY_SIZE(sync_results); k++)
+   {
+      req_next_result = sync_results[k];
+      assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb,
+            &marker1) == sync_results[k]);
+      assert(req_calls == k + 1);
+      assert(done_calls == 0);
+      assert(save_items_state_get_ptr()->requests == 0);
+      assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+      assert(save_items_can_request(0));
+   }
+
+   /* Pending request, duplicate refusal, polling, completion. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(req_calls == 1 && req_last_item == 0
+         && req_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[0].request_op == RETRO_SAVE_OP_FLUSH);
+   assert(!save_items_can_request(0));
+   assert(save_items_can_request(1));
+   assert(save_items_request(0, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(req_calls == 1);
+
+   /* Stays pending while get_result returns PENDING. */
+   res_next_result = RETRO_SAVE_RESULT_PENDING;
+   save_items_poll();
+   assert(res_calls == 1 && res_last_item == 0
+         && res_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(done_calls == 0 && save_items_state_get_ptr()->requests == 1);
+
+   /* Completes once on DONE, resets request_op = SAVE_ITEMS_NONE. */
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(res_calls == 2 && done_calls == 1);
+   assert(!strcmp(done_last_id, "a"));
+   assert(done_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(done_last_result == RETRO_SAVE_RESULT_DONE);
+   assert(done_last_user == &marker1);
+   assert(done_saw_requests == 0);
+   assert(save_items_state_get_ptr()->requests == 0);
+   assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+   assert(save_items_can_request(0));
+
+   /* O(1) early-out when requests == 0. */
+   save_items_poll();
+   assert(res_calls == 2);
+
+   /* Completes once on FAILED for RELOAD. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   res_next_result = RETRO_SAVE_RESULT_FAILED;
+   save_items_poll();
+   assert(done_calls == 1 && !strcmp(done_last_id, "b"));
+   assert(done_last_op == RETRO_SAVE_OP_RELOAD);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(done_last_user == &marker2);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* Review Focus #1: SET inside request() and get_result() is refused. */
+   reset_request_mocks();
+   kept_set              = cur();
+   req_next_result       = RETRO_SAVE_RESULT_PENDING;
+   req_call_can_register = true;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(!req_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "request()"));
+
+   res_next_result       = RETRO_SAVE_RESULT_DONE;
+   res_call_can_register = true;
+   save_items_poll();
+   assert(!res_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "get_result()"));
+   assert(done_calls == 1 && save_items_state_get_ptr()->requests == 0);
+
+   /* done() starting another request on the same item, and clearing state. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_chain   = true;
+   done_chain_item = 0;
+   done_chain_op   = RETRO_SAVE_OP_RELOAD;
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(done_calls == 1 && req_calls == 2);
+   assert(save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[0].request_op == RETRO_SAVE_OP_RELOAD);
+
+   done_do_clear   = true;
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(done_calls == 2 && done_saw_requests == 0);
+   assert(!cur() && save_items_state_get_ptr()->requests == 0);
+
+   save_items_clear();
+}
+
+static void test_requests_drop_and_clear(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+   int marker1 = 1;
+   int marker2 = 2;
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* 1. Carry-over when item stays (even at a new index). */
+   reset_request_mocks();
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_state_get_ptr()->requests == 1);
+
+   items[0]               = clean_item("x");
+   items[0].path          = "eep";
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   items[1]               = clean_item("a");
+   items[1].path          = "srm";
+   iface_of(&iface, items, 2);
+   iface.request          = mock_request;
+   iface.get_result       = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 0 && save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[1].request_op == RETRO_SAVE_OP_FLUSH);
+   assert(!save_items_can_request(1));
+
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(res_calls == 1 && res_last_item == 1 && done_calls == 1);
+   assert(!strcmp(done_last_id, "a")
+         && done_last_result == RETRO_SAVE_RESULT_DONE);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 2. Item leaves the set -> FAILED, requests decremented. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_op == RETRO_SAVE_OP_RELOAD);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(done_last_user == &marker1);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 3. Item becomes left_out -> FAILED, requests decremented. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   items[0].segments = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[0].left_out);
+   assert(done_calls == 1 && !strcmp(done_last_id, "x"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 4. Kept item's new registration has get_result == NULL -> FAILED. */
+   reset_request_mocks();
+   items[0]         = clean_item("a");
+   items[0].path    = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   iface.request    = NULL;
+   iface.get_result = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 5. Refused SET -> FAILED (even if done() calls drop_previous()). */
+   reset_request_mocks();
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_drop_previous = true;
+   iface.items = NULL;
+   assert(!save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 6. Port move (different id at same path) -> FAILED for old id. */
+   reset_request_mocks();
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   items[0]      = clean_item("a_moved");
+   items[0].path = "srm";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 7. save_items_clear() fails all pending requests. */
+   reset_request_mocks();
+   items[0]               = clean_item("a");
+   items[0].path          = "srm";
+   items[1]               = clean_item("b");
+   items[1].path          = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   iface_of(&iface, items, 2);
+   iface.request          = mock_request;
+   iface.get_result       = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_state_get_ptr()->requests == 2);
+   save_items_clear();
+   assert(done_calls == 2 && done_saw_requests == 0);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+}
+
+static void test_notify_events(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_frontend_interface fi_sec;
+   struct retro_save_frontend_interface fi_ro;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&fi_sec);
+   assert(save_items_get_frontend_interface(&fi_sec,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&fi_ro);
+   assert(save_items_get_frontend_interface(&fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(fi_sec.notify && fi_sec.notify != fi.notify);
+   assert(fi_ro.notify && fi_ro.notify != fi.notify);
+
+   items[0]          = clean_item("a");
+   items[0].path     = "srm";
+   items[1]          = clean_item("bad");
+   items[1].segments = NULL;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   /* Secondary & read-only instances never mark primary items changed. */
+   fi_sec.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   fi_ro.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(!save_items_is_changed(0));
+
+   /* Out-of-range, left-out, and ENTRIES_CHANGED are ignored. */
+   fi.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 1);
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 99);
+   assert(!save_items_is_changed(0) && !save_items_is_changed(1));
+
+   /* Primary CONTENTS_CHANGED marks and clears cleanly. */
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(save_items_is_changed(0));
+   save_items_clear_changed(0);
+   assert(!save_items_is_changed(0));
+
+   save_items_clear();
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(!save_items_is_changed(0));
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -3868,6 +4363,9 @@ int main(void)
    test_item_min_size();
    test_root_folder_spellings();
    test_legacy_case();
+   test_requests();
+   test_requests_drop_and_clear();
+   test_notify_events();
    printf("save_items_test: OK\n");
    return 0;
 }

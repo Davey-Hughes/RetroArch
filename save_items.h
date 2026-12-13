@@ -52,7 +52,10 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_EXACT_SIZE \
     | RETRO_SAVE_FLAG_UNLOAD_WRITES \
     | RETRO_SAVE_FLAG_CORE_ENCODES)
-#define SAVE_ITEMS_FEATURES RETRO_SAVE_FEATURE_LEGACY_LOAD
+#define SAVE_ITEMS_FEATURES ( \
+      RETRO_SAVE_FEATURE_LEGACY_LOAD \
+    | RETRO_SAVE_FEATURE_REQUESTS \
+    | RETRO_SAVE_FEATURE_EVENTS)
 
 /* The smallest retro_save_interface::item_size accepted: version 1's
  * members, which a member appended later leaves where they are. */
@@ -63,6 +66,9 @@ RETRO_BEGIN_DECLS
 #define SAVE_ITEMS_ITEM_MAX_SIZE 4096
 #define SAVE_ITEMS_MAX_ITEMS 4096
 #define SAVE_ITEMS_MAX_SEGMENTS 4096
+
+typedef void (*save_items_done_t)(const char *id, unsigned op,
+      unsigned result, void *user);
 
 typedef struct save_item
 {
@@ -77,13 +83,20 @@ typedef struct save_item
     * back after them. */
    void *tail;
    size_t tail_size;
+   /* In-flight request callback and user pointer. */
+   save_items_done_t request_done;
+   void *request_user;
    /* Index of the same id in the set this one replaced. */
    unsigned prev;
    /* Index of the same id in the set that replaced this one. */
    unsigned next;
+   /* In-flight request op (enum retro_save_op), or SAVE_ITEMS_NONE. */
+   unsigned request_op;
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
+   /* Core notified RETRO_SAVE_EVENT_CONTENTS_CHANGED; cleared on copy. */
+   bool changed;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
@@ -156,13 +169,14 @@ typedef struct save_items_state
    /* The save root, tidied: the folders the frontend keeps in it hold
     * no item's files. NULL when not known. */
    char *save_dir;
-   /* The blob_size, blob_save, get_generation, can_snapshot or
-    * frontend_event call in progress, by name; NULL when none. */
+   /* The blob_size, blob_save, get_generation, can_snapshot, request,
+    * get_result or frontend_event call in progress, by name; NULL when none. */
    const char *callback;
    /* The newest event raised inside one of those calls, reported by
     * save_items_ran() */
    uint64_t event_value;
    unsigned event;
+   unsigned requests;
    bool event_pending;
 } save_items_state_t;
 
@@ -301,6 +315,27 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
  * calls. Raised inside its blob_size, blob_save, get_generation,
  * can_snapshot or frontend_event, it waits for save_items_ran(). */
 void save_items_frontend_event(unsigned event, uint64_t value);
+
+/* Index in current set for non-left-out item matching @id, or SAVE_ITEMS_NONE. */
+unsigned save_items_find_id(const char *id);
+
+/* True if primary negotiated REQUESTS, item @i is valid & not left_out,
+ * core supplied request+get_result, and item has no request in flight. */
+bool save_items_can_request(unsigned i);
+
+/* Starts @op on item @i. Returns RETRO_SAVE_RESULT_* synchronously.
+ * Only when it returns RETRO_SAVE_RESULT_PENDING is @done stored and
+ * later invoked once from save_items_poll() (or with FAILED on drop/clear). */
+unsigned save_items_request(unsigned i, unsigned op,
+      save_items_done_t done, void *user);
+
+/* Polls get_result(i, op) once for each in-flight PENDING request.
+ * O(1) early-out when save_items_st.requests == 0. Main thread only. */
+void save_items_poll(void);
+
+/* Returns whether item @i has a pending CONTENTS_CHANGED notification. */
+bool save_items_is_changed(unsigned i);
+void save_items_clear_changed(unsigned i);
 
 /* After retro_run(): reports an event that waited. */
 void save_items_ran(void);

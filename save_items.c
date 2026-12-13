@@ -1998,6 +1998,15 @@ static size_t RETRO_CALLCONV save_items_get_path(unsigned item,
 
 static void RETRO_CALLCONV save_items_notify(unsigned event, unsigned item)
 {
+   save_items_set_t *set = save_items_st.current;
+   if (     event == RETRO_SAVE_EVENT_CONTENTS_CHANGED
+         && set && item < set->num_items && !set->items[item].left_out)
+      set->items[item].changed = true;
+}
+
+static void RETRO_CALLCONV save_items_notify_secondary(unsigned event,
+      unsigned item)
+{
    (void)event;
    (void)item;
 }
@@ -2040,7 +2049,8 @@ bool save_items_get_frontend_interface(
       save_items_st.asked       = true;
    }
    fi->get_path          = save_items_get_path;
-   fi->notify            = save_items_notify;
+   fi->notify            = instance == RETRO_SAVE_INSTANCE_PRIMARY
+      ? save_items_notify : save_items_notify_secondary;
    fi->get_issues        = instance == RETRO_SAVE_INSTANCE_PRIMARY
       ? save_items_get_issues : save_items_get_no_issues;
    fi->compression       = compression;
@@ -2272,6 +2282,42 @@ static void save_items_retire(unsigned memory_type)
    save_items_st.retired             = list;
 }
 
+/* Fires FAILED for every pending request left in @set and keeps
+ * save_items_st.requests exact before any callback runs. */
+static void save_items_fail_requests(save_items_set_t *set)
+{
+   unsigned i;
+   if (!set || !save_items_st.requests)
+      return;
+   for (i = 0; i < set->num_items; i++)
+   {
+      save_item_t *it = &set->items[i];
+      if (it->request_op == SAVE_ITEMS_NONE)
+         continue;
+      save_items_st.requests--;
+      if (!it->request_done)
+      {
+         it->request_op   = SAVE_ITEMS_NONE;
+         it->request_user = NULL;
+      }
+   }
+   for (i = 0; i < set->num_items; i++)
+   {
+      save_item_t *it = &set->items[i];
+      unsigned op     = it->request_op;
+      save_items_done_t done;
+      void *user;
+      if (op == SAVE_ITEMS_NONE)
+         continue;
+      done             = it->request_done;
+      user             = it->request_user;
+      it->request_op   = SAVE_ITEMS_NONE;
+      it->request_done = NULL;
+      it->request_user = NULL;
+      done(it->item.id, op, RETRO_SAVE_RESULT_FAILED, user);
+   }
+}
+
 /* A refusal ends the current set as a replacement would: it becomes
  * previous, read during this call only, and every legacy memory goes
  * back to the frontend's own saving. Frees @set. */
@@ -2283,10 +2329,18 @@ static bool save_items_refuse(save_items_set_t *set)
    save_items_st.retired     = NULL;
    save_items_st.num_retired = 0;
    save_items_set_free(save_items_st.previous);
-   save_items_st.previous = cur;
+   save_items_st.previous = NULL;
    save_items_st.current  = NULL;
    save_items_st.refused  = true;
    save_items_st.dropped  = cur != NULL;
+   if (cur)
+   {
+      save_items_fail_requests(cur);
+      if (!save_items_st.current && !save_items_st.previous)
+         save_items_st.previous = cur;
+      else
+         save_items_set_free(cur);
+   }
    return false;
 }
 
@@ -2561,8 +2615,9 @@ bool save_items_register(const struct retro_save_interface *iface,
    {
       struct retro_save_item src;
       save_items_read_item(&src, iface, i);
-      set->items[i].prev = SAVE_ITEMS_NONE;
-      set->items[i].next = SAVE_ITEMS_NONE;
+      set->items[i].prev       = SAVE_ITEMS_NONE;
+      set->items[i].next       = SAVE_ITEMS_NONE;
+      set->items[i].request_op = SAVE_ITEMS_NONE;
       if (!save_items_copy_item(&set->items[i].item, &src))
       {
          RARCH_ERR("[SRAM] No memory for save items.\n");
@@ -2619,6 +2674,19 @@ bool save_items_register(const struct retro_save_interface *iface,
                }
                set->items[i].prev = j;
                cur->items[j].next = i;
+               if (cur->items[j].request_op != SAVE_ITEMS_NONE && set->iface.get_result)
+               {
+                  set->items[i].request_op   = cur->items[j].request_op;
+                  set->items[i].request_done = cur->items[j].request_done;
+                  set->items[i].request_user = cur->items[j].request_user;
+                  cur->items[j].request_op   = SAVE_ITEMS_NONE;
+                  cur->items[j].request_done = NULL;
+                  cur->items[j].request_user = NULL;
+               }
+               if (     cur->items[j].changed
+                     && set->items[i].item.storage == cur->items[j].item.storage
+                     && string_is_equal(set->items[i].path, cur->items[j].path))
+                  set->items[i].changed = true;
                /* Only a buffer keeps a tail: a blob leaves it in the
                 * replaced item's last image. */
                if (     set->items[i].path
@@ -2655,8 +2723,16 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_issues_reserve(set);
    save_items_summary(paths->core, set, cur);
    save_items_set_free(save_items_st.previous);
-   save_items_st.previous = cur;
+   save_items_st.previous = NULL;
    save_items_st.current  = set;
+   if (cur)
+   {
+      save_items_fail_requests(cur);
+      if (save_items_st.current == set && !save_items_st.previous)
+         save_items_st.previous = cur;
+      else
+         save_items_set_free(cur);
+   }
    return true;
 }
 
@@ -2903,6 +2979,7 @@ void save_items_loading(void)
 
 void save_items_clear(void)
 {
+   save_items_set_t *cur = save_items_st.current;
    free(save_items_st.save_dir);
    free(save_items_st.savefile_dir);
    free(save_items_st.state_dir);
@@ -2914,7 +2991,6 @@ void save_items_clear(void)
    save_items_st.content_dir  = NULL;
    save_items_st.system_dir   = NULL;
    save_items_drop_previous();
-   save_items_set_free(save_items_st.current);
    save_items_st.current       = NULL;
    free(save_items_st.retired);
    save_items_st.retired       = NULL;
@@ -2933,6 +3009,115 @@ void save_items_clear(void)
    save_items_issues_free();
    save_items_strs_free(&save_items_st.logged, &save_items_st.num_logged);
    save_items_strs_free(&save_items_st.told, &save_items_st.num_told);
+   if (cur)
+   {
+      save_items_fail_requests(cur);
+      save_items_set_free(cur);
+   }
+}
+
+unsigned save_items_find_id(const char *id)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_st.current;
+   if (!set || !id)
+      return SAVE_ITEMS_NONE;
+   for (i = 0; i < set->num_items; i++)
+      if (!set->items[i].left_out && string_is_equal(set->items[i].item.id, id))
+         return i;
+   return SAVE_ITEMS_NONE;
+}
+
+bool save_items_can_request(unsigned i)
+{
+   const save_items_set_t *set = save_items_st.current;
+   return   (save_items_st.features & RETRO_SAVE_FEATURE_REQUESTS) != 0
+         && set && i < set->num_items
+         && !set->items[i].left_out
+         && set->iface.request && set->iface.get_result
+         && set->items[i].request_op == SAVE_ITEMS_NONE;
+}
+
+unsigned save_items_request(unsigned i, unsigned op,
+      save_items_done_t done, void *user)
+{
+   unsigned res;
+   const char *was;
+   save_items_set_t *set = save_items_st.current;
+   if (     !(save_items_st.features & RETRO_SAVE_FEATURE_REQUESTS)
+         || !set || i >= set->num_items || set->items[i].left_out
+         || !set->iface.request || !set->iface.get_result)
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   if (set->items[i].request_op != SAVE_ITEMS_NONE)
+      return RETRO_SAVE_RESULT_REFUSED;
+   was                    = save_items_st.callback;
+   save_items_st.callback = "request";
+   res                    = set->iface.request(i, op);
+   save_items_st.callback = was;
+   if (res == RETRO_SAVE_RESULT_PENDING && save_items_st.current == set)
+   {
+      save_item_t *it  = &set->items[i];
+      it->request_op   = op;
+      it->request_done = done;
+      it->request_user = user;
+      save_items_st.requests++;
+   }
+   return res;
+}
+
+void save_items_poll(void)
+{
+   unsigned i;
+   save_items_set_t *set;
+   if (!save_items_st.requests || !(set = save_items_st.current))
+      return;
+   for (i = 0; save_items_st.requests && save_items_st.current == set
+         && i < set->num_items; i++)
+   {
+      save_item_t *it = &set->items[i];
+      unsigned op     = it->request_op;
+      unsigned res;
+      const char *was;
+      if (op == SAVE_ITEMS_NONE)
+         continue;
+      if (!set->iface.get_result)
+         res = RETRO_SAVE_RESULT_FAILED;
+      else
+      {
+         was                    = save_items_st.callback;
+         save_items_st.callback = "get_result";
+         res                    = set->iface.get_result(i, op);
+         save_items_st.callback = was;
+      }
+      if (save_items_st.current != set)
+         break;
+      if (res != RETRO_SAVE_RESULT_PENDING)
+      {
+         const char *id         = it->item.id;
+         save_items_done_t done = it->request_done;
+         void *user             = it->request_user;
+         it->request_op         = SAVE_ITEMS_NONE;
+         it->request_done       = NULL;
+         it->request_user       = NULL;
+         save_items_st.requests--;
+         if (done)
+            done(id, op, res, user);
+      }
+   }
+}
+
+bool save_items_is_changed(unsigned i)
+{
+   const save_items_set_t *set = save_items_st.current;
+   return set && i < set->num_items && !set->items[i].left_out
+      && set->items[i].changed;
+}
+
+void save_items_clear_changed(unsigned i)
+{
+   save_items_set_t *set = save_items_st.current;
+   if (set && i < set->num_items)
+      set->items[i].changed = false;
 }
 
 size_t save_items_blob_size(const save_items_set_t *set, unsigned i)

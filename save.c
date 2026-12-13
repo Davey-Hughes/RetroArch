@@ -6012,6 +6012,7 @@ static void save_item_check_generation(const save_items_set_t *set,
    struct save_item_file *r = &save_item_files.files[i];
    autosave_t *h            = r->autosave;
    if (     !h || !h->has_generation || r->generation_stuck
+         || save_items_is_changed(i)
          || save_items_generation(set, i) != h->generation
          || (   len == r->copy_crc_size
              && (data ? encoding_crc32(0, (const uint8_t*)data, len)
@@ -7357,18 +7358,21 @@ static bool autosave_fill_item(autosave_t *h)
    uint64_t generation         = 0;
    bool settled                = true;
    bool ready                  = true;
+   bool notified;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
    if (!set || h->item >= save_item_files.num)
       return false;
-   r  = &save_item_files.files[h->item];
-   it = &set->items[h->item];
+   r        = &save_item_files.files[h->item];
+   it       = &set->items[h->item];
+   notified = save_items_is_changed(h->item);
    /* An unchanged generation stands for an unchanged image, unless the
     * worker's last copy is not on disk yet. */
    if (set->iface.get_generation && !r->generation_stuck)
    {
       generation = save_items_generation(set, h->item);
-      if (     h->has_generation && generation == h->generation
+      if (     !notified
+            && h->has_generation && generation == h->generation
             && !h->unwritten && !h->pending)
       {
          /* A wait that ends with no change: the image its file holds
@@ -7411,10 +7415,12 @@ static bool autosave_fill_item(autosave_t *h)
     * that check saw it unless it asks for any copy. */
    if (     h->has_generation && h->ask != AUTOSAVE_ASK_COPY
          && h->interval && h->interval <= AUTOSAVE_SETTLE_INTERVAL
+         && !(notified && ready)
          && (   h->ask == AUTOSAVE_ASK_CHECK || !ready
              || generation != h->check_generation))
    {
-      h->check_quiet      = ready && generation == h->check_generation;
+      h->check_quiet      = !notified && ready
+         && generation == h->check_generation;
       h->check_generation = generation;
       h->checked          = true;
       return true;
@@ -7478,6 +7484,7 @@ static bool autosave_fill_item(autosave_t *h)
       h->snapshot_last = false;
       return false;
    }
+   save_items_clear_changed(h->item);
    if (set->iface.get_generation)
    {
       r->copy_crc      = encoding_crc32(0, (const uint8_t*)h->snapshot,
@@ -7860,10 +7867,12 @@ static void autosave_items_start(bool fresh)
             || save_item_waiting(it->path))
          continue;
       if (     r->start_failed
+            && !save_items_is_changed(i)
             && (     !set->iface.get_generation
                   || save_items_generation(set, i) == r->start_generation))
          continue;
       if (     r->start_empty
+            && !save_items_is_changed(i)
             &&   runloop_state_get_ptr()->core_frames - r->start_frames
                <   autosave_settle_frames(
                      video_state_get_ptr()->av_info.timing.fps)
@@ -7880,7 +7889,9 @@ static void autosave_items_start(bool fresh)
          autosave_state.retired     = list;
          autosave_state.retired_cap = cap;
       }
-      if ((r->autosave = autosave_new_item(set, i)))
+      r->autosave = autosave_new_item(set, i);
+      save_items_clear_changed(i);
+      if (r->autosave)
       {
          autosave_item_copy_next(r->autosave, true);
          r->start_failed = false;
