@@ -111,6 +111,13 @@ typedef struct save_item
    unsigned char legacy_unreported;
 } save_item_t;
 
+enum save_items_compare_result
+{
+   SAVE_ITEMS_COMPARE_UNKNOWN = 0,
+   SAVE_ITEMS_COMPARE_VERIFIED,
+   SAVE_ITEMS_COMPARE_MISMATCH
+};
+
 typedef struct save_items_set
 {
    /* items is NULL here: see save_items_set::items. entries points
@@ -467,6 +474,10 @@ void save_items_held_cut(save_items_held_t *held, const save_item_t *it);
 size_t save_items_held_kept(const save_items_held_t *held,
       const save_item_t *it);
 void save_items_held_free(save_items_held_t *held);
+
+bool save_items_tag_valid(const char *tag);
+unsigned save_items_compare(const char *from, unsigned from_version,
+      const char *to, unsigned to_version, const char *const *accepts);
 
 RETRO_END_DECLS
 

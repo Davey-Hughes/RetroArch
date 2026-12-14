@@ -943,6 +943,34 @@ static void save_items_check_item(save_items_check_t *c,
             ? RETRO_SAVE_FIELD_INCLUDE : RETRO_SAVE_FIELD_EXCLUDE,
             RETRO_SAVE_VERDICT_IGNORED, NULL,
             "set: only a CORE_FOLDER item has patterns");
+   if (it->format && !save_items_tag_valid(it->format))
+   {
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_FORMAT,
+            RETRO_SAVE_VERDICT_IGNORED, NULL,
+            "\"%s\": not a tag (\"<system>:<memory>[+<memory>...]\")",
+            it->format);
+      free((void*)it->format);
+      it->format = NULL;
+   }
+   if (it->accepts)
+   {
+      char **v   = (char**)it->accepts;
+      unsigned n = 0;
+      for (k = 0; v[k]; k++)
+      {
+         if (save_items_tag_valid(v[k]))
+            v[n++] = v[k];
+         else
+         {
+            save_items_find(c, i, src, RETRO_SAVE_FIELD_ACCEPTS,
+                  RETRO_SAVE_VERDICT_IGNORED, NULL,
+                  "\"%s\": not a tag (\"<system>:<memory>[+<memory>...]\")",
+                  v[k]);
+            free(v[k]);
+         }
+      }
+      v[n] = NULL;
+   }
    set->items[i].left_out = c->left;
 }
 
@@ -2127,6 +2155,55 @@ static bool save_items_tags_unrelated(const char *a, const char *b)
    }
    len = strlen(a);
    return strncmp(a, b, len) || (b[len] && b[len] != '+');
+}
+
+bool save_items_tag_valid(const char *tag)
+{
+   const char *c;
+   bool colon = false;
+   bool word  = false;
+   if (!tag)
+      return false;
+   for (c = tag; *c; c++)
+   {
+      if (save_items_safe_char(*c))
+         word = true;
+      else if (*c == ':' && !colon && word)
+      {
+         colon = true;
+         word  = false;
+      }
+      else if (*c == '+' && colon && word)
+         word = false;
+      else
+         return false;
+   }
+   return colon && word;
+}
+
+unsigned save_items_compare(const char *from, unsigned from_version,
+      const char *to, unsigned to_version, const char *const *accepts)
+{
+   if (!save_items_tag_valid(from))
+      return SAVE_ITEMS_COMPARE_UNKNOWN;
+   if (!save_items_tag_valid(to))
+      to = NULL;
+   if (to)
+   {
+      if (string_is_equal(from, to))
+         return (from_version && to_version && from_version != to_version)
+            ? SAVE_ITEMS_COMPARE_UNKNOWN : SAVE_ITEMS_COMPARE_VERIFIED;
+      if (!save_items_tags_unrelated(from, to))
+         return SAVE_ITEMS_COMPARE_VERIFIED;
+   }
+   if (accepts)
+   {
+      for (; *accepts; accepts++)
+         if (     save_items_tag_valid(*accepts)
+               && !save_items_tags_unrelated(*accepts, from))
+            return SAVE_ITEMS_COMPARE_VERIFIED;
+   }
+   return to ? SAVE_ITEMS_COMPARE_MISMATCH : SAVE_ITEMS_COMPARE_UNKNOWN;
 }
 
 void save_items_held_free(save_items_held_t *held)

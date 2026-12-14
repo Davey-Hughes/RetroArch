@@ -20250,8 +20250,8 @@ static void test_stopped_reshaped(void)
    event_save_items_deinit();
 }
 
-/* As test_stopped_reshaped, with a segment appended instead ("sram" ->
- * "sram+rtc"): the stopped copy X is of the old size. Pass 0: netplay's
+/* As test_stopped_reshaped, with a segment appended instead ("gb:sram"
+ * -> "gb:sram+rtc"): the stopped copy X is of the old size. Pass 0: netplay's
  * stop; X goes to a recovery file. Pass 1: a disk append's restart; the
  * new worker writes the grown image. The game starts a write, then the
  * content closes. */
@@ -20274,7 +20274,7 @@ static void test_stopped_grown(void)
       put(srm_path, f0, sizeof(f0));
       items[0]              = buffer_item("srm", srm_path);
       items[0].num_segments = 1;
-      items[0].format       = "sram";
+      items[0].format       = "gb:sram";
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_init(false, 1), "stopped_grown: autosave_init");
@@ -20301,7 +20301,7 @@ static void test_stopped_grown(void)
       else
          core_frames(1, 60.0);
       items[0].num_segments = 2;
-      items[0].format       = "sram+rtc";
+      items[0].format       = "gb:sram+rtc";
       register_items(items, 1);
       core_frames(1, 60.0);
       if (h)
@@ -20347,7 +20347,7 @@ static void test_stopped_grown_saving(void)
       put(srm_path, f0, sizeof(f0));
       items[0]              = buffer_item("srm", srm_path);
       items[0].num_segments = 1;
-      items[0].format       = "sram";
+      items[0].format       = "gb:sram";
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_init(false, 1), "stopped_saving: autosave_init");
@@ -20373,7 +20373,7 @@ static void test_stopped_grown_saving(void)
       else
          core_frames(1, 60.0);
       items[0].num_segments = 2;
-      items[0].format       = "sram+rtc";
+      items[0].format       = "gb:sram+rtc";
       register_items(items, 1);
       core_frames(1, 60.0);
       if (h)

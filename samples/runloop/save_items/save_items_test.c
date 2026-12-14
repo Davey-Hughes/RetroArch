@@ -4818,6 +4818,186 @@ static void test_redirect_basename_collision(void)
    save_items_clear();
 }
 
+static void test_compare(void)
+{
+   static const char *const valid_tags[] = {
+      "nes:wram",
+      "nes:wram+n163",
+      "desmume:dsv",
+      "psx:card",
+      "mupen64plus:srm",
+      "mame2003-plus:hi.v2"
+   };
+   static const char *const invalid_tags[] = {
+      NULL,
+      "",
+      "nes",
+      "nes:",
+      ":wram",
+      "nes:wram+",
+      "nes:+wram",
+      "nes:wram++n163",
+      "nes:wram:x",
+      "nes:w ram",
+      "nes/x:wram",
+      "nes:wram/../x"
+   };
+   static const char *const accepts[] = {
+      "psx:card",
+      "nes:wram",
+      "bad tag",
+      "nes",
+      NULL
+   };
+   static const char *const accepts_plus[] = {
+      "nes:wram+n163",
+      NULL
+   };
+   static const char *const acc_valid[] = {
+      "nes:wram",
+      NULL
+   };
+   static const char *const acc_mixed[] = {
+      "psx:card",
+      "bad tag",
+      NULL
+   };
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues = NULL;
+   unsigned i, n;
+   bool saw_fmt = false;
+   bool saw_acc = false;
+
+   for (i = 0; i < sizeof(valid_tags) / sizeof(valid_tags[0]); i++)
+      assert(save_items_tag_valid(valid_tags[i]));
+   for (i = 0; i < sizeof(invalid_tags) / sizeof(invalid_tags[0]); i++)
+      assert(!save_items_tag_valid(invalid_tags[i]));
+
+   /* Exact & versions. */
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram+n163", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 2, "vj:mt", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 0, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 2, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 1, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+
+   /* Strict +<memory> prefix matches (both directions; versions ignored). */
+   assert(save_items_compare("nes:wram", 0, "nes:wram+n163", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram", 1, "nes:wram+n163", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 2, "nes:wram", 1, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+
+   /* accepts[] exact, prefix (both directions), without to, skipping malformed. */
+   assert(save_items_compare("psx:card", 0, "pcsx:mcr", 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("psx:card", 0, NULL, 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 0, "other:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram", 0, "other:sav", 0, accepts_plus)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:other", 0, "other:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+
+   /* Known mismatch. */
+   assert(save_items_compare("desmume:dsv", 0, "melonds:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram+mmc5", 0, NULL)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+   assert(save_items_compare("nes:wram", 0, "nes:wram2", 0, NULL)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+
+   /* Unknown (missing or malformed tags never mismatch). */
+   assert(save_items_compare(NULL, 0, "nes:wram", 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("nes:wram", 0, NULL, 0, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("desmume:dsv", 0, NULL, 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("bad tag", 0, "bad tag", 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("nes:wram", 0, "not a tag", 0, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+
+   /* Registration stripping + structured get_issues findings. */
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   items[0]               = clean_item("a");
+   items[0].format        = "nes:wram+n163";
+   items[0].accepts       = acc_valid;
+   items[1]               = clean_item("b");
+   items[1].path          = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   items[1].format        = "not a tag";
+   items[1].accepts       = acc_mixed;
+   iface_of(&iface, items, 2);
+
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!cur()->items[1].left_out);
+   assert(cur()->items[0].item.format
+         && !strcmp(cur()->items[0].item.format, "nes:wram+n163"));
+   assert(cur()->items[0].item.accepts && cur()->items[0].item.accepts[0]
+         && !strcmp(cur()->items[0].item.accepts[0], "nes:wram")
+         && !cur()->items[0].item.accepts[1]);
+   assert(!cur()->items[1].item.format);
+   assert(cur()->items[1].item.accepts && cur()->items[1].item.accepts[0]
+         && !strcmp(cur()->items[1].item.accepts[0], "psx:card")
+         && !cur()->items[1].item.accepts[1]);
+
+   n = fi.get_issues(&issues);
+   assert(n == 2);
+   for (i = 0; i < n; i++)
+   {
+      assert(issues[i].item == 1);
+      assert(issues[i].verdict == RETRO_SAVE_VERDICT_IGNORED);
+      if (issues[i].field == RETRO_SAVE_FIELD_FORMAT)
+         saw_fmt = true;
+      else if (issues[i].field == RETRO_SAVE_FIELD_ACCEPTS)
+         saw_acc = true;
+   }
+   assert(saw_fmt && saw_acc);
+
+   /* Give item 1 a valid format, then change it to a malformed tag and
+    * verify save_items_find_format_changes() sees NULL (no extra finding). */
+   items[1].format  = "nes:wram";
+   items[1].accepts = NULL;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(fi.get_issues(&issues) == 0);
+   assert(cur()->items[1].item.format
+         && !strcmp(cur()->items[1].item.format, "nes:wram"));
+
+   items[1].format = "bad tag";
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[1].prev == 1);
+   assert(!cur()->items[1].item.format);
+   n = fi.get_issues(&issues);
+   assert(n == 1);
+   assert(issues[0].item == 1);
+   assert(issues[0].field == RETRO_SAVE_FIELD_FORMAT);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+
+   save_items_clear();
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -4875,6 +5055,7 @@ int main(void)
    test_notify_events();
    test_redirect();
    test_redirect_basename_collision();
+   test_compare();
    printf("save_items_test: OK\n");
    return 0;
 }
