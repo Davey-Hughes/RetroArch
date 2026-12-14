@@ -197,7 +197,8 @@ static void test_negotiate(void)
    assert(fi.item_flags == 0xfff);
    assert(fi.features == SAVE_ITEMS_FEATURES);
    assert(fi.features == (RETRO_SAVE_FEATURE_LEGACY_LOAD
-         | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
+         | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+         | RETRO_SAVE_FEATURE_ENTRIES));
    assert(fi.get_path && fi.notify);
 
    /* The frontend only clears bits. */
@@ -723,14 +724,16 @@ static void test_legacy_load_feature(void)
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == (RETRO_SAVE_FEATURE_LEGACY_LOAD
-             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+             | RETRO_SAVE_FEATURE_ENTRIES));
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == (RETRO_SAVE_FEATURE_LEGACY_LOAD
-             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS));
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+             | RETRO_SAVE_FEATURE_ENTRIES));
 
    /* Called only with the bit negotiated and the callback set. */
    items[0] = item_named("srm");
@@ -4353,7 +4356,7 @@ static void test_notify_events(void)
    fi_ro.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
    assert(!save_items_is_changed(0));
 
-   /* Out-of-range, left-out, and ENTRIES_CHANGED are ignored. */
+   /* ENTRIES_CHANGED does not set changed; left-out and out-of-range are ignored. */
    fi.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
    fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 1);
    fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 99);
@@ -4998,6 +5001,934 @@ static void test_compare(void)
    save_items_clear();
 }
 
+/* Mock container & callbacks for test_entries(). */
+struct ent_wide_entry
+{
+   struct retro_save_entry e;
+   uint64_t later;
+};
+
+static struct ent_wide_entry ent_box[2];
+static const struct retro_save_entry *ent_list_ptr;
+static unsigned ent_box_count;
+static unsigned ent_list_calls;
+static unsigned ent_list_answer;
+static unsigned ent_icon_calls;
+static bool ent_icon_ok;
+static struct retro_save_icon ent_icon_val;
+static uint32_t ent_icon_pixels[4];
+static unsigned ent_remove_calls;
+static unsigned ent_remove_answer;
+static char ent_removed[16];
+static unsigned ent_begin_calls;
+static void *ent_begin_ret;
+static unsigned ent_begin_why;
+static bool ent_begin_custom;
+static unsigned ent_end_calls;
+static int ent_end_commit;
+static unsigned ent_end_answer;
+static unsigned ent_step_answer;
+static unsigned ent_stall_steps;
+static unsigned ent_export_count;
+static char ent_export_names[8][32];
+static const unsigned char *ent_export_data[8];
+static size_t ent_export_size[8];
+static size_t ent_export_chunk;
+static unsigned ent_import_files;
+static char ent_import_name[4][32];
+static unsigned char *ent_import_got[4];
+static size_t ent_import_cap[4];
+static size_t ent_import_len[4];
+static unsigned ent_import_answer;
+static unsigned ent_import_marks;
+static unsigned ent_import_end_pending;
+static unsigned ent_import_early_done;
+static unsigned ent_xop_file;
+static size_t ent_xop_off;
+static unsigned ent_xfer_calls;
+static char ent_xfer_id[32];
+static unsigned ent_xfer_kind;
+static unsigned ent_xfer_result;
+static unsigned ent_xfer_files;
+static char ent_xfer_name[8][32];
+static unsigned char *ent_xfer_data[8];
+static size_t ent_xfer_size[8];
+static struct retro_save_entry_interface ent_iface;
+static struct retro_save_item ent_items[3];
+static struct retro_save_frontend_interface ent_fi;
+static struct retro_save_frontend_interface ent_fi_sec;
+static struct retro_save_frontend_interface ent_fi_ro;
+static int ent_reenter_kind;
+static bool ent_reenter_saw;
+
+static void ent_check_reenter(int kind)
+{
+   if (ent_reenter_kind == kind)
+      ent_reenter_saw = save_items_can_register();
+}
+
+static unsigned RETRO_CALLCONV ent_list_cb(unsigned item,
+      const struct retro_save_entry **entries, unsigned *count)
+{
+   (void)item;
+   ent_list_calls++;
+   ent_check_reenter(1);
+   if (ent_list_answer != RETRO_SAVE_RESULT_DONE)
+      return ent_list_answer;
+   *entries = ent_list_ptr;
+   *count   = ent_box_count;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static bool RETRO_CALLCONV ent_icon_cb(unsigned item, const char *handle,
+      struct retro_save_icon *icon)
+{
+   (void)item;
+   (void)handle;
+   ent_icon_calls++;
+   ent_check_reenter(2);
+   *icon = ent_icon_val;
+   return ent_icon_ok;
+}
+
+static unsigned RETRO_CALLCONV ent_remove_cb(unsigned item,
+      const char *handle)
+{
+   (void)item;
+   ent_remove_calls++;
+   ent_check_reenter(3);
+   strlcpy(ent_removed, handle, sizeof(ent_removed));
+   return ent_remove_answer;
+}
+
+static void *RETRO_CALLCONV ent_export_begin_cb(unsigned item,
+      const char *handle, const char *format, unsigned *result)
+{
+   (void)item;
+   ent_begin_calls++;
+   ent_check_reenter(4);
+   if (ent_begin_custom)
+   {
+      *result = ent_begin_why;
+      return ent_begin_ret;
+   }
+   if (!strcmp(handle, "h0"))
+   {
+      *result = RETRO_SAVE_RESULT_PROTECTED;
+      return NULL;
+   }
+   if (!format || strcmp(format, "vms+vmi"))
+   {
+      *result = RETRO_SAVE_RESULT_UNSUPPORTED;
+      return NULL;
+   }
+   ent_xop_file = 0;
+   ent_xop_off  = 0;
+   return &ent_xop_file;
+}
+
+static bool RETRO_CALLCONV ent_export_file_cb(void *op, unsigned file,
+      char *name, size_t len)
+{
+   (void)op;
+   ent_check_reenter(5);
+   if (file >= ent_export_count)
+      return false;
+   if (file < 8)
+      strlcpy(name, ent_export_names[file], len);
+   else
+      snprintf(name, len, "f%u.bin", file);
+   ent_xop_file = file;
+   ent_xop_off  = 0;
+   return true;
+}
+
+static unsigned RETRO_CALLCONV ent_export_step_cb(void *op, void *buf,
+      size_t max_bytes, size_t *written)
+{
+   size_t total = ent_xop_file < 8 ? ent_export_size[ent_xop_file] : 0;
+   size_t n     = total - ent_xop_off;
+   (void)op;
+   ent_check_reenter(6);
+   *written = 0;
+   if (ent_stall_steps)
+   {
+      ent_stall_steps--;
+      return RETRO_SAVE_RESULT_PENDING;
+   }
+   if (ent_step_answer != RETRO_SAVE_RESULT_DONE)
+      return ent_step_answer;
+   if (n > ent_export_chunk)
+      n = ent_export_chunk;
+   if (n > max_bytes)
+      n = max_bytes;
+   if (n && ent_xop_file < 8 && ent_export_data[ent_xop_file])
+      memcpy(buf, ent_export_data[ent_xop_file] + ent_xop_off, n);
+   ent_xop_off += n;
+   *written     = n;
+   return ent_xop_off < total
+      ? RETRO_SAVE_RESULT_PENDING : RETRO_SAVE_RESULT_DONE;
+}
+
+static void *RETRO_CALLCONV ent_import_begin_cb(unsigned item,
+      const char *format, const char *name_hint, unsigned *result)
+{
+   unsigned i;
+   (void)item;
+   (void)format;
+   (void)name_hint;
+   ent_begin_calls++;
+   ent_check_reenter(7);
+   if (ent_begin_custom)
+   {
+      *result = ent_begin_why;
+      return ent_begin_ret;
+   }
+   ent_import_files = 0;
+   for (i = 0; i < 4; i++)
+      ent_import_len[i] = 0;
+   return &ent_xop_file;
+}
+
+static unsigned RETRO_CALLCONV ent_import_file_cb(void *op, unsigned file,
+      const char *name)
+{
+   (void)op;
+   ent_check_reenter(8);
+   if (file >= 4)
+      return RETRO_SAVE_RESULT_BAD_FORMAT;
+   strlcpy(ent_import_name[file], name, sizeof(ent_import_name[file]));
+   ent_xop_file = file;
+   ent_import_files++;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static unsigned RETRO_CALLCONV ent_import_step_cb(void *op, const void *buf,
+      size_t len)
+{
+   (void)op;
+   ent_check_reenter(9);
+   if (!len)
+   {
+      ent_import_marks++;
+      if (ent_import_end_pending)
+      {
+         ent_import_end_pending--;
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (ent_import_early_done)
+   {
+      ent_import_early_done--;
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (ent_import_len[ent_xop_file] + len > ent_import_cap[ent_xop_file])
+      return RETRO_SAVE_RESULT_NO_SPACE;
+   memcpy(ent_import_got[ent_xop_file] + ent_import_len[ent_xop_file],
+         buf, len);
+   ent_import_len[ent_xop_file] += len;
+   return ent_import_answer;
+}
+
+static unsigned RETRO_CALLCONV ent_transfer_end_cb(void *op, bool commit)
+{
+   (void)op;
+   ent_end_calls++;
+   ent_check_reenter(10);
+   ent_end_commit = commit;
+   return ent_end_answer;
+}
+
+static void ent_xfer_done(const char *id, unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files)
+{
+   unsigned i;
+   ent_xfer_calls++;
+   strlcpy(ent_xfer_id, id ? id : "", sizeof(ent_xfer_id));
+   ent_xfer_kind   = kind;
+   ent_xfer_result = result;
+   ent_xfer_files  = num_files;
+   for (i = 0; i < num_files && i < 8; i++)
+   {
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i] = NULL;
+      ent_xfer_size[i] = files[i].size;
+      strlcpy(ent_xfer_name[i], files[i].name, sizeof(ent_xfer_name[i]));
+      if (files[i].size)
+      {
+         ent_xfer_data[i] = (unsigned char*)malloc(files[i].size);
+         assert(ent_xfer_data[i]);
+         memcpy(ent_xfer_data[i], files[i].data, files[i].size);
+      }
+   }
+}
+
+static void ent_run_steps(void)
+{
+   unsigned n = 0;
+   while (save_items_transfer_step())
+      assert(++n < 10000);
+}
+
+static void ent_box_fill(void)
+{
+   memset(ent_box, 0, sizeof(ent_box));
+   ent_box[0].e.handle    = "h0";
+   ent_box[0].e.title     = "Alpha";
+   ent_box[0].e.kind      = RETRO_SAVE_ENTRY_KIND_SYSTEM;
+   ent_box[0].later       = 0xdeadbeef;
+   ent_box[1].e.handle    = "h1";
+   ent_box[1].e.title     = "Beta";
+   ent_box[1].e.game_id   = "serial:T-1234";
+   ent_box[1].e.mtime     = -1;
+   ent_box[1].e.kind      = RETRO_SAVE_ENTRY_KIND_MANUAL;
+   ent_box[1].e.num_files = 2;
+   ent_list_ptr           = &ent_box[0].e;
+   ent_box_count          = 2;
+}
+
+static void ent_register(bool with_entries)
+{
+   struct retro_save_interface iface;
+   struct save_items_paths p = plain_paths();
+   iface_of(&iface, ent_items, 3);
+   iface.entries = with_entries ? &ent_iface : NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+}
+
+static void ent_start(bool negotiate)
+{
+   save_items_clear();
+   ent_box_fill();
+   header_fill_frontend(&ent_fi_sec);
+   assert(save_items_get_frontend_interface(&ent_fi_sec,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&ent_fi_ro);
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   /* Register primary last so save_items_st.read_only stays false. */
+   header_fill_frontend(&ent_fi);
+   if (!negotiate)
+      ent_fi.features = RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   ent_items[0]               = item_named("box");
+   ent_items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   ent_items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   ent_items[0].path          = "box.bin";
+   ent_items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   ent_items[1]               = clean_item("srm");
+   ent_items[2]               = clean_item("bad");
+   ent_items[2].segments      = NULL;
+
+   memset(&ent_iface, 0, sizeof(ent_iface));
+   ent_iface.interface_version = 1;
+   ent_iface.entry_size        = sizeof(struct ent_wide_entry);
+   ent_iface.list              = ent_list_cb;
+   ent_iface.get_icon          = ent_icon_cb;
+   ent_iface.export_begin      = ent_export_begin_cb;
+   ent_iface.export_file       = ent_export_file_cb;
+   ent_iface.export_step       = ent_export_step_cb;
+   ent_iface.import_begin      = ent_import_begin_cb;
+   ent_iface.import_file       = ent_import_file_cb;
+   ent_iface.import_step       = ent_import_step_cb;
+   ent_iface.transfer_end      = ent_transfer_end_cb;
+   ent_iface.remove            = ent_remove_cb;
+
+   ent_list_answer        = RETRO_SAVE_RESULT_DONE;
+   ent_icon_ok            = true;
+   ent_icon_val.pixels    = ent_icon_pixels;
+   ent_icon_val.width     = 2;
+   ent_icon_val.height    = 2;
+   ent_icon_val.frames    = 1;
+   ent_icon_val.frame_ms  = 0;
+   ent_remove_answer      = RETRO_SAVE_RESULT_DONE;
+   ent_begin_custom       = false;
+   ent_begin_ret          = NULL;
+   ent_begin_why          = RETRO_SAVE_RESULT_REFUSED;
+   ent_step_answer        = RETRO_SAVE_RESULT_DONE;
+   ent_import_answer      = RETRO_SAVE_RESULT_PENDING;
+   ent_end_answer         = RETRO_SAVE_RESULT_DONE;
+   ent_stall_steps        = 0;
+   ent_export_chunk       = SAVE_ITEMS_TRANSFER_CHUNK;
+   ent_export_count       = 2;
+   ent_import_marks       = 0;
+   ent_import_end_pending = 0;
+   ent_import_early_done  = 0;
+   ent_list_calls         = 0;
+   ent_icon_calls         = 0;
+   ent_remove_calls       = 0;
+   ent_begin_calls        = 0;
+   ent_end_calls          = 0;
+   ent_xfer_calls         = 0;
+   ent_reenter_kind       = 0;
+   ent_reenter_saw        = true;
+   ent_register(true);
+}
+
+static void expect_entry_issue(struct retro_save_interface *iface,
+      const struct retro_save_frontend_interface *fi,
+      const struct save_items_paths *p)
+{
+   const struct retro_save_issue *issues = NULL;
+   unsigned i, n;
+   bool saw = false;
+   assert(!save_items_register(iface, p));
+   save_items_drop_previous();
+   n = fi->get_issues(&issues);
+   assert(n >= 1);
+   for (i = 0; i < n; i++)
+      if (     issues[i].item == RETRO_SAVE_ISSUE_NO_ITEM
+            && issues[i].field == RETRO_SAVE_FIELD_ENTRIES
+            && issues[i].verdict == RETRO_SAVE_VERDICT_REFUSED)
+         saw = true;
+   assert(saw);
+}
+
+static void test_entries(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_entry_interface full;
+   struct retro_save_entry_interface e_if;
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_entry *e = NULL;
+   struct retro_save_icon icon;
+   unsigned n = 0;
+   unsigned k;
+   unsigned char *packed;
+   size_t v1;
+   unsigned char *big_a;
+   unsigned char *big_b;
+   unsigned char *imp_buf0;
+   unsigned char *imp_buf1;
+   save_items_file_t imp_files[2];
+
+   /* 1. Negotiation & save_items_can_entries(). */
+   ent_start(false);
+   assert(!save_items_can_entries());
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(ent_list_calls == 0);
+   ent_start(true);
+   assert(save_items_can_entries());
+   ent_register(false);
+   assert(!save_items_can_entries());
+
+   /* 2. Validation findings in save_items_check_call() via fi.get_issues. */
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = item_named("srm");
+   iface_of(&iface, items, 1);
+   full          = *iface.entries;
+   iface.entries = &e_if;
+
+   e_if                   = full;
+   e_if.interface_version = 0;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if            = full;
+   e_if.entry_size = SAVE_ITEMS_ENTRY_MIN_SIZE - 1;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if            = full;
+   e_if.entry_size = SAVE_ITEMS_ENTRY_MAX_SIZE + 1;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if      = full;
+   e_if.list = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.export_file = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.export_step = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if              = full;
+   e_if.import_begin = NULL;
+   e_if.transfer_end = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.import_file = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.import_step = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if              = full;
+   e_if.export_begin = NULL;
+   e_if.transfer_end = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   /* Minimal interface with list alone succeeds. */
+   memset(&e_if, 0, sizeof(e_if));
+   e_if.interface_version = 1;
+   e_if.entry_size        = SAVE_ITEMS_ENTRY_MIN_SIZE;
+   e_if.list              = full.list;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   /* 3. Packed v1 entry_size (ASan OOB guard). */
+   ent_start(true);
+   v1     = SAVE_ITEMS_ENTRY_MIN_SIZE;
+   packed = (unsigned char*)malloc(2 * v1);
+   assert(packed);
+   memset(packed, 0, 2 * v1);
+   memcpy(packed, &ent_box[0].e, v1);
+   memcpy(packed + v1, &ent_box[1].e, v1);
+   ent_iface.entry_size = v1;
+   ent_register(true);
+   ent_list_ptr = (const struct retro_save_entry*)packed;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(n == 2);
+   assert(!strcmp(e[0].handle, "h0") && e[0].handle != ent_box[0].e.handle);
+   assert(e[0].num_files == 1);
+   assert(!strcmp(e[1].handle, "h1") && !strcmp(e[1].title, "Beta"));
+   assert(!strcmp(e[1].game_id, "serial:T-1234") && !e[1].detail);
+   assert(e[1].num_files == 2);
+   free(packed);
+
+   /* 4. Listing, caching, PENDING, missing handle, MAX_ENTRIES,
+    *    ENTRIES_CHANGED, secondary/read-only notify, re-register carry, left_out. */
+   ent_start(true);
+   ent_list_answer = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_PENDING);
+   assert(!e && !n && !cur()->items[0].entries_valid);
+   ent_list_answer = RETRO_SAVE_RESULT_DONE;
+
+   ent_box[1].e.handle = NULL;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_FAILED);
+   ent_box[1].e.handle = "h1";
+
+   ent_box_count = SAVE_ITEMS_MAX_ENTRIES + 1;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_FAILED);
+   ent_box_count = 2;
+
+   ent_list_calls = 0;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1 && n == 2 && cur()->items[0].entries_valid);
+   ent_box[1].e.title = "Gamma";
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1 && !strcmp(e[1].title, "Beta"));
+
+   /* Secondary and read-only notify do not invalidate primary cache. */
+   ent_fi_sec.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   ent_fi_ro.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   assert(cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1);
+
+   /* Primary ENTRIES_CHANGED invalidates cache; left_out refused. */
+   ent_fi.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   assert(!cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 2 && !strcmp(e[1].title, "Gamma"));
+
+   assert(cur()->items[2].left_out);
+   assert(save_items_entries_list(2, &e, &n) == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(!save_items_entry_icon(2, 0, &icon));
+   assert(save_items_entry_remove(2, 0) == RETRO_SAVE_RESULT_UNSUPPORTED);
+
+   /* Re-registration with iface.entries carries; without drops. */
+   ent_register(true);
+   assert(cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 2 && n == 2 && !strcmp(e[1].title, "Gamma"));
+   ent_register(false);
+   assert(!cur()->items[0].entries && !cur()->items[0].entries_valid);
+   assert(cur()->items[0].num_entries == 0);
+
+   /* 5. Icons & removal. */
+   ent_start(true);
+   assert(!save_items_entry_icon(0, 1, &icon) && ent_icon_calls == 0); /* stale list */
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   ent_icon_ok = false;
+   assert(!save_items_entry_icon(0, 1, &icon) && !icon.pixels);
+   ent_icon_ok = true;
+   ent_icon_val.pixels = NULL;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.pixels = ent_icon_pixels;
+   ent_icon_val.width  = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.width  = 2;
+   ent_icon_val.height = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.height = 2;
+   ent_icon_val.frames = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.frames = 1;
+   assert(save_items_entry_icon(0, 1, &icon) && icon.pixels == ent_icon_pixels);
+   assert(ent_icon_calls == 6);
+
+   assert(save_items_entry_remove(0, 0) == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_remove_calls == 0);
+
+   /* Read-only instance refuses remove without asking core. */
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_remove_calls == 0);
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* Normal removal calls core and invalidates entries_valid without ENTRIES_CHANGED. */
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_remove_calls == 1 && !strcmp(ent_removed, "h1"));
+   assert(!cur()->items[0].entries_valid);
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_REFUSED);
+   assert(!save_items_entry_icon(0, 1, &icon));
+   assert(ent_remove_calls == 1 && ent_icon_calls == 6);
+
+   /* 6. Export: refusals, multi-file >64 KiB + PENDING yield, transfer_end result,
+    *    filename sanitization, step error. */
+   ent_start(true);
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* stale list */
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED);
+   assert(save_items_export(2, 0, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED); /* left_out */
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "bad", ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(save_items_export(0, 0, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PROTECTED);
+   ent_begin_custom = true;
+   ent_begin_ret    = NULL;
+   ent_begin_why    = RETRO_SAVE_RESULT_REFUSED;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   ent_begin_why    = RETRO_SAVE_RESULT_DONE;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_why    = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_custom = false;
+
+   /* Multi-file > 64 KiB export with a 0-byte PENDING stall. */
+   big_a = (unsigned char*)malloc(70000);
+   big_b = (unsigned char*)malloc(64);
+   assert(big_a && big_b);
+   for (k = 0; k < 70000; k++)
+      big_a[k] = (unsigned char)(k * 37u + 1u);
+   for (k = 0; k < 64; k++)
+      big_b[k] = (unsigned char)(0xa0u + k);
+   ent_export_count   = 2;
+   ent_export_data[0] = big_a;
+   ent_export_size[0] = 70000;
+   ent_export_data[1] = big_b;
+   ent_export_size[1] = 64;
+   strlcpy(ent_export_names[0], "sub/dir/slot.gci", sizeof(ent_export_names[0]));
+   strlcpy(ent_export_names[1], "bad:name*.gci", sizeof(ent_export_names[1]));
+   ent_export_chunk   = 40000;
+   ent_stall_steps    = 1;
+   ent_end_answer     = RETRO_SAVE_RESULT_DONE;
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* busy */
+   assert(ent_xfer_calls == 1);
+   ent_xfer_calls = 0;
+
+   /* Step 1 starts file 0, step 2 hits 0-byte stall and returns false to yield. */
+   assert(save_items_transfer_step());
+   assert(!save_items_transfer_step());
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && !strcmp(ent_xfer_id, "box"));
+   assert(ent_xfer_kind == SAVE_ITEMS_EXPORT);
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 2);
+   assert(ent_end_calls == 1 && ent_end_commit);
+   assert(!strcmp(ent_xfer_name[0], "slot.gci"));
+   assert(!strcmp(ent_xfer_name[1], "badname.gci"));
+   assert(ent_xfer_size[0] == 70000 && !memcmp(ent_xfer_data[0], big_a, 70000));
+   assert(ent_xfer_size[1] == 64 && !memcmp(ent_xfer_data[1], big_b, 64));
+
+   /* Filename sanitization fallback cases and transfer_end(true) answer propagation. */
+   ent_export_count   = 5;
+   for (k = 0; k < 5; k++)
+   {
+      ent_export_data[k] = big_b;
+      ent_export_size[k] = 4;
+   }
+   strlcpy(ent_export_names[0], "", sizeof(ent_export_names[0]));
+   strlcpy(ent_export_names[1], ".", sizeof(ent_export_names[1]));
+   strlcpy(ent_export_names[2], "..", sizeof(ent_export_names[2]));
+   strlcpy(ent_export_names[3], "slot.", sizeof(ent_export_names[3]));
+   strlcpy(ent_export_names[4], "slot ", sizeof(ent_export_names[4]));
+   ent_end_answer = RETRO_SAVE_RESULT_FAILED;
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_xfer_files == 0 && ent_end_commit);
+
+   ent_end_answer = RETRO_SAVE_RESULT_DONE;
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 5);
+   assert(!strcmp(ent_xfer_name[0], "0.bin"));
+   assert(!strcmp(ent_xfer_name[1], "1.bin"));
+   assert(!strcmp(ent_xfer_name[2], "2.bin"));
+   assert(!strcmp(ent_xfer_name[3], "3.bin"));
+   assert(!strcmp(ent_xfer_name[4], "4.bin"));
+
+   /* Export step error calls transfer_end(op, false) and reports error. */
+   ent_export_count = 1;
+   ent_step_answer  = RETRO_SAVE_RESULT_PROTECTED;
+   ent_xfer_calls   = 0;
+   ent_end_calls    = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_PROTECTED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   ent_step_answer = RETRO_SAVE_RESULT_DONE;
+
+   /* SAVE_ITEMS_TRANSFER_MAX_FILES: 4096 files allowed, 4097th fails. */
+   ent_export_count   = SAVE_ITEMS_TRANSFER_MAX_FILES;
+   ent_export_data[0] = big_b;
+   ent_export_size[0] = 1;
+   strlcpy(ent_export_names[0], "f0.bin", sizeof(ent_export_names[0]));
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_DONE);
+   assert(ent_xfer_files == SAVE_ITEMS_TRANSFER_MAX_FILES);
+   assert(ent_end_calls == 1 && ent_end_commit);
+
+   ent_export_count   = SAVE_ITEMS_TRANSFER_MAX_FILES + 1;
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   ent_export_count   = 2;
+
+   /* 7. Import: input validation, read_only, in_archive, begin refusals,
+    *    chunked + 0-byte + PENDING on len==0, early DONE -> BAD_FORMAT,
+    *    NAME_EXISTS / DONE propagation. */
+   ent_start(true);
+   imp_buf0 = (unsigned char*)malloc(70000);
+   imp_buf1 = (unsigned char*)malloc(70000);
+   assert(imp_buf0 && imp_buf1);
+   ent_import_got[0] = imp_buf0;
+   ent_import_cap[0] = 70000;
+   ent_import_got[1] = imp_buf1;
+   ent_import_cap[1] = 70000;
+
+   imp_files[0].name = (char*)"big.vms";
+   imp_files[0].data = big_a;
+   imp_files[0].size = 70000;
+   imp_files[1].name = (char*)"empty.vmi";
+   imp_files[1].data = NULL;
+   imp_files[1].size = 0;
+
+   /* read_only refuses import without asking core. */
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_begin_calls == 0);
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* Bad file arguments refused without calling core. */
+   assert(save_items_import(2, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(save_items_import(0, "vms+vmi", "Copy", NULL, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 0, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].name = (char*)"";
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].name = (char*)"empty.vmi";
+   imp_files[1].size = 4;
+   imp_files[1].data = NULL;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].size = 0;
+   assert(ent_begin_calls == 0);
+
+   /* import_begin refusal reasons. */
+   ent_begin_custom = true;
+   ent_begin_ret    = NULL;
+   ent_begin_why    = RETRO_SAVE_RESULT_NO_SPACE;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_NO_SPACE);
+   ent_begin_why    = RETRO_SAVE_RESULT_UNSUPPORTED;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   ent_begin_why    = RETRO_SAVE_RESULT_REFUSED;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   ent_begin_why    = RETRO_SAVE_RESULT_DONE;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_custom = false;
+
+   /* Chunked >64 KiB import + 0-byte file + PENDING on len==0 end-mark. */
+   ent_import_end_pending = 2;
+   ent_import_marks       = 0;
+   ent_xfer_calls         = 0;
+   ent_end_calls          = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* busy */
+   ent_xfer_calls = 0;
+   /* Pass 1 stops when len==0 end-mark returns PENDING. */
+   ent_run_steps();
+   assert(ent_xfer_calls == 0 && ent_import_end_pending == 1);
+   /* Pass 2 gets PENDING once more and yields. */
+   assert(!save_items_transfer_step());
+   assert(ent_xfer_calls == 0 && ent_import_end_pending == 0);
+   /* Pass 3 finishes file 0 + 0-byte file 1 and commits. */
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_kind == SAVE_ITEMS_IMPORT);
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE);
+   assert(ent_import_files == 2 && ent_import_len[0] == 70000);
+   assert(!memcmp(ent_import_got[0], big_a, 70000) && ent_import_len[1] == 0);
+   assert(ent_import_marks == 4 && ent_end_calls == 1 && ent_end_commit);
+
+   /* Early DONE with bytes remaining -> BAD_FORMAT + transfer_end(op, false). */
+   ent_import_early_done = 1;
+   ent_xfer_calls        = 0;
+   ent_end_calls         = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_BAD_FORMAT);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+
+   /* transfer_end(op, true) returning NAME_EXISTS propagates to done. */
+   ent_end_answer = RETRO_SAVE_RESULT_NAME_EXISTS;
+   ent_xfer_calls = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_NAME_EXISTS && ent_end_commit);
+   ent_end_answer = RETRO_SAVE_RESULT_DONE;
+
+   /* IN_CONTENT inside an archive refuses import; save_items_in_archive() check. */
+   ent_start(true);
+   ent_items[0].storage = RETRO_SAVE_STORAGE_IN_CONTENT;
+   ent_items[0].root    = RETRO_SAVE_ROOT_CONTENT_FILE;
+   p                    = plain_paths();
+   p.content            = "/roms/pack.zip#game.gb";
+   iface_of(&iface, ent_items, 3);
+   iface.entries = &ent_iface;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!save_items_in_archive(NULL));
+   assert(save_items_in_archive(&cur()->items[0]));
+   assert(!save_items_in_archive(&cur()->items[1]));
+   ent_begin_calls = 0;
+   ent_xfer_calls  = 0;
+   assert(save_items_import(0, "gb", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_begin_calls == 0 && ent_xfer_calls == 1);
+   p.content = "/roms/game.gb";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!save_items_in_archive(&cur()->items[0]));
+
+   /* 8. Abort vs Clear. */
+   ent_start(true);
+   ent_xfer_calls = 0;
+   ent_end_calls  = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_transfer_step());
+   save_items_transfer_abort();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   assert(!save_items_state_get_ptr()->transfer);
+
+   ent_xfer_calls = 0;
+   ent_end_calls  = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   save_items_clear();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 0);
+   assert(!save_items_state_get_ptr()->transfer);
+
+   /* 9. Re-entrancy guard (save_items_st.callback) in all 10 callbacks. */
+   for (k = 1; k <= 10; k++)
+   {
+      ent_start(true);
+      ent_reenter_kind = (int)k;
+      ent_reenter_saw  = true;
+      if (k == 1)
+         save_items_entries_list(0, &e, &n);
+      else if (k >= 2 && k <= 6)
+      {
+         assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+         if (k == 2)
+            save_items_entry_icon(0, 1, &icon);
+         else if (k == 3)
+            save_items_entry_remove(0, 1);
+         else
+         {
+            ent_export_count   = 1;
+            ent_export_data[0] = big_b;
+            ent_export_size[0] = 4;
+            strlcpy(ent_export_names[0], "a.bin", sizeof(ent_export_names[0]));
+            assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+                  == RETRO_SAVE_RESULT_PENDING);
+            if (k != 4)
+               ent_run_steps();
+            else
+               save_items_transfer_abort();
+         }
+      }
+      else
+      {
+         assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1,
+               ent_xfer_done) == RETRO_SAVE_RESULT_PENDING);
+         if (k != 7)
+            ent_run_steps();
+         else
+            save_items_transfer_abort();
+      }
+      assert(!ent_reenter_saw);
+   }
+
+   for (k = 0; k < 8; k++)
+   {
+      free(ent_xfer_data[k]);
+      ent_xfer_data[k] = NULL;
+   }
+   free(big_a);
+   free(big_b);
+   free(imp_buf0);
+   free(imp_buf1);
+   save_items_clear();
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -5056,6 +5987,7 @@ int main(void)
    test_redirect();
    test_redirect_basename_collision();
    test_compare();
+   test_entries();
    printf("save_items_test: OK\n");
    return 0;
 }

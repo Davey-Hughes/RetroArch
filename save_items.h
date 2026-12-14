@@ -55,7 +55,8 @@ RETRO_BEGIN_DECLS
 #define SAVE_ITEMS_FEATURES ( \
       RETRO_SAVE_FEATURE_LEGACY_LOAD \
     | RETRO_SAVE_FEATURE_REQUESTS \
-    | RETRO_SAVE_FEATURE_EVENTS)
+    | RETRO_SAVE_FEATURE_EVENTS \
+    | RETRO_SAVE_FEATURE_ENTRIES)
 
 /* The smallest retro_save_interface::item_size accepted: version 1's
  * members, which a member appended later leaves where they are. */
@@ -66,6 +67,42 @@ RETRO_BEGIN_DECLS
 #define SAVE_ITEMS_ITEM_MAX_SIZE 4096
 #define SAVE_ITEMS_MAX_ITEMS 4096
 #define SAVE_ITEMS_MAX_SEGMENTS 4096
+
+/* The smallest retro_save_entry_interface::entry_size accepted: version 1's
+ * members, which a member appended later leaves where they are. */
+#define SAVE_ITEMS_ENTRY_MIN_SIZE (offsetof(struct retro_save_entry, \
+      num_files) + sizeof(((struct retro_save_entry*)0)->num_files))
+#define SAVE_ITEMS_ENTRY_MAX_SIZE 4096
+#define SAVE_ITEMS_MAX_ENTRIES 65536
+/* Bytes one transfer step asks the core for or hands it. */
+#define SAVE_ITEMS_TRANSFER_CHUNK 65536
+/* An exported file larger than this ends its export. */
+#define SAVE_ITEMS_TRANSFER_MAX ((size_t)256 << 20)
+#define SAVE_ITEMS_TRANSFER_MAX_FILES 4096
+
+struct save_items_transfer;
+
+/* One file of an entry export or import. */
+typedef struct save_items_file
+{
+   /* A file name without directories. */
+   char *name;
+   void *data;
+   size_t size;
+} save_items_file_t;
+
+enum save_items_transfer_kind
+{
+   SAVE_ITEMS_EXPORT = 0,
+   SAVE_ITEMS_IMPORT
+};
+
+/* Told once when a transfer ends: @result is enum retro_save_result.
+ * An export that ends RETRO_SAVE_RESULT_DONE hands over its files,
+ * which are freed when this returns. */
+typedef void (*save_items_transfer_done_t)(const char *id,
+      unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files);
 
 typedef void (*save_items_done_t)(const char *id, unsigned op,
       unsigned result, void *user);
@@ -92,12 +129,15 @@ typedef struct save_item
    /* In-flight request callback and user pointer. */
    save_items_done_t request_done;
    void *request_user;
+   /* The core's last entry list, copied; strings belong to the set. */
+   struct retro_save_entry *entries;
    /* Index of the same id in the set this one replaced. */
    unsigned prev;
    /* Index of the same id in the set that replaced this one. */
    unsigned next;
    /* In-flight request op (enum retro_save_op), or SAVE_ITEMS_NONE. */
    unsigned request_op;
+   unsigned num_entries;
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
@@ -106,6 +146,8 @@ typedef struct save_item
    /* Refused, failed, or saves_off warning already delivered once this
     * session for this id + path. */
    bool redirect_warned;
+   /* entries is the core's current list: no ENTRIES_CHANGED since. */
+   bool entries_valid;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
@@ -187,6 +229,8 @@ typedef struct save_items_state
    char *save_dir;
    /* Netplay session redirect target directory, tidied; NULL when none. */
    char *redirect_dir;
+   /* The entry export or import in flight; NULL when none. */
+   struct save_items_transfer *transfer;
    /* The blob_size, blob_save, get_generation, can_snapshot, request,
     * get_result, redirect or frontend_event call in progress, by name;
     * NULL when none. */
@@ -357,6 +401,50 @@ unsigned save_items_request(unsigned i, unsigned op,
 /* Polls get_result(i, op) once for each in-flight PENDING request.
  * O(1) early-out when save_items_st.requests == 0. Main thread only. */
 void save_items_poll(void);
+
+/* Whether the core negotiated RETRO_SAVE_FEATURE_ENTRIES and
+ * registered an entry interface. */
+bool save_items_can_entries(void);
+
+/* Whether @it is the content file itself, loaded from inside an
+ * archive: described only, as the extracted copy is discarded. */
+bool save_items_in_archive(const save_item_t *it);
+
+/* The entries of @item: RETRO_SAVE_RESULT_DONE with the frontend's
+ * copy of the core's list, asked again only after ENTRIES_CHANGED.
+ * The copy lasts until a call that asks again, the item leaving the
+ * set, or save_items_clear(). PENDING: ask again later. */
+unsigned save_items_entries_list(unsigned item,
+      const struct retro_save_entry **entries, unsigned *count);
+
+/* The icon of entry @entry of that list; its pixels are the core's
+ * until the next call or ENTRIES_CHANGED. */
+bool save_items_entry_icon(unsigned item, unsigned entry,
+      struct retro_save_icon *icon);
+
+/* Removes entry @entry. Returns enum retro_save_result; a SYSTEM
+ * entry is refused without asking. */
+unsigned save_items_entry_remove(unsigned item, unsigned entry);
+
+/* Starts exporting entry @entry in @format. Returns PENDING, and
+ * save_items_transfer_step() makes the files @done is told; any other
+ * answer is told to @done now. One transfer at a time. */
+unsigned save_items_export(unsigned item, unsigned entry,
+      const char *format, save_items_transfer_done_t done);
+
+/* Starts importing @files, copied, as one entry in @format. As
+ * save_items_export(). */
+unsigned save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done);
+
+/* One step of the transfer in flight, at most
+ * SAVE_ITEMS_TRANSFER_CHUNK bytes. True while more is ready now. */
+bool save_items_transfer_step(void);
+
+/* Ends the transfer in flight uncommitted and tells it FAILED. Called
+ * before retro_unload_game(). */
+void save_items_transfer_abort(void);
 
 /* Returns whether item @i has a pending CONTENTS_CHANGED notification. */
 bool save_items_is_changed(unsigned i);

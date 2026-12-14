@@ -73,6 +73,26 @@ typedef struct save_items_check
    bool left;
 } save_items_check_t;
 
+struct save_items_transfer
+{
+   /* The entry interface the transfer began with. */
+   struct retro_save_entry_interface entries;
+   save_items_file_t *files;
+   void *op;
+   char *id;
+   save_items_transfer_done_t done;
+   /* Bytes held for the export file being made. */
+   size_t cap;
+   /* Bytes of the import file handed over. */
+   size_t off;
+   unsigned kind;
+   unsigned num_files;
+   /* The file being made or handed over. */
+   unsigned file;
+   /* That file has been named to the core. */
+   bool started;
+};
+
 save_items_state_t *save_items_state_get_ptr(void)
 {
    return &save_items_st;
@@ -180,6 +200,23 @@ static void save_items_free_item(struct retro_save_item *item)
    free((void*)item->segments);
 }
 
+static void save_items_entries_free(struct retro_save_entry *entries,
+      unsigned n)
+{
+   unsigned i;
+   if (!entries)
+      return;
+   for (i = 0; i < n; i++)
+   {
+      free((void*)entries[i].handle);
+      free((void*)entries[i].title);
+      free((void*)entries[i].detail);
+      free((void*)entries[i].game_id);
+      free((void*)entries[i].version);
+   }
+   free(entries);
+}
+
 static void save_items_set_free(save_items_set_t *set)
 {
    unsigned i;
@@ -188,6 +225,8 @@ static void save_items_set_free(save_items_set_t *set)
    for (i = 0; i < set->num_items; i++)
    {
       save_items_free_item(&set->items[i].item);
+      save_items_entries_free(set->items[i].entries,
+            set->items[i].num_entries);
       free(set->items[i].path);
       free(set->items[i].redirect);
       save_items_strv_free((const char *const *)set->items[i].legacy);
@@ -489,6 +528,43 @@ static bool save_items_check_call(save_items_check_t *c,
       save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
             RETRO_SAVE_FIELD_GET_RESULT, RETRO_SAVE_VERDICT_REFUSED, NULL,
             "NULL: it is required with request");
+   if (iface->entries)
+   {
+      const struct retro_save_entry_interface *e = iface->entries;
+      if (!e->interface_version)
+         save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
+               RETRO_SAVE_FIELD_ENTRIES, RETRO_SAVE_VERDICT_REFUSED,
+               "struct retro_save_entry_interface",
+               "interface_version 0: it is 1 or more");
+      if (     e->entry_size < SAVE_ITEMS_ENTRY_MIN_SIZE
+            || e->entry_size > SAVE_ITEMS_ENTRY_MAX_SIZE)
+         save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
+               RETRO_SAVE_FIELD_ENTRIES, RETRO_SAVE_VERDICT_REFUSED,
+               "struct retro_save_entry_interface",
+               "entry_size %lu: must be %lu..%u",
+               (unsigned long)e->entry_size,
+               (unsigned long)SAVE_ITEMS_ENTRY_MIN_SIZE,
+               SAVE_ITEMS_ENTRY_MAX_SIZE);
+      if (!e->list)
+         save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
+               RETRO_SAVE_FIELD_ENTRIES, RETRO_SAVE_VERDICT_REFUSED,
+               "struct retro_save_entry_interface",
+               "list NULL: entries requires list");
+      if (     e->export_begin
+            && (!e->export_file || !e->export_step || !e->transfer_end))
+         save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
+               RETRO_SAVE_FIELD_ENTRIES, RETRO_SAVE_VERDICT_REFUSED,
+               "struct retro_save_entry_interface",
+               "export_begin without export_file, export_step and "
+               "transfer_end");
+      if (     e->import_begin
+            && (!e->import_file || !e->import_step || !e->transfer_end))
+         save_items_find(c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
+               RETRO_SAVE_FIELD_ENTRIES, RETRO_SAVE_VERDICT_REFUSED,
+               "struct retro_save_entry_interface",
+               "import_begin without import_file, import_step and "
+               "transfer_end");
+   }
    return true;
 }
 
@@ -2028,9 +2104,12 @@ static size_t RETRO_CALLCONV save_items_get_path(unsigned item,
 static void RETRO_CALLCONV save_items_notify(unsigned event, unsigned item)
 {
    save_items_set_t *set = save_items_st.current;
-   if (     event == RETRO_SAVE_EVENT_CONTENTS_CHANGED
-         && set && item < set->num_items && !set->items[item].left_out)
+   if (!set || item >= set->num_items || set->items[item].left_out)
+      return;
+   if (event == RETRO_SAVE_EVENT_CONTENTS_CHANGED)
       set->items[item].changed = true;
+   else if (event == RETRO_SAVE_EVENT_ENTRIES_CHANGED)
+      set->items[item].entries_valid = false;
 }
 
 static void RETRO_CALLCONV save_items_notify_secondary(unsigned event,
@@ -2820,6 +2899,16 @@ bool save_items_register(const struct retro_save_interface *iface,
                      set->items[i].tail_size = 0;
                   }
                }
+               if (set->iface.entries)
+               {
+                  /* Handles last until ENTRIES_CHANGED, not a SET. */
+                  set->items[i].entries       = cur->items[j].entries;
+                  set->items[i].num_entries   = cur->items[j].num_entries;
+                  set->items[i].entries_valid = cur->items[j].entries_valid;
+                  cur->items[j].entries       = NULL;
+                  cur->items[j].num_entries   = 0;
+                  cur->items[j].entries_valid = false;
+               }
                break;
             }
 
@@ -3088,6 +3177,8 @@ void save_items_loading(void)
    save_items_st.unloading = false;
 }
 
+static void save_items_transfer_finish(unsigned result, bool tell_core);
+
 void save_items_clear(void)
 {
    save_items_set_t *cur = save_items_st.current;
@@ -3130,6 +3221,8 @@ void save_items_clear(void)
       save_items_fail_requests(cur);
       save_items_set_free(cur);
    }
+   /* Past retro_unload_game(): nothing more is asked of the core. */
+   save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, false);
 }
 
 unsigned save_items_find_id(const char *id)
@@ -3966,3 +4059,535 @@ bool save_items_core_written_file(const char *path)
    return save_items_live(path, true, true);
 }
 
+bool save_items_can_entries(void)
+{
+   return save_items_st.current
+      && save_items_st.current->iface.entries
+      && (save_items_st.features & RETRO_SAVE_FEATURE_ENTRIES) != 0;
+}
+
+bool save_items_in_archive(const save_item_t *it)
+{
+   return it && it->item.storage == RETRO_SAVE_STORAGE_IN_CONTENT
+      && it->path
+      && path_contains_compressed_file(it->path);
+}
+
+/* Entry @i of the core's array, read at its stride, strings copied. */
+static bool save_items_entry_copy(struct retro_save_entry *dst,
+      const struct retro_save_entry *list, size_t stride, unsigned i)
+{
+   bool ok     = true;
+   size_t size = stride < sizeof(*dst) ? stride : sizeof(*dst);
+   memset(dst, 0, sizeof(*dst));
+   memcpy(dst, (const unsigned char*)list + (size_t)i * stride, size);
+   dst->handle  = save_items_strdup(dst->handle,  &ok);
+   dst->title   = save_items_strdup(dst->title,   &ok);
+   dst->detail  = save_items_strdup(dst->detail,  &ok);
+   dst->game_id = save_items_strdup(dst->game_id, &ok);
+   dst->version = save_items_strdup(dst->version, &ok);
+   if (!dst->num_files)
+      dst->num_files = 1;
+   return ok;
+}
+
+unsigned save_items_entries_list(unsigned item,
+      const struct retro_save_entry **entries, unsigned *count)
+{
+   unsigned i;
+   unsigned n                           = 0;
+   const struct retro_save_entry *list  = NULL;
+   struct retro_save_entry *copy        = NULL;
+   save_items_set_t *set                = save_items_st.current;
+   save_item_t *it;
+
+   if (entries)
+      *entries = NULL;
+   if (count)
+      *count   = 0;
+   if (!entries || !count)
+      return RETRO_SAVE_RESULT_FAILED;
+   if (     !save_items_can_entries() || item >= set->num_items
+         || set->items[item].left_out)
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   it = &set->items[item];
+   if (!it->entries_valid)
+   {
+      const char *was        = save_items_st.callback;
+      unsigned result;
+      save_items_st.callback = "entries.list";
+      result                 = set->entries.list(item, &list, &n);
+      save_items_st.callback = was;
+      /* A registration inside list() replaced the set. */
+      if (set != save_items_st.current)
+         return RETRO_SAVE_RESULT_PENDING;
+      if (result != RETRO_SAVE_RESULT_DONE)
+         return result;
+      if (     n > SAVE_ITEMS_MAX_ENTRIES
+            || (n && (!list || !(copy = (struct retro_save_entry*)
+                     calloc(n, sizeof(*copy))))))
+         return RETRO_SAVE_RESULT_FAILED;
+      for (i = 0; i < n; i++)
+      {
+         if (!save_items_entry_copy(&copy[i], list,
+                  set->entries.entry_size, i))
+            break;
+         if (!copy[i].handle)
+         {
+            RARCH_ERR("[SRAM] Entries of \"%s\" refused: "
+                  "an entry has no handle.\n", it->item.id);
+            break;
+         }
+      }
+      if (i < n)
+      {
+         save_items_entries_free(copy, n);
+         return RETRO_SAVE_RESULT_FAILED;
+      }
+      save_items_entries_free(it->entries, it->num_entries);
+      it->entries       = copy;
+      it->num_entries   = n;
+      it->entries_valid = true;
+   }
+   *entries = it->entries;
+   *count   = it->num_entries;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+/* Entry @entry of @item's list while its handles last, else NULL. */
+static const struct retro_save_entry *save_items_entry(unsigned item,
+      unsigned entry)
+{
+   const save_items_set_t *set = save_items_st.current;
+   if (     !save_items_can_entries()
+         || item >= set->num_items
+         || set->items[item].left_out
+         || !set->items[item].entries_valid
+         || entry >= set->items[item].num_entries)
+      return NULL;
+   return &set->items[item].entries[entry];
+}
+
+bool save_items_entry_icon(unsigned item, unsigned entry,
+      struct retro_save_icon *icon)
+{
+   const struct retro_save_entry *e;
+   const save_items_set_t *set;
+   const char *was;
+   bool ok;
+   if (!icon)
+      return false;
+   memset(icon, 0, sizeof(*icon));
+   e   = save_items_entry(item, entry);
+   set = save_items_st.current;
+   if (!e || !set->entries.get_icon)
+      return false;
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.get_icon";
+   ok                     = set->entries.get_icon(item, e->handle, icon);
+   save_items_st.callback = was;
+   if (!ok || !icon->pixels || !icon->width || !icon->height || !icon->frames)
+   {
+      memset(icon, 0, sizeof(*icon));
+      return false;
+   }
+   return true;
+}
+
+unsigned save_items_entry_remove(unsigned item, unsigned entry)
+{
+   unsigned k, result;
+   char *id;
+   const char *was;
+   save_items_set_t *set            = save_items_st.current;
+   const struct retro_save_entry *e = save_items_entry(item, entry);
+
+   if (     !save_items_can_entries() || item >= set->num_items
+         || set->items[item].left_out || !set->entries.remove)
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   if (     save_items_st.read_only
+         || !e || e->kind == RETRO_SAVE_ENTRY_KIND_SYSTEM)
+      return RETRO_SAVE_RESULT_REFUSED;
+   if (!(id = strdup(set->items[item].item.id)))
+      return RETRO_SAVE_RESULT_FAILED;
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.remove";
+   result                 = set->entries.remove(item, e->handle);
+   save_items_st.callback = was;
+   /* The copy's handles may be gone either way. */
+   if ((k = save_items_find_id(id)) != SAVE_ITEMS_NONE)
+      save_items_st.current->items[k].entries_valid = false;
+   free(id);
+   return result;
+}
+
+static void save_items_files_free(save_items_file_t *files, unsigned n)
+{
+   unsigned i;
+   if (!files)
+      return;
+   for (i = 0; i < n; i++)
+   {
+      free(files[i].name);
+      free(files[i].data);
+   }
+   free(files);
+}
+
+static struct save_items_transfer *save_items_transfer_new(
+      const save_items_set_t *set, unsigned item, unsigned kind,
+      save_items_transfer_done_t done)
+{
+   struct save_items_transfer *t = (struct save_items_transfer*)
+      calloc(1, sizeof(*t));
+   if (!t)
+      return NULL;
+   if (!(t->id = strdup(set->items[item].item.id)))
+   {
+      free(t);
+      return NULL;
+   }
+   t->entries = set->entries;
+   t->kind    = kind;
+   t->done    = done;
+   return t;
+}
+
+static void save_items_transfer_free(struct save_items_transfer *t)
+{
+   save_items_files_free(t->files, t->num_files);
+   free(t->id);
+   free(t);
+}
+
+/* A *_begin() refusal; DONE or PENDING with no handle is none. */
+static unsigned save_items_begin_refused(unsigned why)
+{
+   if (why == RETRO_SAVE_RESULT_DONE || why == RETRO_SAVE_RESULT_PENDING)
+      return RETRO_SAVE_RESULT_FAILED;
+   return why;
+}
+
+/* An answer given before the transfer started, told at once. */
+static unsigned save_items_transfer_refused(struct save_items_transfer *t,
+      const char *id, unsigned kind, unsigned result,
+      save_items_transfer_done_t done)
+{
+   if (done)
+      done(t ? t->id : id, kind, result, NULL, 0);
+   if (t)
+      save_items_transfer_free(t);
+   return result;
+}
+
+/* Ends the transfer in flight: committed through transfer_end() when
+ * @result is DONE, whose answer is then the result. */
+static void save_items_transfer_finish(unsigned result, bool tell_core)
+{
+   bool files;
+   struct save_items_transfer *t = save_items_st.transfer;
+   if (!t)
+      return;
+   save_items_st.transfer = NULL;
+   if (tell_core)
+   {
+      const char *was        = save_items_st.callback;
+      unsigned end;
+      save_items_st.callback = "entries.transfer_end";
+      end                    = t->entries.transfer_end(t->op,
+            result == RETRO_SAVE_RESULT_DONE);
+      save_items_st.callback = was;
+      if (result == RETRO_SAVE_RESULT_DONE)
+         result = end;
+   }
+   files = t->kind == SAVE_ITEMS_EXPORT && result == RETRO_SAVE_RESULT_DONE;
+   if (t->done)
+      t->done(t->id, t->kind, result, files ? t->files : NULL,
+            files ? t->num_files : 0);
+   save_items_transfer_free(t);
+}
+
+unsigned save_items_export(unsigned item, unsigned entry,
+      const char *format, save_items_transfer_done_t done)
+{
+   unsigned why                     = RETRO_SAVE_RESULT_REFUSED;
+   const char *was;
+   struct save_items_transfer *t    = NULL;
+   save_items_set_t *set            = save_items_st.current;
+   const struct retro_save_entry *e = save_items_entry(item, entry);
+   const char *id                   = (set && item < set->num_items)
+      ? set->items[item].item.id : NULL;
+
+   if (     !save_items_can_entries() || item >= set->num_items
+         || set->items[item].left_out || !set->entries.export_begin)
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_EXPORT,
+            RETRO_SAVE_RESULT_UNSUPPORTED, done);
+   if (save_items_st.transfer || !e)
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_EXPORT,
+            RETRO_SAVE_RESULT_REFUSED, done);
+   if (!(t = save_items_transfer_new(set, item, SAVE_ITEMS_EXPORT, done)))
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_EXPORT,
+            RETRO_SAVE_RESULT_FAILED, done);
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.export_begin";
+   t->op                  = set->entries.export_begin(item, e->handle,
+         format, &why);
+   save_items_st.callback = was;
+   if (!t->op)
+      return save_items_transfer_refused(t, NULL, SAVE_ITEMS_EXPORT,
+            save_items_begin_refused(why), done);
+   save_items_st.transfer = t;
+   return RETRO_SAVE_RESULT_PENDING;
+}
+
+unsigned save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done)
+{
+   unsigned i;
+   unsigned why                  = RETRO_SAVE_RESULT_REFUSED;
+   const char *was;
+   struct save_items_transfer *t = NULL;
+   save_items_set_t *set         = save_items_st.current;
+   const char *id                = (set && item < set->num_items)
+      ? set->items[item].item.id : NULL;
+
+   if (     !save_items_can_entries()
+         || item >= set->num_items
+         || set->items[item].left_out
+         || !set->entries.import_begin)
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_IMPORT,
+            RETRO_SAVE_RESULT_UNSUPPORTED, done);
+   /* An import into an extracted copy would be lost at close. */
+   if (     save_items_st.read_only
+         || save_items_st.transfer
+         || !files || !num_files
+         || num_files > SAVE_ITEMS_TRANSFER_MAX_FILES
+         || save_items_in_archive(&set->items[item]))
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_IMPORT,
+            RETRO_SAVE_RESULT_REFUSED, done);
+   for (i = 0; i < num_files; i++)
+      if (     string_is_empty(files[i].name)
+            || (files[i].size && !files[i].data)
+            || files[i].size > SAVE_ITEMS_TRANSFER_MAX)
+         return save_items_transfer_refused(NULL, id, SAVE_ITEMS_IMPORT,
+               RETRO_SAVE_RESULT_REFUSED, done);
+   if (     !(t = save_items_transfer_new(set, item, SAVE_ITEMS_IMPORT,
+               done))
+         || !(t->files = (save_items_file_t*)calloc(num_files,
+               sizeof(*t->files))))
+      return save_items_transfer_refused(t, id, SAVE_ITEMS_IMPORT,
+            RETRO_SAVE_RESULT_FAILED, done);
+   t->num_files = num_files;
+   for (i = 0; i < num_files; i++)
+   {
+      save_items_file_t *f = &t->files[i];
+      if (!(f->name = strdup(files[i].name)))
+         break;
+      if (files[i].size)
+      {
+         if (!(f->data = malloc(files[i].size)))
+            break;
+         memcpy(f->data, files[i].data, files[i].size);
+         f->size = files[i].size;
+      }
+   }
+   if (i < num_files)
+      return save_items_transfer_refused(t, NULL, SAVE_ITEMS_IMPORT,
+            RETRO_SAVE_RESULT_FAILED, done);
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.import_begin";
+   t->op                  = set->entries.import_begin(item, format,
+         name_hint, &why);
+   save_items_st.callback = was;
+   if (!t->op)
+      return save_items_transfer_refused(t, NULL, SAVE_ITEMS_IMPORT,
+            save_items_begin_refused(why), done);
+   save_items_st.transfer = t;
+   return RETRO_SAVE_RESULT_PENDING;
+}
+
+/* The core's name for an export file without directories or unsafe
+ * characters; "<file>.bin" when nothing is left. */
+static char *save_items_file_name(const char *suggested, unsigned file)
+{
+   char fallback[32];
+   const char *base = suggested ? path_basename_nocompression(suggested) : "";
+   char *name       = *base ? sanitize_path_part(base, strlen(base)) : NULL;
+   if (     name && *name
+         && !string_is_equal(name, ".") && !string_is_equal(name, "..")
+         && !save_items_part_end_dropped(name))
+      return name;
+   free(name);
+   snprintf(fallback, sizeof(fallback), "%u.bin", file);
+   return strdup(fallback);
+}
+
+static bool save_items_export_step(struct save_items_transfer *t)
+{
+   unsigned result;
+   size_t want;
+   size_t written = 0;
+   const char *was;
+   save_items_file_t *f;
+
+   if (!t->started)
+   {
+      char name[NAME_MAX_LENGTH];
+      save_items_file_t *files;
+      bool has_file;
+      name[0]                = '\0';
+      was                    = save_items_st.callback;
+      save_items_st.callback = "entries.export_file";
+      has_file               = t->entries.export_file(t->op, t->file,
+            name, sizeof(name));
+      save_items_st.callback = was;
+      if (!has_file)
+      {
+         save_items_transfer_finish(t->num_files
+               ? RETRO_SAVE_RESULT_DONE : RETRO_SAVE_RESULT_FAILED, true);
+         return false;
+      }
+      if (t->num_files >= SAVE_ITEMS_TRANSFER_MAX_FILES)
+      {
+         save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+         return false;
+      }
+      name[sizeof(name) - 1] = '\0';
+      if (!(files = (save_items_file_t*)realloc(t->files,
+            (t->num_files + 1) * sizeof(*files))))
+      {
+         save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+         return false;
+      }
+      t->files = files;
+      f        = &t->files[t->num_files++];
+      memset(f, 0, sizeof(*f));
+      if (!(f->name = save_items_file_name(name, t->file)))
+      {
+         save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+         return false;
+      }
+      t->cap     = 0;
+      t->started = true;
+      return true;
+   }
+
+   f = &t->files[t->num_files - 1];
+   if (     t->cap - f->size < SAVE_ITEMS_TRANSFER_CHUNK
+         && t->cap < SAVE_ITEMS_TRANSFER_MAX)
+   {
+      void *data;
+      size_t cap = t->cap ? t->cap * 2 : SAVE_ITEMS_TRANSFER_CHUNK;
+      if (cap > SAVE_ITEMS_TRANSFER_MAX || cap < t->cap)
+         cap = SAVE_ITEMS_TRANSFER_MAX;
+      if (!(data = realloc(f->data, cap)))
+      {
+         save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+         return false;
+      }
+      f->data = data;
+      t->cap  = cap;
+   }
+   want = t->cap - f->size;
+   if (want > SAVE_ITEMS_TRANSFER_CHUNK)
+      want = SAVE_ITEMS_TRANSFER_CHUNK;
+   if (!want)
+   {
+      save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+      return false;
+   }
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.export_step";
+   result                 = t->entries.export_step(t->op,
+         (unsigned char*)f->data + f->size, want, &written);
+   save_items_st.callback = was;
+   if (written > want)
+      written = want;
+   f->size += written;
+   if (result == RETRO_SAVE_RESULT_DONE)
+   {
+      t->file++;
+      t->started = false;
+      return true;
+   }
+   if (result == RETRO_SAVE_RESULT_PENDING)
+      return written != 0;
+   save_items_transfer_finish(result, true);
+   return false;
+}
+
+/* PENDING means call again; DONE means the core has the whole file,
+ * at the latest in answer to the end mark, a call with no bytes. */
+static bool save_items_import_step(struct save_items_transfer *t)
+{
+   size_t n;
+   unsigned result;
+   const char *was;
+   save_items_file_t *f;
+
+   if (t->file >= t->num_files)
+   {
+      save_items_transfer_finish(RETRO_SAVE_RESULT_DONE, true);
+      return false;
+   }
+   f = &t->files[t->file];
+   if (!t->started)
+   {
+      was                    = save_items_st.callback;
+      save_items_st.callback = "entries.import_file";
+      result                 = t->entries.import_file(t->op, t->file,
+            f->name);
+      save_items_st.callback = was;
+      t->started             = true;
+      t->off                 = 0;
+      if (     result != RETRO_SAVE_RESULT_DONE
+            && result != RETRO_SAVE_RESULT_PENDING)
+      {
+         save_items_transfer_finish(result, true);
+         return false;
+      }
+      return true;
+   }
+   n = f->size - t->off;
+   if (n > SAVE_ITEMS_TRANSFER_CHUNK)
+      n = SAVE_ITEMS_TRANSFER_CHUNK;
+   was                    = save_items_st.callback;
+   save_items_st.callback = "entries.import_step";
+   result                 = t->entries.import_step(t->op,
+         n ? (const unsigned char*)f->data + t->off : NULL, n);
+   save_items_st.callback = was;
+   t->off += n;
+   if (     result != RETRO_SAVE_RESULT_DONE
+         && result != RETRO_SAVE_RESULT_PENDING)
+   {
+      save_items_transfer_finish(result, true);
+      return false;
+   }
+   /* Still at work after the end mark: ask again next pass. */
+   if (result == RETRO_SAVE_RESULT_PENDING)
+      return n != 0;
+   if (t->off < f->size)
+   {
+      save_items_transfer_finish(RETRO_SAVE_RESULT_BAD_FORMAT, true);
+      return false;
+   }
+   t->file++;
+   t->started = false;
+   return true;
+}
+
+bool save_items_transfer_step(void)
+{
+   struct save_items_transfer *t = save_items_st.transfer;
+   if (!t)
+      return false;
+   if (t->kind == SAVE_ITEMS_EXPORT)
+      return save_items_export_step(t);
+   return save_items_import_step(t);
+}
+
+void save_items_transfer_abort(void)
+{
+   save_items_transfer_finish(RETRO_SAVE_RESULT_FAILED, true);
+}
