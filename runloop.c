@@ -9593,6 +9593,7 @@ unsigned runloop_save_items_import(unsigned item, const char *format,
    if (     runloop_state.save_load_hold
          || runloop_state.content_closing
          || runloop_state.content_switching
+         || content_load_state_holds_frames()
          || save_find_use_running())
       refused = true;
 

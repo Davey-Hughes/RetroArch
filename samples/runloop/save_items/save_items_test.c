@@ -5659,8 +5659,8 @@ static void test_entries(void)
    assert(ent_xfer_size[1] == 64 && !memcmp(ent_xfer_data[1], big_b, 64));
 
    /* Filename sanitization fallback cases and transfer_end(true) answer propagation. */
-   ent_export_count   = 5;
-   for (k = 0; k < 5; k++)
+   ent_export_count   = 7;
+   for (k = 0; k < 7; k++)
    {
       ent_export_data[k] = big_b;
       ent_export_size[k] = 4;
@@ -5670,6 +5670,8 @@ static void test_entries(void)
    strlcpy(ent_export_names[2], "..", sizeof(ent_export_names[2]));
    strlcpy(ent_export_names[3], "slot.", sizeof(ent_export_names[3]));
    strlcpy(ent_export_names[4], "slot ", sizeof(ent_export_names[4]));
+   strlcpy(ent_export_names[5], "sub\\dir\\", sizeof(ent_export_names[5]));
+   strlcpy(ent_export_names[6], "sub\\dir\\slot.gci", sizeof(ent_export_names[6]));
    ent_end_answer = RETRO_SAVE_RESULT_FAILED;
    ent_xfer_calls = 0;
    assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
@@ -5683,12 +5685,14 @@ static void test_entries(void)
    assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
          == RETRO_SAVE_RESULT_PENDING);
    ent_run_steps();
-   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 5);
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 7);
    assert(!strcmp(ent_xfer_name[0], "0.bin"));
    assert(!strcmp(ent_xfer_name[1], "1.bin"));
    assert(!strcmp(ent_xfer_name[2], "2.bin"));
    assert(!strcmp(ent_xfer_name[3], "3.bin"));
    assert(!strcmp(ent_xfer_name[4], "4.bin"));
+   assert(!strcmp(ent_xfer_name[5], "5.bin"));
+   assert(!strcmp(ent_xfer_name[6], "slot.gci"));
 
    /* Export step error calls transfer_end(op, false) and reports error. */
    ent_export_count = 1;

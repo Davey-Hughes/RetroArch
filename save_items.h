@@ -232,8 +232,8 @@ typedef struct save_items_state
    /* The entry export or import in flight; NULL when none. */
    struct save_items_transfer *transfer;
    /* The blob_size, blob_save, get_generation, can_snapshot, request,
-    * get_result, redirect or frontend_event call in progress, by name;
-    * NULL when none. */
+    * get_result, redirect, frontend_event or entries.* call in progress,
+    * by name; NULL when none. */
    const char *callback;
    /* The newest event raised inside one of those calls, reported by
     * save_items_ran() */

@@ -4413,7 +4413,12 @@ static char *save_items_file_name(const char *suggested, unsigned file)
 {
    char fallback[32];
    const char *base = suggested ? path_basename_nocompression(suggested) : "";
-   char *name       = *base ? sanitize_path_part(base, strlen(base)) : NULL;
+   const char *p;
+   char *name;
+   for (p = base; *p; p++)
+      if (*p == '/' || *p == '\\')
+         base = p + 1;
+   name = *base ? sanitize_path_part(base, strlen(base)) : NULL;
    if (     name && *name
          && !string_is_equal(name, ".") && !string_is_equal(name, "..")
          && !save_items_part_end_dropped(name))
