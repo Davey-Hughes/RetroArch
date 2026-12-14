@@ -146,6 +146,7 @@ const char *save_core_cfile_path(void) { return cfile_path; }
 unsigned save_core_cfile_flushes(void) { return cfile_flushes; }
 unsigned save_core_cfile_reloads(void) { return cfile_reloads; }
 unsigned save_core_cfile_runs(void) { return runs; }
+unsigned save_core_runs(void) { return runs; }
 void save_core_cfile_cfg(int flush_polls, int reload_polls,
       int reload_fail, unsigned ov_byte)
 {
@@ -229,6 +230,340 @@ static unsigned RETRO_CALLCONV item_redirect(unsigned item, const char *path)
    cfile_path[sizeof(cfile_path) - 1] = '\0';
    return RETRO_SAVE_RESULT_DONE;
 }
+
+/* Entry container testing ("entries" mode) */
+#define ENT_MAX_ENTRIES 4
+#define ENT_MAX_FILES   4
+#define ENT_FILE0_SIZE  70000
+#define ENT_FILE1_SIZE  256
+
+struct ent_file
+{
+   char name[64];
+   uint8_t *data;
+   size_t size;
+};
+
+struct ent_record
+{
+   char handle[32];
+   char title[64];
+   struct ent_file files[ENT_MAX_FILES];
+   unsigned num_files;
+};
+
+struct ent_op
+{
+   int is_import;
+   unsigned entry_idx;
+   unsigned cur_file;
+   size_t offset;
+   int stalled;
+   struct ent_record staged;
+   size_t cur_cap;
+};
+
+static struct ent_record ent_records[ENT_MAX_ENTRIES];
+static struct retro_save_entry ent_list_items[ENT_MAX_ENTRIES];
+static unsigned ent_record_count;
+
+static int entries_mode(void)
+{
+   return !strcmp(mode, "entries");
+}
+
+static void ent_record_clear(struct ent_record *r)
+{
+   unsigned i;
+   for (i = 0; i < ENT_MAX_FILES; i++)
+   {
+      free(r->files[i].data);
+      r->files[i].data = NULL;
+      r->files[i].size = 0;
+   }
+   memset(r, 0, sizeof(*r));
+}
+
+static void ent_reset(void)
+{
+   unsigned i;
+   for (i = 0; i < ENT_MAX_ENTRIES; i++)
+      ent_record_clear(&ent_records[i]);
+   memset(ent_list_items, 0, sizeof(ent_list_items));
+   ent_record_count = 0;
+}
+
+static int ent_seed(void)
+{
+   size_t i;
+   struct ent_record *r = &ent_records[0];
+
+   ent_reset();
+   strcpy(r->handle, "e0");
+   strcpy(r->title, "Entry 0");
+   r->num_files = 2;
+
+   strcpy(r->files[0].name, "alpha.bin");
+   r->files[0].size = ENT_FILE0_SIZE;
+   r->files[0].data = (uint8_t*)malloc(ENT_FILE0_SIZE);
+   if (!r->files[0].data)
+   {
+      ent_reset();
+      return 0;
+   }
+   for (i = 0; i < ENT_FILE0_SIZE; i++)
+      r->files[0].data[i] = (uint8_t)((i * 37u + 1u) & 0xffu);
+
+   strcpy(r->files[1].name, "beta.txt");
+   r->files[1].size = ENT_FILE1_SIZE;
+   r->files[1].data = (uint8_t*)malloc(ENT_FILE1_SIZE);
+   if (!r->files[1].data)
+   {
+      ent_reset();
+      return 0;
+   }
+   for (i = 0; i < ENT_FILE1_SIZE; i++)
+      r->files[1].data[i] = (uint8_t)((0xa0u + i) & 0xffu);
+
+   ent_record_count = 1;
+   return 1;
+}
+
+static unsigned RETRO_CALLCONV ent_list(unsigned item,
+      const struct retro_save_entry **out, unsigned *count)
+{
+   unsigned i;
+   if (item != 0 || !entries_mode())
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   memset(ent_list_items, 0, sizeof(ent_list_items));
+   for (i = 0; i < ent_record_count; i++)
+   {
+      unsigned f;
+      uint64_t total = 0;
+      for (f = 0; f < ent_records[i].num_files; f++)
+         total += (uint64_t)ent_records[i].files[f].size;
+      ent_list_items[i].size      = total;
+      ent_list_items[i].flags     = RETRO_SAVE_ENTRY_CURRENT_CONTENT;
+      ent_list_items[i].mtime     = -1;
+      ent_list_items[i].handle    = ent_records[i].handle;
+      ent_list_items[i].title     = ent_records[i].title;
+      ent_list_items[i].version   = "1";
+      ent_list_items[i].kind      = RETRO_SAVE_ENTRY_KIND_MANUAL;
+      ent_list_items[i].verdict   = RETRO_SAVE_ENTRY_VERDICT_LOADABLE;
+      ent_list_items[i].num_files = ent_records[i].num_files;
+   }
+   *out   = ent_list_items;
+   *count = ent_record_count;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static void *RETRO_CALLCONV ent_export_begin(unsigned item,
+      const char *handle, const char *format, unsigned *result)
+{
+   unsigned i;
+   struct ent_op *op;
+   if (item != 0 || !entries_mode() || !format || !*format)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_UNSUPPORTED;
+      return NULL;
+   }
+   for (i = 0; i < ent_record_count; i++)
+      if (handle && !strcmp(handle, ent_records[i].handle))
+         break;
+   if (i >= ent_record_count)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_FAILED;
+      return NULL;
+   }
+   op = (struct ent_op*)calloc(1, sizeof(*op));
+   if (!op)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_FAILED;
+      return NULL;
+   }
+   op->is_import = 0;
+   op->entry_idx = i;
+   log_line("export_begin");
+   return op;
+}
+
+static bool RETRO_CALLCONV ent_export_file(void *op_p, unsigned file,
+      char *name, size_t name_len)
+{
+   struct ent_op *op = (struct ent_op*)op_p;
+   const struct ent_record *r;
+   if (!op || op->is_import || op->entry_idx >= ent_record_count)
+      return false;
+   r = &ent_records[op->entry_idx];
+   if (file >= r->num_files)
+      return false;
+   if (name && name_len)
+   {
+      strncpy(name, r->files[file].name, name_len - 1);
+      name[name_len - 1] = '\0';
+   }
+   op->cur_file = file;
+   op->offset   = 0;
+   return true;
+}
+
+static unsigned RETRO_CALLCONV ent_export_step(void *op_p, void *buf,
+      size_t max_bytes, size_t *written)
+{
+   struct ent_op *op = (struct ent_op*)op_p;
+   const struct ent_file *f;
+   size_t left;
+   size_t n;
+
+   if (written)
+      *written = 0;
+   if (!op || op->is_import || op->entry_idx >= ent_record_count)
+      return RETRO_SAVE_RESULT_FAILED;
+   if (op->cur_file >= ent_records[op->entry_idx].num_files)
+      return RETRO_SAVE_RESULT_FAILED;
+   f = &ent_records[op->entry_idx].files[op->cur_file];
+   if (op->offset > 0 && !op->stalled)
+   {
+      op->stalled = 1;
+      return RETRO_SAVE_RESULT_PENDING;
+   }
+   left = f->size - op->offset;
+   n    = left > max_bytes ? max_bytes : left;
+   if (n && buf && f->data)
+      memcpy(buf, f->data + op->offset, n);
+   op->offset += n;
+   if (written)
+      *written = n;
+   return op->offset < f->size
+      ? RETRO_SAVE_RESULT_PENDING : RETRO_SAVE_RESULT_DONE;
+}
+
+static void *RETRO_CALLCONV ent_import_begin(unsigned item,
+      const char *format, const char *name_hint, unsigned *result)
+{
+   struct ent_op *op;
+   if (item != 0 || !entries_mode() || !format || !*format)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_UNSUPPORTED;
+      return NULL;
+   }
+   if (ent_record_count >= ENT_MAX_ENTRIES)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_NO_SPACE;
+      return NULL;
+   }
+   op = (struct ent_op*)calloc(1, sizeof(*op));
+   if (!op)
+   {
+      if (result)
+         *result = RETRO_SAVE_RESULT_FAILED;
+      return NULL;
+   }
+   op->is_import = 1;
+   snprintf(op->staged.handle, sizeof(op->staged.handle),
+         "e%u", ent_record_count);
+   snprintf(op->staged.title, sizeof(op->staged.title), "%s",
+         (name_hint && *name_hint) ? name_hint : "Imported");
+   log_line("import_begin");
+   return op;
+}
+
+static unsigned RETRO_CALLCONV ent_import_file(void *op_p, unsigned file,
+      const char *name)
+{
+   struct ent_op *op = (struct ent_op*)op_p;
+   struct ent_file *f;
+   if (!op || !op->is_import)
+      return RETRO_SAVE_RESULT_FAILED;
+   if (file >= ENT_MAX_FILES)
+      return RETRO_SAVE_RESULT_NO_SPACE;
+   op->cur_file         = file;
+   op->cur_cap          = 0;
+   f                    = &op->staged.files[file];
+   strncpy(f->name, name ? name : "", sizeof(f->name) - 1);
+   f->name[sizeof(f->name) - 1] = '\0';
+   f->size              = 0;
+   op->staged.num_files = file + 1;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static unsigned RETRO_CALLCONV ent_import_step(void *op_p, const void *buf,
+      size_t len)
+{
+   struct ent_op *op = (struct ent_op*)op_p;
+   struct ent_file *f;
+   if (!op || !op->is_import || op->cur_file >= ENT_MAX_FILES)
+      return RETRO_SAVE_RESULT_FAILED;
+   f = &op->staged.files[op->cur_file];
+   if (!len)
+      return RETRO_SAVE_RESULT_DONE;
+   if (f->size + len > op->cur_cap)
+   {
+      size_t cap   = op->cur_cap ? op->cur_cap * 2 : 65536;
+      uint8_t *mem;
+      while (cap < f->size + len)
+         cap *= 2;
+      mem = (uint8_t*)realloc(f->data, cap);
+      if (!mem)
+         return RETRO_SAVE_RESULT_FAILED;
+      f->data     = mem;
+      op->cur_cap = cap;
+   }
+   memcpy(f->data + f->size, buf, len);
+   f->size += len;
+   return RETRO_SAVE_RESULT_PENDING;
+}
+
+static unsigned RETRO_CALLCONV ent_transfer_end(void *op_p, bool commit)
+{
+   struct ent_op *op = (struct ent_op*)op_p;
+   char line[64];
+   unsigned res = RETRO_SAVE_RESULT_DONE;
+
+   snprintf(line, sizeof(line), "transfer_end %d", commit ? 1 : 0);
+   log_line(line);
+   if (op)
+   {
+      if (op->is_import)
+      {
+         if (commit && ent_record_count < ENT_MAX_ENTRIES)
+         {
+            ent_records[ent_record_count++] = op->staged;
+            memset(&op->staged, 0, sizeof(op->staged));
+            if (front.notify)
+               front.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+         }
+         else
+         {
+            if (commit)
+               res = RETRO_SAVE_RESULT_NO_SPACE;
+            ent_record_clear(&op->staged);
+         }
+      }
+      free(op);
+   }
+   return res;
+}
+
+static const struct retro_save_entry_interface entries_iface = {
+   1,
+   sizeof(struct retro_save_entry),
+   ent_list,
+   NULL,
+   ent_export_begin,
+   ent_export_file,
+   ent_export_step,
+   ent_import_begin,
+   ent_import_file,
+   ent_import_step,
+   ent_transfer_end,
+   NULL
+};
 
 static void register_items(unsigned n);
 
@@ -480,6 +815,19 @@ static void register_items(unsigned n)
    items[2].path          = card_path;
    items[2].root          = RETRO_SAVE_ROOT_ABSOLUTE;
    items[2].segments      = &card_seg;
+   if (entries_mode())
+   {
+      items[0].id             = "box";
+      items[0].label          = "Box";
+      items[0].storage        = RETRO_SAVE_STORAGE_CORE_FILE;
+      items[0].root           = RETRO_SAVE_ROOT_FRONTEND;
+      items[0].path           = "box";
+      items[0].segments       = NULL;
+      items[0].num_segments   = 0;
+      items[0].legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
+      items[0].flags          = 0;
+      n                       = 1;
+   }
    memset(&iface, 0, sizeof(iface));
    iface.interface_version = no_version ? 0 : 1;
    iface.num_items         = srm_left ? n - 1 : n;
@@ -495,6 +843,7 @@ static void register_items(unsigned n)
    iface.get_result        = cfile_mode() && strcmp(mode, "cfilenreq")
       ? item_get_result : NULL;
    iface.redirect          = cfile_mode() ? item_redirect : NULL;
+   iface.entries           = entries_mode() ? &entries_iface : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
       items[1].path        = NULL;
@@ -554,6 +903,7 @@ void retro_init(void)
 /* The frontend's last write must have read the buffers already. */
 void retro_deinit(void)
 {
+   ent_reset();
    memset(wram, 0xee, sizeof(wram));
    memset(iram, 0xee, sizeof(iram));
    memset(eep, 0xee, sizeof(eep));
@@ -792,6 +1142,7 @@ bool retro_load_game(const struct retro_game_info *game)
    cfile_overwrite_byte = 0;
    cfile_flushes        = 0;
    cfile_reloads        = 0;
+   ent_reset();
    base = game && game->path ? strrchr(game->path, '/') : NULL;
    snprintf(line, sizeof(line), "load %s", base ? base + 1 : "?");
    log_line(line);
@@ -816,6 +1167,12 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD
       | RETRO_SAVE_FEATURE_REQUESTS;
+   if (entries_mode())
+   {
+      fi.features |= RETRO_SAVE_FEATURE_EVENTS | RETRO_SAVE_FEATURE_ENTRIES;
+      if (!ent_seed())
+         return false;
+   }
    memset(&front, 0, sizeof(front));
    /* nosram: no save RAM reported either */
    if (!strcmp(mode, "oldcore") || !strcmp(mode, "nosram"))

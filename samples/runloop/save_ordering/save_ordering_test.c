@@ -177,6 +177,7 @@ static core_log_t       core_cfile_path;
 static core_count_t     core_cfile_flushes;
 static core_count_t     core_cfile_reloads;
 static core_count_t     core_cfile_runs;
+static core_count_t     core_runs;
 static core_cfile_cfg_t core_cfile_cfg;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
@@ -7250,6 +7251,261 @@ static void lane_core_file_replay(void)
    printf("[%s] core_file_replay\n", failures == before ? "ok" : "FAIL");
 }
 
+static unsigned ent_xfer_calls;
+static unsigned ent_xfer_kind;
+static unsigned ent_xfer_result;
+static unsigned ent_xfer_files;
+static char ent_xfer_id[32];
+static char ent_xfer_name[4][64];
+static unsigned char *ent_xfer_data[4];
+static size_t ent_xfer_size[4];
+
+static void ent_xfer_reset(void)
+{
+   unsigned i;
+   ent_xfer_calls  = 0;
+   ent_xfer_kind   = 0;
+   ent_xfer_result = 0;
+   ent_xfer_files  = 0;
+   ent_xfer_id[0]  = '\0';
+   for (i = 0; i < 4; i++)
+   {
+      ent_xfer_name[i][0] = '\0';
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i]    = NULL;
+      ent_xfer_size[i]    = 0;
+   }
+}
+
+static void ent_xfer_done(const char *id, unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files)
+{
+   unsigned i;
+   ent_xfer_calls++;
+   strlcpy(ent_xfer_id, id ? id : "", sizeof(ent_xfer_id));
+   ent_xfer_kind   = kind;
+   ent_xfer_result = result;
+   ent_xfer_files  = num_files;
+   for (i = 0; i < num_files && i < 4; i++)
+   {
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i] = NULL;
+      strlcpy(ent_xfer_name[i], files[i].name ? files[i].name : "",
+            sizeof(ent_xfer_name[i]));
+      ent_xfer_size[i] = files[i].size;
+      if (files[i].size)
+      {
+         ent_xfer_data[i] = (unsigned char*)malloc(files[i].size);
+         CHECK(ent_xfer_data[i] != NULL, "entries: oom");
+         if (ent_xfer_data[i])
+            memcpy(ent_xfer_data[i], files[i].data, files[i].size);
+      }
+   }
+}
+
+static bool ent_xfer_finished(void)
+{
+   return ent_xfer_calls > 0;
+}
+
+static void lane_entries(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char srm[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   const struct retro_save_entry *ents = NULL;
+   unsigned count                      = 0;
+   unsigned before                     = failures;
+   unsigned runs_before;
+   unsigned i;
+   size_t k;
+   unsigned char *want0;
+   unsigned char *want1;
+   save_items_file_t imp_files[2];
+   const char *log;
+   const char *tend;
+   const char *unld;
+#ifdef HAVE_MENU
+   bool menu_pause;
+#endif
+
+   lane_file(srm, "entries", "srm");
+   filestream_delete(srm);
+   if (save_backups_dir(bak, sizeof(bak), srm))
+      folder_clear(bak);
+
+   want0 = (unsigned char*)malloc(70000);
+   want1 = (unsigned char*)malloc(256);
+   CHECK(want0 && want1, "entries: oom want");
+   if (want0 && want1)
+   {
+      for (k = 0; k < 70000; k++)
+         want0[k] = (unsigned char)((k * 37u + 1u) & 0xffu);
+      for (k = 0; k < 256; k++)
+         want1[k] = (unsigned char)((0xa0u + k) & 0xffu);
+   }
+
+   /* 1. Load "entries" mode and run a frame so items are registered. */
+   mode_start("entries", bin);
+   CHECK(save_items_can_entries(), "entries: can_entries");
+
+   /* 2. List entries -> verify initial 1 entry. */
+   CHECK(save_items_entries_list(0, &ents, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 1 && ents && ents[0].num_files == 2,
+         "entries: initial list count=%u", count);
+
+   /* 3. Pause / open menu and export entry 0 across runloop_iterate(). */
+#ifdef HAVE_MENU
+   menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = true;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+#else
+   command_event(CMD_EVENT_PAUSE, NULL);
+#endif
+   runs_before = core_runs();
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 0, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export entry 0 did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && !strcmp(ent_xfer_id, "box")
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && ent_xfer_files == 2
+         && !strcmp(ent_xfer_name[0], "alpha.bin")
+         && !strcmp(ent_xfer_name[1], "beta.txt")
+         && ent_xfer_size[0] == 70000
+         && want0 && !memcmp(ent_xfer_data[0], want0, 70000)
+         && ent_xfer_size[1] == 256
+         && want1 && !memcmp(ent_xfer_data[1], want1, 256)
+         && core_runs() == runs_before,
+         "entries: paused export calls=%u res=%u files=%u runs=%u/%u",
+         ent_xfer_calls, ent_xfer_result, ent_xfer_files,
+         core_runs(), runs_before);
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+#else
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
+
+   memset(imp_files, 0, sizeof(imp_files));
+   for (i = 0; i < 2; i++)
+   {
+      imp_files[i].name = strdup(ent_xfer_name[i]);
+      imp_files[i].size = ent_xfer_size[i];
+      if (imp_files[i].size)
+      {
+         imp_files[i].data = malloc(imp_files[i].size);
+         if (imp_files[i].data && ent_xfer_data[i])
+            memcpy(imp_files[i].data, ent_xfer_data[i], imp_files[i].size);
+      }
+   }
+
+   /* 4. Netplay guard refuses import synchronously without touching core. */
+#ifdef HAVE_NETWORKING
+   ent_xfer_reset();
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_REFUSED
+         && ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED
+         && !strcmp(ent_xfer_id, "box")
+         && !strstr(core_log() + lane_mark, "import_begin"),
+         "entries: netplay refused import");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+
+   /* 5. save_load_hold guard refuses import synchronously without touching core. */
+   ent_xfer_reset();
+   runloop_save_load_hold(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_REFUSED
+         && ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED
+         && !strcmp(ent_xfer_id, "box")
+         && !strstr(core_log() + lane_mark, "import_begin"),
+         "entries: save_load_hold refused import");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB | SAVE_LOAD_HOLD_PENDING);
+
+   /* 6. Import exported files, drive across runloop_iterate(), refresh list. */
+   ent_xfer_reset();
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_PENDING,
+         "entries: import did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && !strcmp(ent_xfer_id, "box")
+         && strstr(core_log() + lane_mark, "import_begin\n")
+         && strstr(core_log() + lane_mark, "transfer_end 1\n"),
+         "entries: import res=%u", ent_xfer_result);
+   ents  = NULL;
+   count = 0;
+   CHECK(save_items_entries_list(0, &ents, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 2 && ents && !strcmp(ents[1].title, "Import 1")
+         && ents[1].num_files == 2,
+         "entries: list count after import=%u", count);
+
+   /* 7. Export entry 1 and verify byte-for-byte match. */
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 1, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export entry 1 did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && ent_xfer_files == 2
+         && ent_xfer_size[0] == imp_files[0].size
+         && !memcmp(ent_xfer_data[0], imp_files[0].data, imp_files[0].size)
+         && ent_xfer_size[1] == imp_files[1].size
+         && !memcmp(ent_xfer_data[1], imp_files[1].data, imp_files[1].size),
+         "entries: re-exported entry 1 mismatch");
+
+   /* 8. Start export, step once (leave in flight), close -> FAILED + transfer_end 0 before unload. */
+   log_mark = strlen(core_log());
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 0, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export before unload did not start");
+   iterate_once();
+   CHECK(ent_xfer_calls == 0 && save_items_state_get_ptr()->transfer != NULL,
+         "entries: transfer did not stay in flight after one step");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   CHECK(closed(), "entries: content did not close");
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_FAILED,
+         "entries: unload abort calls=%u res=%u",
+         ent_xfer_calls, ent_xfer_result);
+   log  = core_log() + log_mark;
+   tend = strstr(log, "transfer_end 0\n");
+   unld = strstr(log, "unload\n");
+   CHECK(tend && unld && tend < unld,
+         "entries: transfer_end 0 before unload:\n%s", log);
+
+   ent_xfer_reset();
+   for (i = 0; i < 2; i++)
+   {
+      free(imp_files[i].name);
+      free(imp_files[i].data);
+   }
+   free(want0);
+   free(want1);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   if (save_backups_dir(bak, sizeof(bak), srm))
+      folder_clear(bak);
+   printf("[%s] entries\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -7338,6 +7594,8 @@ int main(int argc, char *argv[])
                "save_core_cfile_reloads"))
          || !(core_cfile_runs = (core_count_t)dylib_proc(lib,
                "save_core_cfile_runs"))
+         || !(core_runs = (core_count_t)dylib_proc(lib,
+               "save_core_runs"))
          || !(core_cfile_cfg = (core_cfile_cfg_t)dylib_proc(lib,
                "save_core_cfile_cfg")))
    {
@@ -7527,6 +7785,7 @@ int main(int argc, char *argv[])
    lane_core_file_state();
    lane_core_file_r9_and_refusal();
    lane_core_file_replay();
+   lane_entries();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

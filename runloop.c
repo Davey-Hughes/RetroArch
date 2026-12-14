@@ -6098,6 +6098,7 @@ static bool core_unload_game(void)
    {
       bool use_sram = (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
       RARCH_LOG("[Core] Unloading game...\n");
+      save_items_transfer_abort();
       event_save_items_unloading(use_sram, runloop_save_folder_off);
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
@@ -9555,6 +9556,61 @@ static void runloop_save_items_fill(runloop_state_t *runloop_st)
 #endif
 }
 
+/* Steps an entry transfer in flight within the frame's shared I/O
+ * window; out-of-line so runloop_iterate keeps its frame and size. */
+static VIDEO_NOINLINE void runloop_save_items_transfer(
+      runloop_state_t *runloop_st)
+{
+   nbio_budget_t b;
+   bool more;
+
+   if (     !save_items_state_get_ptr()->transfer
+         || runloop_st->save_load_hold
+         || runloop_st->content_closing
+         || runloop_st->content_switching
+         || content_load_state_holds_frames()
+         || save_find_use_running())
+      return;
+
+   task_nbio_slice_open(&b);
+   do
+   {
+      more = save_items_transfer_step();
+   } while (more && task_nbio_slice_within_budget(&b, 0, 0));
+   task_nbio_slice_close(&b);
+}
+
+unsigned runloop_save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done)
+{
+   bool refused = false;
+
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      refused = true;
+#endif
+   if (     runloop_state.save_load_hold
+         || runloop_state.content_closing
+         || runloop_state.content_switching
+         || save_find_use_running())
+      refused = true;
+
+   if (refused)
+   {
+      if (done)
+      {
+         const save_items_set_t *set = save_items_state_get_ptr()->current;
+         const char *id              = (set && item < set->num_items)
+            ? set->items[item].item.id : NULL;
+         done(id, SAVE_ITEMS_IMPORT, RETRO_SAVE_RESULT_REFUSED, NULL, 0);
+      }
+      return RETRO_SAVE_RESULT_REFUSED;
+   }
+
+   return save_items_import(item, format, name_hint, files, num_files, done);
+}
+
 #ifdef HAVE_MENU
 /* Display the libretro core's framebuffer onscreen. */
 static bool display_menu_libretro(
@@ -12075,6 +12131,7 @@ int runloop_iterate(void)
       runloop_save_listing_start(runloop_st);
    save_find_use_check();
    save_items_poll();
+   runloop_save_items_transfer(runloop_st);
 
 #ifdef HAVE_COMMAND
    /* before the frame is decided: a STEPS checkpoint with the core off

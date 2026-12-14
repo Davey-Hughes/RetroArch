@@ -46,6 +46,7 @@
 #include "runahead.h"
 #endif
 #include "tasks/tasks_internal.h"
+#include "save_items.h"
 
 /* Arbitrary twenty subsystems limit */
 #define SUBSYSTEM_MAX_SUBSYSTEMS 20
@@ -1474,6 +1475,12 @@ void runloop_save_load_release(uint8_t bit);
  * results are appended to Found Elsewhere, offer-only. Main thread.
  * False when nothing is missing or the push failed. */
 bool runloop_save_find_extra(const char *dir);
+
+/* Starts an entry import unless netplay, a held load or a Use This
+ * Save job blocks it. */
+unsigned runloop_save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done);
 
 RETRO_END_DECLS
 
