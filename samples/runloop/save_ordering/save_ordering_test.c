@@ -65,6 +65,7 @@
 #include <string.h>
 #include <time.h>
 #ifndef _WIN32
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -153,6 +154,8 @@ typedef void (*core_again_t)(void);
 typedef void (*core_busy_t)(int on);
 typedef void (*core_fps_t)(double rate);
 typedef void (*core_version_t)(const char *version);
+typedef void (*core_cfile_cfg_t)(int flush_polls, int reload_polls,
+      int reload_fail, unsigned ov_byte);
 
 static core_log_t   core_log;
 static core_wram_t  core_wram;
@@ -169,6 +172,12 @@ static core_fps_t   core_fps;
 static core_busy_t  core_state_pad;
 static core_version_t core_version;
 static core_busy_t  core_boot_type;
+static core_wram_t      core_cfile_mem;
+static core_log_t       core_cfile_path;
+static core_count_t     core_cfile_flushes;
+static core_count_t     core_cfile_reloads;
+static core_count_t     core_cfile_runs;
+static core_cfile_cfg_t core_cfile_cfg;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -6896,6 +6905,351 @@ static void lane_listing_sliced(void)
 }
 #endif
 
+static bool cfile_settled(void)
+{
+   return !content_load_state_in_progress(NULL);
+}
+
+static void cfile_wait(void)
+{
+   run_until_ms(cfile_settled, 10000);
+}
+
+static bool tmp_beside(const char *path)
+{
+   char tmp[PATH_MAX_LENGTH];
+   return filestream_atomic_temp_name(tmp, sizeof(tmp), path)
+      && path_is_valid(tmp);
+}
+
+/* CORE_FILE item (SHARED, LOAD_WRITES_FILE, WRITE_DEBOUNCED):
+ * FLUSH (PENDING) -> frame hold (playing and menu open) -> backup copy ->
+ * state load overwrites file -> W2 write-back -> RELOAD (PENDING -> DONE) ->
+ * async Undo Load and RAM Load defer post-load/netplay/OSD until apply. */
+static void lane_core_file_state(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char v_stale[16], v_flushed[16], v_undo[16], v_ram[16];
+   unsigned before = failures;
+   unsigned n, runs0;
+   retro_time_t end;
+
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   config_get_ptr()->uints.autosave_interval = 0;
+
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   CHECK(*cf != '\0', "core_file_state: no cfile path resolved");
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "cfile.state", sizeof(st));
+   filestream_delete(st);
+
+   memset(core_cfile_mem(), 0x11, 16);
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   CHECK(path_is_valid(st), "core_file_state: no state saved");
+
+   memset(v_stale, 0x10, sizeof(v_stale));
+   memset(v_flushed, 0x22, sizeof(v_flushed));
+   filestream_write_file(cf, v_stale, sizeof(v_stale));
+   memcpy(core_cfile_mem(), v_flushed, sizeof(v_flushed));
+   core_cfile_cfg(3, 1, 0, 0x77);
+
+   runs0 = core_cfile_runs();
+   n     = core_unserializes();
+   ra_log_start();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   CHECK(content_load_state_holds_frames(),
+         "core_file_state: holds frames on load push");
+   CHECK(core_cfile_flushes() == 1 && core_unserializes() == n,
+         "core_file_state: FLUSH called before state load");
+
+   /* Frame hold suppresses retro_run() while FLUSH is pending (in-game + menu) */
+   iterate_once();
+   CHECK(content_load_state_holds_frames() && core_cfile_runs() == runs0
+         && core_unserializes() == n,
+         "core_file_state: in-game iteration skips retro_run while held");
+#ifdef HAVE_MENU
+   {
+      bool menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+      config_get_ptr()->bools.menu_pause_libretro = false;
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+      iterate_once();
+      CHECK(core_cfile_runs() == runs0,
+            "core_file_state: menu-open display_menu_libretro skips retro_run while held");
+      retroarch_menu_running_finished(false);
+      config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+   }
+#endif
+
+   cfile_wait();
+   passes(2); /* drain PENDING RELOAD via runloop save_items_poll() */
+   CHECK(!content_load_state_holds_frames(),
+         "core_file_state: frame hold cleared after load apply");
+   CHECK(core_unserializes() == n + 1 && core_cfile_reloads() == 1,
+         "core_file_state: unserialize %u and RELOAD %u",
+         core_unserializes() - n, core_cfile_reloads());
+   CHECK(copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+            v_flushed, sizeof(v_flushed)) == 1,
+         "core_file_state: backup copy holds flushed 0x22 bytes");
+   CHECK(file_holds(cf, v_flushed, sizeof(v_flushed)) && !tmp_beside(cf)
+         && core_cfile_mem()[0] == 0x22,
+         "core_file_state: W2 wrote 0x22 back, no .tmp, RELOAD restored mem");
+
+   /* Async CMD_EVENT_UNDO_LOAD_STATE: holds frames and logs UNDID only after apply */
+   memset(v_undo, 0x33, sizeof(v_undo));
+   memcpy(core_cfile_mem(), v_undo, sizeof(v_undo));
+   core_cfile_cfg(2, 0, 0, 0x88);
+   ra_log_start();
+   n = core_unserializes();
+   command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL);
+   CHECK(content_load_state_holds_frames() && core_unserializes() == n
+         && log_count("Undid load state") == 0,
+         "core_file_state: Undo Load waits in held path without premature OSD");
+   cfile_wait();
+   passes(1);
+   CHECK(!content_load_state_holds_frames() && core_unserializes() == n + 1
+         && log_count("Undid load state") == 1
+         && file_holds(cf, v_undo, sizeof(v_undo))
+         && core_cfile_mem()[0] == 0x33,
+         "core_file_state: Undo Load applied W2/RELOAD and logged on apply");
+
+   /* Async CMD_EVENT_LOAD_STATE_FROM_RAM */
+   memset(v_ram, 0x44, sizeof(v_ram));
+   memcpy(core_cfile_mem(), v_ram, sizeof(v_ram));
+   command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL);
+   memset(v_ram, 0x55, sizeof(v_ram));
+   memcpy(core_cfile_mem(), v_ram, sizeof(v_ram));
+   core_cfile_cfg(1, 0, 0, 0x99);
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL);
+   CHECK(content_load_state_holds_frames(),
+         "core_file_state: RAM load enters held path");
+   cfile_wait();
+   passes(1);
+   CHECK(!content_load_state_holds_frames() && core_unserializes() == n + 1
+         && file_holds(cf, v_ram, sizeof(v_ram))
+         && core_cfile_mem()[0] == 0x55,
+         "core_file_state: RAM load restored W2/RELOAD cleanly");
+
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_state\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_core_file_r9_and_refusal(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char v_card[16], v_ov[16], v_flush[16];
+   unsigned before = failures;
+   unsigned n;
+   retro_time_t end;
+
+   /* 1. !can_reload warns MSG_SAVE_ITEM_STATE_ROLLBACK before unserialize */
+   lane_file(cf, "cfilenreq", "cf");
+   lane_file(srmf, "cfilenreq", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfilenreq", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "cfilenreq.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   memset(v_card, 0x22, sizeof(v_card));
+   memset(v_ov, 0x66, sizeof(v_ov));
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   core_cfile_cfg(0, 0, 0, 0x66);
+   ra_log_start();
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   CHECK(core_unserializes() == n + 1 && log_count("may be rolled back") >= 1
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_card, sizeof(v_card)) == 1
+         && file_holds(cf, v_ov, sizeof(v_ov)),
+         "core_file_r9_refusal: !can_reload backed up and warned ROLLBACK");
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+
+   /* 2. RELOAD PENDING->FAILED logs ROLLED_BACK; LOAD_OVERWRITES reloads;
+    * unreadable file refuses load without unserialize. */
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(st, core_dir, "cfile.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   memcpy(core_cfile_mem(), v_card, sizeof(v_card));
+   core_cfile_cfg(0, 2, 1, 0x77);
+   ra_log_start();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   passes(4);
+   CHECK(log_count("could not be reloaded") >= 1,
+         "core_file_r9_refusal: failed async RELOAD warned ROLLED_BACK");
+
+#ifndef _WIN32
+   if (geteuid() != 0)
+   {
+      chmod(cf, 0);
+      n = core_unserializes();
+      ra_log_start();
+      command_event(CMD_EVENT_LOAD_STATE, NULL);
+      cfile_wait();
+      passes(1);
+      chmod(cf, 0600);
+      CHECK(core_unserializes() == n && !content_load_state_holds_frames()
+            && log_count("State not loaded:") >= 1,
+            "core_file_r9_refusal: unreadable core file refused load safely");
+   }
+#endif
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+
+   /* 3. LOAD_OVERWRITES reloads on PENDING->DONE without W2 rewrite */
+   lane_file(cf, "cfileov", "cf");
+   lane_file(srmf, "cfileov", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfileov", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(st, core_dir, "cfileov.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   memset(v_flush, 0x11, sizeof(v_flush));
+   memcpy(core_cfile_mem(), v_flush, sizeof(v_flush));
+   core_cfile_cfg(1, 1, 0, 0x88);
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   passes(2);
+   CHECK(core_cfile_flushes() == 1 && core_cfile_reloads() == 1
+         && core_cfile_mem()[0] == 0x11
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_flush, sizeof(v_flush)) == 1
+         && !tmp_beside(cf),
+         "core_file_r9_refusal: LOAD_OVERWRITES flushed and reloaded");
+
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_r9_and_refusal\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_core_file_replay(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char rp[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   unsigned char v_stale[16], v_rec[16], v_ov[16];
+   settings_t *settings = config_get_ptr();
+   unsigned before      = failures;
+   unsigned n;
+
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   settings->uints.autosave_interval = 0;
+   settings->ints.replay_slot        = 0;
+   settings->bools.replay_auto_index = false;
+   core_state_pad(1);
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(rp, dir, "save_core/cfile.replay0", sizeof(rp));
+   filestream_delete(rp);
+
+   command_event(CMD_EVENT_RECORD_REPLAY, NULL);
+   replay_wait(true);
+   passes(30);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   CHECK(path_is_valid(rp), "core_file_replay: nothing recorded");
+
+   memset(v_stale, 0x10, sizeof(v_stale));
+   memset(v_rec, 0x44, sizeof(v_rec));
+   memset(v_ov, 0x77, sizeof(v_ov));
+   filestream_write_file(cf, v_stale, sizeof(v_stale));
+   memcpy(core_cfile_mem(), v_rec, sizeof(v_rec));
+   core_cfile_cfg(0, 0, 0, 0x77);
+   n = core_unserializes();
+   command_event(CMD_EVENT_PLAY_REPLAY, NULL);
+   steep_wait(n);
+   passes(2);
+   CHECK(core_cfile_flushes() == 1 && core_cfile_reloads() == 0
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_rec, sizeof(v_rec)) == 1
+         && file_holds(cf, v_ov, sizeof(v_ov)),
+         "core_file_replay: flushed+copied without W2 or RELOAD");
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+
+   core_state_pad(0);
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(rp);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_replay\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -6973,7 +7327,19 @@ int main(int argc, char *argv[])
          || !(core_boot_type = (core_busy_t)dylib_proc(lib,
                "save_core_set_boot_type"))
          || !(core_version = (core_version_t)dylib_proc(lib,
-               "save_core_set_version")))
+               "save_core_set_version"))
+         || !(core_cfile_mem = (core_wram_t)dylib_proc(lib,
+               "save_core_cfile_mem"))
+         || !(core_cfile_path = (core_log_t)dylib_proc(lib,
+               "save_core_cfile_path"))
+         || !(core_cfile_flushes = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_flushes"))
+         || !(core_cfile_reloads = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_reloads"))
+         || !(core_cfile_runs = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_runs"))
+         || !(core_cfile_cfg = (core_cfile_cfg_t)dylib_proc(lib,
+               "save_core_cfile_cfg")))
    {
       fprintf(stderr, "FAIL: cannot load %s\n", core_path);
       return 1;
@@ -7158,6 +7524,9 @@ int main(int argc, char *argv[])
    lane_listing_state_undo();
    lane_listing_sliced();
 #endif
+   lane_core_file_state();
+   lane_core_file_r9_and_refusal();
+   lane_core_file_replay();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

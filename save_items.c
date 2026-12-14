@@ -2337,6 +2337,7 @@ static bool save_items_refuse(save_items_set_t *set)
    save_items_st.current  = NULL;
    save_items_st.refused  = true;
    save_items_st.dropped  = cur != NULL;
+   save_items_st.registrations++;
    if (cur)
    {
       save_items_fail_requests(cur);
@@ -2754,6 +2755,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_set_free(save_items_st.previous);
    save_items_st.previous = NULL;
    save_items_st.current  = set;
+   save_items_st.registrations++;
    if (cur)
    {
       save_items_fail_requests(cur);
@@ -3037,6 +3039,7 @@ void save_items_clear(void)
    save_items_st.unasked_told  = false;
    save_items_st.thread_told   = false;
    save_items_st.unloading     = true;
+   save_items_st.registrations++;
    free(save_items_st.core);
    save_items_st.core          = NULL;
    save_items_issues_free();
@@ -3065,6 +3068,7 @@ bool save_items_can_request(unsigned i)
 {
    const save_items_set_t *set = save_items_st.current;
    return   (save_items_st.features & RETRO_SAVE_FEATURE_REQUESTS) != 0
+         && !save_items_st.read_only
          && set && i < set->num_items
          && !set->items[i].left_out
          && set->iface.request && set->iface.get_result
@@ -3078,6 +3082,7 @@ unsigned save_items_request(unsigned i, unsigned op,
    const char *was;
    save_items_set_t *set = save_items_st.current;
    if (     !(save_items_st.features & RETRO_SAVE_FEATURE_REQUESTS)
+         || save_items_st.read_only
          || !set || i >= set->num_items || set->items[i].left_out
          || !set->iface.request || !set->iface.get_result)
       return RETRO_SAVE_RESULT_UNSUPPORTED;
@@ -3151,6 +3156,110 @@ void save_items_clear_changed(unsigned i)
    save_items_set_t *set = save_items_st.current;
    if (set && i < set->num_items)
       set->items[i].changed = false;
+}
+
+static bool save_items_state_item_relevant(const save_item_t *it)
+{
+   const char *path;
+   if (it->left_out || it->item.storage != RETRO_SAVE_STORAGE_CORE_FILE)
+      return false;
+   if (     it->item.state_relation != RETRO_SAVE_STATE_LOAD_OVERWRITES
+         && it->item.state_relation != RETRO_SAVE_STATE_LOAD_WRITES_FILE)
+      return false;
+   path = !string_is_empty(it->redirect) ? it->redirect : it->path;
+   return !string_is_empty(path);
+}
+
+static bool save_items_state_scope_restores(const save_item_t *it,
+      bool block_sram_overwrite)
+{
+   switch (it->item.scope)
+   {
+      case RETRO_SAVE_SCOPE_SHARED:
+      case RETRO_SAVE_SCOPE_ACCESSORY:
+      case RETRO_SAVE_SCOPE_CONSOLE:
+      case RETRO_SAVE_SCOPE_OTHER_CONTENT:
+         return true;
+      default:
+         break;
+   }
+   return block_sram_overwrite;
+}
+
+void save_items_state_snapshots_free(struct save_item_state_entry *list,
+      unsigned count)
+{
+   unsigned i;
+   if (!list)
+      return;
+   for (i = 0; i < count; i++)
+   {
+      free(list[i].id);
+      free(list[i].label);
+      free(list[i].path);
+   }
+   free(list);
+}
+
+unsigned save_items_state_snapshots(struct save_item_state_entry **out,
+      bool block_sram_overwrite)
+{
+   unsigned i, k;
+   unsigned count = 0;
+   const save_items_set_t *set;
+   struct save_item_state_entry *list;
+
+   if (!out)
+      return 0;
+   *out = NULL;
+   if (     !(save_items_st.features & RETRO_SAVE_FEATURE_REQUESTS)
+         || save_items_st.read_only
+         || !(set = save_items_st.current)
+         || !set->num_items)
+      return 0;
+
+   for (i = 0; i < set->num_items; i++)
+      if (save_items_state_item_relevant(&set->items[i]))
+         count++;
+   if (!count)
+      return 0;
+
+   if (!(list = (struct save_item_state_entry*)calloc(count, sizeof(*list))))
+      return 0;
+
+   for (i = 0, k = 0; i < set->num_items && k < count; i++)
+   {
+      const save_item_t *it = &set->items[i];
+      const char *id;
+      const char *label;
+      const char *path;
+      if (!save_items_state_item_relevant(it))
+         continue;
+      path  = !string_is_empty(it->redirect) ? it->redirect : it->path;
+      id    = !string_is_empty(it->item.id) ? it->item.id : "";
+      label = !string_is_empty(it->item.label) ? it->item.label : id;
+      list[k].id    = strdup(id);
+      list[k].label = strdup(label);
+      list[k].path  = strdup(path);
+      if (!list[k].id || !list[k].label || !list[k].path)
+      {
+         save_items_state_snapshots_free(list, k + 1);
+         return 0;
+      }
+      list[k].item_index  = i;
+      list[k].restore     = save_items_state_scope_restores(it,
+            block_sram_overwrite);
+      list[k].writes_file =
+         (it->item.state_relation == RETRO_SAVE_STATE_LOAD_WRITES_FILE);
+      list[k].needs_flush =
+         (it->item.write_timing != RETRO_SAVE_WRITE_THROUGH);
+      list[k].can_reload  =
+         (set->iface.request != NULL && set->iface.get_result != NULL);
+      k++;
+   }
+
+   *out = list;
+   return k;
 }
 
 static bool save_items_redirect_same_path(const char *a, const char *b)

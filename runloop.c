@@ -9571,7 +9571,7 @@ static bool display_menu_libretro(
          && video_st->poke->set_texture_enable)
       video_st->poke->set_texture_enable(video_st->data, true, false);
 
-   if (libretro_running)
+   if (libretro_running && !content_load_state_holds_frames())
    {
       if (!(input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
          input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
@@ -12237,10 +12237,10 @@ int runloop_iterate(void)
 #endif
          goto end;
       case RUNLOOP_STATE_ITERATE:
-         /* A staged content load has no core to run between its
-          * stages: poll, present what is on screen, and pace as a
-          * paused frame does. */
-         if (runloop_st->content_switching)
+         /* A staged content load or a held core-written state load
+          * runs no core frames: poll, present what is on screen, and
+          * pace as a paused frame does. */
+         if (runloop_st->content_switching || content_load_state_holds_frames())
          {
             input_driver_poll_between_frames(input_driver_poll);
             video_driver_cached_frame();

@@ -148,6 +148,7 @@
 #include "../../../core.h"
 #include "../../../msg_hash.h"
 #include "../../../save_backups.h"
+#include "../../../save_items.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../gfx/video_driver.h"
 
@@ -181,6 +182,21 @@ retro_time_t cpu_features_get_time_usec(void)
     * while this thread's gather may too. */
    return (retro_time_t)__atomic_fetch_add(&clock_now,
          __atomic_load_n(&clock_step, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+}
+
+retro_perf_tick_t cpu_features_get_perf_counter(void)
+{
+   return (retro_perf_tick_t)cpu_features_get_time_usec();
+}
+
+retro_time_t cpu_features_perf_to_usec(retro_perf_tick_t ticks)
+{
+   return (retro_time_t)ticks;
+}
+
+retro_perf_tick_t cpu_features_perf_from_usec(retro_time_t usec)
+{
+   return (retro_perf_tick_t)usec;
 }
 
 #ifdef HAVE_COMPRESSION
@@ -298,12 +314,21 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
    return true;
 }
 
+static unsigned core_unser_calls;
+static bool     core_unser_fails;
+static const char *core_unser_write_path;
+static uint8_t     core_unser_write_byte;
+static size_t      core_unser_write_len;
+
 bool core_unserialize(retro_ctx_serialize_info_t *info)
 {
    const uint8_t   *src;
    volatile uint8_t sink = 0;
    size_t           i;
 
+   core_unser_calls++;
+   if (core_unser_fails)
+      return false;
    if (!info)
       return false;
    if (!(src = (const uint8_t*)(info->data_const
@@ -327,6 +352,17 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    if (info->size != core_len)
       return false;
    memcpy(core_mem, src, core_len);
+   if (core_unser_write_path && core_unser_write_len)
+   {
+      uint8_t *ov = (uint8_t*)malloc(core_unser_write_len);
+      if (ov)
+      {
+         memset(ov, core_unser_write_byte, core_unser_write_len);
+         filestream_write_file(core_unser_write_path, ov,
+               (int64_t)core_unser_write_len);
+         free(ov);
+      }
+   }
    return true;
 }
 
@@ -410,7 +446,20 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
       return "marked %s in %s";
    if (msg == MSG_SAVED_STATE_TO_SLOT)
       return "saved state %d";
-   return msg_text ? msg_text : "state message";
+   if (msg_text)
+      return msg_text;
+   switch (msg)
+   {
+      case MSG_SAVE_ITEM_STATE_ROLLBACK:
+         return "%s may be rolled back by loading this state; a backup was saved.";
+      case MSG_SAVE_ITEM_STATE_ROLLED_BACK:
+         return "%s could not be reloaded after loading the state; a backup was saved.";
+      case MSG_SAVE_ITEM_STATE_REFUSED:
+         return "State not loaded: \"%s\" could not be copied first.";
+      default:
+         break;
+   }
+   return "state message";
 }
 
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
@@ -488,6 +537,9 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
 #define REFUSE_FINISH 4
 #define REFUSE_BACK   8
 static int      refuse_renames;
+static const char *refuse_copy_match;
+static const char *refuse_recover_match;
+static const char *refuse_w2_path;
 static unsigned file_syncs;
 /* The next temp move in waits here: 1 armed, 2 waiting, 0 let go */
 static int      hold_temp_move;
@@ -495,6 +547,9 @@ static int      hold_temp_move;
 static bool rename_allowed(const char *old_path, const char *new_path)
 {
    int    refuse = __atomic_load_n(&refuse_renames, __ATOMIC_RELAXED);
+   const char *copy_m = __atomic_load_n(&refuse_copy_match, __ATOMIC_ACQUIRE);
+   const char *rec_m  = __atomic_load_n(&refuse_recover_match, __ATOMIC_ACQUIRE);
+   const char *w2_p   = __atomic_load_n(&refuse_w2_path, __ATOMIC_ACQUIRE);
    int    armed  = 1;
    size_t _len   = strlen(old_path);
    bool   temp   = _len > 4 && !strcmp(old_path + _len - 4, ".tmp");
@@ -506,6 +561,13 @@ static bool rename_allowed(const char *old_path, const char *new_path)
                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
       while (__atomic_load_n(&hold_temp_move, __ATOMIC_ACQUIRE) == 2)
          retro_sleep(1);
+   if (copy_m && strstr(new_path, copy_m)
+         && strstr(new_path, "before-state-load"))
+      return false;
+   if (rec_m && strstr(new_path, rec_m) && strstr(new_path, " - unsaved"))
+      return false;
+   if (w2_p && string_is_equal(new_path, w2_p))
+      return false;
    if (     ((refuse & REFUSE_MOVE)   &&  into && !temp)
          || ((refuse & REFUSE_LAND)   &&  into &&  temp)
          || ((refuse & REFUSE_FINISH) && !into &&  temp)
@@ -556,6 +618,18 @@ int __wrap_retro_vfs_dir_sync_impl(const char *dir)
    if (dir && strstr(dir, "backups"))
       __atomic_fetch_add(&backups_syncs, 1, __ATOMIC_RELAXED);
    return __real_retro_vfs_dir_sync_impl(dir);
+}
+
+static const char *open_fail_path;
+libretro_vfs_implementation_file *__real_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints);
+libretro_vfs_implementation_file *__wrap_retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints)
+{
+   const char *blocked = __atomic_load_n(&open_fail_path, __ATOMIC_ACQUIRE);
+   if (blocked && path && string_is_equal(path, blocked))
+      return NULL;
+   return __real_retro_vfs_file_open_impl(path, mode, hints);
 }
 
 static const char *keep_read_path;
@@ -4910,6 +4984,1059 @@ static void test_skip_backup_undo(void)
    filestream_delete(other);
 }
 
+/* -----------------------------------------------------------------
+ * Core-written save items during state loads (FLUSH / copy / W2 / RELOAD)
+ * ----------------------------------------------------------------- */
+static void si_rmtree(const char *dir)
+{
+   size_t i;
+   struct string_list *list = dir_list_new(dir, NULL, true, true,
+         false, false);
+   if (list)
+   {
+      for (i = 0; i < list->size; i++)
+      {
+         const char *p = list->elems[i].data;
+         if (path_is_directory(p))
+            si_rmtree(p);
+         else
+            filestream_delete(p);
+      }
+      dir_list_free(list);
+   }
+   path_rmdir(dir);
+}
+
+static bool si_file_holds(const char *path, uint8_t byte, size_t len)
+{
+   void *buf = NULL;
+   int64_t n = 0;
+   size_t i;
+   bool ok;
+   if (!filestream_read_file(path, &buf, &n) || n != (int64_t)len)
+   {
+      free(buf);
+      return false;
+   }
+   ok = true;
+   for (i = 0; i < len; i++)
+      if (((const uint8_t*)buf)[i] != byte)
+      {
+         ok = false;
+         break;
+      }
+   free(buf);
+   return ok;
+}
+
+static unsigned si_count_dir(const char *dir, enum save_backup_reason reason,
+      uint8_t byte, size_t len)
+{
+   unsigned i, n = 0;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   struct save_backup_name name;
+   if (!list)
+      return 0;
+   for (i = 0; i < list->size; i++)
+   {
+      const char *p = list->elems[i].data;
+      if (     save_backups_parse(path_basename(p), &name)
+            && name.reason == reason
+            && (len == 0 || si_file_holds(p, byte, len)))
+         n++;
+   }
+   dir_list_free(list);
+   return n;
+}
+
+static unsigned si_count_recovery_dir(const char *dir, const char *path,
+      uint8_t byte, size_t len, bool del)
+{
+   unsigned i, n = 0;
+   struct string_list *list = dir_list_new(dir, NULL, false, true,
+         false, false);
+   struct save_backup_name name;
+   const char *base = path_basename(path);
+   if (!list)
+      return 0;
+   for (i = 0; i < list->size; i++)
+   {
+      const char *p  = list->elems[i].data;
+      const char *fn = path_basename(p);
+      if (     save_backups_parse(fn, &name)
+            && name.reason == SAVE_BACKUP_UNSAVED
+            && !strncmp(fn, base, name.game_len)
+            && (len == 0 || si_file_holds(p, byte, len)))
+      {
+         n++;
+         if (del)
+            filestream_delete(p);
+      }
+   }
+   dir_list_free(list);
+   return n;
+}
+
+static unsigned si_count_recovery(const char *path, uint8_t byte, size_t len)
+{
+   char p[PATH_MAX_LENGTH];
+   unsigned n = 0;
+   if (save_backups_dir(p, sizeof(p), path))
+      n += si_count_recovery_dir(p, path, byte, len, false);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_CONFIG, false))
+      n += si_count_recovery_dir(p, path, byte, len, false);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_APP_DATA, false))
+      n += si_count_recovery_dir(p, path, byte, len, false);
+   return n;
+}
+
+static void si_clear_recovery(const char *path)
+{
+   char p[PATH_MAX_LENGTH];
+   if (save_backups_dir(p, sizeof(p), path))
+      si_count_recovery_dir(p, path, 0, 0, true);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_CONFIG, false))
+      si_count_recovery_dir(p, path, 0, 0, true);
+   if (save_backups_place_dir(p, sizeof(p), path,
+            SAVE_BACKUPS_PLACE_APP_DATA, false))
+      si_count_recovery_dir(p, path, 0, 0, true);
+}
+
+#define TEST_CF_MAX 4
+static struct
+{
+   char path[TEST_CF_MAX][PATH_MAX_LENGTH];
+   uint8_t mem[TEST_CF_MAX][64];
+   size_t len[TEST_CF_MAX];
+   int flush_polls[TEST_CF_MAX];
+   int flush_left[TEST_CF_MAX];
+   unsigned flush_res[TEST_CF_MAX];
+   int reload_polls[TEST_CF_MAX];
+   int reload_left[TEST_CF_MAX];
+   unsigned reload_res[TEST_CF_MAX];
+   unsigned flush_calls;
+   unsigned reload_calls;
+   unsigned last_reload_item;
+   bool flushing_writes[TEST_CF_MAX];
+} cf_st;
+
+static void cf_reset(void)
+{
+   memset(&cf_st, 0, sizeof(cf_st));
+   core_unser_calls      = 0;
+   core_unser_fails      = false;
+   core_unser_write_path = NULL;
+   core_unser_write_byte = 0;
+   core_unser_write_len  = 0;
+   __atomic_store_n(&open_fail_path, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_recover_match, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_w2_path, NULL, __ATOMIC_RELEASE);
+   notices_pushed = 0;
+   notice_last[0] = '\0';
+}
+
+static unsigned RETRO_CALLCONV cf_request(unsigned item, unsigned op)
+{
+   if (item >= TEST_CF_MAX)
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   if (op == RETRO_SAVE_OP_FLUSH)
+   {
+      cf_st.flush_calls++;
+      if (cf_st.flush_polls[item] > 0)
+      {
+         cf_st.flush_left[item] = cf_st.flush_polls[item];
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      if (cf_st.flush_res[item] == RETRO_SAVE_RESULT_DONE
+            && cf_st.flushing_writes[item] && cf_st.len[item])
+         filestream_write_file(cf_st.path[item], cf_st.mem[item],
+               (int64_t)cf_st.len[item]);
+      return cf_st.flush_res[item];
+   }
+   if (op == RETRO_SAVE_OP_RELOAD)
+   {
+      cf_st.reload_calls++;
+      cf_st.last_reload_item = item;
+      if (cf_st.reload_polls[item] > 0)
+      {
+         cf_st.reload_left[item] = cf_st.reload_polls[item];
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      if (cf_st.reload_res[item] == RETRO_SAVE_RESULT_DONE && cf_st.len[item])
+      {
+         void *buf = NULL;
+         int64_t n = 0;
+         if (filestream_read_file(cf_st.path[item], &buf, &n)
+               && n == (int64_t)cf_st.len[item])
+            memcpy(cf_st.mem[item], buf, cf_st.len[item]);
+         free(buf);
+      }
+      return cf_st.reload_res[item];
+   }
+   return RETRO_SAVE_RESULT_UNSUPPORTED;
+}
+
+static unsigned RETRO_CALLCONV cf_get_result(unsigned item, unsigned op)
+{
+   if (item >= TEST_CF_MAX)
+      return RETRO_SAVE_RESULT_FAILED;
+   if (op == RETRO_SAVE_OP_FLUSH)
+   {
+      if (--cf_st.flush_left[item] > 0)
+         return RETRO_SAVE_RESULT_PENDING;
+      if (cf_st.flush_res[item] == RETRO_SAVE_RESULT_DONE
+            && cf_st.flushing_writes[item] && cf_st.len[item])
+         filestream_write_file(cf_st.path[item], cf_st.mem[item],
+               (int64_t)cf_st.len[item]);
+      return cf_st.flush_res[item];
+   }
+   if (op == RETRO_SAVE_OP_RELOAD)
+   {
+      if (--cf_st.reload_left[item] > 0)
+         return RETRO_SAVE_RESULT_PENDING;
+      if (cf_st.reload_res[item] == RETRO_SAVE_RESULT_DONE && cf_st.len[item])
+      {
+         void *buf = NULL;
+         int64_t n = 0;
+         if (filestream_read_file(cf_st.path[item], &buf, &n)
+               && n == (int64_t)cf_st.len[item])
+            memcpy(cf_st.mem[item], buf, cf_st.len[item]);
+         free(buf);
+      }
+      return cf_st.reload_res[item];
+   }
+   return RETRO_SAVE_RESULT_FAILED;
+}
+
+static unsigned RETRO_CALLCONV cf_redirect(unsigned item, const char *path)
+{
+   if (item >= TEST_CF_MAX)
+      return RETRO_SAVE_RESULT_FAILED;
+   strlcpy(cf_st.path[item], path, sizeof(cf_st.path[item]));
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static struct retro_save_item cf_make_item(const char *id, const char *label,
+      const char *path, unsigned scope, unsigned rel, unsigned timing)
+{
+   struct retro_save_item it;
+   memset(&it, 0, sizeof(it));
+   it.id             = id;
+   it.label          = label;
+   it.storage        = RETRO_SAVE_STORAGE_CORE_FILE;
+   it.root           = RETRO_SAVE_ROOT_ABSOLUTE;
+   it.path           = path;
+   it.scope          = scope;
+   it.state_relation = rel;
+   it.write_timing   = timing;
+   return it;
+}
+
+static void cf_setup_paths(struct save_items_paths *p, const char *dir,
+      const char *cfg)
+{
+   memset(p, 0, sizeof(*p));
+   p->core         = "Core";
+   p->save_root    = dir;
+   p->savefile_dir = dir;
+   p->state_root   = dir;
+   p->system_dir   = dir;
+   save_backups_set_roots(dir, dir, NULL, dir, cfg, NULL, "Core");
+}
+
+static void cf_register_one(const char *dir, const char *cfg,
+      const char *id, const char *label, const char *path,
+      unsigned scope, unsigned rel, unsigned timing, bool with_req)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item item;
+   struct save_items_paths p;
+
+   save_items_clear();
+   save_items_loading();
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   fi.storage_kinds     = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
+   fi.features          = RETRO_SAVE_FEATURE_REQUESTS;
+   okf(save_items_get_frontend_interface(&fi, RETRO_SAVE_INSTANCE_PRIMARY,
+            RETRO_SAVE_COMPRESSION_OFF), "si: got primary interface");
+
+   item = cf_make_item(id, label, path, scope, rel, timing);
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.num_items         = 1;
+   iface.item_size         = sizeof(item);
+   iface.items             = &item;
+   iface.request           = with_req ? cf_request : NULL;
+   iface.get_result        = with_req ? cf_get_result : NULL;
+   iface.redirect          = cf_redirect;
+   cf_setup_paths(&p, dir, cfg);
+   okf(save_items_register(&iface, &p), "si: registered item");
+   save_items_drop_previous();
+}
+
+static void si_poll_requests(void)
+{
+   int i;
+   for (i = 0; i < 16 && save_items_state_get_ptr()->requests; i++)
+      save_items_poll();
+}
+
+/* -----------------------------------------------------------------
+ * Snapshot API & core-file state-load FLUSH / copy / W2 / RELOAD
+ * ----------------------------------------------------------------- */
+static void test_state_items_flush_copy_reload(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_flush";
+   const char *cfg  = "sst_si_flush/cfg";
+   const char *redir = "sst_si_flush/net";
+   const char *st   = "sst_si_flush/test.state";
+   const char *card = "sst_si_flush/card.mcd";
+   const char *bak  = "sst_si_flush/backups";
+   struct save_item_state_entry *snaps = NULL;
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[4];
+   struct save_items_paths p;
+   unsigned count, i;
+   int spins;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   retro_vfs_mkdir_impl(redir);
+
+   /* 1. Snapshot descriptor API checks: read_only, scopes, redirect, request */
+   save_items_clear();
+   save_items_loading();
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   fi.storage_kinds     = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
+   fi.features          = RETRO_SAVE_FEATURE_REQUESTS;
+   save_items_get_frontend_interface(&fi, RETRO_SAVE_INSTANCE_PRIMARY,
+         RETRO_SAVE_COMPRESSION_OFF);
+   items[0] = cf_make_item("shared_wf", "Shared Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_DEBOUNCED);
+   items[1] = cf_make_item("game_ov", "Game File", "sst_si_flush/game.bin",
+         RETRO_SAVE_SCOPE_GAME, RETRO_SAVE_STATE_LOAD_OVERWRITES,
+         RETRO_SAVE_WRITE_THROUGH);
+   items[2] = cf_make_item("none_rel", NULL, "sst_si_flush/none.bin",
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_NOT_IN_STATE,
+         RETRO_SAVE_WRITE_DEBOUNCED);
+   items[3] = cf_make_item("ro_card", NULL, "sst_si_flush/ro.bin",
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_DEBOUNCED);
+   items[3].storage = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.num_items         = 4;
+   iface.item_size         = sizeof(items[0]);
+   iface.items             = items;
+   iface.request           = cf_request;
+   iface.get_result        = cf_get_result;
+   iface.redirect          = cf_redirect;
+   cf_setup_paths(&p, dir, cfg);
+   save_items_register(&iface, &p);
+   save_items_drop_previous();
+
+   count = save_items_state_snapshots(&snaps, false);
+   okl(count == 2 && snaps != NULL, lane,
+         "snapshots: collects only CORE_FILE LOAD_* items");
+   if (count == 2)
+   {
+      okl(     !strcmp(snaps[0].id, "shared_wf")
+            && snaps[0].restore && snaps[0].writes_file
+            && snaps[0].needs_flush && snaps[0].can_reload
+            && !strcmp(snaps[1].id, "game_ov")
+            && !snaps[1].restore && !snaps[1].writes_file
+            && !snaps[1].needs_flush && snaps[1].can_reload,
+            lane, "snapshots: block=false scope & flags exact");
+   }
+   save_items_state_snapshots_free(snaps, count);
+   snaps = NULL;
+   count = save_items_state_snapshots(&snaps, true);
+   okl(count == 2 && snaps[1].restore, lane,
+         "snapshots: block=true restores GAME item too");
+   save_items_state_snapshots_free(snaps, count);
+
+   /* Redirect prefers it->redirect over it->path */
+   save_items_redirect_session(redir, false, NULL, NULL);
+   snaps = NULL;
+   count = save_items_state_snapshots(&snaps, false);
+   okl(count == 2 && strstr(snaps[0].path, "net") != NULL, lane,
+         "snapshots: uses it->redirect when redirected");
+   save_items_state_snapshots_free(snaps, count);
+   save_items_redirect_session(NULL, false, NULL, NULL);
+
+   /* READ_ONLY returns 0 and never calls request */
+   save_items_get_frontend_interface(&fi, RETRO_SAVE_INSTANCE_READ_ONLY,
+         RETRO_SAVE_COMPRESSION_OFF);
+   okl(save_items_state_snapshots(&snaps, true) == 0 && snaps == NULL
+         && !save_items_can_request(0),
+         lane, "snapshots: READ_ONLY disables snapshots and requests");
+   save_items_clear();
+
+   /* 2. Full FLUSH (PENDING x2) -> frame hold -> copy -> W2 -> RELOAD */
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+   memset(core_mem, 0x99, core_len);
+
+   cf_register_one(dir, cfg, "card", "Memory Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_DEBOUNCED, true);
+   strlcpy(cf_st.path[0], card, sizeof(cf_st.path[0]));
+   cf_st.len[0]             = 32;
+   memset(cf_st.mem[0], 0x22, cf_st.len[0]);
+   memset(cf_st.mem[1], 0x10, 32);
+   filestream_write_file(card, cf_st.mem[1], 32); /* stale on-disk bytes */
+   cf_st.flush_polls[0]     = 3;
+   cf_st.flush_res[0]       = RETRO_SAVE_RESULT_DONE;
+   cf_st.flushing_writes[0] = true;
+   cf_st.reload_res[0]      = RETRO_SAVE_RESULT_DONE;
+   core_unser_write_path    = card;
+   core_unser_write_byte    = 0x44;
+   core_unser_write_len     = 32;
+
+   told_calls = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "flush_copy_reload: load pushed");
+   okl(content_load_state_holds_frames(), lane,
+         "flush_copy_reload: holds frames while FLUSH is pending");
+   okl(cf_st.flush_calls == 1 && !core_unser_calls, lane,
+         "flush_copy_reload: FLUSH requested before worker copy/load");
+
+   /* Let state_flush_gate_handler poll FLUSH: first poll still leaves it PENDING */
+   task_queue_check();
+   okl(content_load_state_holds_frames() && !core_unser_calls
+         && cf_st.flush_left[0] == 2, lane,
+         "flush_copy_reload: gate polls FLUSH and keeps hold while pending");
+
+   /* Gate + worker + apply + RELOAD finish without external save_items_poll() */
+   for (spins = 0; spins < 20000 && content_load_state_in_progress(NULL); spins++)
+   {
+      task_queue_check();
+      if (threaded)
+         retro_sleep(1);
+   }
+   okl(!content_load_state_in_progress(NULL) && !content_load_state_holds_frames(),
+         lane, "flush_copy_reload: load finished and frame hold cleared");
+   okl(told_calls == 1 && !told_error && core_unser_calls == 1,
+         lane, "flush_copy_reload: callback notified with no error");
+   okl(si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x22, 32) == 1,
+         lane, "flush_copy_reload: backup holds flushed bytes 0x22");
+   okl(si_file_holds(card, 0x22, 32), lane,
+         "flush_copy_reload: W2 overwrote core's 0x44 back to 0x22");
+   okl(cf_st.reload_calls == 1 && !tmp_exists(card), lane,
+         "flush_copy_reload: RELOAD requested and no .tmp leftover");
+   for (i = 0; i < 32 && cf_st.mem[0][i] == 0x22; i++);
+   okl(i == 32, lane, "flush_copy_reload: core buffer untouched/reloaded 0x22");
+
+   /* 3. LOAD_OVERWRITES calls RELOAD without W2 file writeback */
+   core_unser_write_path = NULL;
+   cf_register_one(dir, cfg, "ov", "Override Item", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_OVERWRITES,
+         RETRO_SAVE_WRITE_THROUGH, true);
+   memset(cf_st.mem[0], 0x55, 32);
+   cf_st.reload_calls = 0;
+   told_calls         = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "flush_copy_reload: LOAD_OVERWRITES pushed");
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && cf_st.reload_calls == 1
+         && si_file_holds(card, 0x22, 32) && cf_st.mem[0][0] == 0x22,
+         lane, "flush_copy_reload: LOAD_OVERWRITES reloaded without rewrite");
+
+   /* 4. GAME scope with block_sram_overwrite=false copies without W2/RELOAD */
+   cf_register_one(dir, cfg, "gm", "Game Item", card,
+         RETRO_SAVE_SCOPE_GAME, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_THROUGH, true);
+   core_unser_write_path = card;
+   core_unser_write_byte = 0x77;
+   core_unser_write_len  = 32;
+   stub_settings.bools.block_sram_overwrite = false;
+   cf_st.reload_calls = 0;
+   okl(content_load_state(st, false, false),
+         lane, "flush_copy_reload: GAME scope pushed");
+   gate_settle(threaded);
+   okl(cf_st.reload_calls == 0 && si_file_holds(card, 0x77, 32),
+         lane, "flush_copy_reload: GAME scope with block=false skips W2/RELOAD");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_unreadable(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_unread";
+   const char *cfg  = "sst_si_unread/cfg";
+   const char *st   = "sst_si_unread/test.state";
+   const char *card = "sst_si_unread/card.mcd";
+   const char *bak  = "sst_si_unread/backups";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+   memset(core_mem, 0x77, core_len);
+
+   cf_register_one(dir, cfg, "card", "Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_THROUGH, true);
+   filestream_write_file(card, "NONEMPTY", 8);
+   __atomic_store_n(&open_fail_path, card, __ATOMIC_RELEASE);
+
+   told_calls = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "unreadable: load accepted before read check");
+   gate_settle(threaded);
+   __atomic_store_n(&open_fail_path, NULL, __ATOMIC_RELEASE);
+
+   okl(told_calls == 1 && told_error && !core_unser_calls
+         && core_mem[0] == 0x77 && !content_load_state_holds_frames(),
+         lane, "unreadable: load refused before unserialize and hold cleared");
+   okl(si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0, 0) == 0,
+         lane, "unreadable: no backup copy written");
+   okl(notices_pushed > 0 && strstr(notice_last, "State not loaded") != NULL,
+         lane, "unreadable: MSG_SAVE_ITEM_STATE_REFUSED emitted");
+
+   /* Missing / 0-byte files are not refused (e->empty = true) */
+   filestream_delete(card);
+   core_unser_calls = 0;
+   told_calls       = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "unreadable: missing core file pushed");
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && core_unser_calls == 1
+         && core_mem[0] == 0x11,
+         lane, "unreadable: missing core file allowed as empty");
+
+   filestream_write_file(card, "", 0);
+   memset(core_mem, 0x88, core_len);
+   core_unser_calls = 0;
+   told_calls       = 0;
+   content_load_state_notify(st, false, false, told_cb, NULL);
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && core_unser_calls == 1
+         && core_mem[0] == 0x11,
+         lane, "unreadable: 0-byte core file allowed as empty");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_uncopyable(bool threaded)
+{
+   const char *lane  = threaded ? "threaded queue" : "queue";
+   const char *dir   = "sst_si_uncopy";
+   const char *cfg   = "sst_si_uncopy/cfg";
+   const char *st    = "sst_si_uncopy/test.state";
+   const char *card0 = "sst_si_uncopy/card0.mcd";
+   const char *card1 = "sst_si_uncopy/card1.mcd";
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p;
+   int changes_before;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+   memset(core_mem, 0x77, core_len);
+
+   save_items_clear();
+   save_items_loading();
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   fi.storage_kinds     = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
+   fi.features          = RETRO_SAVE_FEATURE_REQUESTS;
+   save_items_get_frontend_interface(&fi, RETRO_SAVE_INSTANCE_PRIMARY,
+         RETRO_SAVE_COMPRESSION_OFF);
+   items[0] = cf_make_item("c0", "Card 0", card0, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_THROUGH);
+   items[1] = cf_make_item("c1", "Card 1", card1, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_THROUGH);
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.num_items         = 2;
+   iface.item_size         = sizeof(items[0]);
+   iface.items             = items;
+   iface.request           = cf_request;
+   iface.get_result        = cf_get_result;
+   cf_setup_paths(&p, dir, cfg);
+   save_items_register(&iface, &p);
+   save_items_drop_previous();
+
+   filestream_write_file(card0, "AAAA", 4);
+   filestream_write_file(card1, "BBBB", 4);
+   /* Block backups copy on both; block recovery only on card1 -> card0
+    * writes a recovery file first, then card1 fails OPEN 2 (b) so card0's
+    * recovery file MUST be deleted. */
+   __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_recover_match, "card1", __ATOMIC_RELEASE);
+   changes_before = save_backups_changes();
+
+   told_calls = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "uncopyable: load accepted");
+   gate_settle(threaded);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_recover_match, NULL, __ATOMIC_RELEASE);
+
+   okl(told_calls == 1 && told_error && !core_unser_calls
+         && core_mem[0] == 0x77 && !content_load_state_holds_frames(),
+         lane, "uncopyable: load refused without unserialize");
+   okl(si_count_recovery(card0, 0, 0) == 0
+         && save_backups_changes() > changes_before,
+         lane, "uncopyable: OPEN 2 (b) deleted earlier recovery file and bumped changes");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_r9_reload_done_and_fail(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_r9";
+   const char *cfg  = "sst_si_r9/cfg";
+   const char *st   = "sst_si_r9/test.state";
+   const char *card = "sst_si_r9/card.mcd";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+
+   /* (a) Copy fails -> recovery written -> RELOAD PENDING x2 -> DONE deletes recovery */
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_THROUGH, true);
+   cf_st.len[0]          = 16;
+   cf_st.reload_polls[0] = 2;
+   cf_st.reload_res[0]   = RETRO_SAVE_RESULT_DONE;
+   memset(cf_st.mem[1], 0x22, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   core_unser_write_path = card;
+   core_unser_write_byte = 0x55;
+   core_unser_write_len  = 16;
+   __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+
+   told_calls = 0;
+   content_load_state_notify(st, false, false, told_cb, NULL);
+   gate_settle(threaded);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+
+   okl(told_calls == 1 && !told_error && si_file_holds(card, 0x22, 16),
+         lane, "r9_done: load and W2 succeeded");
+   okl(save_items_state_get_ptr()->requests == 1
+         && si_count_recovery(card, 0x22, 16) == 1,
+         lane, "r9_done: recovery file KEPT while RELOAD is PENDING");
+   save_items_poll(); /* poll 1: still PENDING */
+   okl(save_items_state_get_ptr()->requests == 1
+         && si_count_recovery(card, 0x22, 16) == 1,
+         lane, "r9_done: recovery file still kept until DONE");
+   save_items_poll(); /* poll 2: DONE */
+   okl(save_items_state_get_ptr()->requests == 0
+         && si_count_recovery(card, 0x22, 16) == 0,
+         lane, "r9_done: recovery file deleted ONLY after RELOAD DONE");
+
+   /* (b) RELOAD PENDING -> FAILED keeps recovery file and shows ROLLED_BACK */
+   cf_st.reload_polls[0] = 2;
+   cf_st.reload_res[0]   = RETRO_SAVE_RESULT_FAILED;
+   notices_pushed        = 0;
+   notice_last[0]        = '\0';
+   __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+   content_load_state_notify(st, false, false, told_cb, NULL);
+   gate_settle(threaded);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+   si_poll_requests();
+   okl(si_count_recovery(card, 0x22, 16) == 1
+         && notices_pushed > 0 && strstr(notice_last, "could not be reloaded") != NULL,
+         lane, "r9_fail: recovery file KEPT and MSG_SAVE_ITEM_STATE_ROLLED_BACK shown");
+
+   /* (c) W2 commit failure keeps recovery file and skips RELOAD */
+   si_clear_recovery(card);
+   cf_st.reload_polls[0] = 0;
+   cf_st.reload_res[0]   = RETRO_SAVE_RESULT_DONE;
+   cf_st.reload_calls    = 0;
+   notices_pushed        = 0;
+   notice_last[0]        = '\0';
+   __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_w2_path, card, __ATOMIC_RELEASE);
+   content_load_state_notify(st, false, false, told_cb, NULL);
+   gate_settle(threaded);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&refuse_w2_path, NULL, __ATOMIC_RELEASE);
+   okl(cf_st.reload_calls == 0 && !tmp_exists(card)
+         && si_count_recovery(card, 0x22, 16) == 1
+         && notices_pushed > 0 && strstr(notice_last, "could not be reloaded") != NULL,
+         lane, "r9_w2_fail: recovery kept, no RELOAD, no .tmp leftover");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_reload_clear(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_rclear";
+   const char *cfg  = "sst_si_rclear/cfg";
+   const char *st   = "sst_si_rclear/test.state";
+   const char *card = "sst_si_rclear/card.mcd";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_THROUGH, true);
+   cf_st.len[0]          = 16;
+   cf_st.reload_polls[0] = 5;
+   cf_st.reload_res[0]   = RETRO_SAVE_RESULT_DONE;
+   memset(cf_st.mem[1], 0x22, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+
+   content_load_state_notify(st, false, false, told_cb, NULL);
+   gate_settle(threaded);
+   __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+
+   okl(save_items_state_get_ptr()->requests == 1, lane,
+         "reload_clear: RELOAD request is pending");
+   notices_pushed = 0;
+   notice_last[0] = '\0';
+   /* Close/teardown while RELOAD is PENDING */
+   save_items_clear();
+   okl(si_count_recovery(card, 0x22, 16) == 1
+         && notices_pushed > 0 && strstr(notice_last, "could not be reloaded") != NULL,
+         lane, "reload_clear: save_items_clear keeps recovery and frees ctx");
+
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_undo_and_ram_async(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_async";
+   const char *cfg  = "sst_si_async/cfg";
+   const char *st   = "sst_si_async/test.state";
+   const char *card = "sst_si_async/card.mcd";
+   const char *bak  = "sst_si_async/backups";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+
+   /* 1. Sync path when 0 core-written LOAD_* snapshots exist */
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+   memset(core_mem, 0x22, core_len);
+   content_load_state(st, false, false);
+   gate_settle(threaded);
+   okl(!content_undo_load_buf_is_empty() && core_mem[0] == 0x11,
+         lane, "undo_ram_async: baseline undo_load_buf ready");
+   told_calls = 0;
+   okl(content_undo_load_state_notify(told_cb, NULL) && told_calls == 1
+         && !told_error && core_mem[0] == 0x22
+         && !content_load_state_holds_frames(),
+         lane, "undo_ram_async: sync undo_load runs callback inline when 0 items");
+
+   memset(core_mem, 0x33, core_len);
+   okl(content_save_state_to_ram(), lane, "undo_ram_async: saved to RAM");
+   memset(core_mem, 0x44, core_len);
+   told_calls = 0;
+   okl(content_load_state_from_ram_notify(told_cb, NULL) && told_calls == 1
+         && !told_error && core_mem[0] == 0x33
+         && !content_load_state_holds_frames(),
+         lane, "undo_ram_async: sync ram_load runs callback inline when 0 items");
+
+   /* 2. Async held path when CORE_FILE LOAD_WRITES_FILE is registered */
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_DEBOUNCED, true);
+   strlcpy(cf_st.path[0], card, sizeof(cf_st.path[0]));
+   cf_st.len[0]             = 16;
+   memset(cf_st.mem[0], 0x55, 16);
+   filestream_write_file(card, cf_st.mem[0], 16);
+   cf_st.flush_polls[0]     = 2;
+   cf_st.flush_res[0]       = RETRO_SAVE_RESULT_DONE;
+   cf_st.flushing_writes[0] = true;
+   cf_st.reload_res[0]      = RETRO_SAVE_RESULT_DONE;
+   core_unser_write_path    = card;
+   core_unser_write_byte    = 0xAA;
+   core_unser_write_len     = 16;
+
+   /* Test refusal keeps undo_load_buf intact */
+   __atomic_store_n(&open_fail_path, card, __ATOMIC_RELEASE);
+   told_calls = 0;
+   okl(content_undo_load_state_notify(told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "undo_ram_async: undo_load queues async and holds frames");
+   gate_settle(threaded);
+   __atomic_store_n(&open_fail_path, NULL, __ATOMIC_RELEASE);
+   okl(told_calls == 1 && told_error && !content_undo_load_buf_is_empty()
+         && !content_load_state_holds_frames() && core_mem[0] == 0x33,
+         lane, "undo_ram_async: refused undo_load keeps undo_load_buf intact");
+
+   /* Now allow undo_load to succeed asynchronously */
+   told_calls       = 0;
+   cf_st.flush_calls  = 0;
+   cf_st.reload_calls = 0;
+   okl(content_undo_load_state_notify(told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "undo_ram_async: retry undo_load holds frames");
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && !content_load_state_holds_frames()
+         && core_mem[0] == 0x44 && cf_st.flush_calls >= 1
+         && cf_st.reload_calls == 1 && si_file_holds(card, 0x55, 16)
+         && si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x55, 16) >= 1,
+         lane, "undo_ram_async: async undo_load flushed, copied, W2 wrote, RELOADed");
+
+   /* Async RAM load: refusal leaves ram_buf intact; retry succeeds */
+   __atomic_store_n(&open_fail_path, card, __ATOMIC_RELEASE);
+   told_calls = 0;
+   okl(content_load_state_from_ram_notify(told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "undo_ram_async: ram_load queues async and holds frames");
+   gate_settle(threaded);
+   __atomic_store_n(&open_fail_path, NULL, __ATOMIC_RELEASE);
+   okl(told_calls == 1 && told_error && core_mem[0] == 0x44,
+         lane, "undo_ram_async: refused ram_load keeps core unchanged");
+
+   told_calls       = 0;
+   cf_st.reload_calls = 0;
+   okl(content_load_state_from_ram_notify(told_cb, NULL),
+         lane, "undo_ram_async: retry ram_load still has intact ram_buf");
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && core_mem[0] == 0x33
+         && cf_st.reload_calls == 1 && si_file_holds(card, 0x55, 16),
+         lane, "undo_ram_async: retry ram_load restored 0x33 and RELOADed");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_flush_pending_wait(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_wait";
+   const char *cfg  = "sst_si_wait/cfg";
+   const char *st   = "sst_si_wait/test.state";
+   const char *card = "sst_si_wait/card.mcd";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+   memset(core_mem, 0x88, core_len);
+
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_DEBOUNCED, true);
+   strlcpy(cf_st.path[0], card, sizeof(cf_st.path[0]));
+   cf_st.len[0]             = 16;
+   memset(cf_st.mem[0], 0x22, 16);
+   memset(cf_st.mem[1], 0x10, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   cf_st.flush_polls[0]     = 4;
+   cf_st.flush_res[0]       = RETRO_SAVE_RESULT_DONE;
+   cf_st.flushing_writes[0] = true;
+   cf_st.reload_res[0]      = RETRO_SAVE_RESULT_DONE;
+   core_unser_write_path    = card;
+   core_unser_write_byte    = 0x66;
+   core_unser_write_len     = 16;
+
+   told_calls = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "flush_wait: load started with PENDING FLUSH");
+   content_wait_for_load_state_task();
+   okl(!content_load_state_in_progress(NULL)
+         && !content_load_state_holds_frames()
+         && told_calls == 1 && !told_error && core_mem[0] == 0x11
+         && cf_st.reload_calls == 1 && si_file_holds(card, 0x22, 16),
+         lane, "flush_wait: content_wait_for_load_state_task drained PENDING FLUSH");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_failed_load_and_backup_load(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_fail";
+   const char *cfg  = "sst_si_fail/cfg";
+   const char *st   = "sst_si_fail/test.state";
+   const char *card = "sst_si_fail/card.mcd";
+   const char *bak  = "sst_si_fail/backups";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_DEBOUNCED, true);
+   cf_st.len[0]             = 16;
+   memset(cf_st.mem[0], 0x22, 16);
+   filestream_write_file(card, cf_st.mem[0], 16);
+   cf_st.flush_res[0]       = RETRO_SAVE_RESULT_DONE;
+   cf_st.reload_res[0]      = RETRO_SAVE_RESULT_DONE;
+
+   /* 1. SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF skips snapshot/flush/hold/copy */
+   okl(content_load_state(st, true, false)
+         && !content_load_state_holds_frames(),
+         lane, "fail_backup: backup load does not hold frames");
+   gate_settle(threaded);
+   okl(cf_st.flush_calls == 0 && cf_st.reload_calls == 0
+         && si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0, 0) == 0,
+         lane, "fail_backup: backup load skipped FLUSH/copy/RELOAD");
+
+   /* 2. retro_unserialize returning false deletes W2 .tmp and skips RELOAD */
+   core_unser_fails = true;
+   told_calls       = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "fail_backup: failed-unserialize load pushed");
+   gate_settle(threaded);
+   core_unser_fails = false;
+   okl(told_calls == 1 && told_error && !content_load_state_holds_frames()
+         && !tmp_exists(card) && cf_st.reload_calls == 0
+         && si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x22, 16) == 1,
+         lane, "fail_backup: failed unserialize kept backup, deleted .tmp, skipped RELOAD");
+
+   /* 3. Cancel/discard held load while FLUSH is PENDING: ASan UAF & leak check */
+   cf_st.flush_polls[0] = 10;
+   told_calls           = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "fail_backup: held load waiting on PENDING FLUSH");
+   content_reset_savestate_backups();
+   okl(told_calls == 1 && told_error && !content_load_state_holds_frames(),
+         lane, "fail_backup: reset discarded held load and cleared hold");
+   save_items_clear(); /* fails pending FLUSH -> must not UAF undo! */
+   gate_settle(threaded);
+   okl(!content_load_state_in_progress(NULL), lane,
+         "fail_backup: stale gate settles cleanly after reset");
+
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
+static void test_state_items_replay_first_load(void)
+{
+   const char *dir  = "sst_si_replay";
+   const char *cfg  = "sst_si_replay/cfg";
+   const char *card = "sst_si_replay/card.mcd";
+   const char *bak  = "sst_si_replay/backups";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+
+   /* With request/get_result -> FLUSH + copy, never RELOAD */
+   cf_register_one(dir, cfg, "card", "Card", card, RETRO_SAVE_SCOPE_SHARED,
+         RETRO_SAVE_STATE_LOAD_WRITES_FILE, RETRO_SAVE_WRITE_DEBOUNCED, true);
+   strlcpy(cf_st.path[0], card, sizeof(cf_st.path[0]));
+   cf_st.len[0]             = 16;
+   memset(cf_st.mem[0], 0x22, 16);
+   memset(cf_st.mem[1], 0x10, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   cf_st.flush_polls[0]     = 0;
+   cf_st.flush_res[0]       = RETRO_SAVE_RESULT_DONE;
+   cf_st.flushing_writes[0] = true;
+   cf_st.reload_res[0]      = RETRO_SAVE_RESULT_DONE;
+
+   content_flush_saves_before_replay_load();
+   okf(cf_st.flush_calls == 1 && cf_st.reload_calls == 0
+         && !tmp_exists(card)
+         && si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x22, 16) == 1
+         && notices_pushed == 0,
+         "replay_first: flushed and copied core file without RELOAD or warning");
+
+   /* Without request/get_result -> copy + warn MSG_SAVE_ITEM_STATE_ROLLBACK */
+   cf_register_one(dir, cfg, "card2", "Replay Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_DEBOUNCED, false);
+   memset(cf_st.mem[0], 0x33, 16);
+   filestream_write_file(card, cf_st.mem[0], 16);
+   notices_pushed = 0;
+   notice_last[0] = '\0';
+   content_flush_saves_before_replay_load();
+   okf(si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x33, 16) == 1
+         && notices_pushed > 0 && strstr(notice_last, "may be rolled back") != NULL
+         && cf_st.reload_calls == 0,
+         "replay_first: copied core file and warned ROLLBACK when !can_reload");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -4982,6 +6109,15 @@ static int run_default_lane(void)
    test_undo_save_restores_file(false);
 #endif
    test_backup_ownership(false);
+   test_state_items_flush_copy_reload(false);
+   test_state_items_unreadable(false);
+   test_state_items_uncopyable(false);
+   test_state_items_r9_reload_done_and_fail(false);
+   test_state_items_reload_clear(false);
+   test_state_items_undo_and_ram_async(false);
+   test_state_items_flush_pending_wait(false);
+   test_state_items_failed_load_and_backup_load(false);
+   test_state_items_replay_first_load();
 
    content_reset_savestate_backups();
    task_queue_deinit();
@@ -5012,6 +6148,14 @@ static int run_threaded_lane(void)
 #endif
    test_backup_ownership(true);
    test_undo_save_write_fails(true);
+   test_state_items_flush_copy_reload(true);
+   test_state_items_unreadable(true);
+   test_state_items_uncopyable(true);
+   test_state_items_r9_reload_done_and_fail(true);
+   test_state_items_reload_clear(true);
+   test_state_items_undo_and_ram_async(true);
+   test_state_items_flush_pending_wait(true);
+   test_state_items_failed_load_and_backup_load(true);
 
    content_reset_savestate_backups();
    task_queue_deinit();

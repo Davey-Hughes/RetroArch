@@ -34428,6 +34428,18 @@ MSG_HASH(
    "%s could not be redirected for netplay; changes may affect your own save."
    )
 MSG_HASH(
+   MSG_SAVE_ITEM_STATE_ROLLBACK,
+   "%s may be rolled back by loading this state; a backup was saved."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_STATE_ROLLED_BACK,
+   "%s could not be reloaded after loading the state; a backup was saved."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_STATE_REFUSED,
+   "State not loaded: \"%s\" could not be copied first."
+   )
+MSG_HASH(
    MSG_STARTING_MOVIE_PLAYBACK,
    "Starting movie playback."
    )

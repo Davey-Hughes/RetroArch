@@ -95,6 +95,141 @@ static unsigned runs;
 static int special;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
+/* CORE_FILE state-load testing ("cfile", "cfilenreq", "cfileov") */
+#define CFILE_SIZE 16
+static uint8_t cfile_mem[CFILE_SIZE];
+static char cfile_path[512];
+static int cfile_flush_polls;
+static int cfile_flush_left;
+static int cfile_reload_polls;
+static int cfile_reload_left;
+static int cfile_reload_fail;
+static uint8_t cfile_overwrite_byte;
+static unsigned cfile_flushes;
+static unsigned cfile_reloads;
+
+static void log_line(const char *line);
+
+static int cfile_mode(void)
+{
+   return !strncmp(mode, "cfile", 5);
+}
+
+static void cfile_write_disk(const uint8_t *buf, size_t n)
+{
+   FILE *f;
+   if (!cfile_path[0])
+      return;
+   if ((f = fopen(cfile_path, "wb")))
+   {
+      fwrite(buf, 1, n, f);
+      fclose(f);
+   }
+}
+
+static int cfile_read_disk(uint8_t *buf, size_t n)
+{
+   FILE *f;
+   size_t got = 0;
+   if (!cfile_path[0])
+      return 0;
+   if ((f = fopen(cfile_path, "rb")))
+   {
+      got = fread(buf, 1, n, f);
+      fclose(f);
+   }
+   return got == n;
+}
+
+uint8_t *save_core_cfile_mem(void) { return cfile_mem; }
+const char *save_core_cfile_path(void) { return cfile_path; }
+unsigned save_core_cfile_flushes(void) { return cfile_flushes; }
+unsigned save_core_cfile_reloads(void) { return cfile_reloads; }
+unsigned save_core_cfile_runs(void) { return runs; }
+void save_core_cfile_cfg(int flush_polls, int reload_polls,
+      int reload_fail, unsigned ov_byte)
+{
+   cfile_flush_polls    = flush_polls;
+   cfile_reload_polls   = reload_polls;
+   cfile_reload_fail    = reload_fail;
+   cfile_overwrite_byte = (uint8_t)ov_byte;
+}
+
+static unsigned RETRO_CALLCONV item_request(unsigned item, unsigned op)
+{
+   if (item != 1 || !cfile_mode())
+      return RETRO_SAVE_RESULT_UNSUPPORTED;
+   if (op == RETRO_SAVE_OP_FLUSH)
+   {
+      cfile_flushes++;
+      log_line("cflush");
+      if (cfile_flush_polls > 0)
+      {
+         cfile_flush_left = cfile_flush_polls;
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      cfile_write_disk(cfile_mem, sizeof(cfile_mem));
+      log_line("cflush_done");
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (op == RETRO_SAVE_OP_RELOAD)
+   {
+      cfile_reloads++;
+      log_line("creload");
+      if (cfile_reload_polls > 0)
+      {
+         cfile_reload_left = cfile_reload_polls;
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      if (cfile_reload_fail)
+      {
+         log_line("creload_fail");
+         return RETRO_SAVE_RESULT_FAILED;
+      }
+      cfile_read_disk(cfile_mem, sizeof(cfile_mem));
+      log_line("creload_done");
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   return RETRO_SAVE_RESULT_UNSUPPORTED;
+}
+
+static unsigned RETRO_CALLCONV item_get_result(unsigned item, unsigned op)
+{
+   if (item != 1 || !cfile_mode())
+      return RETRO_SAVE_RESULT_FAILED;
+   if (op == RETRO_SAVE_OP_FLUSH)
+   {
+      if (--cfile_flush_left > 0)
+         return RETRO_SAVE_RESULT_PENDING;
+      cfile_write_disk(cfile_mem, sizeof(cfile_mem));
+      log_line("cflush_done");
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (op == RETRO_SAVE_OP_RELOAD)
+   {
+      if (--cfile_reload_left > 0)
+         return RETRO_SAVE_RESULT_PENDING;
+      if (cfile_reload_fail)
+      {
+         log_line("creload_fail");
+         return RETRO_SAVE_RESULT_FAILED;
+      }
+      cfile_read_disk(cfile_mem, sizeof(cfile_mem));
+      log_line("creload_done");
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   return RETRO_SAVE_RESULT_FAILED;
+}
+
+static unsigned RETRO_CALLCONV item_redirect(unsigned item, const char *path)
+{
+   if (item != 1 || !cfile_mode())
+      return RETRO_SAVE_RESULT_FAILED;
+   strncpy(cfile_path, path ? path : "", sizeof(cfile_path) - 1);
+   cfile_path[sizeof(cfile_path) - 1] = '\0';
+   return RETRO_SAVE_RESULT_DONE;
+}
+
 static void register_items(unsigned n);
 
 const char *save_core_log(void) { return log_buf; }
@@ -316,10 +451,27 @@ static void register_items(unsigned n)
    /* dotitem: the eep's name has a dot; fixeditem: the core names it */
    if (!strcmp(mode, "dotitem"))
       items[1].path         = "pak1.mpk";
+   /* fixeditem: the core names it */
    if (!strcmp(mode, "fixeditem"))
    {
       items[1].root         = RETRO_SAVE_ROOT_SAVE_DIR;
       items[1].path         = "memcards/shared.mcd";
+   }
+   if (cfile_mode())
+   {
+      items[1].id             = "cf";
+      items[1].label          = "Core Card";
+      items[1].storage        = RETRO_SAVE_STORAGE_CORE_FILE;
+      items[1].root           = RETRO_SAVE_ROOT_FRONTEND;
+      items[1].path           = "cf";
+      items[1].segments       = NULL;
+      items[1].num_segments   = 0;
+      items[1].flags          = 0;
+      items[1].scope          = RETRO_SAVE_SCOPE_SHARED;
+      items[1].state_relation = !strcmp(mode, "cfileov")
+         ? RETRO_SAVE_STATE_LOAD_OVERWRITES
+         : RETRO_SAVE_STATE_LOAD_WRITES_FILE;
+      items[1].write_timing   = RETRO_SAVE_WRITE_DEBOUNCED;
    }
    items[2]               = items[1];
    if (departed)
@@ -338,6 +490,11 @@ static void register_items(unsigned n)
       && strcmp(mode, "steepsf") && strcmp(mode, "steepgf") && !snap_mode()
       ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
+   iface.request           = cfile_mode() && strcmp(mode, "cfilenreq")
+      ? item_request : NULL;
+   iface.get_result        = cfile_mode() && strcmp(mode, "cfilenreq")
+      ? item_get_result : NULL;
+   iface.redirect          = cfile_mode() ? item_redirect : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
       items[1].path        = NULL;
@@ -552,6 +709,16 @@ bool retro_unserialize(const void *data, size_t size)
    memcpy(state, data, sizeof(state));
    if (steep() && size >= sizeof(state) + EEP_SIZE)
       memcpy(eep, (const uint8_t*)data + sizeof(state), EEP_SIZE);
+   if (cfile_mode())
+   {
+      log_line("cunser");
+      if (cfile_overwrite_byte)
+      {
+         memset(cfile_mem, cfile_overwrite_byte, sizeof(cfile_mem));
+         if (strcmp(mode, "cfileov"))
+            cfile_write_disk(cfile_mem, sizeof(cfile_mem));
+      }
+   }
    if (!strcmp(mode, "steepsr"))
       register_items(2);
    if (late_run)
@@ -615,6 +782,16 @@ bool retro_load_game(const struct retro_game_info *game)
    memset(eep, 0, sizeof(eep));
    memset(card, 0, sizeof(card));
    memset(rtc, 0, sizeof(rtc));
+   memset(cfile_mem, 0, sizeof(cfile_mem));
+   cfile_path[0]        = '\0';
+   cfile_flush_polls    = 0;
+   cfile_flush_left     = 0;
+   cfile_reload_polls   = 0;
+   cfile_reload_left    = 0;
+   cfile_reload_fail    = 0;
+   cfile_overwrite_byte = 0;
+   cfile_flushes        = 0;
+   cfile_reloads        = 0;
    base = game && game->path ? strrchr(game->path, '/') : NULL;
    snprintf(line, sizeof(line), "load %s", base ? base + 1 : "?");
    log_line(line);
@@ -633,10 +810,12 @@ bool retro_load_game(const struct retro_game_info *game)
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
    fi.storage_kinds     =
-      RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER);
+      RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      | RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
    fi.item_flags        = RETRO_SAVE_FLAG_EXACT_SIZE
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
-   fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD;
+   fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS;
    memset(&front, 0, sizeof(front));
    /* nosram: no save RAM reported either */
    if (!strcmp(mode, "oldcore") || !strcmp(mode, "nosram"))
@@ -656,6 +835,11 @@ bool retro_load_game(const struct retro_game_info *game)
       if (!strcmp(mode, "typeboot"))
          moved = boot_type;
       register_items(2);
+      if (cfile_mode() && front.get_path)
+      {
+         front.get_path(1, cfile_path, sizeof(cfile_path));
+         cfile_read_disk(cfile_mem, sizeof(cfile_mem));
+      }
       /* roots: the type changes before the content's folders are set. */
       if (!strcmp(mode, "roots"))
       {

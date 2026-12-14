@@ -52,6 +52,7 @@
 #include "../msg_hash.h"
 #include "../runloop.h"
 #include "../save_backups.h"
+#include "../save_items.h"
 #include "../verbosity.h"
 #include "tasks_internal.h"
 #ifdef HAVE_RUNAHEAD
@@ -154,7 +155,44 @@ enum save_task_state_flags
    SAVE_TASK_FLAG_COMPRESS_FILES        = (1 << 7),
    /* Over a .auto the session does not own: kept aside before the
     * new one lands */
-   SAVE_TASK_FLAG_AUTO_ASIDE            = (1 << 8)
+   SAVE_TASK_FLAG_AUTO_ASIDE            = (1 << 8),
+   SAVE_TASK_FLAG_UNDO_LOAD             = (1 << 9),
+   SAVE_TASK_FLAG_LOAD_FROM_RAM         = (1 << 10)
+};
+
+struct state_undo_entry
+{
+   char *id;
+   char *label;
+   char *path;
+   unsigned item_index;
+   void *data;
+   size_t size;
+   char rec_path[PATH_MAX_LENGTH];
+   char tmp_path[PATH_MAX_LENGTH];
+   bool restore;
+   bool writes_file;
+   bool needs_flush;
+   bool can_reload;
+   bool empty;
+};
+
+struct state_undo_plan
+{
+   struct state_undo_entry *entries;
+   unsigned count;
+   unsigned cur;
+   unsigned flushes_pending;
+   bool copied;
+   bool cancelled;
+   bool refused;
+   char *refused_path;
+};
+
+struct state_reload_ctx
+{
+   char *label;
+   char rec_path[PATH_MAX_LENGTH];
 };
 
 typedef struct save_task_state
@@ -194,6 +232,8 @@ typedef struct save_task_state
     * getter. The read stays a single benign per-tick poll of a
     * monotonic counter. */
    retro_task_callback_t done_cb; /* the caller's */
+   struct state_undo_plan *undo;
+   bool undo_prepared;
    char path[PATH_MAX_LENGTH];
 } save_task_state_t;
 
@@ -254,6 +294,8 @@ static unsigned      state_tasks_held_count     = 0;
 /* Frame-thread ownership outlives worker completion and includes held tasks. */
 static save_task_state_t *state_tasks_pending;
 
+static void content_load_state_cb(retro_task_t *task,
+      void *task_data, void *user_data, const char *error);
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
 static bool task_push_save_state(const char *path, void *data, size_t len,
@@ -332,7 +374,334 @@ static void state_tasks_release(void);
  * autoload asks sooner), so a load into the core is held until then.
  * The frame loop wakes nothing as it counts frames: a task of its own
  * thread's looks once a check, and no other thread reads the count. */
-static bool state_tasks_gated = false;
+static bool state_tasks_gated       = false;
+static bool state_load_frame_hold   = false;
+static bool state_tasks_flush_gated = false;
+static unsigned state_flush_gate_gen = 0;
+
+bool content_load_state_holds_frames(void)
+{
+   return state_load_frame_hold;
+}
+
+static void state_undo_plan_dispose(struct state_undo_plan *undo)
+{
+   unsigned i;
+   if (!undo)
+      return;
+   undo->cancelled = true;
+   for (i = 0; i < undo->count; i++)
+   {
+      struct state_undo_entry *e = &undo->entries[i];
+      if (e->tmp_path[0])
+      {
+         filestream_delete(e->tmp_path);
+         e->tmp_path[0] = '\0';
+      }
+      free(e->id);
+      free(e->label);
+      free(e->path);
+      free(e->data);
+   }
+   free(undo->entries);
+   free(undo->refused_path);
+   undo->entries      = NULL;
+   undo->refused_path = NULL;
+   undo->count        = 0;
+   if (!undo->flushes_pending)
+      free(undo);
+}
+
+static void content_state_flush_done(const char *id, unsigned op,
+      unsigned result, void *user)
+{
+   struct state_undo_plan *undo = (struct state_undo_plan*)user;
+   (void)op;
+   if (!undo)
+      return;
+   if (undo->flushes_pending)
+      undo->flushes_pending--;
+   if (undo->cancelled && !undo->flushes_pending)
+   {
+      free(undo);
+      return;
+   }
+   if (result != RETRO_SAVE_RESULT_DONE)
+      RARCH_WARN("[SRAM] Flush failed for \"%s\" before loading state (%u); "
+            "copying on-disk file.\n", id ? id : "", result);
+}
+
+static void content_state_undo_prepare(save_task_state_t *state)
+{
+   unsigned i, count;
+   struct save_item_state_entry *snaps = NULL;
+   struct state_undo_plan *undo;
+   bool block_sram;
+
+   state->undo_prepared = true;
+   block_sram = config_get_ptr()->bools.block_sram_overwrite;
+   if (!(count = save_items_state_snapshots(&snaps, block_sram)))
+      return;
+
+   if (!(undo = (struct state_undo_plan*)calloc(1, sizeof(*undo))))
+   {
+      save_items_state_snapshots_free(snaps, count);
+      return;
+   }
+   if (!(undo->entries = (struct state_undo_entry*)calloc(
+               count, sizeof(*undo->entries))))
+   {
+      save_items_state_snapshots_free(snaps, count);
+      undo->refused = true;
+      state->undo   = undo;
+      return;
+   }
+   undo->count = count;
+   for (i = 0; i < count; i++)
+   {
+      undo->entries[i].id          = snaps[i].id;
+      undo->entries[i].label       = snaps[i].label;
+      undo->entries[i].path        = snaps[i].path;
+      undo->entries[i].item_index  = snaps[i].item_index;
+      undo->entries[i].restore     = snaps[i].restore;
+      undo->entries[i].writes_file = snaps[i].writes_file;
+      undo->entries[i].needs_flush = snaps[i].needs_flush;
+      undo->entries[i].can_reload  = snaps[i].can_reload;
+      snaps[i].id    = NULL;
+      snaps[i].label = NULL;
+      snaps[i].path  = NULL;
+   }
+   save_items_state_snapshots_free(snaps, count);
+
+   state->undo           = undo;
+   state_load_frame_hold = true;
+
+   for (i = 0; i < undo->count; i++)
+   {
+      struct state_undo_entry *e = &undo->entries[i];
+      unsigned idx;
+      unsigned res;
+      if (!e->needs_flush || !e->can_reload)
+         continue;
+      idx = save_items_find_id(e->id);
+      if (idx == SAVE_ITEMS_NONE || !save_items_can_request(idx))
+         continue;
+      res = save_items_request(idx, RETRO_SAVE_OP_FLUSH,
+            content_state_flush_done, undo);
+      if (res == RETRO_SAVE_RESULT_PENDING)
+         undo->flushes_pending++;
+      else if (res != RETRO_SAVE_RESULT_DONE)
+         RARCH_WARN("[SRAM] Flush failed for \"%s\" before loading state "
+               "(%u); copying on-disk file.\n",
+               e->label ? e->label : "", res);
+   }
+}
+
+static void state_flush_gate_handler(retro_task_t *task)
+{
+   uintptr_t gen = (uintptr_t)task->user_data;
+   if (!state_tasks_flush_gated || gen != (uintptr_t)state_flush_gate_gen)
+   {
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+      return;
+   }
+   save_items_poll();
+   if (     !state_tasks_held_count
+         || !state_tasks_held[0]
+         || !state_tasks_held[0]->state
+         || !((save_task_state_t*)state_tasks_held[0]->state)->undo
+         || ((save_task_state_t*)state_tasks_held[0]->state)->undo->flushes_pending == 0)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void state_flush_gate_cb(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   if (     !state_tasks_flush_gated
+         || (uintptr_t)user_data != (uintptr_t)state_flush_gate_gen)
+      return;
+   state_tasks_flush_gated = false;
+   state_tasks_release();
+}
+
+static bool state_task_waits_flushes(retro_task_t *task)
+{
+   retro_task_t *gate;
+   save_task_state_t *state = (save_task_state_t*)task->state;
+   if (     task->handler != task_load_handler
+         || (state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF))
+      return false;
+   if (!state->undo_prepared)
+      content_state_undo_prepare(state);
+   if (!state->undo || !state->undo->flushes_pending)
+      return false;
+   if (state_tasks_flush_gated)
+      return true;
+   if (!(gate = task_init()))
+   {
+      state->undo->refused  = true;
+      state_load_frame_hold = false;
+      return false;
+   }
+   gate->type      = TASK_TYPE_NONE;
+   gate->handler   = state_flush_gate_handler;
+   gate->callback  = state_flush_gate_cb;
+   gate->user_data = (void*)(uintptr_t)(++state_flush_gate_gen);
+   gate->flags    |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(gate))
+   {
+      free(gate);
+      state->undo->refused  = true;
+      state_load_frame_hold = false;
+      return false;
+   }
+   state_tasks_flush_gated = true;
+   return true;
+}
+
+static void content_state_undo_tell(const struct state_undo_plan *undo)
+{
+   unsigned i;
+   if (!undo)
+      return;
+   for (i = 0; i < undo->count; i++)
+   {
+      const struct state_undo_entry *e = &undo->entries[i];
+      if (e->rec_path[0])
+         RARCH_LOG("[SRAM] Recovery backup written at \"%s\".\n",
+               e->rec_path);
+      if (e->restore && !e->empty && !e->can_reload)
+      {
+         char msg[256];
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLBACK),
+               (e->label && *e->label) ? e->label
+                  : (e->id ? e->id : ""));
+         RARCH_WARN("[SRAM] %s\n", msg);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      }
+   }
+}
+
+static void content_state_reload_done(const char *id, unsigned op,
+      unsigned result, void *user)
+{
+   struct state_reload_ctx *ctx = (struct state_reload_ctx*)user;
+   (void)op;
+   if (!ctx)
+      return;
+   if (result == RETRO_SAVE_RESULT_DONE)
+   {
+      if (ctx->rec_path[0])
+      {
+         filestream_delete(ctx->rec_path);
+         save_backups_changed();
+      }
+   }
+   else
+   {
+      char msg[256];
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK),
+            (ctx->label && *ctx->label) ? ctx->label : (id ? id : ""));
+      RARCH_WARN("[SRAM] %s\n", msg);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+   free(ctx->label);
+   free(ctx);
+}
+
+static void content_state_undo_reload(struct state_undo_plan *undo,
+      unsigned pre_reg)
+{
+   unsigned i;
+   if (!undo)
+      return;
+   for (i = 0; i < undo->count; i++)
+   {
+      struct state_undo_entry *e = &undo->entries[i];
+      unsigned idx;
+      unsigned res;
+      struct state_reload_ctx *ctx;
+      const char *label;
+      if (!e->restore || e->empty || !e->can_reload)
+         continue;
+      if (save_items_state_get_ptr()->registrations != pre_reg)
+         break;
+      label = (e->label && *e->label) ? e->label : (e->id ? e->id : "");
+      idx   = save_items_find_id(e->id);
+      if (idx == SAVE_ITEMS_NONE || !save_items_can_request(idx))
+      {
+         char msg[256];
+         if (e->tmp_path[0])
+         {
+            filestream_delete(e->tmp_path);
+            e->tmp_path[0] = '\0';
+         }
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
+         RARCH_WARN("[SRAM] %s\n", msg);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+         continue;
+      }
+      if (e->writes_file)
+      {
+         bool committed = false;
+         if (e->tmp_path[0])
+         {
+            committed = filestream_finish_atomic_temp(
+                  e->path, e->tmp_path, true) == 0;
+            if (!committed)
+               filestream_delete(e->tmp_path);
+            e->tmp_path[0] = '\0';
+         }
+         else if (e->data)
+            committed = filestream_write_file_atomic(
+                  e->path, e->data, (int64_t)e->size);
+         if (!committed)
+         {
+            char msg[256];
+            RARCH_ERR("[SRAM] Could not write \"%s\" back after state load.\n",
+                  e->path ? e->path : "");
+            snprintf(msg, sizeof(msg),
+                  msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+            continue;
+         }
+      }
+      if (!(ctx = (struct state_reload_ctx*)calloc(1, sizeof(*ctx))))
+         continue;
+      ctx->label = strdup(label);
+      strlcpy(ctx->rec_path, e->rec_path, sizeof(ctx->rec_path));
+      res = save_items_request(idx, RETRO_SAVE_OP_RELOAD,
+            content_state_reload_done, ctx);
+      if (res == RETRO_SAVE_RESULT_DONE)
+      {
+         if (e->rec_path[0])
+         {
+            filestream_delete(e->rec_path);
+            save_backups_changed();
+         }
+         free(ctx->label);
+         free(ctx);
+      }
+      else if (res != RETRO_SAVE_RESULT_PENDING)
+      {
+         char msg[256];
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
+         RARCH_WARN("[SRAM] %s\n", msg);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+         free(ctx->label);
+         free(ctx);
+      }
+   }
+}
 
 static void state_gate_handler(retro_task_t *task)
 {
@@ -382,6 +751,7 @@ static bool state_task_push(retro_task_t *task)
    if (     !state_tasks_held_count
          && !state_task_in_flight()
          && !state_task_waits_frames(task)
+         && !state_task_waits_flushes(task)
          && task_queue_push(task))
       return state_task_record(task);
    if (state_tasks_held_count >= STATE_TASKS_HELD_MAX)
@@ -417,8 +787,9 @@ static void state_tasks_release(void)
       /* A preceding committed save may have pruned this optional backup. */
       bool skip_backup = task->callback == content_load_and_save_state_cb
             && !path_is_valid(state->path);
-      if (!skip_backup && (state_task_waits_frames(task)
-            || !task_queue_push(task)))
+      if (!skip_backup && (   state_task_waits_frames(task)
+                           || state_task_waits_flushes(task)
+                           || !task_queue_push(task)))
          return;
       for (i = 1; i < state_tasks_held_count; i++)
          state_tasks_held[i - 1] = state_tasks_held[i];
@@ -495,7 +866,71 @@ static void content_flush_saves_before_load(bool srm, bool back)
 
 void content_flush_saves_before_replay_load(void)
 {
+   unsigned i, count;
+   struct save_item_state_entry *entries = NULL;
+
    content_flush_saves_before_load(true, false);
+
+   if (!(count = save_items_state_snapshots(&entries, true)))
+      return;
+
+   for (i = 0; i < count; i++)
+   {
+      const struct save_item_state_entry *e = &entries[i];
+      void *data                            = NULL;
+      int64_t size                          = 0;
+
+      if (e->needs_flush && e->can_reload)
+      {
+         unsigned idx = save_items_find_id(e->id);
+         if (idx != SAVE_ITEMS_NONE && save_items_can_request(idx))
+         {
+            unsigned res = save_items_request(idx, RETRO_SAVE_OP_FLUSH,
+                  NULL, NULL);
+            if (res != RETRO_SAVE_RESULT_DONE)
+               RARCH_WARN("[SRAM] Replay load flush for \"%s\" returned %u; "
+                     "copying on-disk file.\n",
+                     e->label ? e->label : "", res);
+         }
+      }
+
+      if (!path_is_valid(e->path) || path_get_size(e->path) == 0)
+         continue;
+
+      if (!e->can_reload)
+      {
+         char msg[256];
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLBACK),
+               (e->label && *e->label) ? e->label : (e->id ? e->id : ""));
+         RARCH_WARN("[SRAM] %s\n", msg);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      }
+
+      if (filestream_read_file(e->path, &data, &size) && size > 0)
+      {
+         if (save_backups_copy_image(e->path, SAVE_BACKUP_BEFORE_STATE_LOAD,
+                  data, (size_t)size, false, NULL) == SAVE_BACKUP_FAILED)
+         {
+            char *rec = (char*)malloc(PATH_MAX_LENGTH);
+            if (rec)
+            {
+               if (!save_backups_recover(rec, PATH_MAX_LENGTH,
+                        e->path, data, (size_t)size, false))
+                  RARCH_WARN("[SRAM] Replay load could not back up \"%s\".\n",
+                        e->path);
+               free(rec);
+            }
+         }
+      }
+      else
+         RARCH_WARN("[SRAM] Replay load could not read \"%s\" for backup.\n",
+               e->path);
+      free(data);
+   }
+
+   save_items_state_snapshots_free(entries, count);
 }
 
 static bool content_is_auto_state(const char *path)
@@ -508,13 +943,7 @@ static bool content_is_auto_state(const char *path)
    return ret;
 }
 
-/**
- * undo_load_state:
- * Revert to the state before a state was loaded.
- *
- * Returns: true if successful, false otherwise.
- **/
-bool content_undo_load_state(void)
+static bool content_undo_load_exec(struct state_undo_plan *undo)
 {
    unsigned i;
    bool ret                  = false;
@@ -522,6 +951,7 @@ bool content_undo_load_state(void)
    bool ramped               = false;
    bool auto_undone          = undo_load_auto;
    unsigned num_blocks       = 0;
+   unsigned pre_reg;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
@@ -543,6 +973,10 @@ bool content_undo_load_state(void)
          undo_load_buf.path,
          (unsigned)undo_load_buf.size,
          msg_hash_to_str(MSG_BYTES));
+
+   if (undo)
+      content_state_undo_tell(undo);
+   pre_reg = save_items_state_get_ptr()->registrations;
 
    /* TODO/FIXME - This checking of SRAM overwrite,
     * the backing up of it and
@@ -687,7 +1121,82 @@ bool content_undo_load_state(void)
       return false;
    }
 
+   if (undo)
+      content_state_undo_reload(undo, pre_reg);
+
    return true;
+}
+
+static bool content_push_mem_state_task(uint16_t flags,
+      retro_task_callback_t cb, void *user_data)
+{
+   retro_task_t      *task  = task_init();
+   save_task_state_t *state = (save_task_state_t*)calloc(1, sizeof(*state));
+
+   if (!task || !state)
+   {
+      free(state);
+      free(task);
+      return false;
+   }
+
+   strlcpy(state->path, "RAM", sizeof(state->path));
+   state->flags    = flags | SAVE_TASK_FLAG_MUTE;
+   state->done_cb  = cb;
+   task->type      = TASK_TYPE_BLOCKING;
+   task->state     = state;
+   task->handler   = task_load_handler;
+   task->callback  = content_load_state_cb;
+   task->user_data = user_data;
+   task->title     = strdup(msg_hash_to_str(MSG_LOADING_STATE));
+   task->flags    |= RETRO_TASK_FLG_MUTE;
+
+   if (state_task_push(task))
+   {
+      load_state_tasks_pending++;
+      return true;
+   }
+
+   task_free_title(task);
+   free(task);
+   free(state);
+   return false;
+}
+
+bool content_undo_load_state_notify(retro_task_callback_t cb, void *user_data)
+{
+   struct save_item_state_entry *snaps = NULL;
+   unsigned count;
+   bool ok;
+
+   if (   (!core_info_current_supports_savestate() && !undo_load_buf.data)
+       || !undo_load_buf.data || !undo_load_buf.size)
+      return false;
+
+   count = save_items_state_snapshots(&snaps,
+         config_get_ptr()->bools.block_sram_overwrite);
+   if (count)
+   {
+      save_items_state_snapshots_free(snaps, count);
+      return content_push_mem_state_task(SAVE_TASK_FLAG_UNDO_LOAD, cb,
+            user_data);
+   }
+
+   ok = content_undo_load_exec(NULL);
+   if (ok && cb)
+      cb(NULL, undo_load_buf.path, user_data, NULL);
+   return ok;
+}
+
+/**
+ * undo_load_state:
+ * Revert to the state before a state was loaded.
+ *
+ * Returns: true if successful, false otherwise.
+ **/
+bool content_undo_load_state(void)
+{
+   return content_undo_load_state_notify(NULL, NULL);
 }
 
 /* The synchronous writers' temporaries: a state task in flight writes
@@ -1717,6 +2226,213 @@ static void task_load_handler_finished(retro_task_t *task,
    task_set_data(task, state);
 }
 
+static bool task_load_undo_read_file(struct state_undo_entry *e,
+      struct state_undo_plan *undo)
+{
+   int64_t fsz;
+   RFILE *f;
+   bool read_ok = false;
+
+   if (!e->path || !path_is_valid(e->path))
+   {
+      e->empty = true;
+      return true;
+   }
+   fsz = path_get_size(e->path);
+   if (fsz == 0)
+   {
+      e->empty = true;
+      return true;
+   }
+   f = filestream_open(e->path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (f)
+   {
+      int64_t stream_sz = filestream_get_size(f);
+      if (stream_sz == 0)
+      {
+         e->empty = true;
+         read_ok  = true;
+      }
+      else if (stream_sz > 0)
+      {
+         void *buf = malloc((size_t)stream_sz);
+         if (buf)
+         {
+            int64_t got = filestream_read(f, buf, stream_sz);
+            if (got == stream_sz)
+            {
+               e->data = buf;
+               e->size = (size_t)got;
+               read_ok = true;
+            }
+            else
+               free(buf);
+         }
+      }
+      else
+      {
+         size_t cap   = 4096;
+         size_t len   = 0;
+         uint8_t *buf = (uint8_t*)malloc(cap);
+         if (buf)
+         {
+            read_ok = true;
+            for (;;)
+            {
+               int64_t got;
+               if (len == cap)
+               {
+                  uint8_t *nb;
+                  if (cap > ((size_t)-1) / 2)
+                  {
+                     read_ok = false;
+                     break;
+                  }
+                  cap *= 2;
+                  if (!(nb = (uint8_t*)realloc(buf, cap)))
+                  {
+                     read_ok = false;
+                     break;
+                  }
+                  buf = nb;
+               }
+               got = filestream_read(f, buf + len, (int64_t)(cap - len));
+               if (got < 0)
+               {
+                  read_ok = false;
+                  break;
+               }
+               if (got == 0)
+                  break;
+               len += (size_t)got;
+            }
+            if (read_ok)
+            {
+               if (len == 0)
+               {
+                  e->empty = true;
+                  free(buf);
+               }
+               else
+               {
+                  e->data = buf;
+                  e->size = len;
+               }
+            }
+            else
+               free(buf);
+         }
+      }
+      filestream_close(f);
+   }
+   if (!read_ok)
+   {
+      undo->refused      = true;
+      undo->refused_path = e->path ? strdup(e->path) : NULL;
+      return false;
+   }
+   return true;
+}
+
+static bool task_load_undo_read(retro_task_t *task,
+      struct state_undo_plan *undo)
+{
+   retro_perf_tick_t span = CPU_FEATURES_USEC_TO_MARK(SAVE_STATE_TICK_BUDGET_US);
+   retro_perf_tick_t mark = span ? CPU_FEATURES_MARK() : 0;
+   retro_time_t deadline  = span ? 0
+      : cpu_features_get_time_usec() + SAVE_STATE_TICK_BUDGET_US;
+
+   if (undo->cur >= undo->count)
+      return true;
+   do
+   {
+      if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         return true;
+      task_load_undo_read_file(&undo->entries[undo->cur++], undo);
+   } while (   undo->cur < undo->count
+            && !undo->refused
+            && (span
+               ? CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark)
+                  < SAVE_STATE_TICK_BUDGET_US
+               : cpu_features_get_time_usec() < deadline));
+   return undo->cur >= undo->count || undo->refused;
+}
+
+static void task_load_undo_copy_next(retro_task_t *task,
+      struct state_undo_plan *undo)
+{
+   while (undo->cur < undo->count && !undo->refused)
+   {
+      struct state_undo_entry *e = &undo->entries[undo->cur++];
+      enum save_backup_result res;
+
+      if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         break;
+      if (e->empty)
+         continue;
+
+      res = save_backups_copy_image(e->path, SAVE_BACKUP_BEFORE_STATE_LOAD,
+            e->data, e->size, true, NULL);
+      if (res == SAVE_BACKUP_FAILED)
+      {
+         if (!save_backups_recover(e->rec_path, sizeof(e->rec_path),
+                  e->path, e->data, e->size, true))
+         {
+            unsigned j;
+            bool deleted = false;
+            for (j = 0; j + 1 < undo->cur; j++)
+            {
+               if (undo->entries[j].rec_path[0])
+               {
+                  filestream_delete(undo->entries[j].rec_path);
+                  undo->entries[j].rec_path[0] = '\0';
+                  deleted = true;
+               }
+            }
+            if (deleted)
+               save_backups_changed();
+            undo->refused      = true;
+            undo->refused_path = e->path ? strdup(e->path) : NULL;
+            break;
+         }
+      }
+
+      if (     e->restore && e->writes_file && e->can_reload
+            && !filestream_atomic_in_place(e->path))
+      {
+         if (filestream_atomic_temp_name(e->tmp_path,
+                  sizeof(e->tmp_path), e->path))
+         {
+            RFILE *wf = filestream_open(e->tmp_path,
+                  RETRO_VFS_FILE_ACCESS_WRITE,
+                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+            bool wok = false;
+            if (wf)
+            {
+               wok = filestream_write(wf, e->data, (int64_t)e->size)
+                  == (int64_t)e->size;
+               if (wok && filestream_sync(wf) != 0)
+                  wok = false;
+               if (filestream_close(wf) != 0)
+                  wok = false;
+            }
+            if (wok)
+            {
+               free(e->data);
+               e->data = NULL;
+            }
+            else
+            {
+               filestream_delete(e->tmp_path);
+               e->tmp_path[0] = '\0';
+            }
+         }
+      }
+      break;
+   }
+}
+
 /**
  * task_load_handler:
  * @task : the task being worked on
@@ -1728,6 +2444,44 @@ static void task_load_handler(retro_task_t *task)
    uint8_t flg;
    ssize_t remaining, bytes_read;
    save_task_state_t *state = (save_task_state_t*)task->state;
+
+   flg = task_get_flags(task);
+   if (flg & RETRO_TASK_FLG_CANCELLED)
+   {
+      task_load_handler_finished(task, state);
+      return;
+   }
+
+   if (state->undo)
+   {
+      if (state->undo->refused)
+         goto undo_refused;
+      if (!state->undo->copied)
+      {
+         if (!task_load_undo_read(task, state->undo))
+            return;
+         if (state->undo->refused)
+            goto undo_refused;
+         state->undo->copied = true;
+         state->undo->cur    = 0;
+         if (state->undo->count)
+            return;
+      }
+      if (state->undo->cur < state->undo->count)
+      {
+         task_load_undo_copy_next(task, state->undo);
+         if (state->undo->refused)
+            goto undo_refused;
+         if (state->undo->cur < state->undo->count)
+            return;
+      }
+   }
+
+   if (state->flags & (SAVE_TASK_FLAG_UNDO_LOAD | SAVE_TASK_FLAG_LOAD_FROM_RAM))
+   {
+      task_load_handler_finished(task, state);
+      return;
+   }
 
    if (!state->file)
    {
@@ -1864,6 +2618,13 @@ not_found:
             path_basename(state->path));
       task_set_error(task, strdup(msg));
    }
+   goto end;
+
+undo_refused:
+   task_set_error(task, strdup(msg_hash_to_str(
+         (state->flags & SAVE_TASK_FLAG_UNDO_LOAD)
+         ? MSG_FAILED_TO_UNDO_LOAD_STATE
+         : MSG_FAILED_TO_LOAD_STATE)));
 
 end:
    task_load_handler_finished(task, state);
@@ -2079,12 +2840,15 @@ bool content_deserialize_state(const void *s, size_t len)
  * Load a state from disk to memory.
  *
  **/
+static bool content_load_from_ram_exec(struct state_undo_plan *undo);
+
 static void content_load_state_apply(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
    unsigned i;
    bool ret;
+   unsigned pre_reg;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
    unsigned num_blocks         = 0;
@@ -2098,14 +2862,73 @@ static void content_load_state_apply(retro_task_t *task,
       load_state_tasks_pending--;
    state_task_forget(load_data);
    state_task_return_spare(load_data);
+   state_load_frame_hold = false;
 
    _len = load_data->size;
    buf  = load_data->data;
+
+   if (load_data->undo && load_data->undo->refused)
+   {
+      const char *err_msg = msg_hash_to_str(
+            (load_data->flags & SAVE_TASK_FLAG_UNDO_LOAD)
+            ? MSG_FAILED_TO_UNDO_LOAD_STATE
+            : MSG_FAILED_TO_LOAD_STATE);
+      if (!(load_data->flags & SAVE_TASK_FLAG_UNDO_LOAD))
+      {
+         const struct state_undo_entry *ref = NULL;
+         const char *name = load_data->undo->refused_path
+            ? path_basename(load_data->undo->refused_path) : "";
+         unsigned j;
+         char msg[256];
+         for (j = 0; j < load_data->undo->count; j++)
+            if (load_data->undo->entries[j].path
+                  && load_data->undo->refused_path
+                  && string_is_equal(load_data->undo->entries[j].path,
+                     load_data->undo->refused_path))
+            {
+               ref = &load_data->undo->entries[j];
+               break;
+            }
+         snprintf(msg, sizeof(msg),
+               msg_hash_to_str(MSG_SAVE_ITEM_STATE_REFUSED),
+               (ref && ref->label && *ref->label) ? ref->label : name);
+         RARCH_ERR("[State] %s\n", msg);
+         runloop_msg_queue_push(msg, strlen(msg), 2, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      }
+      state_undo_plan_dispose(load_data->undo);
+      load_data->undo = NULL;
+      if (load_data->done_cb)
+         load_data->done_cb(task, load_data->path, user_data, err_msg);
+      free(buf);
+      free(load_data);
+      return;
+   }
 
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
       goto error;
 #endif
+
+   if (load_data->flags & (SAVE_TASK_FLAG_UNDO_LOAD | SAVE_TASK_FLAG_LOAD_FROM_RAM))
+   {
+      bool is_undo = (load_data->flags & SAVE_TASK_FLAG_UNDO_LOAD) != 0;
+      ret = !error && (is_undo
+            ? content_undo_load_exec(load_data->undo)
+            : content_load_from_ram_exec(load_data->undo));
+      state_undo_plan_dispose(load_data->undo);
+      load_data->undo = NULL;
+      if (load_data->done_cb)
+         load_data->done_cb(task,
+               is_undo ? undo_load_buf.path : load_data->path,
+               user_data,
+               error ? error : (ret ? NULL : msg_hash_to_str(
+                     is_undo ? MSG_FAILED_TO_UNDO_LOAD_STATE
+                             : MSG_FAILED_TO_LOAD_STATE)));
+      free(buf);
+      free(load_data);
+      return;
+   }
 
    RARCH_LOG("[State] %s \"%s\", %u %s.\n",
          msg_hash_to_str(MSG_LOADING_STATE),
@@ -2135,6 +2958,9 @@ static void content_load_state_apply(retro_task_t *task,
       free(load_data);
       return;
    }
+
+   content_state_undo_tell(load_data->undo);
+   pre_reg = save_items_state_get_ptr()->registrations;
 
    content_flush_saves_before_load(
          !config_get_ptr()->bools.block_sram_overwrite, true);
@@ -2228,6 +3054,10 @@ static void content_load_state_apply(retro_task_t *task,
    if (!ret)
       goto error;
 
+   content_state_undo_reload(load_data->undo, pre_reg);
+   state_undo_plan_dispose(load_data->undo);
+   load_data->undo = NULL;
+
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
    free(buf);
@@ -2239,6 +3069,8 @@ error:
    RARCH_ERR("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
          load_data->path);
+   state_undo_plan_dispose(load_data->undo);
+   load_data->undo = NULL;
    /* The save goes ahead without a backup: what the buffer holds is
     * older. */
    if (load_data->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
@@ -3663,6 +4495,9 @@ bool content_rename_state(const char *origin, const char *dest)
  * caller of each is told it did not happen. */
 static void state_tasks_discard_held(void)
 {
+   state_load_frame_hold   = false;
+   state_tasks_flush_gated = false;
+   state_flush_gate_gen++;
    while (state_tasks_held_count)
    {
       retro_task_t      *task  = state_tasks_held[--state_tasks_held_count];
@@ -3685,6 +4520,7 @@ static void state_tasks_discard_held(void)
                   msg_hash_to_str(is_load
                      ? MSG_FAILED_TO_LOAD_STATE
                      : MSG_FAILED_TO_SAVE_STATE_TO));
+         state_undo_plan_dispose(state->undo);
          free(state->data);
          state_task_return_spare(state);
          free(state->undo_data);
@@ -3775,16 +4611,11 @@ bool content_undo_save_disabled(void)
    return save_state_disable_undo;
 }
 
-/**
- * content_load_state_from_ram:
- * Load a state from RAM.
- *
- * @return true if successful, false otherwise.
- **/
-bool content_load_state_from_ram(void)
+static bool content_load_from_ram_exec(struct state_undo_plan *undo)
 {
    bool ret        = false;
    bool ramped     = false;
+   unsigned pre_reg;
 
    if (!core_info_current_supports_savestate())
    {
@@ -3800,6 +4631,10 @@ bool content_load_state_from_ram(void)
          msg_hash_to_str(MSG_LOADING_STATE),
          (unsigned)ram_buf.state_buf.size,
          msg_hash_to_str(MSG_BYTES));
+
+   if (undo)
+      content_state_undo_tell(undo);
+   pre_reg = save_items_state_get_ptr()->registrations;
 
    /* Without block_sram_overwrite's put-back here. */
    content_flush_saves_before_load(true, true);
@@ -3823,7 +4658,46 @@ bool content_load_state_from_ram(void)
       return false;
    }
 
+   if (undo)
+      content_state_undo_reload(undo, pre_reg);
+
    return true;
+}
+
+bool content_load_state_from_ram_notify(retro_task_callback_t cb,
+      void *user_data)
+{
+   struct save_item_state_entry *snaps = NULL;
+   unsigned count;
+   bool ok;
+
+   if (!core_info_current_supports_savestate() || !ram_buf.state_buf.data)
+      return false;
+
+   count = save_items_state_snapshots(&snaps,
+         config_get_ptr()->bools.block_sram_overwrite);
+   if (count)
+   {
+      save_items_state_snapshots_free(snaps, count);
+      return content_push_mem_state_task(SAVE_TASK_FLAG_LOAD_FROM_RAM, cb,
+            user_data);
+   }
+
+   ok = content_load_from_ram_exec(NULL);
+   if (ok && cb)
+      cb(NULL, "RAM", user_data, NULL);
+   return ok;
+}
+
+/**
+ * content_load_state_from_ram:
+ * Load a state from RAM.
+ *
+ * @return true if successful, false otherwise.
+ **/
+bool content_load_state_from_ram(void)
+{
+   return content_load_state_from_ram_notify(NULL, NULL);
 }
 
 /**

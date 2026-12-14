@@ -30,6 +30,7 @@ LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 SOURCES := save_state_io_test.c \
            $(REPO_ROOT)/tasks/task_save.c \
            $(REPO_ROOT)/save_backups.c \
+           $(REPO_ROOT)/save_items.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
            $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
@@ -86,6 +87,7 @@ CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
 # count the syncs, and the opendir, mkdir and stat ones so it can count
 # what a thread does to folders.
 LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc \
+           -Wl,--wrap=retro_vfs_file_open_impl \
            -Wl,--wrap=retro_vfs_file_rename_impl \
            -Wl,--wrap=retro_vfs_file_rename_synced_impl \
            -Wl,--wrap=retro_vfs_file_sync_impl \

@@ -194,6 +194,8 @@ typedef struct save_items_state
    bool redirect_saves_off;
    /* Core called GET_SAVE_FRONTEND_INTERFACE as RETRO_SAVE_INSTANCE_READ_ONLY. */
    bool read_only;
+   /* Incremented on each registration change or clear. */
+   unsigned registrations;
 } save_items_state_t;
 
 /* What names an item's file, as runloop sees it when asked. */
@@ -352,6 +354,27 @@ void save_items_poll(void);
 /* Returns whether item @i has a pending CONTENTS_CHANGED notification. */
 bool save_items_is_changed(unsigned i);
 void save_items_clear_changed(unsigned i);
+
+struct save_item_state_entry
+{
+   char *id;
+   char *label;
+   char *path;
+   unsigned item_index;
+   bool restore;       /* same scope rule as save_item_puts_back() */
+   bool writes_file;   /* RETRO_SAVE_STATE_LOAD_WRITES_FILE */
+   bool needs_flush;   /* write_timing != RETRO_SAVE_WRITE_THROUGH */
+   bool can_reload;    /* primary negotiated REQUESTS && iface.request && iface.get_result */
+};
+
+/* Collects every non-left-out CORE_FILE item marked LOAD_OVERWRITES or
+ * LOAD_WRITES_FILE when primary negotiated REQUESTS. Returns count
+ * (0 when none; *@out = NULL). Caller frees via
+ * save_items_state_snapshots_free(). */
+unsigned save_items_state_snapshots(struct save_item_state_entry **out,
+      bool block_sram_overwrite);
+void save_items_state_snapshots_free(struct save_item_state_entry *list,
+      unsigned count);
 
 /* Sets the netplay session redirect state.
  * @dir != NULL: redirectable core items (CORE_FILE/CORE_FOLDER rooted in
