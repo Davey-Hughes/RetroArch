@@ -319,6 +319,7 @@ static bool     core_unser_fails;
 static const char *core_unser_write_path;
 static uint8_t     core_unser_write_byte;
 static size_t      core_unser_write_len;
+static void (*core_unser_hook)(void);
 
 bool core_unserialize(retro_ctx_serialize_info_t *info)
 {
@@ -363,6 +364,8 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
          free(ov);
       }
    }
+   if (core_unser_hook)
+      core_unser_hook();
    return true;
 }
 
@@ -5132,6 +5135,7 @@ static void cf_reset(void)
    core_unser_write_path = NULL;
    core_unser_write_byte = 0;
    core_unser_write_len  = 0;
+   core_unser_hook       = NULL;
    __atomic_store_n(&open_fail_path, NULL, __ATOMIC_RELEASE);
    __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
    __atomic_store_n(&refuse_recover_match, NULL, __ATOMIC_RELEASE);
@@ -5541,6 +5545,26 @@ static void test_state_items_unreadable(bool threaded)
          && core_mem[0] == 0x11,
          lane, "unreadable: 0-byte core file allowed as empty");
 
+   /* Directory at e->path is refused before opening/allocating */
+   filestream_delete(card);
+   retro_vfs_mkdir_impl(card);
+   memset(core_mem, 0x99, core_len);
+   core_unser_calls = 0;
+   told_calls       = 0;
+   notices_pushed   = 0;
+   notice_last[0]   = '\0';
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "unreadable: directory path accepted before read check");
+   gate_settle(threaded);
+   okl(told_calls == 1 && told_error && !core_unser_calls
+         && core_mem[0] == 0x99 && !content_load_state_holds_frames(),
+         lane, "unreadable: directory path refused before unserialize and hold cleared");
+   okl(si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0, 0) == 0,
+         lane, "unreadable: directory path wrote no backup copy");
+   okl(notices_pushed > 0 && strstr(notice_last, "State not loaded") != NULL,
+         lane, "unreadable: directory path emitted MSG_SAVE_ITEM_STATE_REFUSED");
+   si_rmtree(card);
+
    save_items_clear();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    si_rmtree(dir);
@@ -5705,6 +5729,28 @@ static void test_state_items_r9_reload_done_and_fail(bool threaded)
          && si_count_recovery(card, 0x22, 16) == 1
          && notices_pushed > 0 && strstr(notice_last, "could not be reloaded") != NULL,
          lane, "r9_w2_fail: recovery kept, no RELOAD, no .tmp leftover");
+
+   /* (d) Pre-existing recovery file with same bytes is NOT deleted by RELOAD DONE */
+   {
+      char prior_rec[PATH_MAX_LENGTH];
+      size_t prior_len;
+      si_clear_recovery(card);
+      prior_len = save_backups_recover_new(prior_rec, sizeof(prior_rec), card,
+            cf_st.mem[1], 16, true);
+      okl(prior_len > 0 && si_count_recovery(card, 0x22, 16) == 1,
+            lane, "r9_prior: pre-existing recovery file created");
+      cf_st.reload_polls[0] = 0;
+      cf_st.reload_res[0]   = RETRO_SAVE_RESULT_DONE;
+      cf_st.reload_calls    = 0;
+      __atomic_store_n(&refuse_copy_match, "card", __ATOMIC_RELEASE);
+      content_load_state_notify(st, false, false, told_cb, NULL);
+      gate_settle(threaded);
+      __atomic_store_n(&refuse_copy_match, NULL, __ATOMIC_RELEASE);
+      okl(cf_st.reload_calls == 1
+            && si_count_recovery(card, 0x22, 16) == 1
+            && path_is_valid(prior_rec),
+            lane, "r9_prior: pre-existing recovery file kept after RELOAD DONE");
+   }
 
    save_items_clear();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -6037,6 +6083,114 @@ static void test_state_items_replay_first_load(void)
    si_rmtree(dir);
 }
 
+static const char *unser_rereg_dir;
+static const char *unser_rereg_cfg;
+static const char *unser_rereg_card;
+
+static void unser_reregister_cb(void)
+{
+   struct retro_save_interface iface;
+   struct retro_save_item item;
+   struct save_items_paths p;
+
+   item = cf_make_item("card", "Card", unser_rereg_card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_THROUGH);
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.num_items         = 1;
+   iface.item_size         = sizeof(item);
+   iface.items             = &item;
+   iface.request           = cf_request;
+   iface.get_result        = cf_get_result;
+   iface.redirect          = cf_redirect;
+   cf_setup_paths(&p, unser_rereg_dir, unser_rereg_cfg);
+   save_items_register(&iface, &p);
+   save_items_drop_previous();
+}
+
+static void test_state_items_reregister_during_unserialize(bool threaded)
+{
+   const char *lane = threaded ? "threaded queue" : "queue";
+   const char *dir  = "sst_si_rereg";
+   const char *cfg  = "sst_si_rereg/cfg";
+   const char *st   = "sst_si_rereg/test.state";
+   const char *card = "sst_si_rereg/card.mcd";
+   const char *bak  = "sst_si_rereg/backups";
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   cf_reset();
+   si_rmtree(dir);
+   retro_vfs_mkdir_impl(dir);
+   retro_vfs_mkdir_impl(cfg);
+   core_fill(4096);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(st, true);
+   gate_settle(threaded);
+
+   unser_rereg_dir  = dir;
+   unser_rereg_cfg  = cfg;
+   unser_rereg_card = card;
+
+   /* 1. SET_SAVE_INTERFACE inside retro_unserialize() aborts W2/RELOAD
+    *    and leaves the backup intact even when item id matches. */
+   cf_register_one(dir, cfg, "card", "Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_THROUGH, true);
+   cf_st.len[0]        = 16;
+   cf_st.reload_res[0] = RETRO_SAVE_RESULT_DONE;
+   memset(cf_st.mem[1], 0x22, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   core_unser_write_path = card;
+   core_unser_write_byte = 0x55;
+   core_unser_write_len  = 16;
+   core_unser_hook       = unser_reregister_cb;
+   told_calls            = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL),
+         lane, "rereg_unser: load pushed");
+   gate_settle(threaded);
+   core_unser_hook = NULL;
+   okl(told_calls == 1 && !told_error && core_unser_calls == 1,
+         lane, "rereg_unser: unserialize ran and notified");
+   okl(si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x22, 16) == 1
+         && si_file_holds(card, 0x55, 16) && !tmp_exists(card)
+         && cf_st.reload_calls == 0,
+         lane, "rereg_unser: backup intact, W2 skipped, .tmp cleaned, RELOAD skipped");
+
+   /* 2. Drift between content_state_undo_prepare() and apply() (while FLUSH
+    *    is PENDING) also aborts W2/RELOAD and leaves backup intact. */
+   si_rmtree(bak);
+   cf_reset();
+   cf_register_one(dir, cfg, "card", "Card", card,
+         RETRO_SAVE_SCOPE_SHARED, RETRO_SAVE_STATE_LOAD_WRITES_FILE,
+         RETRO_SAVE_WRITE_DEBOUNCED, true);
+   cf_st.len[0]         = 16;
+   cf_st.flush_polls[0] = 3;
+   cf_st.flush_res[0]   = RETRO_SAVE_RESULT_DONE;
+   cf_st.reload_res[0]  = RETRO_SAVE_RESULT_DONE;
+   memset(cf_st.mem[1], 0x33, 16);
+   filestream_write_file(card, cf_st.mem[1], 16);
+   core_unser_write_path = card;
+   core_unser_write_byte = 0x66;
+   core_unser_write_len  = 16;
+   told_calls            = 0;
+   okl(content_load_state_notify(st, false, false, told_cb, NULL)
+         && content_load_state_holds_frames(),
+         lane, "rereg_prepare: load held on PENDING FLUSH");
+   unser_reregister_cb();
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error && !content_load_state_holds_frames()
+         && si_count_dir(bak, SAVE_BACKUP_BEFORE_STATE_LOAD, 0x33, 16) == 1
+         && si_file_holds(card, 0x66, 16) && !tmp_exists(card)
+         && cf_st.reload_calls == 0,
+         lane, "rereg_prepare: prepare->apply drift kept backup and skipped W2/RELOAD");
+
+   save_items_clear();
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+   si_rmtree(dir);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -6118,6 +6272,7 @@ static int run_default_lane(void)
    test_state_items_flush_pending_wait(false);
    test_state_items_failed_load_and_backup_load(false);
    test_state_items_replay_first_load();
+   test_state_items_reregister_during_unserialize(false);
 
    content_reset_savestate_backups();
    task_queue_deinit();
@@ -6156,6 +6311,7 @@ static int run_threaded_lane(void)
    test_state_items_undo_and_ram_async(true);
    test_state_items_flush_pending_wait(true);
    test_state_items_failed_load_and_backup_load(true);
+   test_state_items_reregister_during_unserialize(true);
 
    content_reset_savestate_backups();
    task_queue_deinit();

@@ -3844,6 +3844,8 @@ static unsigned done_chain_item;
 static unsigned done_chain_op;
 static bool done_do_clear;
 static bool done_do_drop_previous;
+static bool req_do_clear;
+static bool done_do_rereg_and_clear;
 
 static unsigned RETRO_CALLCONV mock_request(unsigned item, unsigned op)
 {
@@ -3854,6 +3856,11 @@ static unsigned RETRO_CALLCONV mock_request(unsigned item, unsigned op)
    {
       req_call_can_register = false;
       req_can_register_ret  = save_items_can_register();
+   }
+   if (req_do_clear)
+   {
+      req_do_clear = false;
+      save_items_clear();
    }
    return req_next_result;
 }
@@ -3896,6 +3903,8 @@ static void reset_request_mocks(void)
    done_chain_op         = RETRO_SAVE_OP_FLUSH;
    done_do_clear         = false;
    done_do_drop_previous = false;
+   req_do_clear          = false;
+   done_do_rereg_and_clear = false;
 }
 
 static void req_done_cb(const char *id, unsigned op, unsigned result,
@@ -3917,6 +3926,18 @@ static void req_done_cb(const char *id, unsigned op, unsigned result,
    {
       done_do_drop_previous = false;
       save_items_drop_previous();
+   }
+   if (done_do_rereg_and_clear)
+   {
+      struct retro_save_interface iface;
+      struct retro_save_item item = clean_item("tmp_re");
+      struct save_items_paths p   = plain_paths();
+      done_do_rereg_and_clear = false;
+      item.path               = "tmp_re.srm";
+      item.legacy_memory      = RETRO_SAVE_NO_LEGACY_MEMORY;
+      iface_of(&iface, &item, 1);
+      save_items_register(&iface, &p);
+      save_items_clear();
    }
    if (done_do_clear)
    {
@@ -4096,6 +4117,24 @@ static void test_requests(void)
    assert(done_calls == 2 && done_saw_requests == 0);
    assert(!cur() && save_items_state_get_ptr()->requests == 0);
 
+   /* request() clearing current and returning PENDING returns FAILED. */
+   reset_request_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_do_clear    = true;
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_FAILED);
+   assert(req_calls == 1 && save_items_state_get_ptr()->requests == 0);
+
    save_items_clear();
 }
 
@@ -4215,6 +4254,26 @@ static void test_requests_drop_and_clear(void)
    assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
    assert(save_items_state_get_ptr()->requests == 0);
 
+   /* 5b. Refused SET where done() re-registers and clears keeps previous NULL. */
+   reset_request_mocks();
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_rereg_and_clear = true;
+   iface.items = NULL;
+   assert(!save_items_register(&iface, &p));
+   assert(!save_items_state_get_ptr()->previous);
+   assert(!save_items_state_get_ptr()->current);
+   assert(save_items_state_get_ptr()->requests == 0);
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
    /* 6. Port move (different id at same path) -> FAILED for old id. */
    reset_request_mocks();
    items[0]      = clean_item("a");
@@ -4300,10 +4359,22 @@ static void test_notify_events(void)
    fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 99);
    assert(!save_items_is_changed(0) && !save_items_is_changed(1));
 
-   /* Primary CONTENTS_CHANGED marks and clears cleanly. */
+   /* Primary CONTENTS_CHANGED marks, carries over on matching re-register,
+    * drops when path changes, and clears cleanly. */
    fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
    assert(save_items_is_changed(0));
    save_items_clear_changed(0);
+   assert(!save_items_is_changed(0));
+
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(save_items_is_changed(0));
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(save_items_is_changed(0));
+
+   items[0].path = "srm2";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
    assert(!save_items_is_changed(0));
 
    save_items_clear();
@@ -4719,6 +4790,30 @@ static void test_redirect_basename_collision(void)
             "C:\\saves\\snes\\.netplay\\SAVE-2.BIN"));
    assert(!strcmp(cur()->items[4].redirect,
             "C:\\saves\\snes\\.netplay\\other.bin"));
+
+   /* Empty label falls back to item.id; tiny max_name (< 4) respects dst_len. */
+   {
+      char tight_dir[PATH_MAX_LENGTH];
+      size_t prefix_len = PATH_MAX_LENGTH - 4;
+      save_items_clear();
+      reset_redirect_mocks();
+      memset(tight_dir, 'x', prefix_len);
+      tight_dir[0]          = '/';
+      tight_dir[prefix_len] = '\0';
+      items[0] = core_item("empty_lbl", "", RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/. a");
+      iface_of(&iface, items, 1);
+      iface.redirect    = mock_redirect;
+      redir_fail_item[0] = true;
+      assert(save_items_register(&iface, &p));
+      save_items_drop_previous();
+      save_items_redirect_session(tight_dir, false, redirect_warn_cb, &marker);
+      assert(redir_calls == 1);
+      assert(strlen(redir_calls_log[0].path) == prefix_len + 3);
+      assert(!strcmp(redir_calls_log[0].path + prefix_len, "/sa"));
+      assert(redir_warned_calls == 1);
+      assert(!strcmp(redir_warned_labels[0], "empty_lbl"));
+   }
 
    save_items_clear();
 }

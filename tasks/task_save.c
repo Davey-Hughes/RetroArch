@@ -183,6 +183,7 @@ struct state_undo_plan
    unsigned count;
    unsigned cur;
    unsigned flushes_pending;
+   unsigned pre_reg;
    bool copied;
    bool cancelled;
    bool refused;
@@ -448,6 +449,7 @@ static void content_state_undo_prepare(save_task_state_t *state)
       save_items_state_snapshots_free(snaps, count);
       return;
    }
+   undo->pre_reg = save_items_state_get_ptr()->registrations;
    if (!(undo->entries = (struct state_undo_entry*)calloc(
                count, sizeof(*undo->entries))))
    {
@@ -584,6 +586,19 @@ static void content_state_undo_tell(const struct state_undo_plan *undo)
    }
 }
 
+static void content_state_warn_rolled_back(const char *label)
+{
+   char msg[256];
+   msg[0] = '\0';
+   if (snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK),
+            label ? label : "") < 0)
+      msg[0] = '\0';
+   RARCH_WARN("[SRAM] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
 static void content_state_reload_done(const char *id, unsigned op,
       unsigned result, void *user)
 {
@@ -600,21 +615,13 @@ static void content_state_reload_done(const char *id, unsigned op,
       }
    }
    else
-   {
-      char msg[256];
-      snprintf(msg, sizeof(msg),
-            msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK),
+      content_state_warn_rolled_back(
             (ctx->label && *ctx->label) ? ctx->label : (id ? id : ""));
-      RARCH_WARN("[SRAM] %s\n", msg);
-      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
-   }
    free(ctx->label);
    free(ctx);
 }
 
-static void content_state_undo_reload(struct state_undo_plan *undo,
-      unsigned pre_reg)
+static void content_state_undo_reload(struct state_undo_plan *undo)
 {
    unsigned i;
    if (!undo)
@@ -628,23 +635,18 @@ static void content_state_undo_reload(struct state_undo_plan *undo,
       const char *label;
       if (!e->restore || e->empty || !e->can_reload)
          continue;
-      if (save_items_state_get_ptr()->registrations != pre_reg)
+      if (save_items_state_get_ptr()->registrations != undo->pre_reg)
          break;
       label = (e->label && *e->label) ? e->label : (e->id ? e->id : "");
       idx   = save_items_find_id(e->id);
       if (idx == SAVE_ITEMS_NONE || !save_items_can_request(idx))
       {
-         char msg[256];
          if (e->tmp_path[0])
          {
             filestream_delete(e->tmp_path);
             e->tmp_path[0] = '\0';
          }
-         snprintf(msg, sizeof(msg),
-               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
-         RARCH_WARN("[SRAM] %s\n", msg);
-         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+         content_state_warn_rolled_back(label);
          continue;
       }
       if (e->writes_file)
@@ -664,17 +666,22 @@ static void content_state_undo_reload(struct state_undo_plan *undo,
          if (!committed)
          {
             char msg[256];
+            msg[0] = '\0';
             RARCH_ERR("[SRAM] Could not write \"%s\" back after state load.\n",
                   e->path ? e->path : "");
-            snprintf(msg, sizeof(msg),
-                  msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
+            if (snprintf(msg, sizeof(msg),
+                     msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label) < 0)
+               msg[0] = '\0';
             runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
             continue;
          }
       }
       if (!(ctx = (struct state_reload_ctx*)calloc(1, sizeof(*ctx))))
+      {
+         content_state_warn_rolled_back(label);
          continue;
+      }
       ctx->label = strdup(label);
       strlcpy(ctx->rec_path, e->rec_path, sizeof(ctx->rec_path));
       res = save_items_request(idx, RETRO_SAVE_OP_RELOAD,
@@ -691,12 +698,7 @@ static void content_state_undo_reload(struct state_undo_plan *undo,
       }
       else if (res != RETRO_SAVE_RESULT_PENDING)
       {
-         char msg[256];
-         snprintf(msg, sizeof(msg),
-               msg_hash_to_str(MSG_SAVE_ITEM_STATE_ROLLED_BACK), label);
-         RARCH_WARN("[SRAM] %s\n", msg);
-         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+         content_state_warn_rolled_back(label);
          free(ctx->label);
          free(ctx);
       }
@@ -951,7 +953,6 @@ static bool content_undo_load_exec(struct state_undo_plan *undo)
    bool ramped               = false;
    bool auto_undone          = undo_load_auto;
    unsigned num_blocks       = 0;
-   unsigned pre_reg;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
@@ -976,7 +977,6 @@ static bool content_undo_load_exec(struct state_undo_plan *undo)
 
    if (undo)
       content_state_undo_tell(undo);
-   pre_reg = save_items_state_get_ptr()->registrations;
 
    /* TODO/FIXME - This checking of SRAM overwrite,
     * the backing up of it and
@@ -1122,7 +1122,7 @@ static bool content_undo_load_exec(struct state_undo_plan *undo)
    }
 
    if (undo)
-      content_state_undo_reload(undo, pre_reg);
+      content_state_undo_reload(undo);
 
    return true;
 }
@@ -2238,6 +2238,12 @@ static bool task_load_undo_read_file(struct state_undo_entry *e,
       e->empty = true;
       return true;
    }
+   if (path_is_directory(e->path))
+   {
+      undo->refused      = true;
+      undo->refused_path = strdup(e->path);
+      return false;
+   }
    fsz = path_get_size(e->path);
    if (fsz == 0)
    {
@@ -2251,23 +2257,44 @@ static bool task_load_undo_read_file(struct state_undo_entry *e,
       int64_t stream_sz = filestream_get_size(f);
       if (stream_sz == 0)
       {
-         e->empty = true;
-         read_ok  = true;
+         if (!path_is_directory(e->path))
+         {
+            e->empty = true;
+            read_ok  = true;
+         }
       }
       else if (stream_sz > 0)
       {
-         void *buf = malloc((size_t)stream_sz);
-         if (buf)
+         if (     (uint64_t)stream_sz < (uint64_t)((size_t)-1)
+               && (uint64_t)stream_sz <= ((uint64_t)64 * 1024 * 1024 * 1024))
          {
-            int64_t got = filestream_read(f, buf, stream_sz);
-            if (got == stream_sz)
+            uint8_t *buf = (uint8_t*)malloc((size_t)stream_sz);
+            if (buf)
             {
-               e->data = buf;
-               e->size = (size_t)got;
-               read_ok = true;
+               int64_t done = 0;
+               read_ok      = true;
+               while (done < stream_sz)
+               {
+                  int64_t want = stream_sz - done;
+                  int64_t got;
+                  if (want > (int64_t)0x7fffffff)
+                     want = (int64_t)0x7fffffff;
+                  got = filestream_read(f, buf + done, want);
+                  if (got <= 0 || got > want)
+                  {
+                     read_ok = false;
+                     break;
+                  }
+                  done += got;
+               }
+               if (read_ok)
+               {
+                  e->data = buf;
+                  e->size = (size_t)done;
+               }
+               else
+                  free(buf);
             }
-            else
-               free(buf);
          }
       }
       else
@@ -2280,11 +2307,14 @@ static bool task_load_undo_read_file(struct state_undo_entry *e,
             read_ok = true;
             for (;;)
             {
+               size_t rem;
+               int64_t want;
                int64_t got;
                if (len == cap)
                {
                   uint8_t *nb;
-                  if (cap > ((size_t)-1) / 2)
+                  if (     cap > ((size_t)-1) / 2
+                        || (uint64_t)cap > ((uint64_t)64 * 1024 * 1024 * 1024) / 2)
                   {
                      read_ok = false;
                      break;
@@ -2297,8 +2327,11 @@ static bool task_load_undo_read_file(struct state_undo_entry *e,
                   }
                   buf = nb;
                }
-               got = filestream_read(f, buf + len, (int64_t)(cap - len));
-               if (got < 0)
+               rem  = cap - len;
+               want = rem > (size_t)0x7fffffff
+                  ? (int64_t)0x7fffffff : (int64_t)rem;
+               got  = filestream_read(f, buf + len, want);
+               if (got < 0 || got > want)
                {
                   read_ok = false;
                   break;
@@ -2376,7 +2409,7 @@ static void task_load_undo_copy_next(retro_task_t *task,
             e->data, e->size, true, NULL);
       if (res == SAVE_BACKUP_FAILED)
       {
-         if (!save_backups_recover(e->rec_path, sizeof(e->rec_path),
+         if (!save_backups_recover_new(e->rec_path, sizeof(e->rec_path),
                   e->path, e->data, e->size, true))
          {
             unsigned j;
@@ -2410,8 +2443,22 @@ static void task_load_undo_copy_next(retro_task_t *task,
             bool wok = false;
             if (wf)
             {
-               wok = filestream_write(wf, e->data, (int64_t)e->size)
-                  == (int64_t)e->size;
+               size_t off = 0;
+               wok = true;
+               while (off < e->size)
+               {
+                  size_t rem   = e->size - off;
+                  int64_t want = rem > (size_t)0x7fffffff
+                     ? (int64_t)0x7fffffff : (int64_t)rem;
+                  int64_t put  = filestream_write(wf,
+                        (const uint8_t*)e->data + off, want);
+                  if (put <= 0 || put > want)
+                  {
+                     wok = false;
+                     break;
+                  }
+                  off += (size_t)put;
+               }
                if (wok && filestream_sync(wf) != 0)
                   wok = false;
                if (filestream_close(wf) != 0)
@@ -2848,7 +2895,6 @@ static void content_load_state_apply(retro_task_t *task,
 {
    unsigned i;
    bool ret;
-   unsigned pre_reg;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
    unsigned num_blocks         = 0;
@@ -2960,7 +3006,6 @@ static void content_load_state_apply(retro_task_t *task,
    }
 
    content_state_undo_tell(load_data->undo);
-   pre_reg = save_items_state_get_ptr()->registrations;
 
    content_flush_saves_before_load(
          !config_get_ptr()->bools.block_sram_overwrite, true);
@@ -3054,7 +3099,7 @@ static void content_load_state_apply(retro_task_t *task,
    if (!ret)
       goto error;
 
-   content_state_undo_reload(load_data->undo, pre_reg);
+   content_state_undo_reload(load_data->undo);
    state_undo_plan_dispose(load_data->undo);
    load_data->undo = NULL;
 
@@ -4615,7 +4660,6 @@ static bool content_load_from_ram_exec(struct state_undo_plan *undo)
 {
    bool ret        = false;
    bool ramped     = false;
-   unsigned pre_reg;
 
    if (!core_info_current_supports_savestate())
    {
@@ -4634,7 +4678,6 @@ static bool content_load_from_ram_exec(struct state_undo_plan *undo)
 
    if (undo)
       content_state_undo_tell(undo);
-   pre_reg = save_items_state_get_ptr()->registrations;
 
    /* Without block_sram_overwrite's put-back here. */
    content_flush_saves_before_load(true, true);
@@ -4659,7 +4702,7 @@ static bool content_load_from_ram_exec(struct state_undo_plan *undo)
    }
 
    if (undo)
-      content_state_undo_reload(undo, pre_reg);
+      content_state_undo_reload(undo);
 
    return true;
 }

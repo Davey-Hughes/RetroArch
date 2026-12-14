@@ -2340,8 +2340,11 @@ static bool save_items_refuse(save_items_set_t *set)
    save_items_st.registrations++;
    if (cur)
    {
+      unsigned reg = save_items_st.registrations;
       save_items_fail_requests(cur);
-      if (!save_items_st.current && !save_items_st.previous)
+      if (     save_items_st.registrations == reg
+            && !save_items_st.current
+            && !save_items_st.previous)
          save_items_st.previous = cur;
       else
          save_items_set_free(cur);
@@ -3092,7 +3095,10 @@ unsigned save_items_request(unsigned i, unsigned op,
    save_items_st.callback = "request";
    res                    = set->iface.request(i, op);
    save_items_st.callback = was;
-   if (res == RETRO_SAVE_RESULT_PENDING && save_items_st.current == set)
+   if (save_items_st.current != set)
+      return res == RETRO_SAVE_RESULT_PENDING
+         ? RETRO_SAVE_RESULT_FAILED : res;
+   if (res == RETRO_SAVE_RESULT_PENDING)
    {
       save_item_t *it  = &set->items[i];
       it->request_op   = op;
@@ -3378,7 +3384,7 @@ static bool save_items_redirect_dest(const save_items_set_t *set, unsigned i,
       base_len = 4;
    }
 
-   for (n = 1; n <= set->num_items + 2; n++)
+   for (n = 1; n <= set->num_items * 2 + 2; n++)
    {
       size_t suf_len, avail, take;
       if (n == 1)
@@ -3406,7 +3412,11 @@ static bool save_items_redirect_dest(const save_items_set_t *set, unsigned i,
          while (clen > 0 && (cand[clen - 1] == '.' || cand[clen - 1] == ' '))
             cand[--clen] = '\0';
          if (!clen || string_is_equal(cand, ".") || string_is_equal(cand, ".."))
-            strlcpy(cand, "save", sizeof(cand));
+         {
+            size_t flen = max_name < 4 ? max_name : 4;
+            memcpy(cand, "save", flen);
+            cand[flen] = '\0';
+         }
       }
 
       if (     string_is_equal(cand, ".")
@@ -3447,7 +3457,7 @@ static void save_items_redirect_apply(save_items_redirected_t cb, void *user)
             || it->redirect || it->redirect_warned)
          continue;
 
-      name = it->item.label ? it->item.label : it->item.id;
+      name = !string_is_empty(it->item.label) ? it->item.label : it->item.id;
       if (saves_off)
       {
          it->redirect_warned = true;
@@ -3516,6 +3526,11 @@ void save_items_redirect_session(const char *dir, bool saves_off,
       free(save_items_st.redirect_dir);
       save_items_st.redirect_dir       = new_dir ? strdup(new_dir) : NULL;
       save_items_st.redirect_saves_off = saves_off;
+      if (new_dir && !save_items_st.redirect_dir)
+      {
+         RARCH_ERR("[SRAM] No memory for session save redirect path.\n");
+         save_items_st.redirect_saves_off = true;
+      }
       for (i = 0; cur && i < cur->num_items; i++)
       {
          free(cur->items[i].redirect);

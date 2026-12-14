@@ -221,11 +221,13 @@ static void command_undo_load_done(retro_task_t *task,
    if (!command_undo_load_in_push)
    {
       char msg[128];
-      size_t _len = !error
-         ? strlcpy(msg, msg_hash_to_str(MSG_UNDID_LOAD_STATE), sizeof(msg))
-         : (size_t)snprintf(msg, sizeof(msg), "%s \"%s\".",
-               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM");
-      runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
+      msg[0] = '\0';
+      if (!error)
+         strlcpy(msg, msg_hash_to_str(MSG_UNDID_LOAD_STATE), sizeof(msg));
+      else if (snprintf(msg, sizeof(msg), "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         msg[0] = '\0';
+      runloop_msg_queue_push(msg, strlen(msg), 2, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
       RARCH_LOG("[State] %s\n", msg);
    }
@@ -7089,12 +7091,16 @@ static size_t command_event_undo_save_state(char *s, size_t len)
 static size_t command_event_undo_load_state(char *s, size_t len)
 {
    bool queued;
+   if (!s || !len)
+      return 0;
+   s[0] = '\0';
    if (content_undo_load_buf_is_empty())
    {
       enum msg_hash_enums msg = content_undo_save_disabled()
          ? MSG_CORE_DOES_NOT_SUPPORT_SAVESTATE_UNDO
          : MSG_NO_STATE_HAS_BEEN_LOADED_YET;
-      return strlcpy(s, msg_hash_to_str(msg), len);
+      strlcpy(s, msg_hash_to_str(msg), len);
+      return strlen(s);
    }
    command_undo_load_fired   = false;
    command_undo_load_err     = false;
@@ -7102,15 +7108,23 @@ static size_t command_event_undo_load_state(char *s, size_t len)
    queued = content_undo_load_state_notify(command_undo_load_done, NULL);
    command_undo_load_in_push = false;
    if (!queued)
-      return snprintf(s, len, "%s \"%s\".",
-            msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM");
+   {
+      if (snprintf(s, len, "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         s[0] = '\0';
+      return strlen(s);
+   }
    if (!command_undo_load_fired)
       return 0;
    if (command_undo_load_err)
-      return snprintf(s, len, "%s \"%s\".",
-            msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM");
-   return strlcpy(s,
-         msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
+   {
+      if (snprintf(s, len, "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         s[0] = '\0';
+      return strlen(s);
+   }
+   strlcpy(s, msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
+   return strlen(s);
 }
 
 bool command_event_resize_windowed_scale(settings_t *settings,
