@@ -83,6 +83,9 @@ static retro_atomic_int_t dplane_grid_period;
 static retro_atomic_int_t dplane_grid_offset;
 static retro_atomic_int_t dplane_grid_shift;
 
+static retro_atomic_int_t updrst_holding;
+static retro_atomic_int_t updrst_cmd;
+
 #define CHECK(cond, ...) \
    do { \
       if (!(cond)) \
@@ -11084,6 +11087,24 @@ static enum video_texture_update surftex_update(void *data, uintptr_t id,
    return VIDEO_TEXTURE_UPDATE_DONE;
 }
 
+static enum video_texture_update surftex_import(void *data, uintptr_t *id,
+      const video_frame_import_t *frame, enum texture_filter_type filter)
+{
+   (void)data; (void)frame; (void)filter;
+   if (!*id)
+   {
+      if (surftex_loads >= SURFTEX_MAX)
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      surftex_live[++surftex_loads] = 1;
+      *id = SURFTEX_TAG + surftex_loads;
+      return VIDEO_TEXTURE_UPDATE_DONE;
+   }
+   if (!surftex_is_live(*id))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   surftex_updates++;
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
 static void surftex_unload(void *data, bool threaded, uintptr_t id)
 {
    if (surftex_ours(id))
@@ -11108,6 +11129,7 @@ static void surftex_build(const video_poke_interface_t *base)
    surftex_poke.load_texture   = surftex_load;
    surftex_poke.unload_texture = surftex_unload;
    surftex_poke.update_texture = surftex_update;
+   surftex_poke.import_texture = surftex_import;
 }
 
 static void surftex_get_poke(void *data, const video_poke_interface_t **iface)
@@ -12158,6 +12180,165 @@ static void lane_surface_update(void)
 
    if (failures == had)
       fprintf(stderr, "[pass] surface lane (31 threaded, 11 direct submits)\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Lane: surface updates across a driver restart                       */
+/*   An update still out when the driver restarts - done but not       */
+/*   delivered, or not yet taken by the video thread - leaves no       */
+/*   texture of the old driver loaded.                                 */
+/* ------------------------------------------------------------------ */
+
+/* Video thread: keeps the thread from the in-list until a command is
+ * sent, and says which. Bounded, so a command that never comes fails
+ * the lane rather than hanging it. */
+static uintptr_t updrst_hold(void *driver_data,
+      const video_poke_interface_t *poke, void *user)
+{
+   thread_video_t *thr = (thread_video_t*)user;
+   unsigned spun;
+   (void)driver_data;
+   (void)poke;
+   retro_atomic_store_release_int(&updrst_holding, 1);
+   for (spun = 0; spun < 10000
+         && retro_atomic_load_acquire_int(&thr->send_cmd) == CMD_VIDEO_NONE;
+         spun++)
+      retro_sleep(1);
+   retro_atomic_store_release_int(&updrst_cmd,
+         retro_atomic_load_acquire_int(&thr->send_cmd));
+   retro_atomic_store_release_int(&updrst_holding, 0);
+   return 0;
+}
+
+static void lane_surface_update_restart(void)
+{
+   static video_thread_async_job_t  job;
+   static video_thread_async_load_t hold;
+   unsigned had = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool rgba = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA) != 0;
+   unsigned mode, step, i;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   expect_wrapper(true, "surface update restart lane");
+
+   for (mode = 0; mode < 2; mode++)
+   for (step = 0; step < 2; step++)
+   {
+      const char *what    = mode ? "import" : "update";
+      const char *how     = step ? "not taken" : "not delivered";
+      thread_video_t *thr = (thread_video_t*)video_st->data;
+      gfx_surface_t *s;
+      video_frame_import_t frame;
+      enum gfx_surface_submit_result r;
+
+      CHECK(surftex_install(), "surface %s restart lane: no texture back end",
+            what);
+      s = mode
+         ? gfx_surface_new_import(VIDEO_SCALE_PACK(16, 16),
+               TEXTURE_FILTER_LINEAR, NULL, NULL)
+         : gfx_surface_new(VIDEO_SCALE_PACK(16, 16), 2, IMAGE_PIXFMT_8888,
+               TEXTURE_FILTER_LINEAR, NULL, NULL);
+      CHECK(s != NULL, "surface %s restart lane: surface allocation failed",
+            what);
+      if (!s)
+      {
+         surftex_remove();
+         break;
+      }
+
+      /* The first submit makes the texture, delivered at the next frame */
+      if (mode)
+      {
+         memset(&frame, 0, sizeof(frame));
+         frame.dims = VIDEO_SCALE_PACK(16, 16);
+         r = gfx_surface_submit_import(s, &frame);
+      }
+      else
+      {
+         surf_fill(s, 0, step * 2 + 1);
+         r = gfx_surface_submit(s, 0, rgba);
+      }
+      CHECK(r == GFX_SURFACE_SUBMIT_QUEUED,
+            "surface %s restart lane, %s: first submit returned %d",
+            what, how, r);
+      run_frames(2);
+      video_thread_wait_idle();
+      for (i = 0; i < 2000 && s->inflight; i++)
+      {
+         video_thread_async_poll();
+         if (s->inflight)
+            retro_sleep(1);
+      }
+      CHECK(surftex_loads == 1 && surftex_live_count() == 1 && s->handle != 0,
+            "surface %s restart lane, %s: %u loads, %u live after first "
+            "submit", what, how, surftex_loads, surftex_live_count());
+      if (step)
+      {
+         memset(&hold, 0, sizeof(hold));
+         job.run          = updrst_hold;
+         job.user         = thr;
+         hold.img         = &job;
+         hold.kind        = VIDEO_THREAD_ASYNC_JOB;
+         hold.lent_idx[0] = hold.lent_idx[1] = -1;
+         retro_atomic_store_release_int(&updrst_cmd, CMD_VIDEO_NONE);
+         CHECK(video_thread_async_post(&hold),
+               "surface %s restart lane: the hold was refused", what);
+         for (i = 0; i < 2000
+               && !retro_atomic_load_acquire_int(&updrst_holding); i++)
+            retro_sleep(1);
+         CHECK(retro_atomic_load_acquire_int(&updrst_holding),
+               "surface %s restart lane: the video thread never took the hold",
+               what);
+      }
+      /* The next submit updates or re-imports that texture in place */
+      if (mode)
+         r = gfx_surface_submit_import(s, &frame);
+      else
+      {
+         surf_fill(s, 1, step * 2 + 2);
+         r = gfx_surface_submit(s, 1, rgba);
+      }
+      CHECK(r == GFX_SURFACE_SUBMIT_QUEUED,
+            "surface %s restart lane, %s: second submit returned %d",
+            what, how, r);
+      if (!step)
+      {
+         /* No frame runs before the restart to deliver it */
+         for (i = 0; i < 2000 && mpsc_stack_empty(&thr->async.out); i++)
+            retro_sleep(1);
+         CHECK(!mpsc_stack_empty(&thr->async.out),
+               "surface %s restart lane: the second submit never completed",
+               what);
+      }
+      /* Owner frees the surface before teardown; its texture waits for done() */
+      gfx_surface_free(s);
+      command_event(CMD_EVENT_REINIT, NULL);
+      /* The back end went with the old driver */
+      surftex_mode  = 0;
+      surftex_inner = NULL;
+      if (step)
+         CHECK(retro_atomic_load_acquire_int(&updrst_cmd) == CMD_FREE,
+               "surface %s restart lane: command %d reached the held thread "
+               "before CMD_FREE", what,
+               retro_atomic_load_acquire_int(&updrst_cmd));
+      CHECK(surftex_updates == (step ? 0u : 1u),
+            "surface %s restart lane, %s: the second submit ran %u times",
+            what, how, surftex_updates);
+      CHECK(surftex_live_count() == 0 && surftex_unloads == 1,
+            "surface %s restart lane, %s: %u textures of the old driver "
+            "left loaded (%u loads, %u unloads)", what, how,
+            surftex_live_count(), surftex_loads, surftex_unloads);
+      expect_wrapper(true, "surface update restart lane, after the restart");
+   }
+
+   set_threaded_via_setting(false);
+   run_frames(2);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] surface update/import restart lane (undelivered "
+            "and untaken)\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -16556,6 +16737,7 @@ int main(int argc, char *argv[])
       lane_window_answers();
       lane_presentable_refresh();
       lane_size_pair_round_trip();
+      lane_surface_update_restart();
    }
    else
       fprintf(stderr, "[skip] null-driver instrumented lanes (real driver: %s)\n",
