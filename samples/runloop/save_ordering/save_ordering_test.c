@@ -7560,6 +7560,11 @@ static bool scope_switched_back(void)
    return scope_calls >= 3;
 }
 
+static bool scope_finished(void)
+{
+   return !save_items_scope_busy();
+}
+
 #ifdef HAVE_NETWORKING
 static bool scope_netplay_lookup_dispatched(void)
 {
@@ -7696,7 +7701,7 @@ static void lane_scope(void)
 
    frame = core_runs();
    log_mark = strlen(core_log());
-   core_scope_behavior(6);
+   core_scope_behavior(8);
 #ifdef HAVE_RUNAHEAD
    settings->bools.run_ahead_enabled = true;
    settings->uints.run_ahead_frames = 2;
@@ -7729,7 +7734,7 @@ static void lane_scope(void)
    scope_tick(2);
    CHECK(core_runs() == frame + 1 && !scope_calls, "scope: filled during hold");
    runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
-   iterate_once();
+   run_until_ms(scope_finished, 10000);
    CHECK(scope_calls == 1 && scope_callback_run == frame + 1
          && scope_outcome == SAVE_ITEMS_SCOPE_COPIED,
          "scope: copy at boundary: calls=%u run=%u outcome=%u",
@@ -8026,6 +8031,58 @@ static bool foreign_scope_finished(void)
    return !save_items_scope_busy();
 }
 
+static bool scope_sibling_loaded(void)
+{
+   return strstr(core_log() + log_mark, "loaded 2 ") != NULL;
+}
+
+static void scope_sibling_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH], blob[PATH_MAX_LENGTH];
+   static char source[PATH_MAX_LENGTH];
+   const save_items_state_t *state = save_items_state_get_ptr();
+   unsigned card, sibling, registration, calls;
+
+   lane_file(bin, "scope-callback", "bin");
+   CHECK(filestream_write_file(bin, "mode:scope", 10),
+         "scope sibling: could not plant content");
+   switch_to(bin);
+   card = save_items_find_id("card");
+   CHECK(card != SAVE_ITEMS_NONE, "scope sibling: missing outgoing card");
+   if (card == SAVE_ITEMS_NONE)
+      return;
+   strlcpy(source, state->current->items[card].path, sizeof(source));
+   calls = scope_calls;
+   log_mark = strlen(core_log());
+   core_scope_behavior(9);
+   CHECK(runloop_save_items_scope_set(card, "shared", true, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope sibling: copy not admitted");
+   iterate_once();
+   registration = state->registrations;
+   sibling = save_items_find_id("scope-sibling");
+   CHECK(sibling != SAVE_ITEMS_NONE, "scope sibling: blob was not registered");
+   if (sibling != SAVE_ITEMS_NONE)
+   {
+      strlcpy(blob, state->current->items[sibling].path, sizeof(blob));
+      CHECK(filestream_write_file(blob, "S", 1),
+            "scope sibling: could not plant the blob");
+   }
+   run_until_ms(scope_sibling_loaded, 10000);
+   CHECK(scope_sibling_loaded() && state->registrations == registration
+         && strstr(core_log() + log_mark, "scope sibling changed option")
+         && strstr(core_log() + log_mark, "loaded 2 0\n")
+         && !core_card()[0] && scope_calls == calls,
+         "scope sibling: expected no scatter (registration %u -> %u, calls %u -> %u):\n%s",
+         registration, state->registrations, calls, scope_calls, core_log() + log_mark);
+   run_until_ms(scope_finished, 10000);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope sibling: cancellation after move did not finish");
+   switch_to(idle_bin);
+   filestream_delete(source);
+   filestream_delete(blob);
+   filestream_delete(bin);
+}
+
 static void foreign_scope_copy(bool unload)
 {
    static char bin[PATH_MAX_LENGTH];
@@ -8277,6 +8334,7 @@ static void lane_foreign(void)
    free(host_bytes);
    foreign_scope_copy(true);
    foreign_scope_copy(false);
+   scope_sibling_copy();
    scope_calls = 0;
    core_foreign("", "");
    for (i = 0; i < ARRAY_SIZE(reserved); i++)

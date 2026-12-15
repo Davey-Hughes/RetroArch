@@ -24,9 +24,11 @@ helpers = source[start:stop] + '\n' + helpers
 start = source.index('      /* Windows\n', source.index('static int retro_vfs_stat_full'))
 stop = source.index('#elif defined(GEKKO)', start)
 body = source[start:stop]
-fragment = helpers + '\nstatic int test_stat(const char *path, int64_t *size, int64_t *mtime)\n{\n'
+fragment = helpers + '\nstatic int test_stat_presence(const char *path, int64_t *size, int64_t *mtime, bool *missing)\n{\n'
 fragment += '   int ret = RETRO_VFS_STAT_IS_VALID;\n   if (!path || !*path) return 0;\n   {\n'
 fragment += body + '\n   }\n   return ret;\n}\n'
+fragment += 'static int test_stat(const char *path, int64_t *size, int64_t *mtime)\n'
+fragment += '{\n   return test_stat_presence(path, size, mtime, NULL);\n}\n'
 with tempfile.TemporaryDirectory(prefix='vfs-stat-') as directory:
     path = Path(directory)
     (path / 'win32_stat_fragment.h').write_text(fragment, encoding='utf-8')

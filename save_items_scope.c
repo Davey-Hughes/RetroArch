@@ -25,6 +25,7 @@ typedef struct save_items_scope_request
    unsigned frames;
    unsigned registration;
    unsigned copy_registration;
+   unsigned copy_result_registration;
    unsigned copy_outcome;
    bool copy;
    bool was_live;
@@ -372,7 +373,20 @@ bool save_items_scope_copy_selected(core_option_manager_t *opts)
 void save_items_scope_copy_result(unsigned outcome)
 {
    if (save_items_scope_copy_requested(scope_request.id))
+   {
       scope_request.copy_outcome = outcome;
+      scope_request.copy_result_registration = save_items_state_get_ptr()->registrations;
+   }
+}
+
+void save_items_scope_copy_carried(const char *id)
+{
+   unsigned registration = save_items_state_get_ptr()->registrations;
+   if (     scope_request.copy_confirmed
+         && scope_request.copy_outcome != SAVE_ITEMS_SCOPE_NOT_COPIED
+         && scope_request.copy_result_registration + 1 == registration
+         && string_is_equal(scope_request.id, id))
+      scope_request.copy_result_registration = registration;
 }
 
 static void save_scope_forget_live(const save_items_set_t *set)
@@ -462,7 +476,8 @@ void save_items_scope_finish(core_option_manager_t *opts)
             memset(&scope_request.removed, 0, sizeof(scope_request.removed));
          }
          if (scope_request.copy && it)
-            outcome = save_items_scope_copy_requested(it->item.id)
+            outcome = scope_request.copy_confirmed
+               && scope_request.copy_result_registration == state->registrations
                ? scope_request.copy_outcome : SAVE_ITEMS_SCOPE_NOT_COPIED;
          save_scope_end(outcome);
          return;

@@ -64,6 +64,7 @@ void save_items_scope_registered(core_option_manager_t *opts, bool accepted);
 bool save_items_scope_copy_requested(const char *id);
 bool save_items_scope_copy_selected(core_option_manager_t *opts);
 void save_items_scope_copy_result(unsigned outcome);
+void save_items_scope_copy_carried(const char *id);
 void save_items_scope_ran(void);
 void save_items_scope_finish(core_option_manager_t *opts);
 void save_items_scope_clear(void);

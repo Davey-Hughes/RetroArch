@@ -105,6 +105,7 @@ static enum card_option_value scope_seen, scope_applied;
 static unsigned scope_behavior;
 static unsigned scope_chain_step;
 static bool scope_report_frame;
+static uint8_t scope_blob;
 static char scope_chain_path[32];
 static const struct retro_variable scope_vars[] = {
    { "save_core_card", "Memory Card; game|shared|none|odd" },
@@ -695,6 +696,37 @@ static unsigned sum(const uint8_t *a, size_t n, const uint8_t *b, size_t m)
    return s;
 }
 
+static size_t RETRO_CALLCONV scope_blob_size(unsigned item)
+{
+   (void)item;
+   return sizeof(scope_blob);
+}
+
+static bool RETRO_CALLCONV scope_blob_save(unsigned item, void *buf, size_t len)
+{
+   (void)item;
+   if (len != sizeof(scope_blob))
+      return false;
+   memcpy(buf, &scope_blob, len);
+   return true;
+}
+
+static bool RETRO_CALLCONV scope_blob_load(unsigned item, const void *buf, size_t len)
+{
+   struct retro_variable var;
+   (void)item;
+   if (len != sizeof(scope_blob))
+      return false;
+   memcpy(&scope_blob, buf, len);
+   var.key = "save_core_card";
+   var.value = "game";
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &var))
+      return false;
+   scope_seen = CARD_GAME;
+   log_line("scope sibling changed option");
+   return true;
+}
+
 static void RETRO_CALLCONV item_loaded(unsigned item)
 {
    char line[64];
@@ -709,6 +741,11 @@ static void RETRO_CALLCONV item_loaded(unsigned item)
    if (item == 2 && scope_mode() && scope_behavior == 5 && scope_chain_step < 5)
    {
       scope_chain_step++;
+      register_items(3);
+   }
+   if (item == 2 && scope_mode() && scope_behavior == 8 && !scope_chain_step)
+   {
+      scope_chain_step = 1;
       register_items(3);
    }
    if (rereg_loaded)
@@ -910,6 +947,18 @@ static void register_items(unsigned n)
       }
       if (scope_behavior == 7 && scope_applied == CARD_SHARED)
          items[2].path = "scope-foreign.card";
+      if (scope_behavior == 9 && scope_applied == CARD_SHARED)
+      {
+         items[0].id = "scope-sibling";
+         items[0].path = "scope-sibling.blob";
+         items[0].storage = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+         items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
+         items[0].segments = NULL;
+         items[0].num_segments = 0;
+         items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+         items[0].flags = 0;
+         items[2].path = "scope-callback-shared.card";
+      }
       items[2].scope        = scope_applied == CARD_SHARED
          ? RETRO_SAVE_SCOPE_SHARED : RETRO_SAVE_SCOPE_CONTENT;
       items[2].flags        = RETRO_SAVE_FLAG_SCOPE_OPTION;
@@ -947,6 +996,12 @@ static void register_items(unsigned n)
       && strcmp(mode, "steepsf") && strcmp(mode, "steepgf") && !snap_mode()
       ? NULL : item_can_snapshot;
    iface.legacy_load       = wants_legacy() ? item_legacy_load : NULL;
+   if (scope_mode())
+   {
+      iface.blob_load = scope_blob_load;
+      iface.blob_save = scope_blob_save;
+      iface.blob_size = scope_blob_size;
+   }
    iface.request           = cfile_mode() && strcmp(mode, "cfilenreq")
       ? item_request : NULL;
    iface.get_result        = cfile_mode() && strcmp(mode, "cfilenreq")
@@ -1000,10 +1055,10 @@ static void apply_card_option(void)
    if (scope_behavior != 1)
       scope_applied = value;
    no_version = scope_behavior == 3;
-   if (scope_behavior == 6 || scope_behavior == 7)
+   if (scope_behavior >= 6 && scope_behavior <= 9)
       card[0] = 0x63;
    register_items(3);
-   if (scope_behavior == 6 || scope_behavior == 7)
+   if (scope_behavior >= 6 && scope_behavior <= 9)
    {
       memset(card, 0, sizeof(card));
       scope_report_frame = true;
@@ -1366,6 +1421,8 @@ bool retro_load_game(const struct retro_game_info *game)
    fi.storage_kinds     =
       RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
       | RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
+   if (scope_mode())
+      fi.storage_kinds |= RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BLOB);
    fi.item_flags        = RETRO_SAVE_FLAG_EXACT_SIZE
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD

@@ -214,6 +214,15 @@ bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
  * both. */
 int retro_vfs_stat_identity_impl(const char *path,
       struct retro_vfs_file_identity *id);
+#ifndef __WINRT__
+int retro_vfs_get_presence_impl(const char *path);
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* Directory metadata from a handle granted permission to add and
+ * traverse files. Does not create anything. */
+int retro_vfs_save_directory_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id);
+#endif
 
 /* struct retro_vfs_volume and its flags are libretro.h's (VFS API v7) */
 

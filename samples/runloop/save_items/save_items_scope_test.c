@@ -127,6 +127,43 @@ static void test_scope_switch(void)
    assert(calls == 2 && outcome == SAVE_ITEMS_SCOPE_NOT_COPIED);
 }
 
+static void test_scope_copy_carried(void)
+{
+   save_items_set_t previous = set;
+   save_item_t saved = cards[0];
+   save_item_t outgoing;
+   size_t game;
+   unsigned before = calls;
+
+   assert(core_option_manager_get_val_idx(opts, 0, "game", &game));
+   core_option_manager_set_val(opts, 0, game, true);
+   cards[0].item.scope = RETRO_SAVE_SCOPE_GAME;
+   cards[0].foreign_canonical = NULL;
+   cards[0].path = "game.bin";
+   outgoing = cards[0];
+   expected_value = "all";
+   assert(save_items_scope_start(0, "all", true, opts, NULL, 0,
+         NULL, scope_done) == RETRO_SAVE_RESULT_PENDING);
+   previous.items = &outgoing;
+   previous.num_items = 1;
+   state->previous = &previous;
+   state->registrations++;
+   cards[0].path = "shared.bin";
+   cards[0].item.scope = RETRO_SAVE_SCOPE_SHARED;
+   save_items_scope_registered(opts, true);
+   assert(save_items_scope_copy_requested("a1"));
+   save_items_scope_copy_result(SAVE_ITEMS_SCOPE_COPIED);
+   outgoing = cards[0];
+   state->registrations++;
+   save_items_scope_registered(opts, true);
+   save_items_scope_copy_carried("a1");
+   save_items_scope_finish(opts);
+   assert(calls == before + 1 && outcome == SAVE_ITEMS_SCOPE_COPIED);
+
+   state->previous = NULL;
+   cards[0] = saved;
+}
+
 static void test_scope_removed(void)
 {
    const save_items_scope_removed_t *gone;
@@ -266,6 +303,7 @@ int main(void)
    test_scope_removed();
    test_scope_discard_removal();
    test_scope_foreign_binding();
+   test_scope_copy_carried();
    save_items_scope_clear();
    state->current = NULL;
    core_option_manager_free(opts);

@@ -177,7 +177,31 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
 #define retro_atomic_cas_int(p, expected, desired) \
    io_test_cas((p), (expected), (desired))
 #endif
+#include <streams/file_stream.h>
+
+static bool scope_count_facts;
+static bool scope_foreign_parent;
+static unsigned scope_fact_calls;
+
+static int test_scope_stat_identity(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   int result = filestream_stat_identity(path, id);
+   if (scope_count_facts)
+      scope_fact_calls++;
+   if (scope_foreign_parent && result == 1
+         && id->type == RETRO_VFS_IDENTITY_DIRECTORY)
+   {
+      id->flags |= RETRO_VFS_IDENTITY_HAS_OWNER;
+      id->uid++;
+      id->perm = 0755;
+   }
+   return result;
+}
+
+#define filestream_stat_identity test_scope_stat_identity
 #include "save_io_stubs.h"
+#undef filestream_stat_identity
 #undef filestream_write_file_atomic
 bool filestream_write_file_atomic(const char *path, const void *data,
       int64_t size);
@@ -454,6 +478,7 @@ static unsigned rereg_n;
 static unsigned rereg_inside;
 static unsigned rereg_refusals;
 static bool blob_reregister;
+static bool blob_change_scope_option;
 static bool in_set;
 static unsigned core_calls_in_set;
 /* The SET's savefile: the at-call and first-fill checks of save RAM
@@ -577,6 +602,8 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
    if (in_set)
       core_calls_in_set++;
    blob_loads++;
+   if (blob_change_scope_option)
+      scope_option_changed = true;
    if (blob_reregister)
    {
       blob_reregister = false;
@@ -798,6 +825,8 @@ static void relaunch(void)
    rereg_inside   = 0;
    rereg_refusals = 0;
    blob_reregister   = false;
+   blob_change_scope_option = false;
+   scope_option_changed = false;
    core_calls_in_set = 0;
    fail_malloc_size  = 0;
    fail_callocs      = false;
@@ -3727,6 +3756,13 @@ static void register_scope_destination(const struct retro_save_item *items,
    register_items(items, count);
 }
 
+static bool fill_scope_destination(bool disabled)
+{
+   if (!runloop_st.save_load_hold)
+      CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   return event_save_items_fill(disabled);
+}
+
 static void test_scope_copy(void)
 {
    static const unsigned char seed[16] = {
@@ -3748,13 +3784,119 @@ static void test_scope_copy(void)
    memset(wram, 0, sizeof(wram));
    CHECK(save_files() && !save_item_files.num_orphans,
          "scope copy: old image did not drain during the hold");
+   CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   scope_fact_calls = 0;
+   scope_count_facts = true;
    CHECK(event_save_items_fill(false) && wram[0] == 4
          && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
          "scope copy: missing outgoing bytes in the empty destination");
+   scope_count_facts = false;
+   CHECK(!scope_fact_calls, "scope copy: extra identity I/O in the fill");
    CHECK(!exists(b_path) && holds(a_sav, want, sizeof(want)),
          "scope copy: fill published a file or altered the old write");
    CHECK(save_files() && holds(b_path, want, sizeof(want)),
          "scope copy: manual save did not persist the filled bytes and tail");
+}
+
+static void test_scope_copy_sibling(void)
+{
+   struct retro_save_item items[2];
+
+   start();
+   items[1] = buffer_item("card", a_sav);
+   register_items(&items[1], 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   items[0] = blob_item("sibling", card_path);
+   put(card_path, "sibling", 7);
+   items[1].path = b_path;
+   register_scope_destination(items, 2);
+   wram[0] = 0;
+   blob_change_scope_option = true;
+   fill_scope_destination(false);
+   CHECK(scope_option_changed && blob_len == 7,
+         "scope copy: sibling did not change the selected option");
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: scattered after the sibling changed the option");
+}
+
+static void test_scope_copy_foreign_owner(void)
+{
+#ifndef _WIN32
+   struct retro_save_item item;
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   wram[0] = 0;
+   scope_foreign_parent = true;
+   fill_scope_destination(false);
+   scope_foreign_parent = false;
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: foreign owner's write bit was treated as access");
+#endif
+}
+
+static void test_scope_copy_stale_probe(void)
+{
+   struct retro_save_item item;
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   scope_probe_defer = true;
+   CHECK(!event_save_items_scope_probe() && scope_probe_waiting,
+         "scope copy: fixture did not defer the lookup");
+   scope_probe_defer = false;
+   item.path = cart_path;
+   register_items(&item, 1);
+   wram[0] = 0;
+   if (scope_probe_waiting)
+   {
+      finish_scope_probe(scope_probe_waiting);
+      scope_probe_waiting = NULL;
+   }
+   CHECK(!event_save_items_fill(false) && !wram[0]
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: stale facts filled a replacement card");
+}
+
+static int RETRO_CALLCONV scope_stat_without_absence(const char *path, int32_t *size)
+{
+   return retro_vfs_stat_impl(path, size);
+}
+
+static void test_scope_copy_unknown_lookup(void)
+{
+   struct retro_vfs_interface iface;
+   struct retro_vfs_interface_info info;
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   wram[0] = 0;
+   CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   memset(&iface, 0, sizeof(iface));
+   iface.stat = scope_stat_without_absence;
+   info.iface = &iface;
+   info.required_interface_version = PATH_REQUIRED_VFS_VERSION;
+   path_vfs_init(&info);
+   event_save_items_fill(false);
+   info.iface = NULL;
+   path_vfs_init(&info);
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: a final lookup with no absence fact seeded the card");
 }
 
 static void test_scope_copy_arrival(void)
@@ -3786,13 +3928,18 @@ static void test_scope_copy_arrival(void)
       runloop_st.save_load_hold = SAVE_LOAD_HOLD_USE_JOB;
       CHECK(!event_save_items_fill(false) && wram[0] == 0,
             "scope arrival: filled during hold");
+      if (n == PRIMARY)
+      {
+         runloop_st.save_load_hold = 0;
+         CHECK(event_save_items_scope_probe(), "scope arrival: facts were not ready");
+      }
       if (n == UNREADABLE)
          put(b_path, bad, sizeof(bad));
       else
          put(n == LEGACY ? size_path : b_path, existing,
                n == EMPTY ? 0 : sizeof(existing));
       runloop_st.save_load_hold = 0;
-      event_save_items_fill(false);
+      fill_scope_destination(false);
       CHECK(scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING
             && wram[0] == (n == PRIMARY || n == LEGACY ? 0x53 : 0),
             "scope arrival: destination did not win");
@@ -3818,13 +3965,13 @@ static void test_scope_copy_return(void)
    item.path = b_path;
    register_scope_destination(&item, 1);
    memset(wram, 0, sizeof(wram));
-   CHECK(event_save_items_fill(false) && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+   CHECK(fill_scope_destination(false) && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
          "scope return: empty B was not seeded");
    wram[0] = b[0];
    item.path = a_sav;
    register_scope_destination(&item, 1);
    memset(wram, 0, sizeof(wram));
-   CHECK(!exists(a_sav) && !exists(b_path) && event_save_items_fill(false)
+   CHECK(!exists(a_sav) && !exists(b_path) && fill_scope_destination(false)
          && wram[0] == a[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
          "scope return: A's waiting writer lost to B");
    event_save_items_unloading(true, false);
@@ -3856,7 +4003,7 @@ static void test_scope_copy_alias(void)
    item.path = b_path;
    register_scope_destination(&item, 1);
    memset(wram, 0, sizeof(wram));
-   CHECK(event_save_items_fill(false) && wram[0] == primary[0]
+   CHECK(fill_scope_destination(false) && wram[0] == primary[0]
          && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
          "scope alias: destination link was treated as a distinct card");
 }
@@ -3940,7 +4087,7 @@ static void test_scope_copy_decline(void)
                "scope decline: unload retained or published the pending image");
          continue;
       }
-      CHECK(!event_save_items_fill(n == SCOPE_NO_LOAD) && !wram[0]
+      CHECK(!fill_scope_destination(n == SCOPE_NO_LOAD) && !wram[0]
             && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
             && !exists(b_path), why[n]);
    }
@@ -8919,7 +9066,8 @@ static void rename_vfs(void)
    rename_iface.truncate     = retro_vfs_file_truncate_impl;
    rename_iface.stat         = holding_stat;
    rename_iface.mkdir        = retro_vfs_mkdir_impl;
-   rename_iface.stat_64      = holding_stat_64;
+   rename_iface.stat_64      = scope_copy_vfs_facts
+      ? retro_vfs_stat_64_impl : holding_stat_64;
    rename_iface.set_readonly = retro_vfs_set_readonly_impl;
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
@@ -13670,7 +13818,7 @@ static void test_scope_copy_retired(void)
                "scope retired: fixture did not reap the old writer");
          runloop_st.save_load_hold = 0;
       }
-      CHECK(event_save_items_fill(false) && wram[0] == outgoing[0]
+      CHECK(fill_scope_destination(false) && wram[0] == outgoing[0]
             && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
             "scope retired: old writer's bytes did not reach B");
       if (n)
@@ -13679,7 +13827,7 @@ static void test_scope_copy_retired(void)
          item.path = srm_path;
          register_scope_destination(&item, 1);
          memset(wram, 0, sizeof(wram));
-         CHECK(!exists(srm_path) && event_save_items_fill(false)
+         CHECK(!exists(srm_path) && fill_scope_destination(false)
                && wram[0] == outgoing[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
                "scope retired: B won over A's stalled final writer");
@@ -30286,6 +30434,10 @@ int main(void)
    test_left_out_back();
    test_orphans();
    test_scope_copy();
+   test_scope_copy_sibling();
+   test_scope_copy_foreign_owner();
+   test_scope_copy_stale_probe();
+   test_scope_copy_unknown_lookup();
    test_scope_copy_arrival();
    test_scope_copy_return();
    test_scope_copy_alias();

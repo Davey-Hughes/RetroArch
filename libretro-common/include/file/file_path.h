@@ -801,6 +801,9 @@ bool path_is_character_special(const char *path);
 int path_stat(const char *path);
 
 bool path_is_valid(const char *path);
+/* The same stat as path_is_valid(): 1 present, 0 known absent, -1
+ * failure without an absence verdict (including older VFS callbacks). */
+int path_get_presence(const char *path);
 
 /**
  * path_set_private:

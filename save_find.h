@@ -28,6 +28,31 @@ struct content_lend;
 struct playlist_entry;
 struct string_list;
 
+enum save_scope_facts
+{
+   SAVE_SCOPE_UNCHECKED = 0,
+   SAVE_SCOPE_CHECKING,
+   SAVE_SCOPE_UNCERTAIN,
+   SAVE_SCOPE_DISTINCT,
+   SAVE_SCOPE_ALIAS
+};
+
+struct save_scope_probe
+{
+   struct string_list *paths;
+   char *from;
+   char *path;
+   char *resolved;
+   size_t next;
+   unsigned registration;
+   unsigned facts;
+};
+
+/* The caller owns the input until it is queued. */
+bool task_push_save_scope_probe(struct save_scope_probe *probe);
+bool save_scope_probe_step(struct save_scope_probe *probe);
+void save_scope_probe_free(struct save_scope_probe *probe);
+
 enum save_found_flags
 {
    SAVE_FOUND_LIKELY   = (1 << 0), /* the core's size; its record, if any, names this system */

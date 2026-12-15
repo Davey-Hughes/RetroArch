@@ -23,6 +23,9 @@ static const char *scope_copy_id;
 static unsigned scope_copy_registration;
 static unsigned scope_copy_outcome;
 static bool scope_saves_off;
+static bool scope_option_changed;
+static bool scope_probe_defer;
+static struct save_scope_probe *scope_probe_waiting;
 
 bool save_items_scope_copy_requested(const char *id)
 {
@@ -33,6 +36,34 @@ bool save_items_scope_copy_requested(const char *id)
 void save_items_scope_copy_result(unsigned outcome)
 {
    scope_copy_outcome = outcome;
+}
+
+bool save_items_scope_copy_selected(core_option_manager_t *opts)
+{
+   (void)opts;
+   return !scope_option_changed;
+}
+
+void save_items_scope_copy_carried(const char *id)
+{
+   (void)id;
+}
+
+static void finish_scope_probe(struct save_scope_probe *probe)
+{
+   while (save_scope_probe_step(probe))
+      ;
+   event_save_items_scope_facts(probe->registration, probe->facts);
+   save_scope_probe_free(probe);
+}
+
+bool task_push_save_scope_probe(struct save_scope_probe *probe)
+{
+   if (scope_probe_defer)
+      scope_probe_waiting = probe;
+   else
+      finish_scope_probe(probe);
+   return true;
 }
 
 bool runloop_save_files_off(void)

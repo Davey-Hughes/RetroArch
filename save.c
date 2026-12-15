@@ -18,6 +18,9 @@
 #include <sys/types.h>
 #include <string.h>
 #include <time.h>
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include <lists/string_list.h>
 #include <streams/interface_stream.h>
@@ -4732,6 +4735,7 @@ struct save_scope_image
    char *from;
    char *path;
    unsigned registration;
+   unsigned facts;
 };
 
 static struct save_item_files
@@ -5456,93 +5460,186 @@ static int save_item_scope_presence(const char *path,
    return present;
 }
 
-static bool save_item_scope_alias(const char *path, const char *canonical,
-      char *scratch)
+static bool save_item_scope_project(char *result, const char *path)
 {
-   return   strlcpy(scratch, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
-         || !path_resolve_realpath_weak(scratch, PATH_MAX_LENGTH)
-         || string_is_equal_noncase(scratch, canonical);
+   return   strlcpy(result, path, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+         && path_resolve_realpath_weak(result, PATH_MAX_LENGTH);
 }
 
-static bool save_item_scope_writable(char *path)
+static bool save_item_scope_parent(char *scratch, const char *path)
 {
    struct retro_vfs_file_identity id;
-   int present;
-   size_t len = path_basedir(path);
-   if (!len)
+   size_t len = strlcpy(scratch, path, PATH_MAX_LENGTH);
+   if (len >= PATH_MAX_LENGTH || !(len = path_basedir(scratch)))
       return false;
-   do
-   {
-      /* A trailing slash would make a dangling parent link look absent. */
-      char slash = path[len - 1];
-      bool root = len <= 1 || path[len - 2] == ':';
-      if (!root)
-         path[len - 1] = '\0';
-      present = save_item_scope_presence(path, &id);
-      if (!root)
-         path[len - 1] = slash;
-   } while (!present && (len = path_parent_dir(path, len)));
-   return   present == 1 && id.type == RETRO_VFS_IDENTITY_DIRECTORY
-         && !path_is_readonly(path);
+   if (len > 1 && scratch[len - 2] != ':')
+      scratch[len - 1] = '\0';
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   return retro_vfs_save_directory_identity_impl(scratch, &id) == 1
+      && id.type == RETRO_VFS_IDENTITY_DIRECTORY;
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(_WIN32)
+   /* The mode owner bits describe the ACL owner entry. Other users'
+    * access cannot be inferred from these facts; in particular the
+    * owner's write bit says nothing about our group membership. */
+   return filestream_stat_identity(scratch, &id) == 1
+      && id.type == RETRO_VFS_IDENTITY_DIRECTORY
+      && (id.flags & RETRO_VFS_IDENTITY_HAS_OWNER)
+      && id.uid == geteuid() && (id.perm & 0300) == 0300;
+#else
+   (void)id;
+   return false;
+#endif
 }
 
-static const char *save_item_foreign_conflict(const save_items_set_t *set,
-      const char *path, unsigned i, char *buf);
+enum { SAVE_SCOPE_LEGACY_NAME = SAVE_FOREIGN_OWNER_SOURCE + 1 };
 
-static bool save_item_scope_safe(const save_items_set_t *set, unsigned i,
-      int primary, const struct retro_vfs_file_identity *dest)
+/* One path per discovery slice. The task owns this snapshot, including
+ * all strings; it never sees the live registry or the outgoing bytes. */
+bool save_scope_probe_step(struct save_scope_probe *probe)
 {
-   const struct save_scope_image *image = &save_item_files.scope_image;
-   struct retro_vfs_file_identity source;
-   const char *path = set->items[i].path;
-   size_t j;
-   char *buf, *scratch;
-   bool safe = false;
-   int src = save_item_scope_presence(image->from, &source);
-   if (     src < 0 || primary < 0
-         || (src && source.type != RETRO_VFS_IDENTITY_REGULAR)
-         || (src && primary && source.dev == dest->dev
-               && !memcmp(source.id, dest->id, sizeof(source.id))))
-      return false;
-   if (!(buf = (char*)malloc(4 * PATH_MAX_LENGTH)))
-      return false;
-   scratch = buf + PATH_MAX_LENGTH;
-   if (     strlcpy(buf, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
-         || !path_resolve_realpath_weak(buf, PATH_MAX_LENGTH)
-         || save_item_scope_alias(image->from, buf, scratch))
-      goto done;
-   /* The primary loader keeps an existing file, even when unreadable. */
-   if (primary)
+   char scratch[PATH_MAX_LENGTH];
+   if (probe->facts == SAVE_SCOPE_CHECKING)
    {
-      safe = true;
-      goto done;
+      struct retro_vfs_file_identity dest, source;
+      int has_dest = save_item_scope_presence(probe->path, &dest);
+      int has_source = save_item_scope_presence(probe->from, &source);
+      probe->facts = SAVE_SCOPE_UNCERTAIN;
+      if (     has_dest < 0 || has_source < 0
+            || (has_source && source.type != RETRO_VFS_IDENTITY_REGULAR)
+            || !save_item_scope_project(probe->resolved, probe->path)
+            || !save_item_scope_project(scratch, probe->from))
+         return false;
+      if (     string_is_equal_noncase(scratch, probe->resolved)
+            || (has_dest && has_source && dest.type == source.type
+               && dest.dev == source.dev
+               && !memcmp(dest.id, source.id, sizeof(dest.id))))
+      {
+         probe->facts = SAVE_SCOPE_ALIAS;
+         return false;
+      }
+      if (has_dest)
+         return false;
+      if (!save_item_scope_parent(scratch, probe->path))
+         return false;
+      probe->facts = SAVE_SCOPE_DISTINCT;
+      return true;
    }
-   if (     save_items_core_written_file(buf)
-         || save_item_foreign_conflict(set, buf, SAVE_ITEMS_NONE, scratch))
-      goto done;
-   for (j = 0; j < set->num_items; j++)
-      if (j != i && set->items[j].path
-            && save_item_scope_alias(set->items[j].path, buf, scratch))
-         goto done;
-   for (j = 0; task_save_files && j < task_save_files->size; j++)
-      if (save_item_scope_alias(task_save_files->elems[j].data, buf, scratch))
-         goto done;
-   for (j = 0; j < save_item_files.num_orphans; j++)
-      if (     !save_item_files.orphans[j].recovery_only
-            && save_item_scope_alias(save_item_files.orphans[j].path, buf, scratch))
-         goto done;
+   if (probe->next < probe->paths->size)
+   {
+      const struct string_list_elem *owner = &probe->paths->elems[probe->next++];
+      if (owner->attr.i == SAVE_SCOPE_LEGACY_NAME)
+      {
+         struct retro_vfs_file_identity id;
+         if (save_item_scope_presence(owner->data, &id) != 0)
+            probe->facts = SAVE_SCOPE_UNCERTAIN;
+      }
+      else
+      {
+         struct retro_vfs_file_identity id;
+         if (     SAVE_PATH_EQUAL(owner->data, probe->path)
+               || save_item_scope_presence(owner->data, &id) < 0
+               || !save_item_scope_project(scratch, owner->data))
+            probe->facts = SAVE_SCOPE_UNCERTAIN;
+         else if (string_is_equal_noncase(scratch, probe->resolved))
+            probe->facts = SAVE_SCOPE_ALIAS;
+         else if (owner->attr.i == SAVE_FOREIGN_OWNER_FOLDER)
+         {
+            const size_t len = strlen(scratch);
+            if (     len
+                  && string_starts_with_case_insensitive(probe->resolved, scratch)
+                  && (PATH_CHAR_IS_SLASH(probe->resolved[len])
+                        || PATH_CHAR_IS_SLASH(scratch[len - 1])))
+               probe->facts = SAVE_SCOPE_ALIAS;
+         }
+      }
+   }
+   return probe->facts == SAVE_SCOPE_DISTINCT && probe->next < probe->paths->size;
+}
+
+void save_scope_probe_free(struct save_scope_probe *probe)
+{
+   if (!probe)
+      return;
+   string_list_free(probe->paths);
+   free(probe->resolved);
+   free(probe->from);
+   free(probe->path);
+   free(probe);
+}
+
+void event_save_items_scope_facts(unsigned registration, unsigned facts)
+{
+   struct save_scope_image *image = &save_item_files.scope_image;
+   if (     image->facts == SAVE_SCOPE_CHECKING
+         && image->registration == registration
+         && save_items_state_get_ptr()->registrations == registration)
+      image->facts = runloop_save_scope_held(runloop_state_get_ptr())
+         ? SAVE_SCOPE_UNCHECKED : facts;
+}
+
+bool event_save_items_scope_probe(void)
+{
+   unsigned i, j;
+   union string_list_elem_attr attr;
+   struct save_scope_probe *probe;
+   struct save_scope_image *image = &save_item_files.scope_image;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   if (!image->data || !set)
+      return true;
+   if (image->facts != SAVE_SCOPE_UNCHECKED)
+      return image->facts != SAVE_SCOPE_CHECKING;
+   i = save_items_find_id(image->id);
+   if (     i >= save_item_files.num || !save_item_scope_target(&set->items[i])
+         || !save_item_scope_enabled() || save_item_files.files[i].taken_up
+         || save_item_waiting(image->path) || save_file_open(image->path)
 #ifdef HAVE_THREADS
-   for (j = 0; j < autosave_state.num_retired; j++)
-      if (save_item_scope_alias(autosave_state.retired[j]->path, buf, scratch))
-         goto done;
+         || save_item_worker_at(image->path)
 #endif
-   /* Check the registered spelling too: weak resolution alone can't
-    * prove that the unresolved parts contain no dangling parent links. */
-   strlcpy(scratch, path, PATH_MAX_LENGTH);
-   safe = save_item_scope_writable(scratch);
-done:
-   free(buf);
-   return safe;
+         )
+      return true;
+   image->facts = SAVE_SCOPE_UNCERTAIN;
+   if (!(probe = (struct save_scope_probe*)calloc(1, sizeof(*probe))))
+      return true;
+   probe->registration = image->registration;
+   probe->facts = SAVE_SCOPE_CHECKING;
+   if (     !(probe->paths = string_list_new())
+         || !(probe->from = strdup(image->from))
+         || !(probe->path = strdup(image->path))
+         || !(probe->resolved = (char*)malloc(PATH_MAX_LENGTH))
+         || !event_save_find_owner_paths(probe->paths))
+      goto fail;
+   for (j = 0; j < set->num_items; j++)
+   {
+      const save_item_t *it = &set->items[j];
+      attr.i = it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         ? SAVE_FOREIGN_OWNER_FOLDER : SAVE_FOREIGN_OWNER_FILE;
+      if (j != i && it->path && !string_list_append(probe->paths, it->path, attr))
+         goto fail;
+      if (     it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+            && string_starts_with(it->item.game_key, "path:"))
+      {
+         attr.i = SAVE_FOREIGN_OWNER_SOURCE;
+         if (     !save_items_foreign_source(it->item.game_key,
+                     probe->resolved, PATH_MAX_LENGTH)
+               || !string_list_append(probe->paths, probe->resolved, attr))
+            goto fail;
+      }
+   }
+   attr.i = SAVE_FOREIGN_OWNER_PROTECTED;
+   for (j = 0; set->contents && set->contents[j]; j++)
+      if (!string_list_append(probe->paths, set->contents[j], attr))
+         goto fail;
+   attr.i = SAVE_SCOPE_LEGACY_NAME;
+   for (j = 0; set->items[i].legacy && set->items[i].legacy[j]; j++)
+      if (!string_list_append(probe->paths, set->items[i].legacy[j], attr))
+         goto fail;
+   image->facts = SAVE_SCOPE_CHECKING;
+   if (task_push_save_scope_probe(probe))
+      return image->facts != SAVE_SCOPE_CHECKING;
+   image->facts = SAVE_SCOPE_UNCERTAIN;
+fail:
+   save_scope_probe_free(probe);
+   return true;
 }
 
 /* Use the same buffer scatter as a disk fill. Lend the owned remainder
@@ -5550,9 +5647,16 @@ done:
 static bool save_item_scope_fill(const save_items_set_t *set, unsigned i,
       struct save_item_file *r)
 {
+   bool ok;
    struct save_scope_image *image = &save_item_files.scope_image;
    save_item_t *it = &save_items_state_get_ptr()->current->items[i];
-   bool ok = save_items_copy_in(set, i, image->data, image->head);
+   /* A sibling's load callback can set the option without another SET. */
+   if (!save_items_scope_copy_selected(runloop_state_get_ptr()->core_options))
+   {
+      save_item_scope_done(SAVE_ITEMS_SCOPE_NOT_COPIED);
+      return false;
+   }
+   ok = save_items_copy_in(set, i, image->data, image->head);
    if (ok)
    {
       if (image->len > image->head)
@@ -5608,7 +5712,6 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
    int64_t rc;
    char *refused         = NULL;
    bool ok               = false;
-   bool absence_known    = true;
    unsigned regs         = save_item_files.registrations;
    const save_item_t *it = &set->items[i];
 
@@ -5617,29 +5720,22 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
    for (n = 0; !ok && it->legacy && it->legacy[n]; n++)
    {
       char *name;
-      bool exists;
+      int presence = scope_copy ? path_get_presence(it->legacy[n])
+         : path_is_valid(it->legacy[n]);
       void *buf = NULL;
-      if (scope_copy)
+      if (scope_copy && presence > 0)
       {
-         struct retro_vfs_file_identity id;
-         int present = save_item_scope_presence(it->legacy[n], &id);
-         exists = present == 1 || (present < 0 && path_is_valid(it->legacy[n]));
-         if (exists)
-         {
-            save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
-            save_item_take_up(set, i, r);
-            scope_copy = false;
-         }
-         else if (present < 0)
-            absence_known = false;
+         save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+         save_item_take_up(set, i, r);
+         scope_copy = false;
       }
-      else
-         exists = path_is_valid(it->legacy[n]);
+      else if (presence < 0)
+         can_seed = false;
 #if defined(HAVE_COMPRESSION)
-      if (     !exists
+      if (     presence <= 0
             || !rzipstream_read_file(it->legacy[n], &buf, &rc)
 #else
-      if (     !exists
+      if (     presence <= 0
             || !filestream_read_file(it->legacy[n], &buf, &rc)
 #endif
             || rc <= 0)
@@ -5660,7 +5756,7 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
    }
    if (scope_copy)
    {
-      if (can_seed && absence_known)
+      if (can_seed)
       {
          if (save_item_scope_fill(set, i, r))
             return true;
@@ -5779,7 +5875,7 @@ static bool content_load_item_file(const save_items_set_t *set,
    void *buf               = NULL;
    bool ok                 = false;
    bool scope_copy;
-   bool primary;
+   int primary;
    const save_item_t *it   = &set->items[i];
    struct save_file *file  = r->file;
    const char *path        = it->path;
@@ -5812,24 +5908,17 @@ static bool content_load_item_file(const save_items_set_t *set,
    if (last)
       return content_load_item_final(set, i, w, last, last_len);
 #endif
-   if (scope_copy)
+   primary = scope_copy ? path_get_presence(path) : path_is_valid(path);
+   if (scope_copy && (primary > 0 || save_item_files.scope_image.facts == SAVE_SCOPE_ALIAS))
    {
-      struct retro_vfs_file_identity id;
-      int present = save_item_scope_presence(path, &id);
-      bool safe = save_item_scope_safe(set, i, present, &id);
-      primary = present == 1 || (present < 0 && path_is_valid(path));
-      if (!safe || primary)
-      {
-         save_item_scope_done(primary && safe
-               ? SAVE_ITEMS_SCOPE_KEPT_EXISTING : SAVE_ITEMS_SCOPE_NOT_COPIED);
-         scope_copy = false;
-      }
+      save_item_scope_done(save_item_files.scope_image.facts == SAVE_SCOPE_ALIAS
+            ? SAVE_ITEMS_SCOPE_NOT_COPIED : SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+      scope_copy = false;
    }
-   else
-      primary = path_is_valid(path);
-   if (!primary)
+   if (primary <= 0)
    {
-      bool can_seed = !given_up && !r->tail_given_up && !it->tail_size
+      bool can_seed = !primary && save_item_files.scope_image.facts == SAVE_SCOPE_DISTINCT
+         && !given_up && !r->tail_given_up && !it->tail_size
          && !save_item_files.fill_kept
          && !(file && (file->type_owed || file->type_newest_other));
       if (picked_for_reset)
@@ -8699,6 +8788,7 @@ static void save_item_scope_capture(const save_items_set_t *old, unsigned i,
       image.head = head;
       image.len  = len;
       image.registration = save_items_state_get_ptr()->registrations;
+      image.facts = SAVE_SCOPE_UNCHECKED;
       save_item_files.scope_image = image;
    }
    else
@@ -9052,6 +9142,8 @@ void event_save_items_registered(void)
             files[next].reset_loaded  = false;
             save_file_keep_held(save_file_at(set->items[next].path));
          }
+         else if (files[next].taken_up)
+            save_items_scope_copy_carried(set->items[next].item.id);
          if (!string_is_equal(old->items[i].item.game_key,
                   set->items[next].item.game_key))
          {

@@ -341,6 +341,17 @@ void save_items_scope_copy_result(unsigned outcome)
    (void)outcome;
 }
 
+bool save_items_scope_copy_selected(core_option_manager_t *opts)
+{
+   (void)opts;
+   return false;
+}
+
+void save_items_scope_copy_carried(const char *id)
+{
+   (void)id;
+}
+
 bool runloop_save_files_off(void)
 {
    return false;

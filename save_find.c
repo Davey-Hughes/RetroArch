@@ -3229,6 +3229,51 @@ static void save_find_foreign_handler(retro_task_t *task)
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+static void save_scope_probe_handler(retro_task_t *task)
+{
+   struct save_scope_probe *probe = (struct save_scope_probe*)task->state;
+   nbio_budget_t budget;
+   bool more;
+   task_nbio_slice_open(&budget);
+   do
+      more = !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && save_scope_probe_step(probe);
+   while (more && task_nbio_slice_within_budget(&budget, 0, 0));
+   task_nbio_slice_close(&budget);
+   if (!more)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void save_scope_probe_callback(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   const struct save_scope_probe *probe = (const struct save_scope_probe*)task->state;
+   event_save_items_scope_facts(probe->registration,
+         error || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         ? SAVE_SCOPE_UNCERTAIN : probe->facts);
+}
+
+static void save_scope_probe_cleanup(retro_task_t *task)
+{
+   save_scope_probe_free((struct save_scope_probe*)task->state);
+}
+
+bool task_push_save_scope_probe(struct save_scope_probe *probe)
+{
+   retro_task_t *task = task_init();
+   if (!task)
+      return false;
+   task->handler = save_scope_probe_handler;
+   task->callback = save_scope_probe_callback;
+   task->cleanup = save_scope_probe_cleanup;
+   task->state = probe;
+   task->flags |= RETRO_TASK_FLG_MUTE;
+   if (task_queue_push(task))
+      return true;
+   free(task);
+   return false;
+}
+
 static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
       struct save_foreign_result *r, unsigned gen)
 {

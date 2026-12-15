@@ -5182,8 +5182,8 @@ bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
 #endif
 }
 
-int retro_vfs_stat_identity_impl(const char *path,
-      struct retro_vfs_file_identity *id)
+static int vfs_stat_identity(const char *path,
+      struct retro_vfs_file_identity *id, bool writable_dir)
 {
 #if defined(_WIN32) && !defined(_XBOX)
    HANDLE h;
@@ -5194,6 +5194,9 @@ int retro_vfs_stat_identity_impl(const char *path,
 #elif defined(VFS_OPEN_FSTAT)
    struct stat st;
 #endif
+#if !defined(_WIN32) || defined(_XBOX)
+   (void)writable_dir;
+#endif
    if (!id)
       return -1;
    memset(id, 0, sizeof(*id));
@@ -5203,12 +5206,14 @@ int retro_vfs_stat_identity_impl(const char *path,
    /* Opened only to be asked: no data access, shared with everyone, and
     * a folder opens too */
 #if defined(LEGACY_WIN32)
-   h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+   h = CreateFileA(path, writable_dir ? FILE_ADD_FILE | FILE_TRAVERSE : 0,
+         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 #else
    if (!(wpath = utf8_to_utf16_string_alloc(path)))
       return -1;
-   h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+   h = CreateFileW(wpath, FILE_READ_ATTRIBUTES
+         | (writable_dir ? FILE_ADD_FILE | FILE_TRAVERSE : 0),
          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
    free(wpath);
@@ -5238,6 +5243,20 @@ int retro_vfs_stat_identity_impl(const char *path,
    return -1;
 #endif
 }
+
+int retro_vfs_stat_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   return vfs_stat_identity(path, id, false);
+}
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+int retro_vfs_save_directory_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   return vfs_stat_identity(path, id, true);
+}
+#endif
 
 #if defined(VFS_VOLUME_MAGIC)
 /* ext2/3/4, xfs, btrfs, f2fs, tmpfs, zfs, bcachefs */
@@ -5820,7 +5839,8 @@ const uint8_t *retro_vfs_file_map_impl(libretro_vfs_implementation_file *stream,
  * (Win98/NT4+), and it also hands back the last-write FILETIME, which
  * unlike the CRT's st_mtime can represent dates before 1970. */
 static int vfs_stat_win32_ansi(const char *path, size_t trim,
-      struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft)
+      struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft,
+      bool *missing)
 {
    WIN32_FILE_ATTRIBUTE_DATA ad;
    char *path_local = utf8_to_local_string_alloc(path);
@@ -5841,6 +5861,8 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
 
    if (!GetFileAttributesExA(path_local, GetFileExInfoStandard, &ad))
    {
+      if (missing)
+         *missing = GetLastError() == ERROR_FILE_NOT_FOUND;
       free(path_local);
       return 0;
    }
@@ -5864,7 +5886,8 @@ static int vfs_stat_win32_ansi(const char *path, size_t trim,
 
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
 static int vfs_stat_win32_wide(const char *path, size_t trim,
-      struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft)
+      struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft,
+      bool *missing)
 {
    WIN32_FILE_ATTRIBUTE_DATA ad;
    /* The wide path on the stack where it fits - every path but a long
@@ -5888,7 +5911,11 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
    }
 
    if (!GetFileAttributesExW(path_wide, GetFileExInfoStandard, &ad))
+   {
+      if (missing)
+         *missing = GetLastError() == ERROR_FILE_NOT_FOUND;
       ok = 0;
+   }
    else
    {
       *file_info = ad.dwFileAttributes;
@@ -5912,10 +5939,13 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
 /* One platform ladder serves stat, stat_64, get_mtime and the POSIX
  * fallback of dirent_stat.  @mtime is filled (seconds since the Unix
  * epoch) where the backend reports one, and left untouched otherwise. */
-static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
+static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime,
+      bool *missing)
 {
    int ret                   = RETRO_VFS_STAT_IS_VALID;
 
+   if (missing)
+      *missing = false;
    if (!path || !*path)
       return 0;
 
@@ -6014,16 +6044,20 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
 #if defined(LEGACY_WIN32_RUNTIME)
       if (win32_needs_local_encoding())
       {
-         if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info, &mtime_ft))
+         if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info,
+                  &mtime_ft, missing))
             return 0;
       }
-      else if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info, &mtime_ft))
+      else if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info,
+               &mtime_ft, missing))
          return 0;
 #elif defined(LEGACY_WIN32)
-      if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info, &mtime_ft))
+      if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info,
+               &mtime_ft, missing))
          return 0;
 #else
-      if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info, &mtime_ft))
+      if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info,
+               &mtime_ft, missing))
          return 0;
 #endif
 
@@ -6073,13 +6107,16 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
       && (defined(__GLIBC__) || defined(__ANDROID__) || defined(__UCLIBC__))
       struct stat64 stat_buf;
       if (stat64(path, &stat_buf) < 0)
-         return 0;
 #else
       struct stat stat_buf;
 
       if (stat(path, &stat_buf) < 0)
-         return 0;
 #endif
+      {
+         if (missing)
+            *missing = errno == ENOENT;
+         return 0;
+      }
 
       if (size)
          *size = (int64_t)stat_buf.st_size;
@@ -6099,7 +6136,15 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 {
-   return retro_vfs_stat_full(path, size, NULL);
+   return retro_vfs_stat_full(path, size, NULL, NULL);
+}
+
+int retro_vfs_get_presence_impl(const char *path)
+{
+   bool missing = false;
+   if (retro_vfs_stat_full(path, NULL, NULL, &missing) & RETRO_VFS_STAT_IS_VALID)
+      return 1;
+   return missing ? 0 : -1;
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
@@ -6114,7 +6159,7 @@ int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
    /* A backend with no time for the file leaves @mtime untouched; a
     * sentinel no real file system reports tells that apart. */
    t     = INT64_MIN;
-   flags = retro_vfs_stat_full(path, NULL, &t);
+   flags = retro_vfs_stat_full(path, NULL, &t, NULL);
    got_it = (flags != 0) && (t != INT64_MIN);
    if (!got_it)
       return -1;
@@ -6926,13 +6971,13 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
       return NULL;
 #endif
 
-   sflags = retro_vfs_stat_full(src, &src_size, NULL);
+   sflags = retro_vfs_stat_full(src, &src_size, NULL, NULL);
    if (     !(sflags & RETRO_VFS_STAT_IS_VALID)
          ||  (sflags & RETRO_VFS_STAT_IS_DIRECTORY)
          ||  (sflags & RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
       return NULL;
 
-   dflags = retro_vfs_stat_full(dst, NULL, NULL);
+   dflags = retro_vfs_stat_full(dst, NULL, NULL, NULL);
    if (dflags & RETRO_VFS_STAT_IS_VALID)
    {
       if (dflags & RETRO_VFS_STAT_IS_DIRECTORY)
@@ -6970,7 +7015,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
          /* mkdir reports "exists" for a file of that name too, so
           * confirm the parent really is a directory. */
          parent_ok =   vfs_copy_mkdir_parents(dst_dir) == 0
-                    && (retro_vfs_stat_full(dst_dir, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+                    && (retro_vfs_stat_full(dst_dir, NULL, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
          free(dst_dir);
          if (!parent_ok)
             return NULL;
@@ -7708,7 +7753,7 @@ static VFS_NOINLINE int retro_vfs_dirent_stat_slow(
    if (!name || !rdir->orig_path || !(path = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
    fill_pathname_join_special(path, rdir->orig_path, name, PATH_MAX_LENGTH);
-   flags = retro_vfs_stat_full(path, size, mtime);
+   flags = retro_vfs_stat_full(path, size, mtime, NULL);
    free(path);
    return flags;
 }

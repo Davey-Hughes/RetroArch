@@ -9798,6 +9798,8 @@ static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
       return true;
    if (switching && !save_items_scope_copy_selected(runloop_st->core_options))
       event_save_items_scope_cancel();
+   if (switching && !event_save_items_scope_probe())
+      return false;
    filled = event_save_items_fill(sram_load_disabled);
    if (switching)
       filled_registration = save_items_state_get_ptr()->registrations;
