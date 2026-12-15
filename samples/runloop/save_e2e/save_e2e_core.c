@@ -263,6 +263,8 @@ static bool cart_register(const char *key)
          item->legacy_paths = legacy;
       if (env_long("SAVE_E2E_CART_RESET", 0))
          item->flags = RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET;
+      if (i == 0 && env_long("SAVE_E2E_CART_UNLOAD", 0))
+         item->flags |= RETRO_SAVE_FLAG_UNLOAD_WRITES;
       cart_interface.num_items++;
    }
    return env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &cart_interface);
@@ -478,6 +480,8 @@ RETRO_API bool retro_load_game_special(unsigned type,
 RETRO_API void retro_unload_game(void)
 {
    calls_add("unload");
+   if (cart_moved && (cart_items[0].flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+      carts[0][1] = 0x88;
    free(sram);
    free(rtc);
    free(blob);

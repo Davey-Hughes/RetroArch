@@ -3434,6 +3434,7 @@ static void foreign_end(void)
    env_set("SAVE_E2E_CART_REREG", "");
    env_set("SAVE_E2E_CART_MOVE", "");
    env_set("SAVE_E2E_CART_TOUCH", "");
+   env_set("SAVE_E2E_CART_UNLOAD", "");
    env_set("SAVE_E2E_CART_EXTENSION", "");
    env_set("SAVE_E2E_CART_LEGACY", "");
    env_set("SAVE_E2E_CART_HOST_SLOT", "");
@@ -3719,20 +3720,32 @@ static bool foreign_link_rom(const char *source, const char *alias)
 #endif
 }
 
+enum foreign_move_close
+{
+   FOREIGN_MOVE_AFTER_FILL,
+   FOREIGN_MOVE_BEFORE_FILL,
+   FOREIGN_MOVE_SAVE_BEFORE_FILL,
+   FOREIGN_MOVE_WITHOUT_SRAM
+};
+
 static void foreign_moved_source(const char *stem, bool linked, bool blob,
-      bool read_only)
+      bool read_only, enum foreign_move_close close_mode)
 {
    static char key[PATH_MAX_LENGTH + 5];
    static char save[PATH_MAX_LENGTH], alias[PATH_MAX_LENGTH];
    unsigned char edited[FOREIGN_SAVE_SIZE + 8];
    const size_t size = blob ? FOREIGN_SAVE_SIZE : sizeof(edited);
    runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool unload_writes = close_mode == FOREIGN_MOVE_BEFORE_FILL
+      || close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL;
    bool recovered;
    foreign_setup(stem);
    config_get_ptr()->bools.savefiles_in_content_dir = true;
    config_get_ptr()->uints.autosave_interval = 0;
    if (blob)
       env_set("SAVE_E2E_BLOB", "16");
+   if (unload_writes)
+      env_set("SAVE_E2E_CART_UNLOAD", "1");
    fill_pathname(save, foreign.rom, ".srm", sizeof(save));
    fill_pathname_join(alias, lane_dir, "NewCart.gb", sizeof(alias));
    check(filestream_write_file(save, pattern, size), __LINE__,
@@ -3753,17 +3766,39 @@ static void foreign_moved_source(const char *stem, bool linked, bool blob,
    iterate_once();
    check(calls_of("cart move") == 1, __LINE__,
          "foreign: the core did not move its dirty cartridge");
+   check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+            save, INT64_MIN), __LINE__,
+         "foreign: registration wrote recovery");
    save_items_state_get_ptr()->read_only = read_only;
-   iterate_once();
-   check(!foreign_path(0), __LINE__,
-         "foreign: moving the first cartridge kept a binding to the second ROM");
+   if (close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL)
+   {
+      bool sync = true;
+      command_event(CMD_EVENT_SAVE_FILES, &sync);
+      check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+               save, INT64_MIN), __LINE__,
+            "foreign: pre-unload save took the unfinished cartridge image");
+   }
+   if (!unload_writes)
+   {
+      iterate_once();
+      check(!foreign_path(0), __LINE__,
+            "foreign: moving the first cartridge kept a binding to the second ROM");
+      if (linked)
+         check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+                  save, INT64_MIN), __LINE__,
+               "foreign: frame-start fill wrote recovery");
+   }
    save_items_state_get_ptr()->read_only = false;
+   if (close_mode == FOREIGN_MOVE_WITHOUT_SRAM)
+      runloop_st->flags &= ~RUNLOOP_FLAG_USE_SRAM;
    session_close();
    check(file_is(key + 5, pattern, size) && file_is(save, pattern, size)
          && file_is(foreign.rom, "cart", 4), __LINE__,
          "foreign: the carried binding rewrote the newly attached ROM");
    memcpy(edited, pattern, size);
    edited[0] = 0x44;
+   if (unload_writes)
+      edited[1] = 0x88;
    recovered = save_backups_find_recovery(foreign.record,
          sizeof(foreign.record), save, INT64_MIN) != 0;
    if (read_only)
@@ -3778,29 +3813,52 @@ static void foreign_moved_source(const char *stem, bool linked, bool blob,
 static void lane_foreign_moved_source(void)
 {
    unsigned before = failures;
-   foreign_moved_source("MovingCart", false, false, false);
+   foreign_moved_source("MovingCart", false, false, false, FOREIGN_MOVE_AFTER_FILL);
    printf("[%s] foreign_moved_source\n", failures == before ? "ok" : "FAIL");
 }
 
 static void lane_foreign_moved_source_alias(void)
 {
    unsigned before = failures;
-   foreign_moved_source("MovingBuffer", true, false, false);
+   foreign_moved_source("MovingBuffer", true, false, false, FOREIGN_MOVE_AFTER_FILL);
    printf("[%s] foreign_moved_source_alias\n", failures == before ? "ok" : "FAIL");
 }
 
 static void lane_foreign_moved_blob_alias(void)
 {
    unsigned before = failures;
-   foreign_moved_source("MovingBlob", true, true, false);
+   foreign_moved_source("MovingBlob", true, true, false, FOREIGN_MOVE_AFTER_FILL);
    printf("[%s] foreign_moved_blob_alias\n", failures == before ? "ok" : "FAIL");
 }
 
 static void lane_foreign_moved_read_only(void)
 {
    unsigned before = failures;
-   foreign_moved_source("MovingReadOnly", true, false, true);
+   foreign_moved_source("MovingReadOnly", true, false, true, FOREIGN_MOVE_AFTER_FILL);
    printf("[%s] foreign_moved_read_only\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_unload_writes(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingUnload", true, false, false, FOREIGN_MOVE_BEFORE_FILL);
+   printf("[%s] foreign_moved_unload_writes\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_save_then_unload(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingSaveUnload", true, false, false,
+         FOREIGN_MOVE_SAVE_BEFORE_FILL);
+   printf("[%s] foreign_moved_save_then_unload\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_no_sram_close(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingNoSram", true, false, false,
+         FOREIGN_MOVE_WITHOUT_SRAM);
+   printf("[%s] foreign_moved_no_sram_close\n", failures == before ? "ok" : "FAIL");
 }
 
 #ifndef _WIN32
@@ -4622,6 +4680,9 @@ static const struct
    LANE(foreign_moved_source_alias),
    LANE(foreign_moved_blob_alias),
    LANE(foreign_moved_read_only),
+   LANE(foreign_moved_unload_writes),
+   LANE(foreign_moved_save_then_unload),
+   LANE(foreign_moved_no_sram_close),
 #ifndef _WIN32
    LANE(foreign_source_alias),
    LANE(foreign_dangling_source),
