@@ -7932,6 +7932,48 @@ static void lane_netplay_bad_endpoint(const char *hostname, unsigned port)
    printf("[%s] netplay endpoint: '%s'\n", failures == before ? "ok" : "FAIL",
          hostname);
 }
+
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
+static void lane_netplay_override_port(const char *hostname, unsigned port)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char override[PATH_MAX_LENGTH];
+   static const char config[] = "netplay_ip_port = \"55436\"\n";
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   runloop_state_t *rl = runloop_state_get_ptr();
+   unsigned before = failures;
+
+   mode_start("override_port", bin);
+   lane_file(override, "netplay_port", "cfg");
+   CHECK(filestream_write_file(override, config, sizeof(config) - 1)
+         && config_load_override_file(override)
+         && (rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+         && settings->uints.netplay_port == 55436,
+         "netplay endpoint: outgoing override was not applied");
+   CHECK(task_push_netplay_content_reload(hostname),
+         "netplay endpoint: could not queue reload for '%s'", hostname);
+   /* Observe the staged endpoint before the runloop attempts a connection. */
+   queue_drain();
+   CHECK(!(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+         && settings->uints.netplay_port == 55435,
+         "netplay endpoint: reload did not restore the global port");
+   CHECK((net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+         && net->server_port_deferred == port,
+         "netplay endpoint: '%s' expected port %u, got %u",
+         hostname, port, net->server_port_deferred);
+
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   run_until(content_running);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   filestream_delete(override);
+   filestream_delete(bin);
+   printf("[%s] netplay override port: '%s'\n",
+         failures == before ? "ok" : "FAIL", hostname);
+}
+#endif
 #endif
 
 static bool foreign_ready(void)
@@ -8300,6 +8342,7 @@ int main(int argc, char *argv[])
    fprintf(f, "savestate_auto_load = \"false\"\n");
    fprintf(f, "save_file_compression = \"0\"\n");
    fprintf(f, "autosave_interval = \"0\"\n");
+   fprintf(f, "netplay_ip_port = \"55435\"\n");
    fprintf(f, "core_assets_directory = \"%s/assets\"\n", dir);
    fclose(f);
    fill_pathname_join(ra_log, dir, "ra.log", sizeof(ra_log));
@@ -8443,6 +8486,10 @@ int main(int argc, char *argv[])
 #ifdef HAVE_NETWORKING
    lane_netplay_bad_endpoint("|", 55435);
    lane_netplay_bad_endpoint("127.0.0.1", 0);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
+   lane_netplay_override_port("127.0.0.1", 55435);
+   lane_netplay_override_port("127.0.0.1|55437", 55437);
+#endif
 #endif
    /* Last: it quits. */
    lane_quit();

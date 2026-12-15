@@ -447,7 +447,7 @@ struct netplay_deferred_endpoint
    unsigned port;
 };
 
-/* Resolve the endpoint before a staged unload can restore settings. */
+/* Preflight before unload; a missing port uses the settings at activation. */
 bool command_netplay_resolve_deferred(const char *hostname,
       struct netplay_deferred_endpoint *endpoint);
 bool command_event_netplay_init_deferred(

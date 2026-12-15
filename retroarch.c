@@ -4031,25 +4031,29 @@ bool command_netplay_resolve_deferred(const char *hostname,
 {
    endpoint->server[0]  = '\0';
    endpoint->session[0] = '\0';
-   endpoint->port       = config_get_ptr()->uints.netplay_port;
+   endpoint->port       = 0;
    return netplay_decode_hostname(hostname, endpoint->server,
             &endpoint->port, endpoint->session, sizeof(endpoint->server))
-      && endpoint->server[0] && endpoint->port;
+      && endpoint->server[0]
+      && (endpoint->port || config_get_ptr()->uints.netplay_port);
 }
 
 bool command_event_netplay_init_deferred(
       const struct netplay_deferred_endpoint *endpoint)
 {
+   unsigned port = endpoint->port;
+
    if (save_items_scope_busy()
          || !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
       return false;
 
    command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   if (!port)
+      port = config_get_ptr()->uints.netplay_port;
    RARCH_LOG("[Netplay] Connecting to %s|%u (deferred).\n",
-         endpoint->server, endpoint->port);
+         endpoint->server, port);
 
-   if (!init_netplay_deferred(endpoint->server, endpoint->port,
-            endpoint->session))
+   if (!init_netplay_deferred(endpoint->server, port, endpoint->session))
    {
       command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
       netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
