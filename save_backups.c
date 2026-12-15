@@ -354,23 +354,24 @@ static const char *save_backups_below(const char *root, const char *path)
 
 /* The root @path's copies are placed by, its part below it in *@rest;
  * -1 for none */
-static int save_backups_root_of(const char *path, const char **rest)
+static int save_backups_root_of(char *const *roots, const char *path,
+      const char **rest)
 {
    unsigned i;
    size_t root_len = 0;
    int which       = -1;
    for (i = SAVE_BACKUPS_ROOT_SAVEFILE; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
    {
-      const char *below = save_backups_below(save_backups_roots[i], path);
-      if (below && strlen(save_backups_roots[i]) > root_len)
+      const char *below = save_backups_below(roots[i], path);
+      if (below && strlen(roots[i]) > root_len)
       {
-         root_len = strlen(save_backups_roots[i]);
+         root_len = strlen(roots[i]);
          *rest    = below;
          which    = (int)i;
       }
    }
    if (which == SAVE_BACKUPS_ROOT_SYSTEM
-         && !save_backups_roots[SAVE_BACKUPS_ROOT_SAVEFILE])
+         && !roots[SAVE_BACKUPS_ROOT_SAVEFILE])
       which = -1;
    return which;
 }
@@ -405,7 +406,7 @@ size_t save_backups_dir(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(save_backups_roots, path, &rest)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       _len = fill_pathname_join(s, s, SAVE_BACKUPS_DIR, len);
@@ -785,7 +786,8 @@ static size_t save_backups_record_at(char *s, size_t len, const char *root,
          save_backups_join_rest(s, len, _len, rest), path);
 }
 
-size_t save_backups_record_path(char *s, size_t len, const char *path)
+static size_t save_backups_record_path_for(char *s, size_t len,
+      const char *path, char *const *roots)
 {
    int which;
    const char *rest = NULL;
@@ -793,16 +795,43 @@ size_t save_backups_record_path(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(roots, path, &rest)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       return save_backups_record_at(s, len, s, false,
             path_basename_nocompression(path), path);
    }
    return save_backups_record_at(s, len,
-         save_backups_roots[which == SAVE_BACKUPS_ROOT_SYSTEM
+         roots[which == SAVE_BACKUPS_ROOT_SYSTEM
             ? SAVE_BACKUPS_ROOT_SAVEFILE : which],
          which == SAVE_BACKUPS_ROOT_SYSTEM, rest, path);
+}
+
+size_t save_backups_record_path(char *s, size_t len, const char *path)
+{
+   return save_backups_record_path_for(s, len, path, save_backups_roots);
+}
+
+bool save_backups_record_roots_copy(struct save_backups_record_roots *roots)
+{
+   unsigned i;
+   for (i = 0; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
+      if (save_backups_roots[i] && !(roots->dirs[i] = strdup(save_backups_roots[i])))
+         return false;
+   return true;
+}
+
+void save_backups_record_roots_free(struct save_backups_record_roots *roots)
+{
+   unsigned i;
+   for (i = 0; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
+      free(roots->dirs[i]);
+}
+
+size_t save_backups_record_path_snapshot(char *s, size_t len, const char *path,
+      const struct save_backups_record_roots *roots)
+{
+   return save_backups_record_path_for(s, len, path, roots->dirs);
 }
 
 size_t save_backups_record_path_in(char *s, size_t len, const char *root,

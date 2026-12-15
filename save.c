@@ -4595,6 +4595,8 @@ struct save_item_file
    bool taken_up;
    /* loaded() is owed */
    bool tell;
+   bool reset_on_load;
+   bool reset_loaded;
    /* Why the blob was not saved, and the legacy memory's size, were
     * logged. */
    bool blob_told;
@@ -5541,7 +5543,7 @@ static bool content_load_item_final(const save_items_set_t *set,
  * blob_load() may register again: nothing of @set or @r is used after
  * it. */
 static bool content_load_item_file(const save_items_set_t *set,
-      unsigned i, struct save_item_file *r)
+      unsigned i, struct save_item_file *r, bool picked_for_reset)
 {
    int64_t rc;
    void *buf               = NULL;
@@ -5564,7 +5566,14 @@ static bool content_load_item_file(const save_items_set_t *set,
       return content_load_item_final(set, i, w, last, last_len);
 #endif
    if (!path_is_valid(path))
+   {
+      if (picked_for_reset)
+      {
+         save_item_take_up(set, i, r);
+         return false;
+      }
       return content_load_item_legacy_names(set, i, r);
+   }
    save_item_check_forks(it);
 #if defined(HAVE_COMPRESSION)
    if (!rzipstream_read_file(path, &buf, &rc))
@@ -5806,6 +5815,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       size_t kept;
       size_t given_up;
       bool appends;
+      bool reset;
       if (r->grow_from)
       {
          if (save_item_fill_grow(i))
@@ -5814,6 +5824,8 @@ static bool content_fill_items(bool is_sram_load_disabled)
       }
       if (r->taken_up || !save_items_frontend_owned(it))
          continue;
+      reset            = r->reset_on_load;
+      r->reset_on_load = false;
       r->tell     = true;
       r->taken_up = true;
       if (!r->file)
@@ -5848,8 +5860,12 @@ static bool content_fill_items(bool is_sram_load_disabled)
             given_up = 0;
          }
          save_item_files.fill_kept = kept;
-         if (content_load_item_file(set, i, r))
+         if (content_load_item_file(set, i, r, reset))
+         {
+            if (reset && regs == save_item_files.registrations)
+               save_item_files.files[i].reset_loaded = true;
             ret = true;
+         }
          save_item_files.fill_kept = 0;
          save_item_files.filling = NULL;
          if (given_up && regs == save_item_files.registrations)
@@ -5909,6 +5925,7 @@ static bool content_load_items(bool is_sram_load_disabled)
 
 bool event_save_items_fill(bool is_sram_load_disabled)
 {
+   unsigned i;
    bool ret = false;
 #ifdef HAVE_THREADS
    /* With autosave off, no check frees the copy jobs. */
@@ -5919,6 +5936,13 @@ bool event_save_items_fill(bool is_sram_load_disabled)
       return false;
    if (save_item_files.fill_pending)
       ret = content_fill_items_all(is_sram_load_disabled);
+   if (ret)
+      for (i = 0; i < save_item_files.num; i++)
+         if (save_item_files.files[i].reset_loaded)
+         {
+            save_item_files.files[i].reset_loaded = false;
+            runloop_state_get_ptr()->save_foreign_reset_due = true;
+         }
    if (save_item_files.grow_filled)
    {
       save_item_files.grow_filled = false;
@@ -8475,7 +8499,11 @@ void event_save_items_registered(void)
          files[next].start_empty  = false;
          if (!string_is_equal(old->items[i].item.id,
                   set->items[next].item.id))
+         {
+            files[next].reset_on_load = false;
+            files[next].reset_loaded  = false;
             save_file_keep_held(save_file_at(set->items[next].path));
+         }
 #ifdef HAVE_THREADS
          if (files[next].autosave)
             files[next].autosave->item = next;
@@ -8587,6 +8615,12 @@ void event_save_items_foreign_bound(unsigned idx,
    }
    if (save_item_files.loaded && !save_item_files.files[idx].taken_up)
       save_item_files.fill_pending = true;
+}
+
+void event_save_items_foreign_reset(unsigned idx)
+{
+   if (idx < save_item_files.num && !save_item_files.files[idx].taken_up)
+      save_item_files.files[idx].reset_on_load = true;
 }
 
 /* Slot @i is not the legacy writer's now: an item replaces its memory,
@@ -10071,6 +10105,25 @@ void content_savefile_set_replacing(const char *path)
             sizeof(content_savefile_replacing));
    else
       content_savefile_replacing[0] = '\0';
+}
+
+bool event_save_find_owner_paths(struct string_list *owners)
+{
+   size_t i;
+   union string_list_elem_attr attr;
+   attr.i = 0;
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
+      if (!string_list_append(owners, task_save_files->elems[i].data, attr))
+         return false;
+   for (i = 0; i < save_item_files.num_orphans; i++)
+      if (!string_list_append(owners, save_item_files.orphans[i].path, attr))
+         return false;
+#ifdef HAVE_THREADS
+   for (i = 0; i < autosave_state.num_retired; i++)
+      if (!string_list_append(owners, autosave_state.retired[i]->path, attr))
+         return false;
+#endif
+   return true;
 }
 
 void path_init_savefile_rtc(const char *savefile_path)

@@ -6919,7 +6919,7 @@ static int action_ok_save_backup_entry(const char *path,
 {
    settings_t *settings = config_get_ptr();
 
-   save_find_use_select(label);
+   save_find_use_select_entry(label, entry_idx);
    if (settings->bools.menu_show_confirm)
    {
       struct menu_state *menu_st = menu_state_get_ptr();

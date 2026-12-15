@@ -128,6 +128,9 @@ bool save_find_row_of(const char *path, char *expected, size_t len,
       unsigned *flags);
 /* The file a Use This Save takes: the row's first OK */
 void save_find_use_select(const char *path);
+/* Stable until the offer disappears; zero denotes an ordinary host row. */
+size_t save_find_offer_token(size_t row);
+void save_find_use_select_entry(const char *path, size_t token);
 /* CMD_EVENT_SAVE_USE. False, with one notice, when refused */
 bool save_find_use(void);
 /* Use This Save could relaunch the content: there is some, and it is

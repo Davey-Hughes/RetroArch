@@ -6907,11 +6907,6 @@ void runloop_save_load_hold_only(uint8_t bit)
    runloop_state.save_load_hold |= bit;
 }
 
-void runloop_save_foreign_reset_arm(void)
-{
-   runloop_state.save_foreign_reset_due = true;
-}
-
 /* The slots shown while the saves are held, once the content load has
  * set them; one changed by the time they load was picked */
 static void runloop_save_load_note_slots(runloop_state_t *runloop_st,

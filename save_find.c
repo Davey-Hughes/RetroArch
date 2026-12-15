@@ -100,6 +100,7 @@ struct save_find_foreign_offer
    int64_t foreign_size;
    char *item_id;
    char *foreign_rom;
+   char *stem;
    char **legacy_exts;
    size_t num_legacy_exts;
    size_t num_rows;
@@ -112,6 +113,7 @@ struct save_find_foreign_meta
 {
    struct save_find_foreign_offer *offer;
    char *record_path;
+   size_t token;
    bool crc_conflict;
 };
 
@@ -156,17 +158,21 @@ enum save_foreign_find_phase
 
 struct save_foreign_find
 {
+   struct save_backups_record_roots roots;
    struct save_foreign_find_input *in;
    struct save_foreign_result *results;
    struct string_list *dirs;
+   struct string_list *owners;
    struct RDIR *listing;
    RFILE *rom;
    char *path;
    char *scratch;
+   char *resolved;
    uint8_t *hash_buf;
    int64_t remaining;
    size_t item;
    size_t dir;
+   size_t owner;
    int foreign_gen;
    unsigned scan;
    unsigned phase;
@@ -192,10 +198,13 @@ struct save_foreign_edit
 struct save_foreign_action
 {
    struct save_foreign_edit *edits;
+   struct string_list *owners;
    size_t num_edits;
    size_t next;
+   size_t owner;
    char *core;
    char *buf;
+   char *resolved;
    unsigned gen;
    unsigned registrations;
    int foreign_gen;
@@ -228,6 +237,8 @@ static const struct save_find_platform *save_find_platform_set;
 
 /* Use This Save: the row its confirm is for */
 static char *save_find_use_path;
+static size_t save_find_offer_serial;
+static size_t save_find_use_token;
 struct save_find_use
 {
    /* Where the copies of @expected go, read at the push: a load while
@@ -352,6 +363,7 @@ static void save_find_foreign_offer_free(struct save_find_foreign_offer *offer)
       return;
    free(offer->item_id);
    free(offer->foreign_rom);
+   free(offer->stem);
    save_find_foreign_strings_free(offer->legacy_exts, offer->num_legacy_exts);
    free(offer);
 }
@@ -361,8 +373,8 @@ static void save_find_row_drop(size_t i)
    struct save_found *row = &save_find_list.found[i];
    if (save_find_foreign_meta)
    {
-      if (     save_find_foreign_meta[i].offer && save_find_use_path
-            && save_files_path_equal(save_find_use_path, row->path))
+      if (     save_find_use_token
+            && save_find_use_token == save_find_foreign_meta[i].token)
       {
          free(save_find_use_path);
          save_find_use_path = NULL;
@@ -2450,61 +2462,164 @@ static bool save_find_foreign_regular(const char *path)
               || id.type == RETRO_VFS_IDENTITY_REGULAR);
 }
 
+/* Keep the spelling used by the writer's record layout. An alias
+ * could bypass the registry's path ownership and reserved folders. */
+static bool save_find_foreign_plain_path(const char *path, char *buf)
+{
+   size_t n = strlcpy(buf, path, PATH_MAX_LENGTH);
+   if (!n || n >= PATH_MAX_LENGTH)
+      return false;
+   while (n > 1 && PATH_CHAR_IS_SLASH(buf[n - 1])
+         && !(n == 3 && buf[1] == ':'))
+      buf[--n] = '\0';
+   if (retro_vfs_path_is_link_impl(buf))
+      return false;
+   if (path_resolve_realpath_weak(buf, PATH_MAX_LENGTH))
+   {
+      /* A directory spelling with a closing separator is equivalent. */
+      if (path[n])
+         strlcat(buf, path + n, PATH_MAX_LENGTH);
+      return save_files_path_equal(path, buf);
+   }
+   /* Some targets have no realpath(). Still check for linked parents
+    * wherever the VFS can tell us about them. */
+   strlcpy(buf, path, PATH_MAX_LENGTH);
+   while (n > 1)
+   {
+      while (n > 1 && !PATH_CHAR_IS_SLASH(buf[n - 1]))
+         n--;
+      while (n > 1 && PATH_CHAR_IS_SLASH(buf[n - 1]))
+         n--;
+      buf[n] = '\0';
+      if (retro_vfs_path_is_link_impl(buf))
+         return false;
+   }
+   return true;
+}
+
+static bool save_find_foreign_owner_add(struct string_list *owners,
+      const char *path, bool folder)
+{
+   union string_list_elem_attr attr;
+   attr.i = folder ? 2 : 1;
+   return string_is_empty(path) || string_list_append(owners, path, attr);
+}
+
+/* Borrow the registry only while taking the snapshot on the main thread. */
+static struct string_list *save_find_foreign_owners(void)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   struct string_list *owners = string_list_new();
+   if (!owners)
+      return NULL;
+   if (!event_save_find_owner_paths(owners))
+      goto fail;
+   for (i = 0; set && i < set->num_items; i++)
+   {
+      const save_item_t *it = &set->items[i];
+      if (!it->left_out && !save_find_foreign_owner_add(owners, it->path,
+               it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER))
+         goto fail;
+   }
+   for (i = 0; set && set->contents && set->contents[i]; i++)
+      if (!save_find_foreign_owner_add(owners, set->contents[i], false))
+         goto fail;
+   if (set && (   !save_find_foreign_owner_add(owners, set->savestate, false)
+              || !save_find_foreign_owner_add(owners, set->replay, false)
+              || !save_find_foreign_owner_add(owners, set->disk_index, false)))
+      goto fail;
+   return owners;
+fail:
+   string_list_free(owners);
+   return NULL;
+}
+
+static bool save_find_foreign_owner_resolve(struct string_list_elem *elem,
+      char *buf)
+{
+   strlcpy(buf, elem->data, PATH_MAX_LENGTH);
+   if (!path_resolve_realpath_weak(buf, PATH_MAX_LENGTH))
+      return save_find_foreign_plain_path(elem->data, buf);
+   if (save_files_path_equal(buf, elem->data))
+      return !retro_vfs_path_is_link_impl(elem->data);
+   else if (!(elem->userdata = strdup(buf)))
+      return false;
+   return true;
+}
+
+/* Plain paths still go through the registry's ordinary collision checks.
+ * This catches the reverse alias: another writer uses a linked name. */
+static bool save_find_foreign_unaliased(const struct string_list *owners,
+      const char *path, char *buf)
+{
+   size_t i;
+   if (!save_find_foreign_plain_path(path, buf))
+      return false;
+   for (i = 0; i < owners->size; i++)
+   {
+      const struct string_list_elem *elem = &owners->elems[i];
+      const char *name = (const char*)elem->userdata;
+      if (!name)
+         continue;
+      if (save_files_path_equal(path, name))
+         return false;
+      if (elem->attr.i == 2)
+      {
+         size_t n = strlen(name);
+         if (strlen(path) > n && PATH_CHAR_IS_SLASH(path[n]))
+         {
+            memcpy(buf, path, n);
+            buf[n] = '\0';
+            if (save_files_path_equal(buf, name))
+               return false;
+         }
+      }
+   }
+   return true;
+}
+
 /* Legacy names are derived from the binding itself, never searched
  * across the candidate directories. */
 static bool save_find_foreign_legacy(char ***out, const char *path,
-      char *const *exts, size_t n, char *buf)
+      const char *stem, char *const *exts, size_t n, char *buf,
+      const struct string_list *owners, char *resolved)
 {
    size_t i, len;
    if (!n)
       return true;
    if (!(*out = (char**)calloc(n, sizeof(**out))))
       return false;
-   strlcpy(buf, path, PATH_MAX_LENGTH);
-   path_remove_extension(buf);
-   len = strlen(buf);
+   len = (size_t)(path_basename(path) - path);
+   memcpy(buf, path, len);
+   len += strlcpy(buf + len, stem, PATH_MAX_LENGTH - len);
+   if (len >= PATH_MAX_LENGTH - 1)
+      return true;
    buf[len++] = '.';
    for (i = 0; i < n; i++)
       if (     strlcpy(buf + len, exts[i], PATH_MAX_LENGTH - len)
                   < PATH_MAX_LENGTH - len
+            && save_find_foreign_unaliased(owners, buf, resolved)
             && !((*out)[i] = strdup(buf)))
          return false;
    return true;
 }
 
-static bool save_find_foreign_dir_add(struct string_list *dirs, char *dir)
+static bool save_find_foreign_dir_add(struct string_list *dirs, char *dir,
+      char *resolved)
 {
    union string_list_elem_attr attr;
-   char resolved[PATH_MAX_LENGTH];
-   const char *key;
-   char *owned = NULL;
    size_t i, len = strlen(dir);
    while (len > 1 && PATH_CHAR_IS_SLASH(dir[len - 1])
          && !(len == 3 && dir[1] == ':'))
       dir[--len] = '\0';
-   /* Keep the search path's spelling for records, but probe aliases
-    * of a directory only once. */
-   strlcpy(resolved, dir, sizeof(resolved));
-   key = path_resolve_realpath_weak(resolved, sizeof(resolved));
-   if (!key)
-      key = dir;
+   if (!save_find_foreign_plain_path(dir, resolved))
+      return true;
    for (i = 0; i < dirs->size; i++)
-   {
-      const struct string_list_elem *elem = &dirs->elems[i];
-      if (save_files_path_equal(elem->userdata ? (const char*)elem->userdata
-                  : elem->data, key))
+      if (save_files_path_equal(dirs->elems[i].data, dir))
          return true;
-   }
-   if (!save_files_path_equal(dir, key) && !(owned = strdup(key)))
-      return false;
    attr.i = 0;
-   if (!string_list_append(dirs, dir, attr))
-   {
-      free(owned);
-      return false;
-   }
-   dirs->elems[dirs->size - 1].userdata = owned;
-   return true;
+   return string_list_append(dirs, dir, attr);
 }
 
 static bool save_find_foreign_dir_name(const char *name)
@@ -2530,12 +2645,14 @@ static bool save_find_foreign_dirs(struct save_foreign_find *st,
          if (item->foreign_dir)
          {
             strlcpy(st->path, item->foreign_dir, PATH_MAX_LENGTH);
-            return save_find_foreign_dir_add(st->dirs, st->path);
+            return save_find_foreign_dir_add(st->dirs, st->path, st->resolved);
          }
          return true;
       }
       st->scan++;
-      if (!save_find_foreign_dir_add(st->dirs, st->scratch))
+      if (!save_find_foreign_plain_path(st->scratch, st->resolved))
+         return true;
+      if (!save_find_foreign_dir_add(st->dirs, st->scratch, st->resolved))
          return false;
       st->listing = retro_opendir(st->scratch);
       if (!st->listing && path_is_directory(st->scratch))
@@ -2548,7 +2665,7 @@ static bool save_find_foreign_dirs(struct save_foreign_find *st,
             && retro_dirent_is_dir(st->listing, st->scratch)
             && fill_pathname_join(st->path, st->scratch, name, PATH_MAX_LENGTH)
                   < PATH_MAX_LENGTH)
-         return save_find_foreign_dir_add(st->dirs, st->path);
+         return save_find_foreign_dir_add(st->dirs, st->path, st->resolved);
    }
    else
    {
@@ -2583,6 +2700,7 @@ static bool save_find_foreign_probe(struct save_foreign_find *st,
             break;
       }
       if (     !save_find_foreign_regular(st->path)
+            || !save_find_foreign_unaliased(st->owners, st->path, st->resolved)
             || (size = path_get_size(st->path)) <= 0)
          continue;
       path_get_mtime(st->path, &mtime);
@@ -2606,15 +2724,16 @@ static bool save_find_foreign_probe(struct save_foreign_find *st,
       r->num_candidates++;
       candidate->stat.size  = size;
       candidate->stat.mtime = mtime;
-      if (save_files_path_equal(st->path, item->canonical_path)
-            && item->canonical_record)
-         strlcpy(st->scratch, item->canonical_record, PATH_MAX_LENGTH);
-      else if (!save_backups_record_path_in(st->scratch, PATH_MAX_LENGTH,
-                  st->in->save_root, st->path))
-         save_backups_record_path_in(st->scratch, PATH_MAX_LENGTH,
-               item->foreign_dir, st->path);
+      save_backups_record_path_snapshot(st->scratch, PATH_MAX_LENGTH,
+            st->path, &st->roots);
       if (*st->scratch)
       {
+         if (!save_find_foreign_plain_path(st->scratch, st->resolved))
+         {
+            free(candidate->path);
+            r->num_candidates--;
+            continue;
+         }
          if (!(candidate->record_path = strdup(st->scratch)))
             return false;
          candidate->has_record = save_backups_record_read(st->scratch,
@@ -2721,6 +2840,10 @@ static void save_find_foreign_decide(struct save_foreign_find *st,
    }
    else if (!r->num_candidates)
    {
+      if (     !save_find_foreign_unaliased(st->owners, item->canonical_path, st->resolved)
+            || (path_is_valid(item->canonical_path)
+                && !save_find_foreign_regular(item->canonical_path)))
+         return;
       r->bound                 = item->canonical_path;
       r->decision              = SAVE_FOREIGN_BIND_NEW;
       r->facts.nonempty_save   = path_get_size(r->bound) > 0;
@@ -2729,7 +2852,8 @@ static void save_find_foreign_decide(struct save_foreign_find *st,
    else
       r->decision = SAVE_FOREIGN_OFFER_AMBIGUOUS;
    if (r->bound && !save_find_foreign_legacy(&r->legacy, r->bound,
-            item->legacy_exts, item->num_legacy_exts, st->path))
+            item->stem, item->legacy_exts, item->num_legacy_exts, st->path,
+            st->owners, st->resolved))
       r->decision = SAVE_FOREIGN_UNRESOLVABLE;
 }
 
@@ -2741,6 +2865,9 @@ static bool save_find_foreign_step(struct save_foreign_find *st)
    switch (st->phase)
    {
       case SAVE_FOREIGN_READ:
+         if (item->canonical_record
+               && !save_find_foreign_plain_path(item->canonical_record, st->resolved))
+            return false;
          r->has_canonical = item->canonical_record
             && save_backups_record_read(item->canonical_record, &r->canonical);
          if (!st->in->save_root)
@@ -2756,7 +2883,7 @@ static bool save_find_foreign_step(struct save_foreign_find *st)
          if (!st->in->save_root)
          {
             strlcpy(st->path, item->foreign_dir, PATH_MAX_LENGTH);
-            if (!save_find_foreign_dir_add(st->dirs, st->path))
+            if (!save_find_foreign_dir_add(st->dirs, st->path, st->resolved))
                return false;
          }
          st->phase = st->in->save_root ? SAVE_FOREIGN_DIRS : SAVE_FOREIGN_PROBE;
@@ -2791,6 +2918,14 @@ static void save_find_foreign_handler(retro_task_t *task)
    {
       if (save_find_foreign_cancelled(task, st->foreign_gen))
          break;
+      if (st->owner < st->owners->size)
+      {
+         if (save_find_foreign_owner_resolve(&st->owners->elems[st->owner++],
+                  st->resolved))
+            continue;
+         st->item = st->in->num_items;
+         break;
+      }
       if (!save_find_foreign_step(st))
       {
          string_list_free(st->dirs);
@@ -2852,6 +2987,9 @@ static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
       save_find_time(row->time, row->mtime);
       save_find_foreign_meta[save_find_list.num].offer = offer;
       save_find_foreign_meta[save_find_list.num].record_path = c->record_path;
+      if (++save_find_offer_serial == 0)
+         ++save_find_offer_serial;
+      save_find_foreign_meta[save_find_list.num].token = save_find_offer_serial;
       c->record_path = NULL;
       save_find_foreign_meta[save_find_list.num++].crc_conflict = match < 0;
       retro_atomic_fetch_add_int(&offer->refs, 1);
@@ -2864,6 +3002,7 @@ static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
    {
       offer->item_id         = item->item_id;
       offer->foreign_rom     = item->foreign_rom;
+      offer->stem            = item->stem;
       offer->legacy_exts     = item->legacy_exts;
       offer->num_legacy_exts = item->num_legacy_exts;
       offer->foreign_size    = r->facts.content_size;
@@ -2871,6 +3010,7 @@ static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
       offer->foreign_has_crc = r->facts.has_crc;
       item->item_id          = NULL;
       item->foreign_rom      = NULL;
+      item->stem             = NULL;
       item->legacy_exts      = NULL;
       save_find_list.gen     = gen;
    }
@@ -2979,9 +3119,12 @@ static void save_find_foreign_free(struct save_foreign_find *st)
    if (st->listing)
       retro_closedir(st->listing);
    string_list_free(st->dirs);
+   string_list_free(st->owners);
+   save_backups_record_roots_free(&st->roots);
    free(st->results);
    free(st->path);
    free(st->scratch);
+   free(st->resolved);
    free(st->hash_buf);
    save_find_foreign_input_free(st->in);
    free(st);
@@ -3008,6 +3151,9 @@ bool task_push_save_foreign_find(struct save_foreign_find_input *in)
                sizeof(*st->results)))
          || !(st->path = (char*)malloc(PATH_MAX_LENGTH))
          || !(st->scratch = (char*)malloc(PATH_MAX_LENGTH))
+         || !(st->resolved = (char*)malloc(PATH_MAX_LENGTH))
+         || !(st->owners = save_find_foreign_owners())
+         || !save_backups_record_roots_copy(&st->roots)
          || !(task = task_init()))
    {
       save_find_foreign_free(st);
@@ -3032,27 +3178,32 @@ bool task_push_save_foreign_find(struct save_foreign_find_input *in)
    return true;
 }
 
-/* Foreign choices take precedence over a copy/listing of the same file. */
-static size_t save_find_foreign_row(const char *path)
+size_t save_find_offer_token(size_t row)
 {
-   size_t i;
-   for (i = 0; save_find_foreign_meta && i < save_find_list.num; i++)
-      if (     save_find_foreign_meta[i].offer
-            && save_files_path_equal(save_find_list.found[i].path, path))
-         break;
-   return save_find_foreign_meta ? i : save_find_list.num;
+   return save_find_foreign_meta && row < save_find_list.num
+      ? save_find_foreign_meta[row].token : 0;
 }
 
-bool save_find_row_of(const char *path, char *expected, size_t len,
+/* Without a token the path must name only one foreign offer. */
+static size_t save_find_foreign_row(const char *path, size_t token)
+{
+   size_t i, row = save_find_list.num;
+   for (i = 0; save_find_foreign_meta && i < save_find_list.num; i++)
+      if (     save_find_foreign_meta[i].offer
+            && (!token || save_find_foreign_meta[i].token == token)
+            && save_files_path_equal(save_find_list.found[i].path, path))
+      {
+         if (row != save_find_list.num)
+            return save_find_list.num;
+         row = i;
+      }
+   return row;
+}
+
+static bool save_find_host_row_of(const char *path, char *expected, size_t len,
       unsigned *flags)
 {
-   size_t i = save_find_foreign_row(path);
-   if (i < save_find_list.num)
-   {
-      strlcpy(expected, save_find_list.found[i].expected, len);
-      *flags = save_find_list.found[i].flags;
-      return true;
-   }
+   size_t i;
    for (i = 0; i < save_find_listed_rows.num; i++)
       if (save_files_path_equal(save_find_listed_rows.rows[i].path, path))
       {
@@ -3063,7 +3214,7 @@ bool save_find_row_of(const char *path, char *expected, size_t len,
    for (i = 0; i < save_find_list.num; i++)
    {
       const struct save_found *row = &save_find_list.found[i];
-      if (     !(row->flags & SAVE_FOUND_COPIED)
+      if (     !(row->flags & (SAVE_FOUND_COPIED | SAVE_FOUND_FOREIGN))
             && save_files_path_equal(row->path, path))
       {
          strlcpy(expected, row->expected, len);
@@ -3074,10 +3225,38 @@ bool save_find_row_of(const char *path, char *expected, size_t len,
    return false;
 }
 
+bool save_find_row_of(const char *path, char *expected, size_t len,
+      unsigned *flags)
+{
+   size_t row;
+   if (save_find_host_row_of(path, expected, len, flags))
+      return true;
+   row = save_find_foreign_row(path, 0);
+   if (row == save_find_list.num)
+      return false;
+   strlcpy(expected, save_find_list.found[row].expected, len);
+   *flags = save_find_list.found[row].flags;
+   return true;
+}
+
 void save_find_use_select(const char *path)
 {
+   size_t row;
+   unsigned flags;
+   char ignored[1];
    free(save_find_use_path);
    save_find_use_path = path ? strdup(path) : NULL;
+   save_find_use_token = 0;
+   if (     path && !save_find_host_row_of(path, ignored, sizeof(ignored), &flags)
+         && (row = save_find_foreign_row(path, 0)) < save_find_list.num)
+      save_find_use_token = save_find_offer_token(row);
+}
+
+void save_find_use_select_entry(const char *path, size_t token)
+{
+   free(save_find_use_path);
+   save_find_use_path  = path ? strdup(path) : NULL;
+   save_find_use_token = token;
 }
 
 static void save_find_use_notice(const char *why, const char *chosen,
@@ -3121,6 +3300,60 @@ static bool save_find_foreign_merge(struct save_record *r,
    return !edit->chosen || r->foreign_target;
 }
 
+static bool save_find_foreign_can_restore(void *path)
+{
+   return !path_is_valid((const char*)path)
+      && !retro_vfs_path_is_link_impl((const char*)path);
+}
+
+static const char *save_find_foreign_write_edit(struct save_foreign_action *action,
+      struct save_foreign_edit *edit, const struct save_record *record)
+{
+   bool moved = false;
+   const char *path = edit->canonical;
+   if (!edit->chosen && path_is_valid(path))
+   {
+      int claim;
+      enum save_backup_result result;
+      if (!save_find_foreign_regular(path))
+         return "the existing save is not a regular file";
+      result = save_backups_move_begin(edit->backup_dir, path, action->core,
+            SAVE_BACKUP_REPLACED, action->buf, PATH_MAX_LENGTH, NULL, NULL,
+            &claim);
+      if (result == SAVE_BACKUP_COPY_OWED)
+      {
+         if (     save_backups_copy_synced(path, action->buf)
+               && save_backups_move_finish(path, action->buf))
+         {
+            result = SAVE_BACKUP_MADE;
+            save_backups_changed();
+         }
+         save_backups_unclaim(claim);
+      }
+      if (result != SAVE_BACKUP_MADE)
+         return "the existing save could not be backed up";
+      moved = true;
+   }
+   if (save_backups_record_write(edit->canonical_record, record, NULL, true))
+      return NULL;
+   if (moved)
+   {
+      if (     save_find_foreign_plain_path(path, action->resolved)
+            && save_find_foreign_can_restore(edit->canonical))
+      {
+         if (filestream_rename(action->buf, path) == 0)
+            moved = false;
+         else if (save_backups_copy_synced_if(action->buf, path,
+                     save_find_foreign_can_restore, edit->canonical))
+            moved = false;
+      }
+      if (moved)
+         RARCH_ERR("[Save] Could not restore \"%s\"; its bytes remain in \"%s\".\n",
+               path, action->buf);
+   }
+   return "the foreign save record could not be written";
+}
+
 static const char *save_find_foreign_edit_disk(retro_task_t *task,
       struct save_foreign_action *action, struct save_foreign_edit *edit)
 {
@@ -3128,12 +3361,22 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
    const char *error = NULL;
    bool canonical = !edit->chosen
       || save_files_path_equal(edit->chosen, edit->canonical);
+   if (     !save_find_foreign_unaliased(action->owners, edit->canonical,
+               action->resolved)
+         || !save_find_foreign_plain_path(edit->canonical_record, action->resolved)
+         || (edit->backup_dir && !save_find_foreign_plain_path(edit->backup_dir,
+               action->resolved)))
+      return "the foreign save or its backup location is aliased";
    if (edit->chosen)
    {
       RFILE *file;
       char byte;
       bool readable;
       if (     !save_find_foreign_regular(edit->chosen)
+            || !save_find_foreign_unaliased(action->owners, edit->chosen,
+                  action->resolved)
+            || (edit->chosen_record && !save_find_foreign_plain_path(
+                  edit->chosen_record, action->resolved))
             || !(file = filestream_open(edit->chosen, RETRO_VFS_FILE_ACCESS_READ,
                         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
          return "the chosen save could not be read";
@@ -3142,8 +3385,9 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
       if (filestream_close(file) || !readable)
          return "the chosen save is empty or unreadable";
       if (!save_find_foreign_legacy(&edit->legacy, edit->chosen,
-               edit->offer->legacy_exts, edit->offer->num_legacy_exts,
-               action->buf))
+               edit->offer->stem, edit->offer->legacy_exts,
+               edit->offer->num_legacy_exts, action->buf, action->owners,
+               action->resolved))
          return "out of memory";
       if (     !canonical && edit->chosen_record
             && save_backups_record_read(edit->chosen_record, &edit->record))
@@ -3162,17 +3406,9 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
       error = "out of memory";
    else if (save_find_foreign_cancelled(task, action->foreign_gen))
       error = "the save session changed";
-   else if (     !edit->chosen && path_is_valid(edit->canonical)
-              && (   !save_find_foreign_regular(edit->canonical)
-                  || save_backups_move_to(edit->backup_dir, edit->canonical,
-                         action->core, SAVE_BACKUP_REPLACED, NULL)
-                        != SAVE_BACKUP_MADE))
-      error = "the existing save could not be backed up";
-   /* Once the old image has moved, finish the record write even if the
-    * content closed. A following load waits for this disk edit. */
-   else if (!save_backups_record_write(edit->canonical_record, &control, NULL, true))
-      error = "the foreign save record could not be written";
-   else if (canonical)
+   else
+      error = save_find_foreign_write_edit(action, edit, &control);
+   if (!error && canonical)
    {
       edit->record = control;
       edit->facts.previous_record = &edit->record;
@@ -3196,6 +3432,15 @@ static void save_find_foreign_action_handler(retro_task_t *task)
       struct save_foreign_edit *edit;
       if (save_find_foreign_cancelled(task, action->foreign_gen))
          break;
+      if (action->owner < action->owners->size)
+      {
+         if (save_find_foreign_owner_resolve(&action->owners->elems[action->owner++],
+                  action->resolved))
+            continue;
+         for (; action->next < action->num_edits; action->next++)
+            action->edits[action->next].error = "could not check path ownership";
+         break;
+      }
       edit = &action->edits[action->next++];
       edit->error = save_find_foreign_edit_disk(task, action, edit);
       edit->ok    = !edit->error;
@@ -3238,7 +3483,7 @@ static void save_find_foreign_action_callback(retro_task_t *task,
          {
             event_save_items_foreign_bound(idx, &edit->facts);
             if (edit->chosen && (it->item.flags & RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET))
-               runloop_save_foreign_reset_arm();
+               event_save_items_foreign_reset(idx);
             else if (!edit->chosen)
             {
                size_t row;
@@ -3295,6 +3540,8 @@ static void save_find_foreign_action_free(struct save_foreign_action *action)
    free(action->edits);
    free(action->core);
    free(action->buf);
+   free(action->resolved);
+   string_list_free(action->owners);
    free(action);
 }
 
@@ -3378,6 +3625,8 @@ static bool save_find_foreign_action_push(size_t row, bool fresh)
    if (!action)
       goto failed;
    if (     !(action->buf = (char*)malloc(PATH_MAX_LENGTH))
+         || !(action->resolved = (char*)malloc(PATH_MAX_LENGTH))
+         || !(action->owners = save_find_foreign_owners())
          || !(action->core = strdup(runloop_st->system.info.library_name))
          || !(action->edits = (struct save_foreign_edit*)calloc(
                   fresh ? save_find_list.num : 1, sizeof(*action->edits))))
@@ -3619,6 +3868,8 @@ bool save_find_use_relaunches(void)
 
 bool save_find_use(void)
 {
+   size_t token                = save_find_use_token;
+   size_t foreign_row          = save_find_list.num;
    unsigned flags              = 0;
    const char *why             = NULL;
    bool relaunch               = false;
@@ -3627,6 +3878,7 @@ bool save_find_use(void)
    struct save_find_use *u     = NULL;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    save_find_use_path          = NULL;
+   save_find_use_token         = 0;
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
    {
@@ -3642,8 +3894,18 @@ bool save_find_use(void)
    relaunch = save_find_use_relaunches();
    if (expected)
       expected[0] = '\0';
+   if (path && token)
+      foreign_row = save_find_foreign_row(path, token);
+   if (foreign_row < save_find_list.num && expected)
+   {
+      const struct save_found *row = &save_find_list.found[foreign_row];
+      strlcpy(expected, row->expected, PATH_MAX_LENGTH);
+      flags = row->flags;
+   }
    if (     !expected || !path
-         || !save_find_row_of(path, expected, PATH_MAX_LENGTH, &flags))
+         || (   foreign_row == save_find_list.num
+             && (   token
+                 || !save_find_host_row_of(path, expected, PATH_MAX_LENGTH, &flags))))
       why = "no such row";
    else if (flags & SAVE_FOUND_STATE)
       why = "a state";
@@ -3658,7 +3920,7 @@ bool save_find_use(void)
       why = "saves are off";
    else if (flags & SAVE_FOUND_FOREIGN)
    {
-      bool pushed = save_find_foreign_action_push(save_find_foreign_row(path), false);
+      bool pushed = save_find_foreign_action_push(foreign_row, false);
       free(expected);
       free(path);
       return pushed;

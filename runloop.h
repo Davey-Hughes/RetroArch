@@ -1467,7 +1467,6 @@ bool runloop_is_content_switching(void);
  */
 void runloop_save_load_hold(uint8_t bit);
 void runloop_save_load_hold_only(uint8_t bit);
-void runloop_save_foreign_reset_arm(void);
 
 /**
  * runloop_save_load_release:

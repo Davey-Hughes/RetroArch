@@ -454,6 +454,15 @@ struct save_record
 
 /* @path's record file under the current roots; 0 when it does not fit */
 size_t save_backups_record_path(char *s, size_t len, const char *path);
+/* The writer's record layout, owned by a discovery task. */
+struct save_backups_record_roots
+{
+   char *dirs[4];
+};
+bool save_backups_record_roots_copy(struct save_backups_record_roots *roots);
+void save_backups_record_roots_free(struct save_backups_record_roots *roots);
+size_t save_backups_record_path_snapshot(char *s, size_t len, const char *path,
+      const struct save_backups_record_roots *roots);
 /* The same under @root, for a file under no current root; 0 when
  * @path is not under @root or the name does not fit */
 size_t save_backups_record_path_in(char *s, size_t len, const char *root,

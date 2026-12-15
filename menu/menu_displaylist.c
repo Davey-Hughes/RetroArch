@@ -1774,12 +1774,12 @@ static unsigned menu_displaylist_parse_core_backup_list(
 static bool menu_displaylist_parse_save_row(file_list_t *list,
       char *alt, size_t len, const char *shown, const char *path,
       unsigned type, int64_t size, const char *time, const char *core,
-      bool likely)
+      bool likely, size_t token)
 {
    size_t _len;
    const char *sep = "\n";
    if (!menu_entries_append(list, shown, path,
-            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, type, 0, 0, NULL))
+            MENU_ENUM_LABEL_SAVE_BACKUP_ENTRY, type, 0, token, NULL))
       return false;
    _len = strlcpy(alt, path, len);
    if (size >= 0 && _len < len)
@@ -1859,7 +1859,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
                   ((row->flags & SAVE_FOUND_FOREIGN)
                      ? MENU_SETTING_ITEM_SAVE_BACKUP : use_type),
                row->size, row->time, row->core,
-               (row->flags & SAVE_FOUND_LIKELY) != 0))
+               (row->flags & SAVE_FOUND_LIKELY) != 0, save_find_offer_token(i)))
          count++;
    }
    /* Start Fresh declines every offered row, also those shown under
@@ -1904,7 +1904,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
          strlcpy(shown, row->time, sizeof(shown));
       /* The time is in the label */
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               use_type, row->size, NULL, row->core, false))
+               use_type, row->size, NULL, row->core, false, 0))
          count++;
    }
    free(alt);

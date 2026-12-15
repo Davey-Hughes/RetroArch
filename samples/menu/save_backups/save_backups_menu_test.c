@@ -230,6 +230,14 @@ void __wrap_save_find_use_select(const char *path)
    __real_save_find_use_select(path);
 }
 
+void __real_save_find_use_select_entry(const char *path, size_t token);
+
+void __wrap_save_find_use_select_entry(const char *path, size_t token)
+{
+   use_selects++;
+   __real_save_find_use_select_entry(path, token);
+}
+
 #ifdef HAVE_CLOUDSYNC
 /* -Wl,--wrap=task_cloud_sync_held: held_value while held_set */
 static bool held_set;

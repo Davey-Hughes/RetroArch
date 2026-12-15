@@ -752,6 +752,8 @@ void event_save_items_registered(void);
 /* Main thread, after binding a resolved path. Does no record I/O. */
 void event_save_items_foreign_bound(unsigned idx,
       const struct save_foreign_facts *facts);
+/* Reset only after this selected item's file actually fills it. */
+void event_save_items_foreign_reset(unsigned idx);
 
 /* At each frame start: items added or grown since are filled. True
  * when a fill wrote into an item. */
@@ -780,6 +782,8 @@ void event_save_items_deinit(void);
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);
+/* Add legacy saves and departing writers to the alias check snapshot. */
+bool event_save_find_owner_paths(struct string_list *owners);
 
 void path_init_savefile_new(void);
 
