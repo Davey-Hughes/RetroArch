@@ -697,7 +697,8 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    memset(&paths, 0, sizeof(paths));
    paths.savefile          = set_savefile;
    paths.subsystem         = set_subsystem;
-   paths.savefile_dir      = set_savefile_dir;
+    paths.savefile_dir      = set_savefile_dir;
+    paths.savefile_root     = set_savefile_dir;
    iface.interface_version = 1;
    iface.num_items         = n;
    iface.item_size         = sizeof(struct retro_save_item);
@@ -712,7 +713,7 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    iface.frontend_event    = use_frontend_event ? core_frontend_event : NULL;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
-   fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
+   fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD | RETRO_SAVE_FEATURE_FOREIGN;
    CHECK(save_items_get_frontend_interface(&fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
@@ -8369,6 +8370,8 @@ static struct retro_vfs_interface rename_iface;
 /* The renames onto a record (*.json) that landed; while record_refuse
  * is set, the next one is refused */
 static bool record_hooked;
+static bool watch_foreign_bind;
+static unsigned foreign_bind_io;
 static retro_atomic_int_t record_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t record_refuse  = RETRO_ATOMIC_INT_INITIALIZER(0);
 #ifdef HAVE_THREADS
@@ -8398,6 +8401,8 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+   if (watch_foreign_bind)
+      foreign_bind_io++;
 #ifdef HAVE_THREADS
    if (periodic_takeover_image && (mode & RETRO_VFS_FILE_ACCESS_WRITE))
       retro_atomic_fetch_add_int(&periodic_write_opens, 1);
@@ -8443,6 +8448,8 @@ static sthread_t *stat_hold_thread;
 
 static void stat_hold_here(const char *path)
 {
+   if (watch_foreign_bind)
+      foreign_bind_io++;
    if (     strstr(path, "backups")
          && retro_atomic_cas_int(&stat_hold_mode, 1, 2))
       while (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
@@ -28426,6 +28433,236 @@ static void rec_clear(const char *path)
    record_hook(false);
 }
 
+static void test_foreign_records(void)
+{
+   enum { MATCH, PICK, BSV } pass;
+   const char *gearboy = DIR_S "/Gearboy";
+   const char *backups = DIR_S "/Gearboy/backups";
+   const char *poke    = DIR_S "/Gearboy/Poke.srm";
+   const char *patched = DIR_S "/Gearboy/Patched.srm";
+   const char *other   = DIR_S "/Other.srm";
+   static char rec[PATH_MAX_LENGTH];
+   struct retro_save_item items[2];
+   struct retro_save_segment seg;
+   struct save_records_session session;
+   struct save_record old, result;
+   struct save_record_declined declined;
+   unsigned char data[32];
+   unsigned char foreign_ram[16];
+
+   memset(&session, 0, sizeof(session));
+   session.core_name    = "ParaLLEl N64";
+   session.core_version = "1.0";
+   session.system       = "Nintendo 64";
+   session.content_path = "/roms/Stadium.z64";
+   session.content_size = -1;
+   session.crc          = 0xAABBCCDD;
+   session.has_crc      = true;
+   seg.data            = foreign_ram;
+   seg.size            = sizeof(foreign_ram);
+
+   for (pass = MATCH; pass <= BSV; pass++)
+   {
+      struct save_foreign_facts facts;
+      const char *path = pass == PICK ? patched : poke;
+      const char *rom  = pass == PICK ? "/roms/Patched.gb" : "/roms/Poke.gb";
+      start();
+      CHECK(path_mkdir(gearboy), "foreign_record: save folder");
+      memset(foreign_ram, 0, sizeof(foreign_ram));
+      fill_bytes(data, sizeof(data), 0x61);
+      put(path, data, sizeof(data));
+
+      memset(&old, 0, sizeof(old));
+      declined.path       = (char*)DIR_S "/alternate/Poke.srm";
+      declined.size       = 64;
+      declined.mtime      = 42;
+      old.save            = (char*)path;
+      old.core_name       = (char*)"Gearboy";
+      old.core_version    = (char*)"3.0";
+      old.system          = (char*)"Game Boy";
+      old.content_path    = (char*)(pass == PICK ? "/roms/Orig.gb" : rom);
+      old.content_size    = pass == PICK ? 16384 : 32768;
+      old.crc             = pass == PICK ? 0x55667788 : 0x11223344;
+      old.has_crc         = true;
+      old.type_size       = -1;
+      old.type_cut_size   = -1;
+      old.foreign_target  = (char*)DIR_S "/Gambatte/Poke.srm";
+      old.declined        = &declined;
+      old.num_declined    = 1;
+      CHECK(     save_backups_record_path(rec, sizeof(rec), path)
+              && save_backups_record_write(rec, &old, NULL, false),
+            "foreign_record: plant Gearboy record");
+
+      session.off = pass == BSV;
+      event_save_records_session(&session);
+      if (pass != PICK)
+         event_load_save_files(false);
+      set_savefile_dir     = DIR_S;
+      items[0]             = buffer_item("tpak1", "srm");
+      items[0].scope       = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+      items[0].root        = RETRO_SAVE_ROOT_FRONTEND;
+      items[0].game_key    = pass == PICK ? "path:/roms/Patched.gb"
+         : "path:/roms/Poke.gb";
+      items[0].format      = "gb:sram";
+      items[0].port        = 1;
+      items[0].segments    = &seg;
+      items[0].num_segments = 1;
+      items[1]             = buffer_item("host", srm_path);
+      register_items(items, 2);
+      CHECK(save_items_bind_foreign(0, path, NULL, 0),
+            "foreign_record: bind foreign path");
+      memset(&facts, 0, sizeof(facts));
+      facts.content_path            = rom;
+      facts.content_size            = 32768;
+      facts.crc                     = pass == PICK ? 0x99887766 : 0x11223344;
+      facts.has_crc                 = true;
+      facts.preserve_content_record = pass == PICK;
+      facts.nonempty_save           = true;
+      if (pass != BSV)
+      {
+         if (rec_read(path, &result))
+            facts.previous_record = &result;
+         else
+            CHECK(false, "foreign_record: lookup reads record");
+      }
+      record_hook(true);
+      watch_foreign_bind = true;
+      foreign_bind_io    = 0;
+      event_save_items_foreign_bound(0, &facts);
+      watch_foreign_bind = false;
+      CHECK(!foreign_bind_io && !record_writes(),
+            "foreign_record: binding does no record reads, stats or writes");
+      if (facts.previous_record)
+         save_backups_record_free(&result);
+      if (pass == PICK)
+         CHECK(event_load_save_files(false), "foreign_record: initial fill");
+      else
+      {
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+         CHECK(!event_save_items_fill(false) && !loaded_calls,
+               "foreign_record: fill ran during lookup");
+         runloop_st.save_load_hold = 0;
+         CHECK(event_save_items_fill(false), "foreign_record: post-load fill");
+      }
+      CHECK(!memcmp(foreign_ram, data, sizeof(foreign_ram)),
+            "foreign_record: fill first 16 bytes");
+      data[0] = foreign_ram[0] ^= 0xff;
+      wram[0] = 1;
+      CHECK(save_files() && holds(path, data, sizeof(data)),
+            "foreign_record: write keeps 16-byte tail");
+      if (pass == MATCH)
+      {
+         CHECK(copies(backups, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && !copies(backups, SAVE_BACKUP_OTHER_CONTENT, NULL, 0),
+               "foreign_record: back up the core change only");
+         items[0].id   = "tpak2";
+         items[0].port = 2;
+         register_items(items, 2);
+         CHECK(!event_save_items_fill(false), "foreign_record: port move refilled");
+         event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+         data[1] = foreign_ram[1] ^= 0xff;
+         wram[0] = 2;
+         CHECK(save_files() && holds(path, data, sizeof(data)),
+               "foreign_record: write after port move");
+      }
+      if (pass == BSV)
+         CHECK(!record_writes(), "foreign_record: BSV wrote a record");
+
+      if (rec_read(path, &result))
+      {
+         CHECK(string_is_equal(result.core_name,
+                  pass == BSV ? "Gearboy" : "ParaLLEl N64")
+               && string_is_equal(result.system, "Game Boy")
+               && string_is_equal(result.content_path, old.content_path)
+               && result.content_size == old.content_size
+               && result.has_crc && result.crc == old.crc,
+               "foreign_record: record identifies the actual ROM and writer");
+         CHECK(string_is_equal(result.foreign_target, old.foreign_target)
+               && result.num_declined == 1
+               && string_is_equal(result.declined[0].path, declined.path)
+               && result.declined[0].size == declined.size
+               && result.declined[0].mtime == declined.mtime,
+               "foreign_record: binding and writes retain lookup decisions");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_record: missing Gearboy save record");
+      if (pass == MATCH && rec_read(srm_path, &result))
+      {
+         CHECK(result.has_crc && result.crc == 0xDEADBEEF,
+               "foreign_record: host still accepts host CRC");
+         save_backups_record_free(&result);
+      }
+      else if (pass == MATCH)
+         CHECK(false, "foreign_record: missing host record");
+      rec_clear(srm_path);
+      rec_clear(path);
+      clear_dir(backups);
+      path_rmdir(backups);
+      clear_dir(gearboy);
+      path_rmdir(gearboy);
+   }
+
+   start();
+   set_savefile_dir    = DIR_S;
+   session.off         = false;
+   event_save_records_session(&session);
+   items[0]            = buffer_item("other", "Other.srm");
+   items[0].scope      = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].root       = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].game_key   = "path:/roms/Other.gb";
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_record: SAVE_DIR write");
+   if (rec_read(other, &result))
+   {
+      CHECK(string_is_equal(result.content_path, "/roms/Other.gb")
+            && !result.system && !result.has_crc,
+            "foreign_record: SAVE_DIR uses its own unknown ROM facts");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_record: no SAVE_DIR record");
+   rec_clear(other);
+}
+
+static void test_foreign_hold(void)
+{
+   struct retro_save_item item;
+   start();
+   item = buffer_item("host", srm_path);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+   CHECK(content_savefile_is_live(srm_path), "foreign_hold: host is live");
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "foreign_hold: save files");
+   wram[1] = 2;
+   event_flush_save_files(true, false, 0);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: flush files");
+   wram[2] = 3;
+   event_flush_save_items(true, false, 0);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: flush items");
+   wram[3] = 4;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: final unload writes");
+
+   start();
+   item.flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(&item, 1);
+   event_load_save_files(false);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN | SAVE_LOAD_HOLD_PENDING;
+   wram[0] = 5;
+   CHECK(!save_files(), "foreign_hold: pending initial load blocks saves");
+   event_save_items_final(true, false, false);
+   CHECK(!exists(srm_path), "foreign_hold: pending initial load blocks final");
+   runloop_st.save_load_hold = 0;
+}
+
 /* A session's record is written once: by the thread of its first write,
  * or at the close. The next session's, at another core version, once
  * more, with the first write carried over. */
@@ -29950,6 +30187,8 @@ int main(void)
    test_enable_unwritten();
 #endif
    test_record_written_once();
+   test_foreign_records();
+   test_foreign_hold();
    test_record_at_close();
    test_record_not_written_unchanged();
 #ifdef HAVE_THREADS

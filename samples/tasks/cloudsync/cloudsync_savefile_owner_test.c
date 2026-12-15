@@ -38,7 +38,9 @@
  *      items' files are owned too, and a departed item's until its
  *      last image is written; while the load is held for a sync, only
  *      the files a core writes itself are, and while discovery or a Use
- *      This Save job holds it, the session's save files too.  A Use
+ *      This Save job or foreign lookup holds an initial load, the
+ *      session's save files too. A foreign lookup after the load
+ *      leaves ownership in place. A Use
  *      This Save job's file is owned until its callback, with or
  *      without content.
  *
@@ -75,7 +77,9 @@ enum
 {
    SAVE_LOAD_HOLD_CLOUD_SYNC = (1 << 0),
    SAVE_LOAD_HOLD_DISCOVERY  = (1 << 1),
-   SAVE_LOAD_HOLD_REPLACED   = (1 << 2)
+   SAVE_LOAD_HOLD_REPLACED   = (1 << 2),
+   SAVE_LOAD_HOLD_FOREIGN    = (1 << 4),
+   SAVE_LOAD_HOLD_PENDING    = (1 << 7)
 };
 static unsigned save_load_hold = 0;
 /* Stand in for a registered item's file, one the core writes itself,
@@ -110,10 +114,11 @@ static bool content_savefile_is_live(const char *path)
       return false;
    if (replacing_file && string_is_equal_noncase(replacing_file, path))
       return true;
-   if (save_load_hold)
+   if (save_load_hold & ~SAVE_LOAD_HOLD_FOREIGN)
    {
       if (save_load_hold
-            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED))
+            & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_REPLACED
+               | SAVE_LOAD_HOLD_FOREIGN))
       {
          if (save_items_path_is_live(path))
             return true;
@@ -256,7 +261,19 @@ static void test_items_and_hold(void)
    check(content_savefile_is_live(item_file),
          "Use This Save: a save item's file is owned");
    check(!content_savefile_is_live("/home/u/states/foo.state.auto"),
-         "Use This Save: the auto state is not owned");
+          "Use This Save: the auto state is not owned");
+   save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+   check(content_savefile_is_live("/home/u/saves/foo.srm")
+         && content_savefile_is_live(item_file)
+         && content_savefile_is_live(orphan_file)
+         && content_savefile_is_live(writer_file)
+         && content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "post-load foreign lookup: all loaded content's files stay owned");
+   save_load_hold |= SAVE_LOAD_HOLD_PENDING;
+   check(content_savefile_is_live("/home/u/saves/foo.srm")
+         && content_savefile_is_live(item_file)
+         && !content_savefile_is_live("/home/u/states/foo.state.auto"),
+         "initial foreign lookup: reserve save paths before they are filled");
    save_load_hold = 0;
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "save RAM is owned once the hold ends");
