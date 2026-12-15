@@ -816,6 +816,54 @@ int retro_vfs_file_rename_impl(const char* old_path, const char* new_path)
           std::filesystem::path(new_path), true);
 }
 
+int retro_vfs_file_restore_noreplace_impl(const char *old_path,
+      const char *new_path)
+{
+    wchar_t *src;
+    wchar_t *dst;
+    int ret = -1;
+
+    if (     !old_path || !*old_path || !new_path || !*new_path
+          || strstr(old_path, "://") || strstr(new_path, "://"))
+        return -1;
+    src = utf8_to_utf16_string_alloc(old_path);
+    dst = utf8_to_utf16_string_alloc(new_path);
+    if (src && dst)
+    {
+        size_t len = wcslen(dst);
+        if (len <= (UINT32_MAX - sizeof(FILE_RENAME_INFO)) / sizeof(*dst))
+        {
+            DWORD size = (DWORD)(sizeof(FILE_RENAME_INFO) + len * sizeof(*dst));
+            FILE_RENAME_INFO *info = (FILE_RENAME_INFO*)malloc(size);
+            if (info)
+            {
+                HANDLE file;
+                windowsize_path(src);
+                windowsize_path(dst);
+                info->ReplaceIfExists = FALSE;
+                info->RootDirectory = NULL;
+                info->FileNameLength = (DWORD)(len * sizeof(*dst));
+                memcpy(info->FileName, dst, (len + 1) * sizeof(*dst));
+                file = CreateFileFromAppW(src, DELETE,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                if (file != INVALID_HANDLE_VALUE)
+                {
+                    /* MoveFileFromAppW can copy across volumes. A handle
+                     * rename fails there, leaving the backup in place. */
+                    if (SetFileInformationByHandle(file, FileRenameInfo, info, size))
+                        ret = 0;
+                    CloseHandle(file);
+                }
+                free(info);
+            }
+        }
+    }
+    free(src);
+    free(dst);
+    return ret;
+}
+
 /* MoveFileFromAppW takes no MOVEFILE_WRITE_THROUGH */
 int retro_vfs_file_rename_synced_impl(const char* old_path,
       const char* new_path)
