@@ -179,6 +179,7 @@ static core_count_t     core_cfile_flushes;
 static core_count_t     core_cfile_reloads;
 static core_count_t     core_cfile_runs;
 static core_count_t     core_runs;
+static void (*core_scope_behavior)(unsigned behavior);
 static core_foreign_t   core_foreign;
 static core_cfile_cfg_t core_cfile_cfg;
 static size_t log_mark;
@@ -7519,6 +7520,246 @@ static void lane_entries(void)
    printf("[%s] entries\n", failures == before ? "ok" : "FAIL");
 }
 
+static unsigned scope_calls, scope_outcome, scope_callback_run;
+static bool scope_reenter;
+static char scope_value[16];
+
+static void scope_callback(const char *id, const char *value, unsigned outcome)
+{
+   CHECK(!strcmp(id, "card"), "scope: callback ID %s", id);
+   CHECK(!runloop_state_get_ptr()->in_core_frame, "scope: callback inside core");
+   scope_calls++;
+   scope_callback_run = core_runs();
+   scope_outcome      = outcome;
+   strlcpy(scope_value, value, sizeof(scope_value));
+   if (scope_reenter)
+   {
+      scope_reenter = false;
+      CHECK(runloop_save_items_scope_set(SAVE_ITEMS_SCOPE_REMOVED, "game",
+               false, scope_callback) == RETRO_SAVE_RESULT_PENDING,
+            "scope: callback could not start switch-back");
+      CHECK(!strcmp(id, "card") && !strcmp(value, "none"),
+            "scope: callback strings invalidated by re-entry");
+   }
+}
+
+static void scope_tick(unsigned count)
+{
+   while (count--)
+      iterate_once();
+}
+
+static bool scope_switched_back(void)
+{
+   return scope_calls >= 3;
+}
+
+static void lane_scope(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   save_items_state_t *state = save_items_state_get_ptr();
+   runloop_state_t *rl = runloop_state_get_ptr();
+   unsigned before = failures;
+   unsigned card_item, frame, calls, mode_kind;
+   unsigned num_others = 99;
+   const struct retro_save_entry *entries;
+   unsigned count;
+   size_t opt_idx;
+   save_items_file_t file = { 0 };
+   save_items_scope_target_t targets[4];
+   char label[64];
+#ifdef HAVE_MENU
+   bool menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+   unsigned menu_rate = config_get_ptr()->uints.menu_frame_rate;
+#endif
+#ifdef HAVE_RUNAHEAD
+   settings_t *settings = config_get_ptr();
+   bool ahead = settings->bools.run_ahead_enabled;
+   unsigned ahead_frames = settings->uints.run_ahead_frames;
+#endif
+
+   mode_start("scope", bin);
+   card_item = save_items_find_id("card");
+   CHECK(card_item == 2, "scope: card not registered");
+   if (card_item != 2)
+      goto close;
+   CHECK(save_items_scope_targets(card_item, rl->core_options, targets, 4) == 4,
+         "scope: targets missing");
+   runloop_save_items_scope_label(&targets[0], label, sizeof(label));
+   CHECK(!strcmp(label, "Per Content"), "scope: content label %s", label);
+   runloop_save_items_scope_label(&targets[3], label, sizeof(label));
+   CHECK(!strcmp(label, "odd"), "scope: fallback label %s", label);
+   targets[0].key_scheme = "serial";
+   runloop_save_items_scope_label(&targets[0], label, sizeof(label));
+   CHECK(!strcmp(label, "Per Content (Serial)"), "scope: keyed label %s", label);
+   CHECK(runloop_save_items_scope_set(card_item, "game", false, scope_callback)
+         == RETRO_SAVE_RESULT_DONE && !scope_calls, "scope: current value");
+   CHECK(runloop_save_items_scope_set(card_item, "invalid", false, scope_callback)
+         == RETRO_SAVE_RESULT_UNSUPPORTED && !scope_calls, "scope: invalid value");
+#ifdef HAVE_NETWORKING
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+         == RETRO_SAVE_RESULT_REFUSED && !scope_calls, "scope: netplay admission");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+   runloop_save_load_hold_only(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+         == RETRO_SAVE_RESULT_REFUSED && !scope_calls, "scope: held admission");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(save_items_entries_list(0, &entries, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 1, "scope: entry listing");
+   CHECK(save_items_export(0, 0, "box", NULL) == RETRO_SAVE_RESULT_PENDING,
+         "scope: export did not start");
+   CHECK(state->transfer && runloop_save_items_scope_set(card_item, "shared",
+         false, scope_callback) == RETRO_SAVE_RESULT_REFUSED,
+         "scope: switch overlapped export");
+   save_items_transfer_abort();
+   file.name = "entry";
+   CHECK(save_items_import(0, "box", "Name", &file, 1, NULL)
+         == RETRO_SAVE_RESULT_PENDING, "scope: import did not start");
+   CHECK(state->transfer && runloop_save_items_scope_set(card_item, "shared",
+         false, scope_callback) == RETRO_SAVE_RESULT_REFUSED,
+         "scope: switch overlapped import");
+   save_items_transfer_abort();
+
+   frame = core_runs();
+#ifdef HAVE_RUNAHEAD
+   settings->bools.run_ahead_enabled = true;
+   settings->uints.run_ahead_frames = 2;
+#endif
+   CHECK(runloop_save_items_scope_change(card_item, RETRO_SAVE_SCOPE_SHARED,
+         NULL, true, NULL, 0, &num_others, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING && !num_others && !scope_calls,
+         "scope: shared switch admission");
+   CHECK(save_items_export(0, 0, "box", NULL) == RETRO_SAVE_RESULT_REFUSED
+         && save_items_import(0, "box", "Name", &file, 1, NULL)
+         == RETRO_SAVE_RESULT_REFUSED, "scope: transfers overlapped switch");
+   iterate_once();
+   CHECK(core_runs() == frame + 1 && !scope_calls && save_items_scope_busy(),
+         "scope: register in one retained frame before callback");
+   runloop_save_load_hold_only(SAVE_LOAD_HOLD_USE_JOB);
+   scope_tick(2);
+   CHECK(core_runs() == frame + 1 && !scope_calls, "scope: filled during hold");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   iterate_once();
+   CHECK(scope_calls == 1 && scope_callback_run == frame + 1
+         && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope: copy stub at boundary: calls=%u run=%u outcome=%u",
+         scope_calls, scope_callback_run, scope_outcome);
+#ifdef HAVE_RUNAHEAD
+   settings->bools.run_ahead_enabled = ahead;
+   settings->uints.run_ahead_frames = ahead_frames;
+#endif
+   if (scope_calls != 1)
+      goto close;
+
+   core_scope_behavior(4);
+   scope_reenter = true;
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = true;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+#else
+   command_event(CMD_EVENT_PAUSE, NULL);
+#endif
+   frame = core_runs();
+   CHECK(runloop_save_items_scope_set(card_item, "none", false, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING && scope_calls == 1,
+         "scope: synchronous SET called done");
+   scope_tick(65);
+   CHECK(scope_calls == 1 && core_runs() == frame, "scope: paused completion");
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+#else
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
+   run_until(scope_switched_back);
+   CHECK(scope_calls == 3 && !strcmp(scope_value, "game")
+         && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED
+         && core_runs() == frame + 1
+         && !save_items_scope_removed(NULL) && save_items_find_id("card") == card_item,
+         "scope: synchronous removal/switch-back: calls=%u value=%s frames=%u",
+         scope_calls, scope_value, core_runs() - frame);
+   scope_reenter = false;
+#ifdef HAVE_MENU
+   calls = scope_calls;
+   config_get_ptr()->bools.menu_pause_libretro = false;
+   config_get_ptr()->uints.menu_frame_rate = MENU_FRAME_RATE_CONTENT;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   core_scope_behavior(0);
+   CHECK(runloop_save_items_scope_set(card_item, "odd", false, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope: live menu admission");
+   scope_tick(8);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED
+         && !strcmp(scope_value, "odd"),
+         "scope: unmapped switch in live menu: calls=%u value=%s runs=%u",
+         scope_calls, scope_value, core_runs() - frame);
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+   config_get_ptr()->uints.menu_frame_rate = menu_rate;
+   if (scope_calls != calls + 1)
+      goto close;
+#endif
+
+   for (mode_kind = 1; mode_kind <= 2; mode_kind++)
+   {
+      const char *value = mode_kind == 1 ? "shared" : "odd";
+      calls = scope_calls;
+      frame = core_runs();
+      core_scope_behavior(mode_kind);
+      CHECK(runloop_save_items_scope_set(card_item, value, false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: timeout admission %u", mode_kind);
+      scope_tick(SAVE_ITEMS_SCOPE_FRAMES);
+      CHECK(scope_calls == calls && core_runs() == frame + SAVE_ITEMS_SCOPE_FRAMES,
+            "scope: early timeout %u", mode_kind);
+      iterate_once();
+      CHECK(scope_calls == calls + 1 && scope_outcome == (mode_kind == 1
+               ? SAVE_ITEMS_SCOPE_REFUSED : SAVE_ITEMS_SCOPE_NOT_APPLIED)
+            && core_option_manager_get_idx(rl->core_options, "save_core_card", &opt_idx)
+            && !strcmp(core_option_manager_get_val(rl->core_options, opt_idx), value),
+            "scope: timeout %u: outcome=%u", mode_kind, scope_outcome);
+   }
+
+   calls = scope_calls;
+   core_scope_behavior(3);
+   CHECK(runloop_save_items_scope_set(card_item, "none", false, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope: refused SET admission");
+   scope_tick(2);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_REFUSED
+         && !save_items_scope_removed(NULL), "scope: refused SET remembered card");
+   CHECK(core_options_create_override(true), "scope: per-game override");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   mode_start("scope", bin);
+   CHECK(core_option_manager_get_idx(rl->core_options, "save_core_card", &opt_idx)
+         && !strcmp(core_option_manager_get_val(rl->core_options, opt_idx), "none")
+         && save_items_find_id("card") == SAVE_ITEMS_NONE
+         && !save_items_scope_removed(NULL), "scope: override reload/initial absence");
+   CHECK(core_options_remove_override(true), "scope: remove per-game override");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   mode_start("scope", bin);
+   card_item = save_items_find_id("card");
+   CHECK(card_item != SAVE_ITEMS_NONE, "scope: card absent after removing override");
+   if (card_item != SAVE_ITEMS_NONE)
+   {
+      calls = scope_calls;
+      core_scope_behavior(2);
+      CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: unload admission");
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until(closed);
+      CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_APPLIED
+            && !save_items_scope_busy(), "scope: unload pending request");
+   }
+close:
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   filestream_delete(bin);
+   printf("[%s] scope\n", failures == before ? "ok" : "FAIL");
+}
+
 static bool foreign_ready(void)
 {
    return !(runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_FOREIGN);
@@ -7829,6 +8070,8 @@ int main(int argc, char *argv[])
                "save_core_cfile_runs"))
          || !(core_runs = (core_count_t)dylib_proc(lib,
                "save_core_runs"))
+         || !(core_scope_behavior = (void (*)(unsigned))dylib_proc(lib,
+               "save_core_scope_behavior"))
          || !(core_foreign = (core_foreign_t)dylib_proc(lib,
                "save_core_foreign"))
          || !(core_cfile_cfg = (core_cfile_cfg_t)dylib_proc(lib,
@@ -8022,6 +8265,7 @@ int main(int argc, char *argv[])
    lane_core_file_replay();
    lane_entries();
    lane_foreign();
+   lane_scope();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

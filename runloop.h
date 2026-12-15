@@ -47,6 +47,7 @@
 #endif
 #include "tasks/tasks_internal.h"
 #include "save_items.h"
+#include "save_items_scope.h"
 
 /* Arbitrary twenty subsystems limit */
 #define SUBSYSTEM_MAX_SUBSYSTEMS 20
@@ -1487,6 +1488,14 @@ bool runloop_save_find_extra(const char *dir);
 unsigned runloop_save_items_import(unsigned item, const char *format,
       const char *name_hint, const save_items_file_t *files,
       unsigned num_files, save_items_transfer_done_t done);
+
+size_t runloop_save_items_scope_label(const save_items_scope_target_t *t,
+      char *s, size_t len);
+unsigned runloop_save_items_scope_set(unsigned item, const char *value,
+      bool copy, save_items_scope_done_t done);
+unsigned runloop_save_items_scope_change(unsigned item, unsigned scope,
+      const char *key_scheme, bool copy, unsigned *others, unsigned cap,
+      unsigned *num_others, save_items_scope_done_t done);
 
 RETRO_END_DECLS
 

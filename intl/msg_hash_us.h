@@ -34368,6 +34368,50 @@ MSG_HASH(
    "Blocking SRAM Overwrite"
    )
 MSG_HASH(
+   MSG_SAVE_SCOPE_CONTENT,
+   "Per Content"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_GAME,
+   "Per Game"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_SHARED,
+   "Shared"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_ACCESSORY,
+   "Per Accessory"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_CONSOLE,
+   "Per Console"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_NONE,
+   "None"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_SERIAL,
+   "Serial"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_TITLE,
+   "Title"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_CONTENT_KEY,
+   "Content"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_REGION,
+   "Region"
+   )
+MSG_HASH(
+   MSG_SAVE_SCOPE_KEYED,
+   "%s (%s)"
+   )
+MSG_HASH(
    MSG_SAVE_ITEM_LEGACY_SIZE,
    "Loaded the older save \"%s\"; its size differs, so check the game's save."
    )

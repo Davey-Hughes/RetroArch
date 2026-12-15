@@ -2,6 +2,7 @@
 CC ?= cc
 ROOT := ../../..
 TARGET := save_items_test
+SCOPE_TARGET := save_items_scope_test
 EXE ?=
 SOURCES := save_items_test.c $(ROOT)/save_items.c \
            $(ROOT)/libretro-common/file/file_path.c \
@@ -33,7 +34,20 @@ CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 
-all: $(TARGET)$(EXE) $(IO_TARGET)$(EXE) $(IO_NT_TARGET)$(EXE)
+SCOPE_SOURCES := $(filter-out save_items_test.c,$(SOURCES)) \
+                 $(ROOT)/core_option_manager.c \
+                 $(LRC)/file/config_file.c $(LRC)/file/config_file_io.c \
+                 $(LRC)/file/config_file_userdata.c \
+                 $(LRC)/lists/nested_list.c \
+                 $(filter-out $(SOURCES),$(SAVE_IO_SOURCES)) \
+                 $(ROOT)/save_items_scope.c save_items_scope_test.c
+
+all: $(TARGET)$(EXE) $(IO_TARGET)$(EXE) $(IO_NT_TARGET)$(EXE) $(SCOPE_TARGET)$(EXE)
+
+$(SCOPE_TARGET)$(EXE): $(SCOPE_SOURCES) $(ROOT)/save_items_scope.h \
+                      $(ROOT)/save_items.h $(ROOT)/core_option_manager.h
+	$(CC) $(CFLAGS) $(IO_CFLAGS) $(SCOPE_SOURCES) \
+	      $(LDFLAGS) $(IO_LDFLAGS) -o $@
 
 save_items_header.o: save_items_header.c $(ROOT)/libretro-common/include/libretro.h
 	$(CC) $(C89_CFLAGS) -c save_items_header.c -o $@
@@ -59,10 +73,12 @@ check: all
 	./$(TARGET)$(EXE)
 	./$(IO_TARGET)$(EXE)
 	./$(IO_NT_TARGET)$(EXE)
+	./$(SCOPE_TARGET)$(EXE)
 
 clean:
 	rm -f $(TARGET) $(TARGET).exe $(TARGET).pdb save_items_header.o
 	rm -f $(IO_TARGET) $(IO_TARGET).exe $(IO_NT_TARGET) $(IO_NT_TARGET).exe
+	rm -f $(SCOPE_TARGET) $(SCOPE_TARGET).exe
 	rm -rf s cfg
 
 .PHONY: all check clean

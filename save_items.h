@@ -248,6 +248,8 @@ typedef struct save_items_state
    char *redirect_dir;
    /* The entry export or import in flight; NULL when none. */
    struct save_items_transfer *transfer;
+   /* The scope controller owns an option change awaiting registration/fill. */
+   bool scope_switch_pending;
    /* The blob_size, blob_save, get_generation, can_snapshot, request,
     * get_result, redirect, frontend_event or entries.* call in progress,
     * by name; NULL when none. */

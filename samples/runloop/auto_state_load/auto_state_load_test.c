@@ -132,8 +132,29 @@ static unsigned fills, loads_unfilled;
 bool event_save_items_fill_pending(void) { return fill_pending; }
 /* The frame start's fill wrote into the core */
 static bool fill_wrote;
+static bool scope_test_pending, scope_test_hold_on_fill, scope_test_state_hold;
+static unsigned scope_test_fills, scope_test_finishes;
 bool event_save_items_fill(bool is_sram_load_disabled)
-{ (void)is_sram_load_disabled; return fill_wrote; }
+{
+   (void)is_sram_load_disabled;
+   if (scope_test_pending)
+   {
+      scope_test_fills++;
+      scope_test_state_hold |= scope_test_hold_on_fill;
+   }
+   return fill_wrote;
+}
+bool content_load_state_holds_frames(void) { return scope_test_state_hold; }
+bool save_items_scope_busy(void) { return scope_test_pending; }
+unsigned save_items_scope_removed(const save_items_scope_removed_t **list)
+{ (void)list; return 0; }
+void save_items_scope_finish(core_option_manager_t *opts)
+{
+   (void)opts;
+   assert(scope_test_pending);
+   scope_test_finishes++;
+   scope_test_pending = false;
+}
 
 /* The runs inside which the core registers a save item */
 static unsigned register_first, register_last;
@@ -1612,6 +1633,27 @@ static void sync_done(void)
    hold_done(SAVE_LOAD_HOLD_CLOUD_SYNC);
 }
 
+static void test_scope_fill_holds(void)
+{
+   scope_test_pending = scope_test_state_hold = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(!scope_test_fills && !scope_test_finishes);
+
+   scope_test_state_hold = false;
+   scope_test_hold_on_fill = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 1 && !scope_test_finishes);
+
+   scope_test_hold_on_fill = scope_test_state_hold = false;
+   use_job_running = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 1 && !scope_test_finishes);
+
+   use_job_running = false;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 2 && scope_test_finishes == 1);
+}
+
 #ifdef HAVE_NETWORKING
 /* A fill that wrote into the core goes to netplay as a state load, so
  * a rollback keeps it and the clients get it: from the host only */
@@ -2099,6 +2141,7 @@ int main(void)
    test_state_name_for_content();
    test_suspend_slot();
    test_slots_after_hold();
+   test_scope_fill_holds();
 #ifdef HAVE_NETWORKING
    test_fill_netplay();
 #endif

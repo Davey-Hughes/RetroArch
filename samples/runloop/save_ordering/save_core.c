@@ -100,6 +100,23 @@ static unsigned runs;
 static int special;
 static const char *const legacy_names[] = { "old", "older", NULL };
 
+enum card_option_value { CARD_GAME, CARD_SHARED, CARD_NONE, CARD_ODD };
+static enum card_option_value scope_seen, scope_applied;
+static unsigned scope_behavior;
+static const struct retro_variable scope_vars[] = {
+   { "save_core_card", "Memory Card; game|shared|none|odd" },
+   { NULL, NULL }
+};
+static const struct retro_save_scope_choice scope_choices[] = {
+   { "game", NULL, RETRO_SAVE_SCOPE_CONTENT },
+   { "shared", NULL, RETRO_SAVE_SCOPE_SHARED },
+   { "none", NULL, RETRO_SAVE_SCOPE_NONE },
+   { "odd", NULL, 999 }
+};
+static const struct retro_save_scope_option scope_option = {
+   "save_core_card", scope_choices, sizeof(scope_choices) / sizeof(scope_choices[0])
+};
+
 /* CORE_FILE state-load testing ("cfile", "cfilenreq", "cfileov") */
 #define CFILE_SIZE 16
 static uint8_t cfile_mem[CFILE_SIZE];
@@ -277,6 +294,16 @@ static int entries_mode(void)
    return !strcmp(mode, "entries");
 }
 
+static int scope_mode(void)
+{
+   return !strcmp(mode, "scope");
+}
+
+static int entries_enabled(void)
+{
+   return entries_mode() || scope_mode();
+}
+
 static void ent_record_clear(struct ent_record *r)
 {
    unsigned i;
@@ -338,7 +365,7 @@ static unsigned RETRO_CALLCONV ent_list(unsigned item,
       const struct retro_save_entry **out, unsigned *count)
 {
    unsigned i;
-   if (item != 0 || !entries_mode())
+   if (item != 0 || !entries_enabled())
       return RETRO_SAVE_RESULT_UNSUPPORTED;
    memset(ent_list_items, 0, sizeof(ent_list_items));
    for (i = 0; i < ent_record_count; i++)
@@ -367,7 +394,7 @@ static void *RETRO_CALLCONV ent_export_begin(unsigned item,
 {
    unsigned i;
    struct ent_op *op;
-   if (item != 0 || !entries_mode() || !format || !*format)
+   if (item != 0 || !entries_enabled() || !format || !*format)
    {
       if (result)
          *result = RETRO_SAVE_RESULT_UNSUPPORTED;
@@ -450,7 +477,7 @@ static void *RETRO_CALLCONV ent_import_begin(unsigned item,
       const char *format, const char *name_hint, unsigned *result)
 {
    struct ent_op *op;
-   if (item != 0 || !entries_mode() || !format || !*format)
+   if (item != 0 || !entries_enabled() || !format || !*format)
    {
       if (result)
          *result = RETRO_SAVE_RESULT_UNSUPPORTED;
@@ -860,6 +887,19 @@ static void register_items(unsigned n)
    items[2].path          = card_path;
    items[2].root          = RETRO_SAVE_ROOT_ABSOLUTE;
    items[2].segments      = &card_seg;
+   if (scope_mode())
+   {
+      items[2].label        = "Memory Card";
+      items[2].root         = scope_applied == CARD_SHARED
+         ? RETRO_SAVE_ROOT_SAVE_DIR : RETRO_SAVE_ROOT_FRONTEND;
+      items[2].path         = scope_applied == CARD_SHARED ? "scope-shared.card"
+         : scope_applied == CARD_ODD ? "oddcard" : "card";
+      items[2].scope        = scope_applied == CARD_SHARED
+         ? RETRO_SAVE_SCOPE_SHARED : RETRO_SAVE_SCOPE_CONTENT;
+      items[2].flags        = RETRO_SAVE_FLAG_SCOPE_OPTION;
+      items[2].scope_option = &scope_option;
+      n                    = scope_applied != CARD_NONE ? 3 : 2;
+   }
    if (entries_mode())
    {
       items[0].id             = "box";
@@ -894,7 +934,7 @@ static void register_items(unsigned n)
    iface.get_result        = cfile_mode() && strcmp(mode, "cfilenreq")
       ? item_get_result : NULL;
    iface.redirect          = cfile_mode() ? item_redirect : NULL;
-   iface.entries           = entries_mode() ? &entries_iface : NULL;
+   iface.entries           = entries_enabled() ? &entries_iface : NULL;
    /* issues: an item with no file, left out; the core reads why. */
    if (!strcmp(mode, "issues"))
       items[1].path        = NULL;
@@ -916,6 +956,47 @@ static void register_items(unsigned n)
    }
 }
 
+static enum card_option_value read_card_option(void)
+{
+   struct retro_variable var;
+   var.key   = "save_core_card";
+   var.value = NULL;
+   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+   if (!var.value)
+      return CARD_GAME;
+   if (!strcmp(var.value, "shared"))
+      return CARD_SHARED;
+   if (!strcmp(var.value, "none"))
+      return CARD_NONE;
+   return !strcmp(var.value, "odd") ? CARD_ODD : CARD_GAME;
+}
+
+static void apply_card_option(void)
+{
+   enum card_option_value value = read_card_option();
+   if (value == scope_seen)
+      return;
+   scope_seen = value;
+   if (scope_behavior == 2)
+      return;
+   if (scope_behavior != 1)
+      scope_applied = value;
+   no_version = scope_behavior == 3;
+   register_items(3);
+   no_version = 0;
+}
+
+static bool RETRO_CALLCONV scope_display_update(void)
+{
+   if (scope_mode() && scope_behavior == 4)
+      apply_card_option();
+   return false;
+}
+
+void save_core_scope_behavior(unsigned behavior)
+{
+   scope_behavior = behavior;
+}
 
 #define PAIR_SAV 0x101
 static const struct retro_subsystem_memory_info pair_memory[] = {
@@ -928,10 +1009,14 @@ static const struct retro_subsystem_info pair[] = {
 
 void retro_set_environment(retro_environment_t cb)
 {
+   struct retro_core_options_update_display_callback display;
    bool no_game = false;
    environ_cb   = cb;
+   display.callback = scope_display_update;
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
    cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)pair);
+   cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)scope_vars);
+   cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, &display);
 }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
 void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
@@ -1001,6 +1086,8 @@ void retro_run(void)
 {
    if (!ran)
       log_line("run");
+   if (scope_mode())
+      apply_card_option();
    if (!ran && (!strcmp(mode, "foreign_late") || !strcmp(mode, "foreign_close")
             || !strcmp(mode, "foreign_stale")))
       save_core_foreign_late();
@@ -1222,6 +1309,11 @@ bool retro_load_game(const struct retro_game_info *game)
    log_line(line);
    if (game && game->path)
       check_file(game->path);
+   if (scope_mode())
+   {
+      scope_applied = scope_seen = read_card_option();
+      scope_behavior = 0;
+   }
    /* fresh: save RAM holds this before the load */
    if (!strcmp(mode, "fresh"))
    {
@@ -1243,7 +1335,9 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FEATURE_REQUESTS;
    if (!strncmp(mode, "foreign", 7))
       fi.features |= RETRO_SAVE_FEATURE_FOREIGN;
-   if (entries_mode())
+   if (scope_mode())
+      fi.item_flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;
+   if (entries_enabled())
    {
       fi.features |= RETRO_SAVE_FEATURE_EVENTS | RETRO_SAVE_FEATURE_ENTRIES;
       if (!ent_seed())

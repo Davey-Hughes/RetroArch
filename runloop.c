@@ -4360,7 +4360,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          struct save_items_paths paths;
          const char *left_out;
          if (!save_items_can_register())
+         {
+            save_items_scope_registered(runloop_st->core_options, false);
             return false;
+         }
 #ifdef HAVE_THREADS
          save_items_check_caller(runloop_st->system.info.library_name,
                runloop_msg_queue_off_main(runloop_st));
@@ -4384,6 +4387,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                event_save_items_registered();
                runloop_save_foreign_registered(runloop_st);
             }
+            save_items_scope_registered(runloop_st->core_options, false);
             save_items_drop_previous();
             return false;
          }
@@ -4391,6 +4395,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             runloop_save_items_notice(left_out);
          event_save_items_registered();
          save_items_redirect_new(runloop_save_items_redirected, NULL);
+         save_items_scope_registered(runloop_st->core_options, true);
          save_items_drop_previous();
          runloop_save_foreign_registered(runloop_st);
          break;
@@ -6137,6 +6142,7 @@ static bool core_unload_game(void)
 {
    runloop_state_t *runloop_st    = &runloop_state;
 
+   save_items_scope_clear();
 #ifdef HAVE_RUNAHEAD
    serialization_clear_history();
 #endif
@@ -9702,27 +9708,125 @@ void runloop_msg_queue_push(
 
 static void runloop_load_deferred_auto_state(void);
 
-/* Fills the save items registered since the last frame start */
-static VIDEO_NOINLINE void runloop_save_items_fill(runloop_state_t *runloop_st)
+static bool runloop_save_scope_held(const runloop_state_t *runloop_st)
 {
+   return runloop_st->save_load_hold || runloop_st->content_closing
+      || runloop_st->content_switching || content_load_state_holds_frames()
+      || save_find_use_running();
+}
+
+static bool runloop_save_scope_refused(void)
+{
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return true;
+#endif
+   return !runloop_state.save_load_started
+      || save_items_state_get_ptr()->unloading
+      || save_items_state_get_ptr()->transfer || save_items_scope_busy()
+      || runloop_save_scope_held(&runloop_state);
+}
+
+size_t runloop_save_items_scope_label(const save_items_scope_target_t *t,
+      char *s, size_t len)
+{
+   enum msg_hash_enums scope, key;
+   if (!t)
+      return strlcpy(s, "", len);
+   if (!save_items_scope_mapped(t->scope, t->key_scheme))
+      return strlcpy(s, !string_is_empty(t->label) ? t->label
+            : t->value ? t->value : "", len);
+   switch (t->scope)
+   {
+      case RETRO_SAVE_SCOPE_CONTENT:   scope = MSG_SAVE_SCOPE_CONTENT; break;
+      case RETRO_SAVE_SCOPE_GAME:      scope = MSG_SAVE_SCOPE_GAME; break;
+      case RETRO_SAVE_SCOPE_SHARED:    scope = MSG_SAVE_SCOPE_SHARED; break;
+      case RETRO_SAVE_SCOPE_ACCESSORY: scope = MSG_SAVE_SCOPE_ACCESSORY; break;
+      case RETRO_SAVE_SCOPE_CONSOLE:   scope = MSG_SAVE_SCOPE_CONSOLE; break;
+      default:                        scope = MSG_SAVE_SCOPE_NONE; break;
+   }
+   if (!t->key_scheme)
+      return strlcpy(s, msg_hash_to_str(scope), len);
+   if (string_is_equal(t->key_scheme, "serial"))
+      key = MSG_SAVE_SCOPE_SERIAL;
+   else if (string_is_equal(t->key_scheme, "title"))
+      key = MSG_SAVE_SCOPE_TITLE;
+   else if (string_is_equal(t->key_scheme, "content"))
+      key = MSG_SAVE_SCOPE_CONTENT_KEY;
+   else
+      key = MSG_SAVE_SCOPE_REGION;
+   return snprintf(s, len, msg_hash_to_str(MSG_SAVE_SCOPE_KEYED),
+         msg_hash_to_str(scope), msg_hash_to_str(key));
+}
+
+unsigned runloop_save_items_scope_set(unsigned item, const char *value,
+      bool copy, save_items_scope_done_t done)
+{
+   if (runloop_save_scope_refused())
+      return RETRO_SAVE_RESULT_REFUSED;
+   return save_items_scope_start(item, value, copy, runloop_state.core_options,
+         NULL, 0, NULL, done);
+}
+
+unsigned runloop_save_items_scope_change(unsigned item, unsigned scope,
+      const char *key_scheme, bool copy, unsigned *others, unsigned cap,
+      unsigned *num_others, save_items_scope_done_t done)
+{
+   const char *value;
+   if (num_others)
+      *num_others = 0;
+   if (runloop_save_scope_refused())
+      return RETRO_SAVE_RESULT_REFUSED;
+   value = save_items_scope_pick(item, scope, key_scheme,
+         runloop_state.core_options);
+   return save_items_scope_start(item, value, copy, runloop_state.core_options,
+         others, cap, num_others, done);
+}
+
+/* Fills the save items registered since the last frame start */
+static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
+{
+   bool filled;
+   bool switching = save_items_scope_busy();
    bool sram_load_disabled =
       (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
-   if (!event_save_items_fill(sram_load_disabled))
-      return;
-   if (runloop_st->save_foreign_reset_due)
+   if (switching && runloop_save_scope_held(runloop_st))
+      return true;
+   filled = event_save_items_fill(sram_load_disabled);
+   if (filled && runloop_st->save_foreign_reset_due)
    {
       runloop_st->save_foreign_reset_due = false;
       command_event(CMD_EVENT_RESET, NULL);
    }
    /* A rollback to a state from before the fill would undo it */
 #ifdef HAVE_RUNAHEAD
-   runahead_drop_history();
+   if (filled || switching)
+      runahead_drop_history();
 #endif
 #ifdef HAVE_NETWORKING
    /* As after a state load; the clients get the filled bytes */
-   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+   if (filled && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
       netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
 #endif
+   if (     (save_items_scope_busy() || save_items_scope_removed(NULL))
+         && !runloop_save_scope_held(runloop_st))
+   {
+      unsigned registrations = save_items_state_get_ptr()->registrations;
+      save_items_scope_finish(runloop_st->core_options);
+      /* A completion may synchronously register the next card. */
+      return registrations == save_items_state_get_ptr()->registrations;
+   }
+   return true;
+}
+
+static void runloop_save_items_retained(runloop_state_t *runloop_st)
+{
+   runloop_st->core_frames++;
+   event_save_items_ran();
+   if (     save_items_scope_busy()
+         && !(runloop_st->flags & RUNLOOP_FLAG_PAUSED)
+         && !runloop_save_scope_held(runloop_st))
+      save_items_scope_ran();
 }
 
 /* Steps an entry transfer in flight within the frame's shared I/O
@@ -9799,25 +9903,23 @@ static bool display_menu_libretro(
 
    if (libretro_running && !content_load_state_holds_frames())
    {
+      bool ready;
       if (!(input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
          input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
-      runloop_save_items_fill(runloop_st);
+      ready = runloop_save_items_fill(runloop_st);
       runloop_st->in_core_frame = true;
-      if (core_run())
-      {
-         runloop_st->core_frames++;
-         event_save_items_ran();
-      }
+      if (ready && core_run())
+         runloop_save_items_retained(runloop_st);
       runloop_st->in_core_frame = false;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
       input_st->flags                     &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
 
-      return false;
+      return !ready;
    }
 
    if (runloop_idle)
@@ -12479,7 +12581,12 @@ int runloop_iterate(void)
 
    /* Before any retro_run() of this frame: run-ahead and preemptive
     * frames call it without core_run(). */
-   runloop_save_items_fill(runloop_st);
+   if (!runloop_save_items_fill(runloop_st))
+   {
+      input_driver_poll_between_frames(input_driver_poll);
+      video_driver_cached_frame();
+      goto end;
+   }
 
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
@@ -12526,8 +12633,10 @@ int runloop_iterate(void)
           (runloop_st->core_options && runloop_st->core_options->updated))
          serialization_clear_history();
 
-      /* core_run() alone knows the content's saves are held */
-      if (runloop_st->save_load_hold)
+      /* Keep the registering frame, and never replay across the switch. */
+      if (runloop_st->save_load_hold || save_items_scope_busy()
+            || content_load_state_holds_frames() || runloop_st->content_closing
+            || runloop_st->content_switching)
          frame_advanced = core_run();
       else if (want_runahead)
          frame_advanced = runahead_run(
@@ -12543,10 +12652,7 @@ int runloop_iterate(void)
    }
    runloop_st->in_core_frame = false;
    if (frame_advanced)
-   {
-      runloop_st->core_frames++;
-      event_save_items_ran();
-   }
+      runloop_save_items_retained(runloop_st);
 
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
@@ -13605,7 +13711,10 @@ bool core_run(void)
     * keeps being drawn.  Same shape as the netplay-paused case
     * below, for the same reason: a frame that stops being produced
     * reads as a hang. */
-   if (runloop_st->content_closing || runloop_st->content_switching)
+   if (     runloop_st->content_closing || runloop_st->content_switching
+         || content_load_state_holds_frames()
+         || (save_items_scope_busy() && !runloop_st->save_load_hold
+               && save_find_use_running()))
    {
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();

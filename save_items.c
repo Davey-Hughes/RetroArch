@@ -4986,6 +4986,9 @@ unsigned save_items_export(unsigned item, unsigned entry,
    const char *id                   = (set && item < set->num_items)
       ? set->items[item].item.id : NULL;
 
+   if (save_items_st.scope_switch_pending)
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_EXPORT,
+            RETRO_SAVE_RESULT_REFUSED, done);
    if (     !save_items_can_entries() || item >= set->num_items
          || set->items[item].left_out || !set->entries.export_begin)
       return save_items_transfer_refused(NULL, id, SAVE_ITEMS_EXPORT,
@@ -5020,6 +5023,9 @@ unsigned save_items_import(unsigned item, const char *format,
    const char *id                = (set && item < set->num_items)
       ? set->items[item].item.id : NULL;
 
+   if (save_items_st.scope_switch_pending)
+      return save_items_transfer_refused(NULL, id, SAVE_ITEMS_IMPORT,
+            RETRO_SAVE_RESULT_REFUSED, done);
    if (     !save_items_can_entries()
          || item >= set->num_items
          || set->items[item].left_out
