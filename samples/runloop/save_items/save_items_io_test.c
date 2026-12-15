@@ -4023,6 +4023,64 @@ static void test_scope_copy_late_symlink(void)
 #endif
 }
 
+static void test_scope_copy_retargeted_directory(void)
+{
+#if defined(__unix__) || defined(__APPLE__)
+   static const unsigned char legacy[12] = { 0x53 };
+   static char destination[PATH_MAX_LENGTH];
+   static char sibling[PATH_MAX_LENGTH];
+   const char *legacy_names[] = { size_path, NULL };
+   struct retro_save_item items[2];
+   unsigned n;
+
+   for (n = 0; n < 2; n++)
+   {
+      start();
+      CHECK(path_mkdir("scope-original") && path_mkdir("scope-reserved")
+            && symlink("scope-original", "scope-link") == 0,
+            "scope directory: could not create linked save directory");
+      strlcpy(destination, "scope-link/card.sav", sizeof(destination));
+      strlcpy(sibling, "scope-reserved/card.sav", sizeof(sibling));
+      CHECK(path_resolve_realpath(destination, sizeof(destination), false)
+            && path_resolve_realpath(sibling, sizeof(sibling), false),
+            "scope directory: could not make paths absolute");
+      items[0] = buffer_item("card", a_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      items[0].path = destination;
+      items[0].legacy_paths = legacy_names;
+      items[1] = buffer_item("sibling", sibling);
+      items[1].flags |= RETRO_SAVE_FLAG_LIVE_ELSEWHERE;
+      register_scope_destination(items, 2);
+      wram[0] = 0;
+      CHECK(event_save_items_scope_probe(), "scope directory: facts still pending");
+      CHECK(unlink("scope-link") == 0
+            && symlink("scope-reserved", "scope-link") == 0
+            && !exists(destination) && !exists(sibling),
+            "scope directory: could not redirect the still-empty name");
+      if (n)
+         put(size_path, legacy, sizeof(legacy));
+      scope_fact_calls = 0;
+      scope_count_facts = true;
+      event_save_items_fill(false);
+      scope_count_facts = false;
+      CHECK(!scope_fact_calls, "scope directory: extra identity I/O in the fill");
+      CHECK(wram[0] == (n ? 0x53 : 0)
+            && scope_copy_outcome == (n ? SAVE_ITEMS_SCOPE_KEPT_EXISTING
+                  : SAVE_ITEMS_SCOPE_NOT_COPIED),
+            "scope directory: stale projection seeded a sibling or hid legacy bytes");
+      if (!n)
+         CHECK(save_files() && !exists(sibling),
+               "scope directory: a seeded card was written to the sibling's path");
+      filestream_delete(sibling);
+      unlink("scope-link");
+      path_rmdir("scope-reserved");
+      path_rmdir("scope-original");
+   }
+#endif
+}
+
 static void test_scope_copy_return(void)
 {
    static const unsigned char a[12] = { 0x41 };
@@ -30512,6 +30570,7 @@ int main(void)
    test_scope_copy_unknown_lookup();
    test_scope_copy_arrival();
    test_scope_copy_late_symlink();
+   test_scope_copy_retargeted_directory();
    test_scope_copy_return();
    test_scope_copy_alias();
    test_scope_copy_decline();

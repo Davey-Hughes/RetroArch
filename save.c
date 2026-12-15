@@ -5523,6 +5523,9 @@ bool save_scope_probe_step(struct save_scope_probe *probe)
       }
       if (has_dest)
          return false;
+      /* A missing leaf cannot detect a redirected ancestor at fill. */
+      probe->redirected = !SAVE_PATH_EQUAL(probe->path, probe->resolved)
+         || !SAVE_PATH_EQUAL(probe->from, scratch);
       if (!save_item_scope_parent(scratch, probe->path))
          return false;
       probe->facts = SAVE_SCOPE_DISTINCT;
@@ -5546,18 +5549,28 @@ bool save_scope_probe_step(struct save_scope_probe *probe)
             probe->facts = SAVE_SCOPE_UNCERTAIN;
          else if (string_is_equal_noncase(scratch, probe->resolved))
             probe->facts = SAVE_SCOPE_ALIAS;
-         else if (owner->attr.i == SAVE_FOREIGN_OWNER_FOLDER)
+         else
          {
-            const size_t len = strlen(scratch);
-            if (     len
-                  && string_starts_with_case_insensitive(probe->resolved, scratch)
-                  && (PATH_CHAR_IS_SLASH(probe->resolved[len])
-                        || PATH_CHAR_IS_SLASH(scratch[len - 1])))
-               probe->facts = SAVE_SCOPE_ALIAS;
+            probe->redirected |= !SAVE_PATH_EQUAL(owner->data, scratch);
+            if (owner->attr.i == SAVE_FOREIGN_OWNER_FOLDER)
+            {
+               const size_t len = strlen(scratch);
+               if (     len
+                     && string_starts_with_case_insensitive(probe->resolved, scratch)
+                     && (PATH_CHAR_IS_SLASH(probe->resolved[len])
+                           || PATH_CHAR_IS_SLASH(scratch[len - 1])))
+                  probe->facts = SAVE_SCOPE_ALIAS;
+            }
          }
       }
    }
-   return probe->facts == SAVE_SCOPE_DISTINCT && probe->next < probe->paths->size;
+   if (probe->facts != SAVE_SCOPE_DISTINCT)
+      return false;
+   if (probe->next < probe->paths->size)
+      return true;
+   if (probe->redirected)
+      probe->facts = SAVE_SCOPE_UNCERTAIN;
+   return false;
 }
 
 void save_scope_probe_free(struct save_scope_probe *probe)

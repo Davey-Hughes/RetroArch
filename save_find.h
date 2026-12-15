@@ -46,6 +46,7 @@ struct save_scope_probe
    size_t next;
    unsigned registration;
    unsigned facts;
+   bool redirected;
 };
 
 /* The caller owns the input until it is queued. */
