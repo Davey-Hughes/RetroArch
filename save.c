@@ -5844,10 +5844,15 @@ static bool save_item_check_foreign_path(const save_items_set_t *set,
 {
    const save_item_t *it = &set->items[i];
    struct save_item_file *r = &save_item_files.files[i];
+   bool wait_for_unload = defer_unload && r->taken_up
+      && (it->item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES);
    const char *owner;
    char *buf;
    if (r->foreign_path_checked || it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
       return true;
+   /* Keep the rejection without probing again or letting a writer start. */
+   if (wait_for_unload && r->foreign_path_conflict)
+      return false;
    buf = (char*)malloc(3 * PATH_MAX_LENGTH);
    owner = save_item_foreign_conflict(set, it->path, i, buf);
    if (owner || r->foreign_path_conflict)
@@ -5855,10 +5860,8 @@ static bool save_item_check_foreign_path(const save_items_set_t *set,
 #ifdef HAVE_THREADS
       autosave_item_retire(i);
 #endif
-      /* A save can run before the close even if no more frames will.
-       * Bar writes now, with the buffers still available for unload. */
-      if (     defer_unload && r->taken_up
-            && (it->item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+      /* The core can still edit the image in retro_unload_game(). */
+      if (wait_for_unload)
       {
          r->foreign_path_conflict = true;
          free(buf);
@@ -5913,7 +5916,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
 
    save_item_files.fill_pending = false;
    content_check_items_reported(save_item_files.loading);
-   save_item_refresh_records(false);
+   save_item_refresh_records(true);
    /* blob_load() and loaded() may register again: the set is read
     * anew for each item, and a record carried across is not filled
     * twice. */
@@ -5929,7 +5932,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       bool appends;
       bool reset;
       if (     !save_items_frontend_owned(it)
-            || !save_item_check_foreign_path(set, i, false))
+            || !save_item_check_foreign_path(set, i, true))
          continue;
       if (r->grow_from)
       {
@@ -9275,7 +9278,8 @@ static struct save_file *save_item_rec_file(const save_items_set_t *set,
 {
    struct save_item_file *r = &save_item_files.files[i];
    if (     !r->taken_up
-         || !save_items_frontend_owned(&set->items[i]))
+          || r->foreign_path_conflict
+          || !save_items_frontend_owned(&set->items[i]))
       return NULL;
    if (!r->file)
       r->file = save_file_at(set->items[i].path);
@@ -9519,9 +9523,16 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
    autosave_items_free(false);
 #endif
    if (     !task_save_files || !(is_sram_used || saves_off)
-         || (runloop_state_get_ptr()->save_load_hold & ~SAVE_LOAD_HOLD_FOREIGN))
+          || (runloop_state_get_ptr()->save_load_hold & ~SAVE_LOAD_HOLD_FOREIGN))
    {
-      /* A captured alias image is independent of the current save hold. */
+      /* Alias recovery does not use the primary save or its record. */
+      if (!save_items_state_get_ptr()->read_only)
+         for (i = 0; set && i < save_item_files.num; i++)
+            if (     save_item_files.files[i].taken_up
+                  && save_item_files.files[i].foreign_path_conflict
+                  && save_items_frontend_owned(&set->items[i])
+                  && (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
+               save_item_queue_foreign_recovery(set, i);
       for (i = 0; i < save_item_files.num_orphans; i++)
       {
          struct save_item_orphan *o = &save_item_files.orphans[i];

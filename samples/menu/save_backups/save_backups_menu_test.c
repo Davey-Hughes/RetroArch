@@ -3725,6 +3725,8 @@ enum foreign_move_close
    FOREIGN_MOVE_AFTER_FILL,
    FOREIGN_MOVE_BEFORE_FILL,
    FOREIGN_MOVE_SAVE_BEFORE_FILL,
+   FOREIGN_MOVE_UNLOAD_AFTER_FILL,
+   FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM,
    FOREIGN_MOVE_WITHOUT_SRAM
 };
 
@@ -3736,7 +3738,9 @@ static void foreign_moved_source(const char *stem, bool linked, bool blob,
    unsigned char edited[FOREIGN_SAVE_SIZE + 8];
    const size_t size = blob ? FOREIGN_SAVE_SIZE : sizeof(edited);
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   bool unload_writes = close_mode == FOREIGN_MOVE_BEFORE_FILL
+   bool unload_after_fill = close_mode == FOREIGN_MOVE_UNLOAD_AFTER_FILL
+      || close_mode == FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM;
+   bool unload_writes = unload_after_fill || close_mode == FOREIGN_MOVE_BEFORE_FILL
       || close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL;
    bool recovered;
    foreign_setup(stem);
@@ -3770,13 +3774,35 @@ static void foreign_moved_source(const char *stem, bool linked, bool blob,
             save, INT64_MIN), __LINE__,
          "foreign: registration wrote recovery");
    save_items_state_get_ptr()->read_only = read_only;
-   if (close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL)
+   if (unload_after_fill)
+   {
+      uint64_t frames = runloop_st->core_frames;
+      iterate_once();
+      check(runloop_st->core_frames > frames, __LINE__,
+            "foreign: no normal frame ran before unload");
+#ifdef HAVE_THREADS
+      if (close_mode == FOREIGN_MOVE_UNLOAD_AFTER_FILL)
+      {
+         config_get_ptr()->uints.autosave_interval = 1;
+         command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+         check(runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE, __LINE__,
+               "foreign: autosave did not start after frame-start validation");
+         iterate_once();
+         config_get_ptr()->uints.autosave_interval = 2;
+         command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+         iterate_once();
+      }
+#endif
+   }
+   if (close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL || unload_after_fill)
    {
       bool sync = true;
       command_event(CMD_EVENT_SAVE_FILES, &sync);
       check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
-               save, INT64_MIN), __LINE__,
+                save, INT64_MIN), __LINE__,
             "foreign: pre-unload save took the unfinished cartridge image");
+      check(file_is(save, pattern, size), __LINE__,
+            "foreign: pre-unload save rewrote the rejected primary");
    }
    if (!unload_writes)
    {
@@ -3789,9 +3815,11 @@ static void foreign_moved_source(const char *stem, bool linked, bool blob,
                "foreign: frame-start fill wrote recovery");
    }
    save_items_state_get_ptr()->read_only = false;
-   if (close_mode == FOREIGN_MOVE_WITHOUT_SRAM)
+   if (     close_mode == FOREIGN_MOVE_WITHOUT_SRAM
+         || close_mode == FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM)
       runloop_st->flags &= ~RUNLOOP_FLAG_USE_SRAM;
    session_close();
+   config_get_ptr()->uints.autosave_interval = 0;
    check(file_is(key + 5, pattern, size) && file_is(save, pattern, size)
          && file_is(foreign.rom, "cart", 4), __LINE__,
          "foreign: the carried binding rewrote the newly attached ROM");
@@ -3853,12 +3881,28 @@ static void lane_foreign_moved_save_then_unload(void)
    printf("[%s] foreign_moved_save_then_unload\n", failures == before ? "ok" : "FAIL");
 }
 
+static void lane_foreign_moved_frame_then_unload(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingFrameUnload", true, false, false,
+         FOREIGN_MOVE_UNLOAD_AFTER_FILL);
+   printf("[%s] foreign_moved_frame_then_unload\n", failures == before ? "ok" : "FAIL");
+}
+
 static void lane_foreign_moved_no_sram_close(void)
 {
    unsigned before = failures;
    foreign_moved_source("MovingNoSram", true, false, false,
          FOREIGN_MOVE_WITHOUT_SRAM);
    printf("[%s] foreign_moved_no_sram_close\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_unload_no_sram(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingUnloadNoSram", true, false, false,
+         FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM);
+   printf("[%s] foreign_moved_unload_no_sram\n", failures == before ? "ok" : "FAIL");
 }
 
 #ifndef _WIN32
@@ -4682,7 +4726,9 @@ static const struct
    LANE(foreign_moved_read_only),
    LANE(foreign_moved_unload_writes),
    LANE(foreign_moved_save_then_unload),
+   LANE(foreign_moved_frame_then_unload),
    LANE(foreign_moved_no_sram_close),
+   LANE(foreign_moved_unload_no_sram),
 #ifndef _WIN32
    LANE(foreign_source_alias),
    LANE(foreign_dangling_source),
