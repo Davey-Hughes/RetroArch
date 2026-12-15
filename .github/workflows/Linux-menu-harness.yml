@@ -85,7 +85,10 @@ on:
       - 'save.c'
       - 'save_items.c'
       - 'save_items.h'
+      - 'save_items_scope.c'
+      - 'save_items_scope.h'
       - 'samples/runloop/save_items/**'
+      - 'samples/runloop/save_ordering/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -159,7 +162,10 @@ on:
       - 'save.c'
       - 'save_items.c'
       - 'save_items.h'
+      - 'save_items_scope.c'
+      - 'save_items_scope.h'
       - 'samples/runloop/save_items/**'
+      - 'samples/runloop/save_ordering/**'
       - 'setting_list.h'
       - 'gfx/video_defines.h'
       - '.github/workflows/Linux-menu-harness.yml'
@@ -929,6 +935,8 @@ jobs:
           make -C samples/runloop/save_items clean
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/save_items SANITIZER=address,undefined check
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_items SANITIZER=address,undefined check-no-compression
           make -C samples/runloop/save_items clean
 
       - name: Build and run save_backups_menu_test

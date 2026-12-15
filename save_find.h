@@ -28,6 +28,32 @@ struct content_lend;
 struct playlist_entry;
 struct string_list;
 
+enum save_scope_facts
+{
+   SAVE_SCOPE_UNCHECKED = 0,
+   SAVE_SCOPE_CHECKING,
+   SAVE_SCOPE_UNCERTAIN,
+   SAVE_SCOPE_DISTINCT,
+   SAVE_SCOPE_ALIAS
+};
+
+struct save_scope_probe
+{
+   struct string_list *paths;
+   char *from;
+   char *path;
+   char *resolved;
+   size_t next;
+   unsigned registration;
+   unsigned facts;
+   bool redirected;
+};
+
+/* The caller owns the input until it is queued. */
+bool task_push_save_scope_probe(struct save_scope_probe *probe);
+bool save_scope_probe_step(struct save_scope_probe *probe);
+void save_scope_probe_free(struct save_scope_probe *probe);
+
 enum save_found_flags
 {
    SAVE_FOUND_LIKELY   = (1 << 0), /* the core's size; its record, if any, names this system */
@@ -37,8 +63,9 @@ enum save_found_flags
    SAVE_FOUND_COPIED   = (1 << 4), /* the auto-copy's source */
    SAVE_FOUND_STAND_IN = (1 << 5), /* C3: elsewhere under a temporary save folder:
                                     * offered only; its file is not copied */
-   SAVE_FOUND_SEARCHED = (1 << 6)  /* in a folder the user picked:
+   SAVE_FOUND_SEARCHED = (1 << 6), /* in a folder the user picked:
                                     * offered only */
+   SAVE_FOUND_FOREIGN  = (1 << 7)
 };
 
 struct save_found
@@ -127,6 +154,9 @@ bool save_find_row_of(const char *path, char *expected, size_t len,
       unsigned *flags);
 /* The file a Use This Save takes: the row's first OK */
 void save_find_use_select(const char *path);
+/* Stable until the offer disappears; zero denotes an ordinary host row. */
+size_t save_find_offer_token(size_t row);
+void save_find_use_select_entry(const char *path, size_t token);
 /* CMD_EVENT_SAVE_USE. False, with one notice, when refused */
 bool save_find_use(void);
 /* Use This Save could relaunch the content: there is some, and it is
@@ -294,6 +324,51 @@ void save_find_listing_add(struct save_find_input *in, const char *dir,
 bool task_push_save_find(struct save_find_input *in);
 /* Returns a lend it still holds */
 void save_find_input_free(struct save_find_input *in);
+
+/* Files and folders use the registry's ordinary exact-name checks.
+ * Protected owners also bar exact names during worker validation. */
+enum save_find_foreign_owner
+{
+   SAVE_FOREIGN_OWNER_LEGACY = 0,
+   SAVE_FOREIGN_OWNER_FILE,
+   SAVE_FOREIGN_OWNER_FOLDER,
+   SAVE_FOREIGN_OWNER_PROTECTED,
+   SAVE_FOREIGN_OWNER_SOURCE
+};
+
+/* Main-thread snapshot. The task owns every string. */
+struct save_foreign_find_item
+{
+   char *item_id;
+   char *foreign_rom;
+   char *stem;
+   char *ext;
+   char **legacy_exts;
+   size_t num_legacy_exts;
+   char *canonical_path;
+   char *canonical_record;
+   char *foreign_content_dir_name;
+   char *foreign_dir;
+   unsigned item_idx;
+};
+
+struct save_foreign_find_input
+{
+   struct save_foreign_find_item *items;
+   size_t num_items;
+   char *save_root;
+   unsigned registrations;
+   unsigned gen;
+   bool initial_load;
+   bool read_only;
+   bool offer_only;
+};
+
+/* Takes @in even on failure. Main thread. */
+bool task_push_save_foreign_find(struct save_foreign_find_input *in);
+void save_find_foreign_input_free(struct save_foreign_find_input *in);
+void save_find_foreign_cancel(void);
+void save_find_foreign_prune(void);
 
 RETRO_END_DECLS
 

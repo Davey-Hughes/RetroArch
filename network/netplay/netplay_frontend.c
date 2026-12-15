@@ -58,6 +58,7 @@
 #include "../../file_path_special.h"
 #include "../../paths.h"
 #include "../../retroarch.h"
+#include "../../save_items_scope.h"
 #include "../../version.h"
 #include "../../verbosity.h"
 
@@ -9625,6 +9626,8 @@ bool init_netplay_deferred(const char *server, unsigned port, const char *mitm_s
       net_st->flags &= ~NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED;
       return false;
    }
+   if (!(net_st->flags & NET_DRIVER_ST_FLAG_NETPLAY_ENABLED))
+      return false;
 
    strlcpy(net_st->server_address_deferred, server,
       sizeof(net_st->server_address_deferred));
@@ -11028,7 +11031,7 @@ bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
    switch (state)
    {
       case RARCH_NETPLAY_CTL_ENABLE_SERVER:
-         if (netplay)
+         if (netplay || save_items_scope_busy())
          {
             ret = false;
             break;
@@ -11038,7 +11041,7 @@ bool netplay_driver_ctl(enum rarch_netplay_ctl_state state, void *data)
          break;
 
       case RARCH_NETPLAY_CTL_ENABLE_CLIENT:
-         if (netplay)
+         if (netplay || save_items_scope_busy())
          {
             ret               = false;
             break;

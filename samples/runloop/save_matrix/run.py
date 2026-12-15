@@ -760,7 +760,7 @@ def run_row(args, base, wine_prefix, name, tags, case):
     else:
         marker = 'shutdown' if method == 'close' else 'kill'
         stop_line = require_marker(log, f'[smc] {marker} frame {point}')
-    require_marker(log, '[smc] features 0x0000000000000010')
+    require_marker(log, '[smc] features 0x000000000000001f')
     root = ('Z:' if wine_prefix else '') + run.dir.as_posix()
     previous = -1
     for marker in case.initial_log:
@@ -818,7 +818,7 @@ def run_row(args, base, wine_prefix, name, tags, case):
         raise ValueError(f'restart: frontend exited {status}')
     if case.protect_content and run.content.read_bytes() != content:
         raise ValueError(f'restart: content fixture changed: {run.content}')
-    require_marker(restart_log, '[smc] features 0x0000000000000010')
+    require_marker(restart_log, '[smc] features 0x000000000000001f')
     shutdown = require_marker(restart_log, '[smc] shutdown frame 2')
     check_loads(case, restart_log, shutdown, root)
     for expected in case.restart_log:
@@ -873,7 +873,7 @@ def run_unload_cut(args, base, wine_prefix, name, tags, case):
         path = run.dir / primary.path
         record_path = run.dir / record
         held = None
-        markers = ['[smc] features 0x0000000000000010',
+        markers = ['[smc] features 0x000000000000001f',
                    *(marker.replace('{root}', root) for marker in case.initial_log),
                    inspect, UNLOAD_HELD]
 
@@ -913,7 +913,7 @@ def run_unload_cut(args, base, wine_prefix, name, tags, case):
                              read_only=True)
         if status or '[ERROR]' in log or run.content.read_bytes() != content:
             raise ValueError(f'{phase}: read-only restart failed or modified content')
-        require_marker(log, '[smc] features 0x0000000000000010')
+        require_marker(log, '[smc] features 0x000000000000001f')
         shutdown = require_marker(log, '[smc] shutdown frame 2')
         check_loads(restart, log, shutdown, root)
         check_images(run, images, case.seed, wine_prefix, record=record)
@@ -949,7 +949,7 @@ def run_blob_capture_cut(args, base, wine_prefix, name, case):
         raise ValueError('BLOB capture cut needs one primary and generations 1 and 2')
     item = primary.item
     record = PurePosixPath('saves/backups/records', primary.path.name + '.json')
-    feature = '[smc] features 0x0000000000000010'
+    feature = '[smc] features 0x000000000000001f'
     write = f'[smc] write {item} gen 2 frame 3'
     image = captured.bytes(case.seed)
     witness = f'[smc] blob_save captured {item} {len(image)} {fnv1a(image):08x}'
@@ -1079,7 +1079,7 @@ def run_legacy_load_cut(args, base, wine_prefix, name, case):
         path.write_bytes(data)
         content = run.content.read_bytes()
         frozen = callback_artifacts(run, case, legacy, wine_prefix)
-        prefix = ('[smc] features 0x0000000000000010', '[smc] register same - -> ok',
+        prefix = ('[smc] features 0x000000000000001f', '[smc] register same - -> ok',
                   f'[smc] path {item} {root}/system/primary.bin',
                   '[smc] callback legacy_load item 0 index 1', witness)
         converted = (f'[SRAM] Converted "{root}/{legacy.path}" to '
@@ -1150,7 +1150,7 @@ def run_chain(args, base, name, case):
     status, log = launch(args.retroarch, args.core, run, None, 'initial')
     if status:
         raise ValueError(f'initial: frontend exited {status}')
-    require_marker(log, '[smc] features 0x0000000000000010')
+    require_marker(log, '[smc] features 0x000000000000001f')
     require_marker(log, f'[smc] shutdown frame {case.stop[1]}')
     check_images(run, case.images, case.seed, record=record)
     source = case.restart()[:-1]
@@ -1175,7 +1175,7 @@ def run_chain(args, base, name, case):
                                  cut_marker=marker, landed=landed, script=step)
             if status != -signal.SIGKILL or '[smc] shutdown frame ' in log:
                 raise ValueError(f'expected SIGKILL before shutdown, got {status}')
-            require_marker(log, '[smc] features 0x0000000000000010')
+            require_marker(log, '[smc] features 0x000000000000001f')
             first_write = require_marker(
                 log, f'[smc] write {primary.item} gen {primary.generation + 1} frame 3')
             if require_marker(log, write_marker) >= require_marker(log, marker):
@@ -1200,7 +1200,7 @@ def run_chain(args, base, name, case):
                                  script=script)
             if status:
                 raise ValueError(f'restart: frontend exited {status}')
-            require_marker(log, '[smc] features 0x0000000000000010')
+            require_marker(log, '[smc] features 0x000000000000001f')
             shutdown = require_marker(log, '[smc] shutdown frame 2')
             check_loads(replace(case, images=disk,
                                 loads={primary.item: (str(primary.generation), primary.path)}),
@@ -1313,7 +1313,7 @@ def run_live_undo(args, base, name, case, primary, undo, temp):
     primary_file = run.dir / primary.path
     record = PurePosixPath('saves/backups/records') / (primary.path.name + '.json')
     record_file = run.dir / record
-    feature = '[smc] features 0x0000000000000010'
+    feature = '[smc] features 0x000000000000001f'
     disk = {primary.path: primary}
     content = run.content.read_bytes()
     status, log = launch(args.retroarch, args.core, run, None, 'bootstrap')
@@ -1442,7 +1442,7 @@ def run_native_sharing(args, base, name, case):
     primary_file = (run.dir / primary.path).resolve()
     record = PurePosixPath('saves/backups/records') / (primary.path.name + '.json')
     content = run.content.read_bytes()
-    feature = '[smc] features 0x0000000000000010'
+    feature = '[smc] features 0x000000000000001f'
     status, log = launch(args.retroarch, args.core, run, None, 'bootstrap', file_log=True)
     if status:
         raise ValueError(f'bootstrap: frontend exited {status}')

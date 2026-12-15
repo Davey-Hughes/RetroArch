@@ -100,6 +100,13 @@
 
 #define CMD_BUF_SIZE 4096
 
+static bool command_undo_load_in_push = false;
+static bool command_undo_load_fired   = false;
+static bool command_undo_load_err     = false;
+static bool command_ram_load_in_push  = false;
+static bool command_ram_load_fired    = false;
+static bool command_ram_load_err      = false;
+
 /* Replies with a failure and why, and marks the reply as one: a line
  * client reads the text, a structured one is told outright. The text
  * opens with @name and ERROR, as a deferred reply's does. */
@@ -183,6 +190,47 @@ static void command_post_state_loaded(void)
       gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
    }
 #endif
+}
+
+static void command_load_from_ram_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   (void)task;
+   (void)task_data;
+   (void)user_data;
+   command_ram_load_fired = true;
+   command_ram_load_err   = (error != NULL);
+   if (!error && !command_ram_load_in_push)
+      command_post_state_loaded();
+}
+
+static void command_undo_load_done(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   (void)task;
+   (void)task_data;
+   (void)user_data;
+   command_undo_load_fired = true;
+   command_undo_load_err   = (error != NULL);
+   if (!error)
+   {
+#ifdef HAVE_NETWORKING
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
+#endif
+   }
+   if (!command_undo_load_in_push)
+   {
+      char msg[128];
+      msg[0] = '\0';
+      if (!error)
+         strlcpy(msg, msg_hash_to_str(MSG_UNDID_LOAD_STATE), sizeof(msg));
+      else if (snprintf(msg, sizeof(msg), "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         msg[0] = '\0';
+      runloop_msg_queue_push(msg, strlen(msg), 2, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      RARCH_LOG("[State] %s\n", msg);
+   }
 }
 
 #if defined(HAVE_COMMAND)
@@ -7042,22 +7090,41 @@ static size_t command_event_undo_save_state(char *s, size_t len)
 
 static size_t command_event_undo_load_state(char *s, size_t len)
 {
+   bool queued;
+   if (!s || !len)
+      return 0;
+   s[0] = '\0';
    if (content_undo_load_buf_is_empty())
    {
       enum msg_hash_enums msg = content_undo_save_disabled()
          ? MSG_CORE_DOES_NOT_SUPPORT_SAVESTATE_UNDO
          : MSG_NO_STATE_HAS_BEEN_LOADED_YET;
-      return strlcpy(s, msg_hash_to_str(msg), len);
+      strlcpy(s, msg_hash_to_str(msg), len);
+      return strlen(s);
    }
-   if (!content_undo_load_state())
-      return snprintf(s, len, "%s \"%s\".",
-            msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE),
-            "RAM");
-#ifdef HAVE_NETWORKING
-   netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
-#endif
-   return strlcpy(s,
-         msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
+   command_undo_load_fired   = false;
+   command_undo_load_err     = false;
+   command_undo_load_in_push = true;
+   queued = content_undo_load_state_notify(command_undo_load_done, NULL);
+   command_undo_load_in_push = false;
+   if (!queued)
+   {
+      if (snprintf(s, len, "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         s[0] = '\0';
+      return strlen(s);
+   }
+   if (!command_undo_load_fired)
+      return 0;
+   if (command_undo_load_err)
+   {
+      if (snprintf(s, len, "%s \"%s\".",
+               msg_hash_to_str(MSG_FAILED_TO_UNDO_LOAD_STATE), "RAM") < 0)
+         s[0] = '\0';
+      return strlen(s);
+   }
+   strlcpy(s, msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
+   return strlen(s);
 }
 
 bool command_event_resize_windowed_scale(settings_t *settings,
@@ -8214,23 +8281,37 @@ bool command_event_main_state(unsigned cmd)
             {
                bool res = false;
                if (cmd == CMD_EVENT_LOAD_STATE)
+               {
                   res = content_load_state_notify(state_path, false, false,
                         auto_slot ? command_event_auto_slot_done : NULL,
                         NULL);
-               else
-                  res = content_load_state_from_ram();
-
-               if (res)
-               {
-                  command_post_state_loaded();
-                  ret = true;
+                  if (res)
+                  {
+                     command_post_state_loaded();
+                     ret = true;
+                  }
+                  /* Turned away (the hold behind the state task in flight
+                   * is full) or not begun: said, rather than nothing */
+                  else
+                     _len = strlcpy(msg,
+                           msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
+                           sizeof(msg));
                }
-               /* Turned away (the hold behind the state task in flight
-                * is full) or not begun: said, rather than nothing */
-               else if (cmd == CMD_EVENT_LOAD_STATE)
-                  _len = strlcpy(msg,
-                        msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
-                        sizeof(msg));
+               else
+               {
+                  command_ram_load_fired   = false;
+                  command_ram_load_err     = false;
+                  command_ram_load_in_push = true;
+                  res = content_load_state_from_ram_notify(
+                        command_load_from_ram_done, NULL);
+                  command_ram_load_in_push = false;
+                  if (res)
+                  {
+                     if (command_ram_load_fired && !command_ram_load_err)
+                        command_post_state_loaded();
+                     ret = true;
+                  }
+               }
             }
             break;
         case CMD_EVENT_UNDO_LOAD_STATE:

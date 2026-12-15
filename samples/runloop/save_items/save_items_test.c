@@ -194,9 +194,12 @@ static void test_negotiate(void)
    assert(fi.storage_kinds == SAVE_ITEMS_STORAGE_KINDS);
    assert(fi.storage_kinds == 0x7f);
    assert(fi.item_flags == SAVE_ITEMS_ITEM_FLAGS);
-   assert(fi.item_flags == 0xfff);
+   assert(fi.item_flags == 0x1fff);
    assert(fi.features == SAVE_ITEMS_FEATURES);
-   assert(fi.features == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+   assert(fi.features == 0x1f);
+   assert(fi.features == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+         | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+         | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
    assert(fi.get_path && fi.notify);
 
    /* The frontend only clears bits. */
@@ -334,6 +337,8 @@ static void test_deep_copy(void)
       uint64_t newer_member;
    } wide[2];
    struct retro_save_interface iface;
+   struct retro_save_scope_option *option;
+   struct retro_save_scope_choice *choices;
    struct retro_save_segment *heap_segs;
    const char **legacy;
    char *id;
@@ -343,7 +348,18 @@ static void test_deep_copy(void)
 
    heap_segs = (struct retro_save_segment*)malloc(2 * sizeof(*heap_segs));
    legacy    = (const char**)malloc(3 * sizeof(*legacy));
-   assert(heap_segs && legacy);
+   option    = (struct retro_save_scope_option*)malloc(sizeof(*option));
+   choices   = (struct retro_save_scope_choice*)malloc(2 * sizeof(*choices));
+   assert(heap_segs && legacy && option && choices);
+   choices[0].value      = dup_str("per-game");
+   choices[0].key_scheme = dup_str("serial");
+   choices[0].scope      = RETRO_SAVE_SCOPE_GAME;
+   choices[1].value      = dup_str("disabled");
+   choices[1].key_scheme = NULL;
+   choices[1].scope      = RETRO_SAVE_SCOPE_NONE;
+   option->key           = dup_str("card_mode");
+   option->choices       = choices;
+   option->num_choices   = 2;
    heap_segs[0].data = wram;
    heap_segs[0].size = sizeof(wram);
    heap_segs[1].data = iram;
@@ -358,7 +374,9 @@ static void test_deep_copy(void)
    memset(wide, 0xa5, sizeof(wide));
    header_fill_item(&wide[0].item, heap_segs, 2);
    wide[0].item.flags       |= RETRO_SAVE_FLAG_EXACT_SIZE
-                             | RETRO_SAVE_FLAG_UNLOAD_WRITES;
+                             | RETRO_SAVE_FLAG_UNLOAD_WRITES
+                             | RETRO_SAVE_FLAG_SCOPE_OPTION;
+   wide[0].item.scope_option = option;
    wide[0].item.id           = id;
    wide[0].item.label        = label;
    wide[0].item.legacy_paths = legacy;
@@ -368,11 +386,20 @@ static void test_deep_copy(void)
    wide[1].item.root         = RETRO_SAVE_ROOT_SYSTEM_DIR;
    wide[1].item.path         = "clock.bin";
    wide[1].item.legacy_memory = RETRO_MEMORY_RTC;
+   wide[1].item.scope_option  = (const struct retro_save_scope_option*)
+         (uintptr_t)1;
    header_fill_interface(&iface, &wide[0].item, 2);
    iface.item_size   = sizeof(wide[0]);
    iface.legacy_load = test_legacy_load;
 
    assert(save_items_register(&iface, &p));
+   c = &cur()->items[0].item;
+   assert(c->scope_option && c->scope_option != option);
+   assert(c->scope_option->choices != choices);
+   assert(c->scope_option->key != option->key);
+   assert(c->scope_option->choices[0].value != choices[0].value);
+   assert(c->scope_option->choices[0].key_scheme != choices[0].key_scheme);
+   assert(!cur()->items[1].item.scope_option);
 
    /* Everything the core owned may go now; only segment data stays.
     * Scribbled first, so a shallow copy fails without ASan too. */
@@ -387,6 +414,17 @@ static void test_deep_copy(void)
    free(label);
    memset(heap_segs, 0, 2 * sizeof(*heap_segs));
    free(heap_segs);
+   memset((void*)option->key, 'X', strlen(option->key));
+   memset((void*)choices[0].value, 'X', strlen(choices[0].value));
+   memset((void*)choices[0].key_scheme, 'X', strlen(choices[0].key_scheme));
+   free((void*)option->key);
+   free((void*)choices[0].value);
+   free((void*)choices[0].key_scheme);
+   free((void*)choices[1].value);
+   memset(choices, 0, 2 * sizeof(*choices));
+   memset(option, 0, sizeof(*option));
+   free(choices);
+   free(option);
    memset(wide, 0, sizeof(wide));
 
    assert(cur()->num_items == 2);
@@ -425,12 +463,27 @@ static void test_deep_copy(void)
    assert(c->write_timing == RETRO_SAVE_WRITE_FRONTEND);
    assert(c->flags
          == (SAVE_ITEMS_ITEM_FLAGS & ~RETRO_SAVE_FLAG_CORE_ENCODES));
+   assert(!strcmp(c->scope_option->key, "card_mode"));
+   assert(c->scope_option->num_choices == 2);
+   assert(!strcmp(c->scope_option->choices[0].value, "per-game"));
+   assert(!strcmp(c->scope_option->choices[0].key_scheme, "serial"));
+   assert(c->scope_option->choices[0].scope == RETRO_SAVE_SCOPE_GAME);
+   assert(!strcmp(c->scope_option->choices[1].value, "disabled"));
+   assert(!c->scope_option->choices[1].key_scheme);
+   assert(c->scope_option->choices[1].scope == RETRO_SAVE_SCOPE_NONE);
 
    c = &cur()->items[1].item;
    assert(!strcmp(c->id, "rtc"));
    assert(c->legacy_memory == RETRO_MEMORY_RTC);
    assert(!strcmp(cur()->items[1].path, "/bios/clock.bin"));
 
+   wide[0].item = clean_item("wram");
+   iface_of(&iface, &wide[0].item, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].item.scope_option);
+   assert(!strcmp(prev()->items[0].item.scope_option->key, "card_mode"));
+   save_items_drop_previous();
+   assert(!prev());
    save_items_clear();
 }
 
@@ -721,13 +774,17 @@ static void test_legacy_load_feature(void)
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
-         == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+         == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+             | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
-         == RETRO_SAVE_FEATURE_LEGACY_LOAD);
+         == (RETRO_SAVE_FEATURE_LEGACY_LOAD
+             | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
+             | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
 
    /* Called only with the bit negotiated and the callback set. */
    items[0] = item_named("srm");
@@ -1317,7 +1374,7 @@ static void test_header(void)
    struct retro_save_icon icon;
    header_fill_entry(&entry, &icon);
    assert(entry.num_files == 1 && icon.frames == 1);
-   assert(header_sum_values() == 1035);
+   assert(header_sum_values() == 1084);
 }
 
 
@@ -3730,8 +3787,125 @@ static void test_item_min_size(void)
    assert(save_items_register(&iface, &p));
    assert(!strcmp(cur()->items[1].item.id, "y"));
    assert(cur()->items[1].item.num_segments == 2);
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option);
    iface.item_size = v1 - 1;
    expect_refused(&iface);
+   save_items_clear();
+}
+
+static void test_scope_older_core(void)
+{
+   struct retro_save_item items[2];
+   struct retro_save_item packed[2];
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   size_t partial = offsetof(struct retro_save_item, scope_option)
+      + sizeof(items[0].scope_option) - 1;
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = clean_item("x");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "y.sav");
+   items[0].scope_option = (const struct retro_save_scope_option*)(uintptr_t)1;
+   items[1].scope_option = items[0].scope_option;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   assert(fi.get_issues(&issues) == 0);
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option);
+
+   /* The option flag alone cannot make a partial pointer readable. */
+   items[1].flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;
+   memcpy(packed, &items[0], partial);
+   memcpy((unsigned char*)packed + partial, &items[1], partial);
+   iface.items     = packed;
+   iface.item_size = partial;
+   assert(save_items_register(&iface, &p));
+   assert(!strcmp(cur()->items[1].item.id, "y"));
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option && !cur()->items[1].left_out);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].item == 1);
+   assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE_OPTION);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+   save_items_clear();
+}
+
+static void test_scope_malformed(void)
+{
+   static const struct retro_save_scope_choice choices[] = {
+      { NULL, "title", RETRO_SAVE_SCOPE_GAME },
+      { "game", "serial", RETRO_SAVE_SCOPE_GAME },
+      { "game", NULL, RETRO_SAVE_SCOPE_NONE },
+      { "future", "future scheme", 99 },
+      { "disabled", NULL, RETRO_SAVE_SCOPE_NONE }
+   };
+   static const struct retro_save_scope_option options[] = {
+      { NULL, choices, 5 },
+      { "", choices, 5 },
+      { "card", NULL, 5 },
+      { "card", choices, 0 },
+      { "card", choices, RETRO_NUM_CORE_OPTION_VALUES_MAX + 1 },
+      { "card", choices, 1 },
+      { "card", choices, 5 }
+   };
+   unsigned i;
+   const struct retro_save_scope_option *opt;
+   const struct retro_save_issue *issues;
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct retro_save_frontend_interface secondary;
+   struct retro_save_item item = clean_item("x");
+   struct save_items_paths p = plain_paths();
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   header_fill_frontend(&secondary);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_get_frontend_interface(&secondary,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   item.flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;
+   iface_of(&iface, &item, 1);
+   for (i = 0; i <= ARRAY_SIZE(options); i++)
+   {
+      item.scope_option = i ? &options[i - 1] : NULL;
+      assert(save_items_register(&iface, &p));
+      assert(!cur()->items[0].left_out);
+      assert(fi.get_issues(&issues) == 1);
+      assert(issues[0].item == 0);
+      assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE_OPTION);
+      assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+      assert(strstr(issues[0].text, "scope_option ="));
+      if (i < ARRAY_SIZE(options))
+         assert(!cur()->items[0].item.scope_option);
+      assert(save_items_check(&iface, p.core));
+      assert(secondary.get_issues(&issues) == 0 && !issues);
+   }
+
+   opt = cur()->items[0].item.scope_option;
+   assert(opt && opt->num_choices == 3);
+   assert(!strcmp(opt->choices[0].value, "game"));
+   assert(!strcmp(opt->choices[0].key_scheme, "serial"));
+   assert(opt->choices[0].scope == RETRO_SAVE_SCOPE_GAME);
+   assert(!strcmp(opt->choices[1].value, "future"));
+   assert(!strcmp(opt->choices[1].key_scheme, "future scheme"));
+   assert(opt->choices[1].scope == 99);
+   assert(!strcmp(opt->choices[2].value, "disabled"));
+   assert(opt->choices[2].scope == RETRO_SAVE_SCOPE_NONE);
+
+   item.flags = 0;
+   item.scope = RETRO_SAVE_SCOPE_NONE;
+   assert(save_items_register(&iface, &p));
+   assert(cur()->items[0].item.scope == RETRO_SAVE_SCOPE_UNKNOWN);
+   assert(!cur()->items[0].item.scope_option);
+   assert(fi.get_issues(&issues) == 2);
+   assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE);
    save_items_clear();
 }
 
@@ -3816,6 +3990,2596 @@ static void test_legacy_case(void)
    save_items_clear();
 }
 
+static unsigned req_calls;
+static unsigned req_last_item;
+static unsigned req_last_op;
+static unsigned req_next_result;
+static bool req_call_can_register;
+static bool req_can_register_ret;
+
+static unsigned res_calls;
+static unsigned res_last_item;
+static unsigned res_last_op;
+static unsigned res_next_result;
+static bool res_call_can_register;
+static bool res_can_register_ret;
+
+static unsigned done_calls;
+static char done_last_id[64];
+static unsigned done_last_op;
+static unsigned done_last_result;
+static void *done_last_user;
+static unsigned done_saw_requests;
+static bool done_do_chain;
+static unsigned done_chain_item;
+static unsigned done_chain_op;
+static bool done_do_clear;
+static bool done_do_drop_previous;
+static bool req_do_clear;
+static bool done_do_rereg_and_clear;
+
+static unsigned RETRO_CALLCONV mock_request(unsigned item, unsigned op)
+{
+   req_calls++;
+   req_last_item = item;
+   req_last_op   = op;
+   if (req_call_can_register)
+   {
+      req_call_can_register = false;
+      req_can_register_ret  = save_items_can_register();
+   }
+   if (req_do_clear)
+   {
+      req_do_clear = false;
+      save_items_clear();
+   }
+   return req_next_result;
+}
+
+static unsigned RETRO_CALLCONV mock_get_result(unsigned item, unsigned op)
+{
+   res_calls++;
+   res_last_item = item;
+   res_last_op   = op;
+   if (res_call_can_register)
+   {
+      res_call_can_register = false;
+      res_can_register_ret  = save_items_can_register();
+   }
+   return res_next_result;
+}
+
+static void reset_request_mocks(void)
+{
+   req_calls             = 0;
+   req_last_item         = SAVE_ITEMS_NONE;
+   req_last_op           = SAVE_ITEMS_NONE;
+   req_next_result       = RETRO_SAVE_RESULT_DONE;
+   req_call_can_register = false;
+   req_can_register_ret  = true;
+   res_calls             = 0;
+   res_last_item         = SAVE_ITEMS_NONE;
+   res_last_op           = SAVE_ITEMS_NONE;
+   res_next_result       = RETRO_SAVE_RESULT_PENDING;
+   res_call_can_register = false;
+   res_can_register_ret  = true;
+   done_calls            = 0;
+   done_last_id[0]       = '\0';
+   done_last_op          = SAVE_ITEMS_NONE;
+   done_last_result      = SAVE_ITEMS_NONE;
+   done_last_user        = NULL;
+   done_saw_requests     = 999;
+   done_do_chain         = false;
+   done_chain_item       = 0;
+   done_chain_op         = RETRO_SAVE_OP_FLUSH;
+   done_do_clear         = false;
+   done_do_drop_previous = false;
+   req_do_clear          = false;
+   done_do_rereg_and_clear = false;
+}
+
+static void req_done_cb(const char *id, unsigned op, unsigned result,
+      void *user)
+{
+   done_calls++;
+   strlcpy(done_last_id, id ? id : "", sizeof(done_last_id));
+   done_last_op      = op;
+   done_last_result  = result;
+   done_last_user    = user;
+   done_saw_requests = save_items_state_get_ptr()->requests;
+   if (done_do_chain)
+   {
+      done_do_chain = false;
+      assert(save_items_request(done_chain_item, done_chain_op,
+            req_done_cb, user) == RETRO_SAVE_RESULT_PENDING);
+   }
+   if (done_do_drop_previous)
+   {
+      done_do_drop_previous = false;
+      save_items_drop_previous();
+   }
+   if (done_do_rereg_and_clear)
+   {
+      struct retro_save_interface iface;
+      struct retro_save_item item = clean_item("tmp_re");
+      struct save_items_paths p   = plain_paths();
+      done_do_rereg_and_clear = false;
+      item.path               = "tmp_re.srm";
+      item.legacy_memory      = RETRO_SAVE_NO_LEGACY_MEMORY;
+      iface_of(&iface, &item, 1);
+      save_items_register(&iface, &p);
+      save_items_clear();
+   }
+   if (done_do_clear)
+   {
+      done_do_clear = false;
+      save_items_clear();
+   }
+}
+
+static void test_requests(void)
+{
+   static const unsigned sync_results[] = {
+      RETRO_SAVE_RESULT_DONE,
+      RETRO_SAVE_RESULT_FAILED,
+      RETRO_SAVE_RESULT_REFUSED,
+      RETRO_SAVE_RESULT_UNSUPPORTED
+   };
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   const save_items_set_t *kept_set;
+   int marker1 = 1;
+   int marker2 = 2;
+   unsigned k;
+
+   save_items_clear();
+   reset_request_mocks();
+
+   /* Lookup & eligibility before negotiation. */
+   items[0]              = clean_item("a");
+   items[0].path         = "srm";
+   items[1]              = clean_item("b");
+   items[1].path         = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   items[2]              = clean_item("bad");
+   items[2].segments     = NULL;
+   iface_of(&iface, items, 3);
+   iface.request         = mock_request;
+   iface.get_result      = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   assert(save_items_find_id("a") == 0);
+   assert(save_items_find_id("b") == 1);
+   assert(save_items_find_id("bad") == SAVE_ITEMS_NONE);
+   assert(save_items_find_id("missing") == SAVE_ITEMS_NONE);
+   assert(save_items_find_id(NULL) == SAVE_ITEMS_NONE);
+
+   /* Without RETRO_SAVE_FEATURE_REQUESTS negotiated, requests are refused. */
+   header_fill_frontend(&fi);
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD;
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(!save_items_can_request(0));
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(req_calls == 0 && done_calls == 0);
+
+   /* Negotiate REQUESTS and EVENTS on primary. */
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_can_request(0));
+   assert(save_items_can_request(1));
+   assert(!save_items_can_request(2));
+   assert(!save_items_can_request(3));
+   assert(!save_items_can_request(SAVE_ITEMS_NONE));
+   assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* Synchronous results return directly without calling done. */
+   for (k = 0; k < ARRAY_SIZE(sync_results); k++)
+   {
+      req_next_result = sync_results[k];
+      assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb,
+            &marker1) == sync_results[k]);
+      assert(req_calls == k + 1);
+      assert(done_calls == 0);
+      assert(save_items_state_get_ptr()->requests == 0);
+      assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+      assert(save_items_can_request(0));
+   }
+
+   /* Pending request, duplicate refusal, polling, completion. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(req_calls == 1 && req_last_item == 0
+         && req_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[0].request_op == RETRO_SAVE_OP_FLUSH);
+   assert(!save_items_can_request(0));
+   assert(save_items_can_request(1));
+   assert(save_items_request(0, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(req_calls == 1);
+
+   /* Stays pending while get_result returns PENDING. */
+   res_next_result = RETRO_SAVE_RESULT_PENDING;
+   save_items_poll();
+   assert(res_calls == 1 && res_last_item == 0
+         && res_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(done_calls == 0 && save_items_state_get_ptr()->requests == 1);
+
+   /* Completes once on DONE, resets request_op = SAVE_ITEMS_NONE. */
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(res_calls == 2 && done_calls == 1);
+   assert(!strcmp(done_last_id, "a"));
+   assert(done_last_op == RETRO_SAVE_OP_FLUSH);
+   assert(done_last_result == RETRO_SAVE_RESULT_DONE);
+   assert(done_last_user == &marker1);
+   assert(done_saw_requests == 0);
+   assert(save_items_state_get_ptr()->requests == 0);
+   assert(cur()->items[0].request_op == SAVE_ITEMS_NONE);
+   assert(save_items_can_request(0));
+
+   /* O(1) early-out when requests == 0. */
+   save_items_poll();
+   assert(res_calls == 2);
+
+   /* Completes once on FAILED for RELOAD. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   res_next_result = RETRO_SAVE_RESULT_FAILED;
+   save_items_poll();
+   assert(done_calls == 1 && !strcmp(done_last_id, "b"));
+   assert(done_last_op == RETRO_SAVE_OP_RELOAD);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(done_last_user == &marker2);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* Review Focus #1: SET inside request() and get_result() is refused. */
+   reset_request_mocks();
+   kept_set              = cur();
+   req_next_result       = RETRO_SAVE_RESULT_PENDING;
+   req_call_can_register = true;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(!req_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "request()"));
+
+   res_next_result       = RETRO_SAVE_RESULT_DONE;
+   res_call_can_register = true;
+   save_items_poll();
+   assert(!res_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "get_result()"));
+   assert(done_calls == 1 && save_items_state_get_ptr()->requests == 0);
+
+   /* done() starting another request on the same item, and clearing state. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_chain   = true;
+   done_chain_item = 0;
+   done_chain_op   = RETRO_SAVE_OP_RELOAD;
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(done_calls == 1 && req_calls == 2);
+   assert(save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[0].request_op == RETRO_SAVE_OP_RELOAD);
+
+   done_do_clear   = true;
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(done_calls == 2 && done_saw_requests == 0);
+   assert(!cur() && save_items_state_get_ptr()->requests == 0);
+
+   /* request() clearing current and returning PENDING returns FAILED. */
+   reset_request_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_do_clear    = true;
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_FAILED);
+   assert(req_calls == 1 && save_items_state_get_ptr()->requests == 0);
+
+   save_items_clear();
+}
+
+static void test_requests_drop_and_clear(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p = plain_paths();
+   int marker1 = 1;
+   int marker2 = 2;
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* 1. Carry-over when item stays (even at a new index). */
+   reset_request_mocks();
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_state_get_ptr()->requests == 1);
+
+   items[0]               = clean_item("x");
+   items[0].path          = "eep";
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   items[1]               = clean_item("a");
+   items[1].path          = "srm";
+   iface_of(&iface, items, 2);
+   iface.request          = mock_request;
+   iface.get_result       = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 0 && save_items_state_get_ptr()->requests == 1);
+   assert(cur()->items[1].request_op == RETRO_SAVE_OP_FLUSH);
+   assert(!save_items_can_request(1));
+
+   res_next_result = RETRO_SAVE_RESULT_DONE;
+   save_items_poll();
+   assert(res_calls == 1 && res_last_item == 1 && done_calls == 1);
+   assert(!strcmp(done_last_id, "a")
+         && done_last_result == RETRO_SAVE_RESULT_DONE);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 2. Item leaves the set -> FAILED, requests decremented. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_op == RETRO_SAVE_OP_RELOAD);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(done_last_user == &marker1);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 3. Item becomes left_out -> FAILED, requests decremented. */
+   reset_request_mocks();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   items[0].segments = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[0].left_out);
+   assert(done_calls == 1 && !strcmp(done_last_id, "x"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 4. Kept item's new registration has get_result == NULL -> FAILED. */
+   reset_request_mocks();
+   items[0]         = clean_item("a");
+   items[0].path    = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   iface.request    = NULL;
+   iface.get_result = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 5. Refused SET -> FAILED (even if done() calls drop_previous()). */
+   reset_request_mocks();
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_drop_previous = true;
+   iface.items = NULL;
+   assert(!save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 5b. Refused SET where done() re-registers and clears keeps previous NULL. */
+   reset_request_mocks();
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   done_do_rereg_and_clear = true;
+   iface.items = NULL;
+   assert(!save_items_register(&iface, &p));
+   assert(!save_items_state_get_ptr()->previous);
+   assert(!save_items_state_get_ptr()->current);
+   assert(save_items_state_get_ptr()->requests == 0);
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* 6. Port move (different id at same path) -> FAILED for old id. */
+   reset_request_mocks();
+   items[0]      = clean_item("a");
+   items[0].path = "srm";
+   iface_of(&iface, items, 1);
+   iface.request    = mock_request;
+   iface.get_result = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   items[0]      = clean_item("a_moved");
+   items[0].path = "srm";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(done_calls == 1 && !strcmp(done_last_id, "a"));
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+
+   /* 7. save_items_clear() fails all pending requests. */
+   reset_request_mocks();
+   items[0]               = clean_item("a");
+   items[0].path          = "srm";
+   items[1]               = clean_item("b");
+   items[1].path          = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   iface_of(&iface, items, 2);
+   iface.request          = mock_request;
+   iface.get_result       = mock_get_result;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   req_next_result = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_request(0, RETRO_SAVE_OP_FLUSH, req_done_cb, &marker1)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_request(1, RETRO_SAVE_OP_RELOAD, req_done_cb, &marker2)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_state_get_ptr()->requests == 2);
+   save_items_clear();
+   assert(done_calls == 2 && done_saw_requests == 0);
+   assert(done_last_result == RETRO_SAVE_RESULT_FAILED);
+   assert(save_items_state_get_ptr()->requests == 0);
+}
+
+static void test_notify_events(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_frontend_interface fi_sec;
+   struct retro_save_frontend_interface fi_ro;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&fi_sec);
+   assert(save_items_get_frontend_interface(&fi_sec,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&fi_ro);
+   assert(save_items_get_frontend_interface(&fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(fi_sec.notify && fi_sec.notify != fi.notify);
+   assert(fi_ro.notify && fi_ro.notify != fi.notify);
+
+   items[0]          = clean_item("a");
+   items[0].path     = "srm";
+   items[1]          = clean_item("bad");
+   items[1].segments = NULL;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   /* Secondary & read-only instances never mark primary items changed. */
+   fi_sec.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   fi_ro.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(!save_items_is_changed(0));
+
+   /* ENTRIES_CHANGED does not set changed; left-out and out-of-range are ignored. */
+   fi.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 1);
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 99);
+   assert(!save_items_is_changed(0) && !save_items_is_changed(1));
+
+   /* Primary CONTENTS_CHANGED marks, carries over on matching re-register,
+    * drops when path changes, and clears cleanly. */
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(save_items_is_changed(0));
+   save_items_clear_changed(0);
+   assert(!save_items_is_changed(0));
+
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(save_items_is_changed(0));
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(save_items_is_changed(0));
+
+   items[0].path = "srm2";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!save_items_is_changed(0));
+
+   save_items_clear();
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   assert(!save_items_is_changed(0));
+}
+
+struct mock_redirect_log
+{
+   unsigned item;
+   char path[PATH_MAX_LENGTH];
+};
+
+static struct mock_redirect_log redir_calls_log[16];
+static unsigned redir_calls;
+static unsigned redir_next_result;
+static bool redir_refuse_item[16];
+static bool redir_fail_item[16];
+static bool redir_call_can_register;
+static bool redir_can_register_ret;
+
+static char redir_warned_labels[16][128];
+static unsigned redir_warned_calls;
+static void *redir_warned_last_user;
+
+static void reset_redirect_mocks(void)
+{
+   memset(redir_calls_log, 0, sizeof(redir_calls_log));
+   redir_calls             = 0;
+   redir_next_result       = RETRO_SAVE_RESULT_DONE;
+   memset(redir_refuse_item, 0, sizeof(redir_refuse_item));
+   memset(redir_fail_item, 0, sizeof(redir_fail_item));
+   redir_call_can_register = false;
+   redir_can_register_ret  = true;
+   memset(redir_warned_labels, 0, sizeof(redir_warned_labels));
+   redir_warned_calls      = 0;
+   redir_warned_last_user  = NULL;
+}
+
+static unsigned RETRO_CALLCONV mock_redirect(unsigned item, const char *path)
+{
+   if (redir_calls < ARRAY_SIZE(redir_calls_log))
+   {
+      redir_calls_log[redir_calls].item = item;
+      strlcpy(redir_calls_log[redir_calls].path, path ? path : "",
+            sizeof(redir_calls_log[redir_calls].path));
+   }
+   redir_calls++;
+   if (redir_call_can_register)
+      redir_can_register_ret = save_items_can_register();
+   if (item < ARRAY_SIZE(redir_refuse_item) && redir_refuse_item[item])
+      return RETRO_SAVE_RESULT_REFUSED;
+   if (item < ARRAY_SIZE(redir_fail_item) && redir_fail_item[item])
+      return RETRO_SAVE_RESULT_FAILED;
+   return redir_next_result;
+}
+
+static void redirect_warn_cb(const char *label, void *user)
+{
+   if (redir_warned_calls < ARRAY_SIZE(redir_warned_labels))
+      strlcpy(redir_warned_labels[redir_warned_calls], label ? label : "",
+            sizeof(redir_warned_labels[redir_warned_calls]));
+   redir_warned_calls++;
+   redir_warned_last_user = user;
+}
+
+static struct retro_save_item core_item(const char *id, const char *label,
+      unsigned storage, unsigned root, const char *path)
+{
+   struct retro_save_item it = clean_item(id);
+   it.label        = label;
+   it.storage      = storage;
+   it.root         = root;
+   it.path         = path;
+   it.segments     = NULL;
+   it.num_segments = 0;
+   return it;
+}
+
+static void test_redirect(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[10];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   const save_items_set_t *kept_set;
+   int marker1 = 1;
+   int marker2 = 2;
+
+   /* 1. Only non-left_out CORE_FILE/CORE_FOLDER under SYSTEM_DIR, CONTENT_DIR,
+    * and ABSOLUTE are redirected when @dir != NULL. */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   items[0] = core_item("sys_f", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   items[1] = core_item("cnt_d", "Content Dir", RETRO_SAVE_STORAGE_CORE_FOLDER,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "vmu");
+   items[2] = core_item("abs_f", "Abs File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/opt/shared/ini.cfg");
+   items[3] = core_item("sav_f", "Save Dir File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SAVE_DIR, "in_save.bin");
+   items[4] = clean_item("buf");
+   items[4].path = "srm";
+   items[5] = core_item("ext_f", NULL, RETRO_SAVE_STORAGE_EXTERNAL,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/ext/x.bin");
+   items[6] = core_item("nop_f", NULL, RETRO_SAVE_STORAGE_NOT_PERSISTED,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "tmp.bin");
+   items[7] = core_item("in_c", NULL, RETRO_SAVE_STORAGE_IN_CONTENT,
+         RETRO_SAVE_ROOT_CONTENT_FILE, NULL);
+   items[8] = core_item("bad_core", "Bad", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, NULL);
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[8].left_out);
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 3);
+   assert(redir_calls_log[0].item == 0
+         && !strcmp(redir_calls_log[0].path, "/saves/.netplay/card.bin"));
+   assert(redir_calls_log[1].item == 1
+         && !strcmp(redir_calls_log[1].path, "/saves/.netplay/vmu"));
+   assert(redir_calls_log[2].item == 2
+         && !strcmp(redir_calls_log[2].path, "/saves/.netplay/ini.cfg"));
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/vmu"));
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/ini.cfg"));
+   assert(!cur()->items[3].redirect && !cur()->items[4].redirect
+         && !cur()->items[5].redirect && !cur()->items[6].redirect
+         && !cur()->items[7].redirect && !cur()->items[8].redirect);
+   assert(redir_warned_calls == 0);
+   assert(!strcmp(save_items_state_get_ptr()->redirect_dir, "/saves/.netplay"));
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   /* 2. Carry-over on re-registration with same id & same path: not re-asked;
+    * newly added or moved items are redirected by save_items_redirect_new(). */
+   reset_redirect_mocks();
+   items[1].path = "vmu2";
+   items[9] = core_item("late_f", "Late File", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "late.sav");
+   iface_of(&iface, items, 10);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!cur()->items[1].redirect);
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/ini.cfg"));
+   save_items_redirect_new(redirect_warn_cb, &marker2);
+   assert(redir_calls == 2);
+   assert(redir_calls_log[0].item == 1
+         && !strcmp(redir_calls_log[0].path, "/saves/.netplay/vmu2"));
+   assert(redir_calls_log[1].item == 9
+         && !strcmp(redir_calls_log[1].path, "/saves/.netplay/late.sav"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/vmu2"));
+   assert(!strcmp(cur()->items[9].redirect, "/saves/.netplay/late.sav"));
+   assert(redir_warned_calls == 0);
+
+   /* 3. Review Focus #1: SET inside redirect() is refused and records finding. */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = core_item("sys_f", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   iface_of(&iface, items, 1);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   kept_set                = cur();
+   redir_call_can_register = true;
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(!redir_can_register_ret);
+   assert(cur() == kept_set);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_REFUSED);
+   assert(strstr(issues[0].text, "redirect()"));
+
+   /* 4. REFUSED, FAILED, and NULL redirect callback invoke cb once with
+    * label ? label : id, and do not re-warn on same id + path. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("id_refused", "Refused Card",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("id_failed", NULL,
+         RETRO_SAVE_STORAGE_CORE_FOLDER, RETRO_SAVE_ROOT_CONTENT_DIR, "bdir");
+   iface_of(&iface, items, 2);
+   iface.redirect     = mock_redirect;
+   redir_refuse_item[0] = true;
+   redir_fail_item[1]   = true;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 2);
+   assert(!cur()->items[0].redirect && !cur()->items[1].redirect);
+   assert(redir_warned_calls == 2);
+   assert(!strcmp(redir_warned_labels[0], "Refused Card"));
+   assert(!strcmp(redir_warned_labels[1], "id_failed"));
+   assert(redir_warned_last_user == &marker1);
+
+   /* Re-register same id + path: already warned once this session. */
+   reset_redirect_mocks();
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(redir_warned_calls == 0);
+
+   /* iface.redirect == NULL warns once for redirectable items only. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("sys_nil", "No Redirect",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("sav_nil", "In Save Dir",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, "b.bin");
+   iface_of(&iface, items, 2);
+   iface.redirect = NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker2);
+   assert(redir_warned_calls == 1);
+   assert(!strcmp(redir_warned_labels[0], "No Redirect"));
+   assert(redir_warned_last_user == &marker2);
+
+   /* 5. Part A11 (@dir == NULL, @saves_off == true): every non-left_out
+    * CORE_FILE/CORE_FOLDER including SAVE_DIR warns once, redirect not called. */
+   save_items_clear();
+   reset_redirect_mocks();
+   items[0] = core_item("sys_a11", "Sys A11",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "a.bin");
+   items[1] = core_item("sav_a11", "SaveDir A11",
+         RETRO_SAVE_STORAGE_CORE_FOLDER, RETRO_SAVE_ROOT_SAVE_DIR, "dir");
+   items[2] = core_item("bad_a11", "LeftOut A11",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, NULL);
+   items[3] = clean_item("buf_a11");
+   items[3].path = "srm";
+   iface_of(&iface, items, 4);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[2].left_out);
+   save_items_redirect_session(NULL, true, redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(save_items_state_get_ptr()->redirect_saves_off);
+   assert(redir_warned_calls == 2);
+   assert(!strcmp(redir_warned_labels[0], "Sys A11"));
+   assert(!strcmp(redir_warned_labels[1], "SaveDir A11"));
+
+   /* Late registration under saves_off warns on new item, not old ones. */
+   reset_redirect_mocks();
+   items[4] = core_item("late_a11", NULL,
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, "c.bin");
+   iface_of(&iface, items, 5);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker2);
+   assert(redir_calls == 0);
+   assert(redir_warned_calls == 1);
+   assert(!strcmp(redir_warned_labels[0], "late_a11"));
+
+   /* 6. Read-only instance never calls redirect (libretro.h:4082-4083). */
+   save_items_clear();
+   reset_redirect_mocks();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = core_item("ro_sys", "RO Sys",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   iface_of(&iface, items, 1);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(redir_calls == 0);
+   assert(!cur()->items[0].redirect);
+   assert(redir_warned_calls == 0);
+
+   /* 7. Clearing redirect state via session(NULL, false) and save_items_clear(). */
+   save_items_clear();
+   reset_redirect_mocks();
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   assert(save_items_state_get_ptr()->redirect_dir != NULL);
+   save_items_redirect_session(NULL, false, NULL, NULL);
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker1);
+   save_items_clear();
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+
+   save_items_redirect_session(NULL, true, redirect_warn_cb, &marker1);
+   save_items_clear();
+   assert(!save_items_state_get_ptr()->redirect_dir);
+   assert(!save_items_state_get_ptr()->redirect_saves_off);
+}
+
+static void test_redirect_basename_collision(void)
+{
+   struct retro_save_interface iface;
+   struct retro_save_item items[9];
+   struct save_items_paths p = plain_paths();
+   char long_src[NAME_MAX_LENGTH + 32];
+   char long_src2[NAME_MAX_LENGTH + 32];
+   int marker = 1;
+   size_t n;
+
+   save_items_clear();
+   reset_redirect_mocks();
+
+   /* Review Focus #4: distinct items sharing basename under @dir get
+    * unique destinations (<dir>/card.bin, <dir>/card-2.bin, etc.). */
+   items[0] = core_item("c1", "Card A", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirA/card.bin");
+   items[1] = core_item("c2", "Card B", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirB/card.bin");
+   items[2] = core_item("c3", "Card C", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "dirC/CARD.BIN");
+   items[3] = core_item("n1", "NVRAM A", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirA/nvram");
+   items[4] = core_item("n2", "NVRAM B", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirB/nvram");
+   items[5] = core_item("d1", "Trailing dot", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/abs.");
+   items[6] = core_item("d2", "Trailing space", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/abs ");
+   strcpy(long_src, "/tmp/");
+   memset(long_src + 5, 'a', NAME_MAX_LENGTH + 8);
+   strcpy(long_src + 5 + NAME_MAX_LENGTH + 8, ".bin");
+   strcpy(long_src2, "/opt/");
+   memcpy(long_src2 + 5, long_src + 5, NAME_MAX_LENGTH + 13);
+   items[7] = core_item("l1", "Long 1", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, long_src);
+   items[8] = core_item("l2", "Long 2", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_ABSOLUTE, long_src2);
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   save_items_redirect_session("/saves/.netplay", false,
+         redirect_warn_cb, &marker);
+   assert(redir_calls == 9);
+   assert(!strcmp(cur()->items[0].redirect, "/saves/.netplay/card.bin"));
+   assert(!strcmp(cur()->items[1].redirect, "/saves/.netplay/card-2.bin"));
+   assert(!strcmp(cur()->items[2].redirect, "/saves/.netplay/CARD-3.BIN"));
+   assert(!strcmp(cur()->items[3].redirect, "/saves/.netplay/nvram"));
+   assert(!strcmp(cur()->items[4].redirect, "/saves/.netplay/nvram-2"));
+   assert(cur()->items[5].redirect != NULL);
+   assert(cur()->items[6].redirect != NULL);
+   assert(strcmp(cur()->items[5].redirect, cur()->items[6].redirect) != 0);
+   n = strlen("/saves/.netplay/");
+   assert(cur()->items[5].redirect[strlen(cur()->items[5].redirect) - 1] != '.');
+   assert(cur()->items[6].redirect[strlen(cur()->items[6].redirect) - 1] != ' ');
+   assert(strlen(cur()->items[7].redirect + n) < NAME_MAX_LENGTH);
+   assert(strlen(cur()->items[8].redirect + n) < NAME_MAX_LENGTH);
+   assert(strcmp(cur()->items[7].redirect, cur()->items[8].redirect) != 0);
+   assert(redir_warned_calls == 0);
+
+   /* Late-registered colliding item avoids already-assigned redirects. */
+   reset_redirect_mocks();
+   items[8] = core_item("c4", "Card D", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "dirD/card.bin");
+   iface_of(&iface, items, 9);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_new(redirect_warn_cb, &marker);
+   assert(redir_calls == 1);
+   assert(!strcmp(cur()->items[8].redirect, "/saves/.netplay/card-4.bin"));
+
+   /* Windows backslash dir and backslash other->path collision check. */
+   save_items_clear();
+   reset_redirect_mocks();
+   p.savefile_dir = "C:\\saves\\snes\\.netplay";
+   items[0] = clean_item("win_buf");
+   items[0].root = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path = "C:\\saves\\snes\\.netplay\\card.bin";
+   items[1] = core_item("win_sav", "Save Dir", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SAVE_DIR, "save.bin");
+   items[2] = core_item("win_c1", "Sys Card", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "card.bin");
+   items[3] = core_item("win_c2", "Sys Save", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "sub/SAVE.BIN");
+   items[4] = core_item("win_ok", "Other", RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_CONTENT_DIR, "other.bin");
+   iface_of(&iface, items, 5);
+   iface.redirect = mock_redirect;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   save_items_redirect_session("C:\\saves\\snes\\.netplay", false,
+         redirect_warn_cb, &marker);
+   assert(redir_calls == 3);
+   assert(!cur()->items[0].redirect && !cur()->items[1].redirect);
+   assert(!strcmp(cur()->items[2].redirect,
+            "C:\\saves\\snes\\.netplay\\card-2.bin"));
+   assert(!strcmp(cur()->items[3].redirect,
+            "C:\\saves\\snes\\.netplay\\SAVE-2.BIN"));
+   assert(!strcmp(cur()->items[4].redirect,
+            "C:\\saves\\snes\\.netplay\\other.bin"));
+
+   /* Empty label falls back to item.id; tiny max_name (< 4) respects dst_len. */
+   {
+      char tight_dir[PATH_MAX_LENGTH];
+      size_t prefix_len = PATH_MAX_LENGTH - 4;
+      save_items_clear();
+      reset_redirect_mocks();
+      memset(tight_dir, 'x', prefix_len);
+      tight_dir[0]          = '/';
+      tight_dir[prefix_len] = '\0';
+      items[0] = core_item("empty_lbl", "", RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_ABSOLUTE, "/tmp/. a");
+      iface_of(&iface, items, 1);
+      iface.redirect    = mock_redirect;
+      redir_fail_item[0] = true;
+      assert(save_items_register(&iface, &p));
+      save_items_drop_previous();
+      save_items_redirect_session(tight_dir, false, redirect_warn_cb, &marker);
+      assert(redir_calls == 1);
+      assert(strlen(redir_calls_log[0].path) == prefix_len + 3);
+      assert(!strcmp(redir_calls_log[0].path + prefix_len, "/sa"));
+      assert(redir_warned_calls == 1);
+      assert(!strcmp(redir_warned_labels[0], "empty_lbl"));
+   }
+
+   save_items_clear();
+}
+
+static void test_compare(void)
+{
+   static const char *const valid_tags[] = {
+      "nes:wram",
+      "nes:wram+n163",
+      "desmume:dsv",
+      "psx:card",
+      "mupen64plus:srm",
+      "mame2003-plus:hi.v2"
+   };
+   static const char *const invalid_tags[] = {
+      NULL,
+      "",
+      "nes",
+      "nes:",
+      ":wram",
+      "nes:wram+",
+      "nes:+wram",
+      "nes:wram++n163",
+      "nes:wram:x",
+      "nes:w ram",
+      "nes/x:wram",
+      "nes:wram/../x"
+   };
+   static const char *const accepts[] = {
+      "psx:card",
+      "nes:wram",
+      "bad tag",
+      "nes",
+      NULL
+   };
+   static const char *const accepts_plus[] = {
+      "nes:wram+n163",
+      NULL
+   };
+   static const char *const acc_valid[] = {
+      "nes:wram",
+      NULL
+   };
+   static const char *const acc_mixed[] = {
+      "psx:card",
+      "bad tag",
+      NULL
+   };
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues = NULL;
+   unsigned i, n;
+   bool saw_fmt = false;
+   bool saw_acc = false;
+
+   for (i = 0; i < sizeof(valid_tags) / sizeof(valid_tags[0]); i++)
+      assert(save_items_tag_valid(valid_tags[i]));
+   for (i = 0; i < sizeof(invalid_tags) / sizeof(invalid_tags[0]); i++)
+      assert(!save_items_tag_valid(invalid_tags[i]));
+
+   /* Exact & versions. */
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram+n163", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 2, "vj:mt", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 0, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 2, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("vj:mt", 1, "vj:mt", 2, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+
+   /* Strict +<memory> prefix matches (both directions; versions ignored). */
+   assert(save_items_compare("nes:wram", 0, "nes:wram+n163", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram", 0, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram", 1, "nes:wram+n163", 2, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 2, "nes:wram", 1, NULL)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+
+   /* accepts[] exact, prefix (both directions), without to, skipping malformed. */
+   assert(save_items_compare("psx:card", 0, "pcsx:mcr", 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("psx:card", 0, NULL, 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram+n163", 0, "other:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:wram", 0, "other:sav", 0, accepts_plus)
+         == SAVE_ITEMS_COMPARE_VERIFIED);
+   assert(save_items_compare("nes:other", 0, "other:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+
+   /* Known mismatch. */
+   assert(save_items_compare("desmume:dsv", 0, "melonds:sav", 0, accepts)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+   assert(save_items_compare("nes:wram+n163", 0, "nes:wram+mmc5", 0, NULL)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+   assert(save_items_compare("nes:wram", 0, "nes:wram2", 0, NULL)
+         == SAVE_ITEMS_COMPARE_MISMATCH);
+
+   /* Unknown (missing or malformed tags never mismatch). */
+   assert(save_items_compare(NULL, 0, "nes:wram", 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("nes:wram", 0, NULL, 0, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("desmume:dsv", 0, NULL, 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("bad tag", 0, "bad tag", 0, accepts)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+   assert(save_items_compare("nes:wram", 0, "not a tag", 0, NULL)
+         == SAVE_ITEMS_COMPARE_UNKNOWN);
+
+   /* Registration stripping + structured get_issues findings. */
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   items[0]               = clean_item("a");
+   items[0].format        = "nes:wram+n163";
+   items[0].accepts       = acc_valid;
+   items[1]               = clean_item("b");
+   items[1].path          = "rtc";
+   items[1].legacy_memory = RETRO_MEMORY_RTC;
+   items[1].format        = "not a tag";
+   items[1].accepts       = acc_mixed;
+   iface_of(&iface, items, 2);
+
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!cur()->items[1].left_out);
+   assert(cur()->items[0].item.format
+         && !strcmp(cur()->items[0].item.format, "nes:wram+n163"));
+   assert(cur()->items[0].item.accepts && cur()->items[0].item.accepts[0]
+         && !strcmp(cur()->items[0].item.accepts[0], "nes:wram")
+         && !cur()->items[0].item.accepts[1]);
+   assert(!cur()->items[1].item.format);
+   assert(cur()->items[1].item.accepts && cur()->items[1].item.accepts[0]
+         && !strcmp(cur()->items[1].item.accepts[0], "psx:card")
+         && !cur()->items[1].item.accepts[1]);
+
+   n = fi.get_issues(&issues);
+   assert(n == 2);
+   for (i = 0; i < n; i++)
+   {
+      assert(issues[i].item == 1);
+      assert(issues[i].verdict == RETRO_SAVE_VERDICT_IGNORED);
+      if (issues[i].field == RETRO_SAVE_FIELD_FORMAT)
+         saw_fmt = true;
+      else if (issues[i].field == RETRO_SAVE_FIELD_ACCEPTS)
+         saw_acc = true;
+   }
+   assert(saw_fmt && saw_acc);
+
+   /* Give item 1 a valid format, then change it to a malformed tag and
+    * verify save_items_find_format_changes() sees NULL (no extra finding). */
+   items[1].format  = "nes:wram";
+   items[1].accepts = NULL;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(fi.get_issues(&issues) == 0);
+   assert(cur()->items[1].item.format
+         && !strcmp(cur()->items[1].item.format, "nes:wram"));
+
+   items[1].format = "bad tag";
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(cur()->items[1].prev == 1);
+   assert(!cur()->items[1].item.format);
+   n = fi.get_issues(&issues);
+   assert(n == 1);
+   assert(issues[0].item == 1);
+   assert(issues[0].field == RETRO_SAVE_FIELD_FORMAT);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+
+   save_items_clear();
+}
+
+/* Mock container & callbacks for test_entries(). */
+struct ent_wide_entry
+{
+   struct retro_save_entry e;
+   uint64_t later;
+};
+
+static struct ent_wide_entry ent_box[2];
+static const struct retro_save_entry *ent_list_ptr;
+static unsigned ent_box_count;
+static unsigned ent_list_calls;
+static unsigned ent_list_answer;
+static unsigned ent_icon_calls;
+static bool ent_icon_ok;
+static struct retro_save_icon ent_icon_val;
+static uint32_t ent_icon_pixels[4];
+static unsigned ent_remove_calls;
+static unsigned ent_remove_answer;
+static char ent_removed[16];
+static unsigned ent_begin_calls;
+static void *ent_begin_ret;
+static unsigned ent_begin_why;
+static bool ent_begin_custom;
+static unsigned ent_end_calls;
+static int ent_end_commit;
+static unsigned ent_end_answer;
+static unsigned ent_step_answer;
+static unsigned ent_stall_steps;
+static unsigned ent_export_count;
+static char ent_export_names[8][32];
+static const unsigned char *ent_export_data[8];
+static size_t ent_export_size[8];
+static size_t ent_export_chunk;
+static unsigned ent_import_files;
+static char ent_import_name[4][32];
+static unsigned char *ent_import_got[4];
+static size_t ent_import_cap[4];
+static size_t ent_import_len[4];
+static unsigned ent_import_answer;
+static unsigned ent_import_marks;
+static unsigned ent_import_end_pending;
+static unsigned ent_import_early_done;
+static unsigned ent_xop_file;
+static size_t ent_xop_off;
+static unsigned ent_xfer_calls;
+static char ent_xfer_id[32];
+static unsigned ent_xfer_kind;
+static unsigned ent_xfer_result;
+static unsigned ent_xfer_files;
+static char ent_xfer_name[8][32];
+static unsigned char *ent_xfer_data[8];
+static size_t ent_xfer_size[8];
+static struct retro_save_entry_interface ent_iface;
+static struct retro_save_item ent_items[3];
+static struct retro_save_frontend_interface ent_fi;
+static struct retro_save_frontend_interface ent_fi_sec;
+static struct retro_save_frontend_interface ent_fi_ro;
+static int ent_reenter_kind;
+static bool ent_reenter_saw;
+
+static void ent_check_reenter(int kind)
+{
+   if (ent_reenter_kind == kind)
+      ent_reenter_saw = save_items_can_register();
+}
+
+static unsigned RETRO_CALLCONV ent_list_cb(unsigned item,
+      const struct retro_save_entry **entries, unsigned *count)
+{
+   (void)item;
+   ent_list_calls++;
+   ent_check_reenter(1);
+   if (ent_list_answer != RETRO_SAVE_RESULT_DONE)
+      return ent_list_answer;
+   *entries = ent_list_ptr;
+   *count   = ent_box_count;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static bool RETRO_CALLCONV ent_icon_cb(unsigned item, const char *handle,
+      struct retro_save_icon *icon)
+{
+   (void)item;
+   (void)handle;
+   ent_icon_calls++;
+   ent_check_reenter(2);
+   *icon = ent_icon_val;
+   return ent_icon_ok;
+}
+
+static unsigned RETRO_CALLCONV ent_remove_cb(unsigned item,
+      const char *handle)
+{
+   (void)item;
+   ent_remove_calls++;
+   ent_check_reenter(3);
+   strlcpy(ent_removed, handle, sizeof(ent_removed));
+   return ent_remove_answer;
+}
+
+static void *RETRO_CALLCONV ent_export_begin_cb(unsigned item,
+      const char *handle, const char *format, unsigned *result)
+{
+   (void)item;
+   ent_begin_calls++;
+   ent_check_reenter(4);
+   if (ent_begin_custom)
+   {
+      *result = ent_begin_why;
+      return ent_begin_ret;
+   }
+   if (!strcmp(handle, "h0"))
+   {
+      *result = RETRO_SAVE_RESULT_PROTECTED;
+      return NULL;
+   }
+   if (!format || strcmp(format, "vms+vmi"))
+   {
+      *result = RETRO_SAVE_RESULT_UNSUPPORTED;
+      return NULL;
+   }
+   ent_xop_file = 0;
+   ent_xop_off  = 0;
+   return &ent_xop_file;
+}
+
+static bool RETRO_CALLCONV ent_export_file_cb(void *op, unsigned file,
+      char *name, size_t len)
+{
+   (void)op;
+   ent_check_reenter(5);
+   if (file >= ent_export_count)
+      return false;
+   if (file < 8)
+      strlcpy(name, ent_export_names[file], len);
+   else
+      snprintf(name, len, "f%u.bin", file);
+   ent_xop_file = file;
+   ent_xop_off  = 0;
+   return true;
+}
+
+static unsigned RETRO_CALLCONV ent_export_step_cb(void *op, void *buf,
+      size_t max_bytes, size_t *written)
+{
+   size_t total = ent_xop_file < 8 ? ent_export_size[ent_xop_file] : 0;
+   size_t n     = total - ent_xop_off;
+   (void)op;
+   ent_check_reenter(6);
+   *written = 0;
+   if (ent_stall_steps)
+   {
+      ent_stall_steps--;
+      return RETRO_SAVE_RESULT_PENDING;
+   }
+   if (ent_step_answer != RETRO_SAVE_RESULT_DONE)
+      return ent_step_answer;
+   if (n > ent_export_chunk)
+      n = ent_export_chunk;
+   if (n > max_bytes)
+      n = max_bytes;
+   if (n && ent_xop_file < 8 && ent_export_data[ent_xop_file])
+      memcpy(buf, ent_export_data[ent_xop_file] + ent_xop_off, n);
+   ent_xop_off += n;
+   *written     = n;
+   return ent_xop_off < total
+      ? RETRO_SAVE_RESULT_PENDING : RETRO_SAVE_RESULT_DONE;
+}
+
+static void *RETRO_CALLCONV ent_import_begin_cb(unsigned item,
+      const char *format, const char *name_hint, unsigned *result)
+{
+   unsigned i;
+   (void)item;
+   (void)format;
+   (void)name_hint;
+   ent_begin_calls++;
+   ent_check_reenter(7);
+   if (ent_begin_custom)
+   {
+      *result = ent_begin_why;
+      return ent_begin_ret;
+   }
+   ent_import_files = 0;
+   for (i = 0; i < 4; i++)
+      ent_import_len[i] = 0;
+   return &ent_xop_file;
+}
+
+static unsigned RETRO_CALLCONV ent_import_file_cb(void *op, unsigned file,
+      const char *name)
+{
+   (void)op;
+   ent_check_reenter(8);
+   if (file >= 4)
+      return RETRO_SAVE_RESULT_BAD_FORMAT;
+   strlcpy(ent_import_name[file], name, sizeof(ent_import_name[file]));
+   ent_xop_file = file;
+   ent_import_files++;
+   return RETRO_SAVE_RESULT_DONE;
+}
+
+static unsigned RETRO_CALLCONV ent_import_step_cb(void *op, const void *buf,
+      size_t len)
+{
+   (void)op;
+   ent_check_reenter(9);
+   if (!len)
+   {
+      ent_import_marks++;
+      if (ent_import_end_pending)
+      {
+         ent_import_end_pending--;
+         return RETRO_SAVE_RESULT_PENDING;
+      }
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (ent_import_early_done)
+   {
+      ent_import_early_done--;
+      return RETRO_SAVE_RESULT_DONE;
+   }
+   if (ent_import_len[ent_xop_file] + len > ent_import_cap[ent_xop_file])
+      return RETRO_SAVE_RESULT_NO_SPACE;
+   memcpy(ent_import_got[ent_xop_file] + ent_import_len[ent_xop_file],
+         buf, len);
+   ent_import_len[ent_xop_file] += len;
+   return ent_import_answer;
+}
+
+static unsigned RETRO_CALLCONV ent_transfer_end_cb(void *op, bool commit)
+{
+   (void)op;
+   ent_end_calls++;
+   ent_check_reenter(10);
+   ent_end_commit = commit;
+   return ent_end_answer;
+}
+
+static void ent_xfer_done(const char *id, unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files)
+{
+   unsigned i;
+   ent_xfer_calls++;
+   strlcpy(ent_xfer_id, id ? id : "", sizeof(ent_xfer_id));
+   ent_xfer_kind   = kind;
+   ent_xfer_result = result;
+   ent_xfer_files  = num_files;
+   for (i = 0; i < num_files && i < 8; i++)
+   {
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i] = NULL;
+      ent_xfer_size[i] = files[i].size;
+      strlcpy(ent_xfer_name[i], files[i].name, sizeof(ent_xfer_name[i]));
+      if (files[i].size)
+      {
+         ent_xfer_data[i] = (unsigned char*)malloc(files[i].size);
+         assert(ent_xfer_data[i]);
+         memcpy(ent_xfer_data[i], files[i].data, files[i].size);
+      }
+   }
+}
+
+static void ent_run_steps(void)
+{
+   unsigned n = 0;
+   while (save_items_transfer_step())
+      assert(++n < 10000);
+}
+
+static void ent_box_fill(void)
+{
+   memset(ent_box, 0, sizeof(ent_box));
+   ent_box[0].e.handle    = "h0";
+   ent_box[0].e.title     = "Alpha";
+   ent_box[0].e.kind      = RETRO_SAVE_ENTRY_KIND_SYSTEM;
+   ent_box[0].later       = 0xdeadbeef;
+   ent_box[1].e.handle    = "h1";
+   ent_box[1].e.title     = "Beta";
+   ent_box[1].e.game_id   = "serial:T-1234";
+   ent_box[1].e.mtime     = -1;
+   ent_box[1].e.kind      = RETRO_SAVE_ENTRY_KIND_MANUAL;
+   ent_box[1].e.num_files = 2;
+   ent_list_ptr           = &ent_box[0].e;
+   ent_box_count          = 2;
+}
+
+static void ent_register(bool with_entries)
+{
+   struct retro_save_interface iface;
+   struct save_items_paths p = plain_paths();
+   iface_of(&iface, ent_items, 3);
+   iface.entries = with_entries ? &ent_iface : NULL;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+}
+
+static void ent_start(bool negotiate)
+{
+   save_items_clear();
+   ent_box_fill();
+   header_fill_frontend(&ent_fi_sec);
+   assert(save_items_get_frontend_interface(&ent_fi_sec,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   header_fill_frontend(&ent_fi_ro);
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   /* Register primary last so save_items_st.read_only stays false. */
+   header_fill_frontend(&ent_fi);
+   if (!negotiate)
+      ent_fi.features = RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   ent_items[0]               = item_named("box");
+   ent_items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   ent_items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
+   ent_items[0].path          = "box.bin";
+   ent_items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   ent_items[1]               = clean_item("srm");
+   ent_items[2]               = clean_item("bad");
+   ent_items[2].segments      = NULL;
+
+   memset(&ent_iface, 0, sizeof(ent_iface));
+   ent_iface.interface_version = 1;
+   ent_iface.entry_size        = sizeof(struct ent_wide_entry);
+   ent_iface.list              = ent_list_cb;
+   ent_iface.get_icon          = ent_icon_cb;
+   ent_iface.export_begin      = ent_export_begin_cb;
+   ent_iface.export_file       = ent_export_file_cb;
+   ent_iface.export_step       = ent_export_step_cb;
+   ent_iface.import_begin      = ent_import_begin_cb;
+   ent_iface.import_file       = ent_import_file_cb;
+   ent_iface.import_step       = ent_import_step_cb;
+   ent_iface.transfer_end      = ent_transfer_end_cb;
+   ent_iface.remove            = ent_remove_cb;
+
+   ent_list_answer        = RETRO_SAVE_RESULT_DONE;
+   ent_icon_ok            = true;
+   ent_icon_val.pixels    = ent_icon_pixels;
+   ent_icon_val.width     = 2;
+   ent_icon_val.height    = 2;
+   ent_icon_val.frames    = 1;
+   ent_icon_val.frame_ms  = 0;
+   ent_remove_answer      = RETRO_SAVE_RESULT_DONE;
+   ent_begin_custom       = false;
+   ent_begin_ret          = NULL;
+   ent_begin_why          = RETRO_SAVE_RESULT_REFUSED;
+   ent_step_answer        = RETRO_SAVE_RESULT_DONE;
+   ent_import_answer      = RETRO_SAVE_RESULT_PENDING;
+   ent_end_answer         = RETRO_SAVE_RESULT_DONE;
+   ent_stall_steps        = 0;
+   ent_export_chunk       = SAVE_ITEMS_TRANSFER_CHUNK;
+   ent_export_count       = 2;
+   ent_import_marks       = 0;
+   ent_import_end_pending = 0;
+   ent_import_early_done  = 0;
+   ent_list_calls         = 0;
+   ent_icon_calls         = 0;
+   ent_remove_calls       = 0;
+   ent_begin_calls        = 0;
+   ent_end_calls          = 0;
+   ent_xfer_calls         = 0;
+   ent_reenter_kind       = 0;
+   ent_reenter_saw        = true;
+   ent_register(true);
+}
+
+static void expect_entry_issue(struct retro_save_interface *iface,
+      const struct retro_save_frontend_interface *fi,
+      const struct save_items_paths *p)
+{
+   const struct retro_save_issue *issues = NULL;
+   unsigned i, n;
+   bool saw = false;
+   assert(!save_items_register(iface, p));
+   save_items_drop_previous();
+   n = fi->get_issues(&issues);
+   assert(n >= 1);
+   for (i = 0; i < n; i++)
+      if (     issues[i].item == RETRO_SAVE_ISSUE_NO_ITEM
+            && issues[i].field == RETRO_SAVE_FIELD_ENTRIES
+            && issues[i].verdict == RETRO_SAVE_VERDICT_REFUSED)
+         saw = true;
+   assert(saw);
+}
+
+static void test_entries(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_entry_interface full;
+   struct retro_save_entry_interface e_if;
+   struct retro_save_item items[1];
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_entry *e = NULL;
+   struct retro_save_icon icon;
+   unsigned n = 0;
+   unsigned k;
+   unsigned char *packed;
+   size_t v1;
+   unsigned char *big_a;
+   unsigned char *big_b;
+   unsigned char *imp_buf0;
+   unsigned char *imp_buf1;
+   save_items_file_t imp_files[2];
+
+   /* 1. Negotiation & save_items_can_entries(). */
+   ent_start(false);
+   assert(!save_items_can_entries());
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(ent_list_calls == 0);
+   ent_start(true);
+   assert(save_items_can_entries());
+   ent_register(false);
+   assert(!save_items_can_entries());
+
+   /* 2. Validation findings in save_items_check_call() via fi.get_issues. */
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = item_named("srm");
+   iface_of(&iface, items, 1);
+   full          = *iface.entries;
+   iface.entries = &e_if;
+
+   e_if                   = full;
+   e_if.interface_version = 0;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if            = full;
+   e_if.entry_size = SAVE_ITEMS_ENTRY_MIN_SIZE - 1;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if            = full;
+   e_if.entry_size = SAVE_ITEMS_ENTRY_MAX_SIZE + 1;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if      = full;
+   e_if.list = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.export_file = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.export_step = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if              = full;
+   e_if.import_begin = NULL;
+   e_if.transfer_end = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.import_file = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if             = full;
+   e_if.import_step = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   e_if              = full;
+   e_if.export_begin = NULL;
+   e_if.transfer_end = NULL;
+   expect_entry_issue(&iface, &fi, &p);
+
+   /* Minimal interface with list alone succeeds. */
+   memset(&e_if, 0, sizeof(e_if));
+   e_if.interface_version = 1;
+   e_if.entry_size        = SAVE_ITEMS_ENTRY_MIN_SIZE;
+   e_if.list              = full.list;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+
+   /* 3. Packed v1 entry_size (ASan OOB guard). */
+   ent_start(true);
+   v1     = SAVE_ITEMS_ENTRY_MIN_SIZE;
+   packed = (unsigned char*)malloc(2 * v1);
+   assert(packed);
+   memset(packed, 0, 2 * v1);
+   memcpy(packed, &ent_box[0].e, v1);
+   memcpy(packed + v1, &ent_box[1].e, v1);
+   ent_iface.entry_size = v1;
+   ent_register(true);
+   ent_list_ptr = (const struct retro_save_entry*)packed;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(n == 2);
+   assert(!strcmp(e[0].handle, "h0") && e[0].handle != ent_box[0].e.handle);
+   assert(e[0].num_files == 1);
+   assert(!strcmp(e[1].handle, "h1") && !strcmp(e[1].title, "Beta"));
+   assert(!strcmp(e[1].game_id, "serial:T-1234") && !e[1].detail);
+   assert(e[1].num_files == 2);
+   free(packed);
+
+   /* 4. Listing, caching, PENDING, missing handle, MAX_ENTRIES,
+    *    ENTRIES_CHANGED, secondary/read-only notify, re-register carry, left_out. */
+   ent_start(true);
+   ent_list_answer = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_PENDING);
+   assert(!e && !n && !cur()->items[0].entries_valid);
+   ent_list_answer = RETRO_SAVE_RESULT_DONE;
+
+   ent_box[1].e.handle = NULL;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_FAILED);
+   ent_box[1].e.handle = "h1";
+
+   ent_box_count = SAVE_ITEMS_MAX_ENTRIES + 1;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_FAILED);
+   ent_box_count = 2;
+
+   ent_list_calls = 0;
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1 && n == 2 && cur()->items[0].entries_valid);
+   ent_box[1].e.title = "Gamma";
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1 && !strcmp(e[1].title, "Beta"));
+
+   /* Secondary and read-only notify do not invalidate primary cache. */
+   ent_fi_sec.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   ent_fi_ro.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   assert(cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 1);
+
+   /* Primary ENTRIES_CHANGED invalidates cache; left_out refused. */
+   ent_fi.notify(RETRO_SAVE_EVENT_ENTRIES_CHANGED, 0);
+   assert(!cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 2 && !strcmp(e[1].title, "Gamma"));
+
+   assert(cur()->items[2].left_out);
+   assert(save_items_entries_list(2, &e, &n) == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(!save_items_entry_icon(2, 0, &icon));
+   assert(save_items_entry_remove(2, 0) == RETRO_SAVE_RESULT_UNSUPPORTED);
+
+   /* Re-registration with iface.entries carries; without drops. */
+   ent_register(true);
+   assert(cur()->items[0].entries_valid);
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_list_calls == 2 && n == 2 && !strcmp(e[1].title, "Gamma"));
+   ent_register(false);
+   assert(!cur()->items[0].entries && !cur()->items[0].entries_valid);
+   assert(cur()->items[0].num_entries == 0);
+
+   /* 5. Icons & removal. */
+   ent_start(true);
+   assert(!save_items_entry_icon(0, 1, &icon) && ent_icon_calls == 0); /* stale list */
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+   ent_icon_ok = false;
+   assert(!save_items_entry_icon(0, 1, &icon) && !icon.pixels);
+   ent_icon_ok = true;
+   ent_icon_val.pixels = NULL;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.pixels = ent_icon_pixels;
+   ent_icon_val.width  = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.width  = 2;
+   ent_icon_val.height = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.height = 2;
+   ent_icon_val.frames = 0;
+   assert(!save_items_entry_icon(0, 1, &icon));
+   ent_icon_val.frames = 1;
+   assert(save_items_entry_icon(0, 1, &icon) && icon.pixels == ent_icon_pixels);
+   assert(ent_icon_calls == 6);
+
+   assert(save_items_entry_remove(0, 0) == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_remove_calls == 0);
+
+   /* Read-only instance refuses remove without asking core. */
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_remove_calls == 0);
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* Normal removal calls core and invalidates entries_valid without ENTRIES_CHANGED. */
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_DONE);
+   assert(ent_remove_calls == 1 && !strcmp(ent_removed, "h1"));
+   assert(!cur()->items[0].entries_valid);
+   assert(save_items_entry_remove(0, 1) == RETRO_SAVE_RESULT_REFUSED);
+   assert(!save_items_entry_icon(0, 1, &icon));
+   assert(ent_remove_calls == 1 && ent_icon_calls == 6);
+
+   /* 6. Export: refusals, multi-file >64 KiB + PENDING yield, transfer_end result,
+    *    filename sanitization, step error. */
+   ent_start(true);
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* stale list */
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED);
+   assert(save_items_export(2, 0, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED); /* left_out */
+   assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "bad", ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(save_items_export(0, 0, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PROTECTED);
+   ent_begin_custom = true;
+   ent_begin_ret    = NULL;
+   ent_begin_why    = RETRO_SAVE_RESULT_REFUSED;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   ent_begin_why    = RETRO_SAVE_RESULT_DONE;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_why    = RETRO_SAVE_RESULT_PENDING;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_custom = false;
+
+   /* Multi-file > 64 KiB export with a 0-byte PENDING stall. */
+   big_a = (unsigned char*)malloc(70000);
+   big_b = (unsigned char*)malloc(64);
+   assert(big_a && big_b);
+   for (k = 0; k < 70000; k++)
+      big_a[k] = (unsigned char)(k * 37u + 1u);
+   for (k = 0; k < 64; k++)
+      big_b[k] = (unsigned char)(0xa0u + k);
+   ent_export_count   = 2;
+   ent_export_data[0] = big_a;
+   ent_export_size[0] = 70000;
+   ent_export_data[1] = big_b;
+   ent_export_size[1] = 64;
+   strlcpy(ent_export_names[0], "sub/dir/slot.gci", sizeof(ent_export_names[0]));
+   strlcpy(ent_export_names[1], "bad:name*.gci", sizeof(ent_export_names[1]));
+   ent_export_chunk   = 40000;
+   ent_stall_steps    = 1;
+   ent_end_answer     = RETRO_SAVE_RESULT_DONE;
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* busy */
+   assert(ent_xfer_calls == 1);
+   ent_xfer_calls = 0;
+
+   /* Step 1 starts file 0, step 2 hits 0-byte stall and returns false to yield. */
+   assert(save_items_transfer_step());
+   assert(!save_items_transfer_step());
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && !strcmp(ent_xfer_id, "box"));
+   assert(ent_xfer_kind == SAVE_ITEMS_EXPORT);
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 2);
+   assert(ent_end_calls == 1 && ent_end_commit);
+   assert(!strcmp(ent_xfer_name[0], "slot.gci"));
+   assert(!strcmp(ent_xfer_name[1], "badname.gci"));
+   assert(ent_xfer_size[0] == 70000 && !memcmp(ent_xfer_data[0], big_a, 70000));
+   assert(ent_xfer_size[1] == 64 && !memcmp(ent_xfer_data[1], big_b, 64));
+
+   /* Filename sanitization fallback cases and transfer_end(true) answer propagation. */
+   ent_export_count   = 7;
+   for (k = 0; k < 7; k++)
+   {
+      ent_export_data[k] = big_b;
+      ent_export_size[k] = 4;
+   }
+   strlcpy(ent_export_names[0], "", sizeof(ent_export_names[0]));
+   strlcpy(ent_export_names[1], ".", sizeof(ent_export_names[1]));
+   strlcpy(ent_export_names[2], "..", sizeof(ent_export_names[2]));
+   strlcpy(ent_export_names[3], "slot.", sizeof(ent_export_names[3]));
+   strlcpy(ent_export_names[4], "slot ", sizeof(ent_export_names[4]));
+   strlcpy(ent_export_names[5], "sub\\dir\\", sizeof(ent_export_names[5]));
+   strlcpy(ent_export_names[6], "sub\\dir\\slot.gci", sizeof(ent_export_names[6]));
+   ent_end_answer = RETRO_SAVE_RESULT_FAILED;
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_xfer_files == 0 && ent_end_commit);
+
+   ent_end_answer = RETRO_SAVE_RESULT_DONE;
+   ent_xfer_calls = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE && ent_xfer_files == 7);
+   assert(!strcmp(ent_xfer_name[0], "0.bin"));
+   assert(!strcmp(ent_xfer_name[1], "1.bin"));
+   assert(!strcmp(ent_xfer_name[2], "2.bin"));
+   assert(!strcmp(ent_xfer_name[3], "3.bin"));
+   assert(!strcmp(ent_xfer_name[4], "4.bin"));
+   assert(!strcmp(ent_xfer_name[5], "5.bin"));
+   assert(!strcmp(ent_xfer_name[6], "slot.gci"));
+
+   /* Export step error calls transfer_end(op, false) and reports error. */
+   ent_export_count = 1;
+   ent_step_answer  = RETRO_SAVE_RESULT_PROTECTED;
+   ent_xfer_calls   = 0;
+   ent_end_calls    = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_PROTECTED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   ent_step_answer = RETRO_SAVE_RESULT_DONE;
+
+   /* SAVE_ITEMS_TRANSFER_MAX_FILES: 4096 files allowed, 4097th fails. */
+   ent_export_count   = SAVE_ITEMS_TRANSFER_MAX_FILES;
+   ent_export_data[0] = big_b;
+   ent_export_size[0] = 1;
+   strlcpy(ent_export_names[0], "f0.bin", sizeof(ent_export_names[0]));
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_DONE);
+   assert(ent_xfer_files == SAVE_ITEMS_TRANSFER_MAX_FILES);
+   assert(ent_end_calls == 1 && ent_end_commit);
+
+   ent_export_count   = SAVE_ITEMS_TRANSFER_MAX_FILES + 1;
+   ent_xfer_calls     = 0;
+   ent_end_calls      = 0;
+   assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   ent_export_count   = 2;
+
+   /* 7. Import: input validation, read_only, in_archive, begin refusals,
+    *    chunked + 0-byte + PENDING on len==0, early DONE -> BAD_FORMAT,
+    *    NAME_EXISTS / DONE propagation. */
+   ent_start(true);
+   imp_buf0 = (unsigned char*)malloc(70000);
+   imp_buf1 = (unsigned char*)malloc(70000);
+   assert(imp_buf0 && imp_buf1);
+   ent_import_got[0] = imp_buf0;
+   ent_import_cap[0] = 70000;
+   ent_import_got[1] = imp_buf1;
+   ent_import_cap[1] = 70000;
+
+   imp_files[0].name = (char*)"big.vms";
+   imp_files[0].data = big_a;
+   imp_files[0].size = 70000;
+   imp_files[1].name = (char*)"empty.vmi";
+   imp_files[1].data = NULL;
+   imp_files[1].size = 0;
+
+   /* read_only refuses import without asking core. */
+   assert(save_items_get_frontend_interface(&ent_fi_ro,
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_begin_calls == 0);
+   assert(save_items_get_frontend_interface(&ent_fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+
+   /* Bad file arguments refused without calling core. */
+   assert(save_items_import(2, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   assert(save_items_import(0, "vms+vmi", "Copy", NULL, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 0, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].name = (char*)"";
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].name = (char*)"empty.vmi";
+   imp_files[1].size = 4;
+   imp_files[1].data = NULL;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   imp_files[1].size = 0;
+   assert(ent_begin_calls == 0);
+
+   /* import_begin refusal reasons. */
+   ent_begin_custom = true;
+   ent_begin_ret    = NULL;
+   ent_begin_why    = RETRO_SAVE_RESULT_NO_SPACE;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_NO_SPACE);
+   ent_begin_why    = RETRO_SAVE_RESULT_UNSUPPORTED;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_UNSUPPORTED);
+   ent_begin_why    = RETRO_SAVE_RESULT_REFUSED;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   ent_begin_why    = RETRO_SAVE_RESULT_DONE;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_FAILED);
+   ent_begin_custom = false;
+
+   /* Chunked >64 KiB import + 0-byte file + PENDING on len==0 end-mark. */
+   ent_import_end_pending = 2;
+   ent_import_marks       = 0;
+   ent_xfer_calls         = 0;
+   ent_end_calls          = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED); /* busy */
+   ent_xfer_calls = 0;
+   /* Pass 1 stops when len==0 end-mark returns PENDING. */
+   ent_run_steps();
+   assert(ent_xfer_calls == 0 && ent_import_end_pending == 1);
+   /* Pass 2 gets PENDING once more and yields. */
+   assert(!save_items_transfer_step());
+   assert(ent_xfer_calls == 0 && ent_import_end_pending == 0);
+   /* Pass 3 finishes file 0 + 0-byte file 1 and commits. */
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_kind == SAVE_ITEMS_IMPORT);
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_DONE);
+   assert(ent_import_files == 2 && ent_import_len[0] == 70000);
+   assert(!memcmp(ent_import_got[0], big_a, 70000) && ent_import_len[1] == 0);
+   assert(ent_import_marks == 4 && ent_end_calls == 1 && ent_end_commit);
+
+   /* Early DONE with bytes remaining -> BAD_FORMAT + transfer_end(op, false). */
+   ent_import_early_done = 1;
+   ent_xfer_calls        = 0;
+   ent_end_calls         = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_BAD_FORMAT);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+
+   /* transfer_end(op, true) returning NAME_EXISTS propagates to done. */
+   ent_end_answer = RETRO_SAVE_RESULT_NAME_EXISTS;
+   ent_xfer_calls = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 2, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   ent_run_steps();
+   assert(ent_xfer_result == RETRO_SAVE_RESULT_NAME_EXISTS && ent_end_commit);
+   ent_end_answer = RETRO_SAVE_RESULT_DONE;
+
+   /* IN_CONTENT inside an archive refuses import; save_items_in_archive() check. */
+   ent_start(true);
+   ent_items[0].storage = RETRO_SAVE_STORAGE_IN_CONTENT;
+   ent_items[0].root    = RETRO_SAVE_ROOT_CONTENT_FILE;
+   p                    = plain_paths();
+   p.content            = "/roms/pack.zip#game.gb";
+   iface_of(&iface, ent_items, 3);
+   iface.entries = &ent_iface;
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!save_items_in_archive(NULL));
+   assert(save_items_in_archive(&cur()->items[0]));
+   assert(!save_items_in_archive(&cur()->items[1]));
+   ent_begin_calls = 0;
+   ent_xfer_calls  = 0;
+   assert(save_items_import(0, "gb", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_REFUSED);
+   assert(ent_begin_calls == 0 && ent_xfer_calls == 1);
+   p.content = "/roms/game.gb";
+   assert(save_items_register(&iface, &p));
+   save_items_drop_previous();
+   assert(!save_items_in_archive(&cur()->items[0]));
+
+   /* 8. Abort vs Clear. */
+   ent_start(true);
+   ent_xfer_calls = 0;
+   ent_end_calls  = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   assert(save_items_transfer_step());
+   save_items_transfer_abort();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 1 && !ent_end_commit);
+   assert(!save_items_state_get_ptr()->transfer);
+
+   ent_xfer_calls = 0;
+   ent_end_calls  = 0;
+   assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1, ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING);
+   save_items_clear();
+   assert(ent_xfer_calls == 1 && ent_xfer_result == RETRO_SAVE_RESULT_FAILED);
+   assert(ent_end_calls == 0);
+   assert(!save_items_state_get_ptr()->transfer);
+
+   /* 9. Re-entrancy guard (save_items_st.callback) in all 10 callbacks. */
+   for (k = 1; k <= 10; k++)
+   {
+      ent_start(true);
+      ent_reenter_kind = (int)k;
+      ent_reenter_saw  = true;
+      if (k == 1)
+         save_items_entries_list(0, &e, &n);
+      else if (k >= 2 && k <= 6)
+      {
+         assert(save_items_entries_list(0, &e, &n) == RETRO_SAVE_RESULT_DONE);
+         if (k == 2)
+            save_items_entry_icon(0, 1, &icon);
+         else if (k == 3)
+            save_items_entry_remove(0, 1);
+         else
+         {
+            ent_export_count   = 1;
+            ent_export_data[0] = big_b;
+            ent_export_size[0] = 4;
+            strlcpy(ent_export_names[0], "a.bin", sizeof(ent_export_names[0]));
+            assert(save_items_export(0, 1, "vms+vmi", ent_xfer_done)
+                  == RETRO_SAVE_RESULT_PENDING);
+            if (k != 4)
+               ent_run_steps();
+            else
+               save_items_transfer_abort();
+         }
+      }
+      else
+      {
+         assert(save_items_import(0, "vms+vmi", "Copy", imp_files, 1,
+               ent_xfer_done) == RETRO_SAVE_RESULT_PENDING);
+         if (k != 7)
+            ent_run_steps();
+         else
+            save_items_transfer_abort();
+      }
+      assert(!ent_reenter_saw);
+   }
+
+   for (k = 0; k < 8; k++)
+   {
+      free(ent_xfer_data[k]);
+      ent_xfer_data[k] = NULL;
+   }
+   free(big_a);
+   free(big_b);
+   free(imp_buf0);
+   free(imp_buf1);
+   save_items_clear();
+}
+
+/* A finding of @verdict on @field of item @item in the current list. */
+static bool has_finding(unsigned item, unsigned field, unsigned verdict)
+{
+   unsigned k;
+   const save_items_state_t *st = save_items_state_get_ptr();
+   for (k = 0; k < st->num_issues; k++)
+      if (     st->issues[k].item == item
+            && st->issues[k].field == field
+            && st->issues[k].verdict == verdict)
+         return true;
+   return false;
+}
+
+/* A line containing @part was logged since logs_clear(). */
+static bool logged_part(const char *part)
+{
+   unsigned i;
+   for (i = 0; i < num_logs; i++)
+      if (strstr(logs[i], part))
+         return true;
+   return false;
+}
+
+static struct retro_save_item foreign_item(const char *id,
+      const char *game_key)
+{
+   struct retro_save_item it = clean_item(id);
+   it.scope         = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   it.game_key      = game_key;
+   it.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   it.port          = 1;
+   return it;
+}
+
+/* @item registered alone: left out with a finding on @field. */
+static void expect_foreign_left(const struct retro_save_item *item,
+      unsigned field, const struct save_items_paths *p)
+{
+   struct retro_save_interface iface;
+   iface_of(&iface, item, 1);
+   assert(save_items_register(&iface, p));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(has_finding(0, field, RETRO_SAVE_VERDICT_LEFT_OUT));
+   save_items_drop_previous();
+}
+
+/* Start an independent registration, with foreign items awaiting lookup. */
+static void register_pending(const struct retro_save_item *items,
+      unsigned n, const struct save_items_paths *p)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   unsigned i;
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   iface_of(&iface, items, n);
+   assert(save_items_register(&iface, p));
+   for (i = 0; i < n; i++)
+      if (items[i].scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
+         assert(     !cur()->items[i].left_out
+               && cur()->items[i].foreign_pending
+               && !cur()->items[i].path);
+   save_items_drop_previous();
+}
+
+static void test_foreign_host_legacy(void)
+{
+   static const char *const names[] = {
+      "/saves/Game.v1.2.srm", "/saves/Game.v1.2.rtc"
+   };
+   struct retro_save_item item = foreign_item("tpak1", "path:/roms/Poke.gb");
+   struct save_items_paths p   = plain_paths();
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+   {
+      register_pending(&item, 1, &p);
+      assert(!save_items_bind_foreign(0, names[i], NULL, 0));
+      assert(cur()->items[0].left_out && !cur()->items[0].path);
+      assert(has_finding(0, RETRO_SAVE_FIELD_LEGACY_MEMORY,
+            RETRO_SAVE_VERDICT_LEFT_OUT));
+   }
+
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   register_pending(&item, 1, &p);
+   assert(save_items_bind_foreign(0, names[0], NULL, 0));
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = true;
+   assert(save_items_check_reported(0, p.legacy_live));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+}
+
+static void test_foreign_source_protection(void)
+{
+   static const char *const archive[] = { "/roms/.netplay/Poke.zip", NULL };
+   static const char *const extensions[] = { "zip", NULL };
+   struct retro_save_item item =
+         foreign_item("tpak1", "path:/roms/.netplay/./Poke.zip#Poke.gb");
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct save_items_paths p = plain_paths();
+   struct retro_save_item pair[2];
+
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   p.foreign_netplay = true;
+   p.savefile_dir    = "/roms/.netplay";
+   item.path         = "zip";
+   expect_foreign_left(&item, RETRO_SAVE_FIELD_PATH, &p);
+   item.path         = "srm";
+   item.legacy_paths = extensions;
+   iface_of(&iface, &item, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path,
+         "/roms/.netplay/Poke.srm"));
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+
+   p.foreign_netplay = false;
+   p.savefile_root   = "/saves";
+   register_pending(&item, 1, &p);
+   assert(save_items_bind_foreign(0, "/roms/.netplay/Poke.srm", archive, 1));
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+
+   pair[0] = foreign_item("tpak1", "path:/roms/.netplay/Poke.gbc");
+   pair[1] = foreign_item("tpak2", "path:/roms/.netplay/Poke.zip#Poke.gb");
+   pair[0].legacy_paths = extensions;
+   pair[1].path = "sav";
+   pair[1].port = 2;
+   p.foreign_netplay = true;
+   iface_of(&iface, pair, 2);
+   assert(save_items_register(&iface, &p));
+   assert(cur()->items[0].path && cur()->items[1].path);
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+}
+
+#ifdef _WIN32
+static void test_foreign_windows_dropped_suffix(void)
+{
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   items[0] = foreign_item("tpak1", "path:/roms/Poke.gb");
+   items[1] = foreign_item("tpak2", "path:/roms/Poke.gb");
+   items[1].port = 2;
+
+   register_pending(items, 2, &p);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm.", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[1].path);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+   assert(has_finding(1, RETRO_SAVE_FIELD_PATH, RETRO_SAVE_VERDICT_LEFT_OUT));
+
+   register_pending(items, 1, &p);
+   assert(!save_items_bind_foreign(0, "/saves/backups /Poke.srm", NULL, 0));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+}
+#else
+static void test_foreign_posix_backslash(void)
+{
+   struct retro_save_item item = foreign_item("tpak1", "path:/roms/Poke\\mon.gb");
+   struct save_items_paths p   = plain_paths();
+   char stem[NAME_MAX_LENGTH];
+   char dir[DIR_MAX_LENGTH];
+
+   register_pending(&item, 1, &p);
+   assert(!strcmp(cur()->items[0].foreign_canonical, "/roms/Poke_mon.srm"));
+   assert(save_items_foreign_stem("path:/roms/pack\\name.zip#sub/Poke\\mon.gb",
+         stem, sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Poke_mon") && !strcmp(dir, "/roms"));
+}
+#endif
+
+static void test_foreign(void)
+{
+   static const char *const reserved[] = {
+      "/saves/backups/Pokemon Red (USA).srm",
+      "/saves/records/Pokemon Red (USA).srm",
+      "/saves/system/Pokemon Red (USA).srm",
+      "/saves/cloud-sync/Pokemon Red (USA).srm"
+   };
+   static const char *const bad_keys[] = {
+      "", "path:", ":foo", "nocolon"
+   };
+   static const char *const bad_stems[] = {
+      "path:/roms/..", "path:/roms/foo. .gb", "path:/roms/.gb"
+   };
+   static const char *const legacy_sav[] = { "sav", NULL };
+   static const char *const bound_sav[]  = {
+      "/saves/Gearboy/Pokemon Red (USA).sav"
+   };
+   static const char *const poke_sav[] = { "/saves/Gearboy/Poke.sav" };
+   const char *red = "path:/roms/Pokemon Red (USA).gb";
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   struct save_items_paths fp;
+   unsigned char tail_buf[200];
+   char stem[NAME_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   unsigned k;
+
+   /* Not negotiated: left out on its scope, as before. */
+   header_fill_frontend(&fi);
+   fi.features &= ~(uint64_t)RETRO_SAVE_FEATURE_FOREIGN;
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(!(save_items_state_get_ptr()->features
+         & RETRO_SAVE_FEATURE_FOREIGN));
+   items[0] = foreign_item("tpak1", red);
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_SCOPE, &p);
+
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_state_get_ptr()->features & RETRO_SAVE_FEATURE_FOREIGN);
+
+   /* Every OTHER_CONTENT item names its game. */
+   items[0] = foreign_item("tpak1", NULL);
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   for (k = 0; k < ARRAY_SIZE(bad_keys); k++)
+   {
+      items[0] = foreign_item("tpak1", bad_keys[k]);
+      expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   }
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_IN_CONTENT;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", "serial:SLUS-00594");
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   for (k = 0; k < ARRAY_SIZE(bad_stems); k++)
+   {
+      items[0] = foreign_item("tpak1", bad_stems[k]);
+      expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   }
+
+   /* Named by game_key, not content_index. */
+   fp = p;
+   fp.content = NULL;
+   items[0] = foreign_item("tpak1", red);
+   items[0].content_index = 5;
+   register_pending(items, 1, &fp);
+   assert(!has_finding(0, RETRO_SAVE_FIELD_CONTENT_INDEX,
+         RETRO_SAVE_VERDICT_LEFT_OUT));
+
+   /* Other roots resolve at the call. */
+   items[0] = foreign_item("tpak1", "serial:DMG-APEE");
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments = NULL;
+   items[0].root     = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path     = "Gearboy/Poke.sav";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].left_out && !cur()->items[0].foreign_pending);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.sav"));
+   assert(!cur()->items[0].foreign_canonical);
+   save_items_drop_previous();
+
+   /* An archive member is named beside the archive, never inside it. */
+   assert(save_items_foreign_stem(
+         "path:/roms/pack.zip#sub/Pokemon Red (USA).gb",
+         stem, sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Pokemon Red (USA)") && !strcmp(dir, "/roms"));
+   assert(save_items_foreign_stem("path:/roms/PACK.7Z#x.gb", stem,
+         sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "x") && !strcmp(dir, "/roms"));
+   assert(save_items_foreign_stem("path:/roms/gb/Hack #2.gb", stem,
+         sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Hack #2") && !strcmp(dir, "/roms/gb"));
+   assert(save_items_foreign_stem("path:/roms/Poke<mon>?.gb", stem,
+         sizeof(stem), NULL, 0));
+   assert(!strcmp(stem, "Poke_mon__"));
+   assert(save_items_foreign_stem("path:/Tetris.gb", stem, sizeof(stem),
+         dir, sizeof(dir)));
+   assert(!strcmp(stem, "Tetris") && !strcmp(dir, "/"));
+   assert(!save_items_foreign_stem("serial:x", stem, sizeof(stem), NULL, 0));
+   assert(!save_items_foreign_stem("path:/roms/x.zip#", stem, sizeof(stem),
+         NULL, 0));
+   assert(!save_items_foreign_stem(red, stem, 4, NULL, 0));
+   items[0] = foreign_item("tpak1",
+         "path:/roms/pack.zip#sub/Pokemon Red (USA).gb");
+   register_pending(items, 1, &p);
+   assert(!strcmp(cur()->items[0].foreign_canonical,
+         "/roms/Pokemon Red (USA).srm"));
+
+   /* A relative ROM has no directory to save beside. */
+   assert(save_items_foreign_stem("path:Pokemon Red.gb", stem, sizeof(stem),
+         dir, sizeof(dir)));
+   assert(!strcmp(stem, "Pokemon Red") && !*dir);
+   items[0] = foreign_item("tpak1", "path:Pokemon Red.gb");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!save_items_has_foreign_pending());
+   save_items_drop_previous();
+
+   /* A save root: waits for the lookup, unnamed and unowned. */
+   fp = p;
+   fp.savefile_root = "/saves";
+   items[0] = foreign_item("tpak1", red);
+   logs_clear();
+   register_pending(items, 1, &fp);
+   assert(!strcmp(cur()->items[0].foreign_canonical,
+         "/saves/Pokemon Red (USA).srm"));
+   assert(save_items_has_foreign_pending());
+   assert(fi.get_path(0, NULL, 0) == 0);
+   assert(!save_items_frontend_owned(&cur()->items[0]));
+   assert(!logged_part("has no file"));
+
+   /* A netplay client binds in its own folder at the call. */
+   fp.foreign_netplay = true;
+   fp.savefile_dir    = "/saves/.netplay";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path,
+         "/saves/.netplay/Pokemon Red (USA).srm"));
+   assert(!save_items_has_foreign_pending());
+   save_items_drop_previous();
+
+   /* Saves off: no file at all. */
+   fp = p;
+   fp.savefile_root     = "/saves";
+   fp.foreign_saves_off = true;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(!cur()->items[0].foreign_pending);
+   save_items_drop_previous();
+
+   /* No lookup: the canonical file, and earlier names beside it. */
+   fp.foreign_saves_off = false;
+   fp.foreign_no_lookup = true;
+   items[0].legacy_paths = legacy_sav;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Pokemon Red (USA).srm"));
+   assert(cur()->items[0].legacy && !strcmp(cur()->items[0].legacy[0],
+         "/saves/Pokemon Red (USA).sav") && !cur()->items[0].legacy[1]);
+   save_items_drop_previous();
+
+   /* Bound where the lookup found it, with its earlier names there. */
+   fp.foreign_no_lookup = false;
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(1, "/saves/x.srm", NULL, 0));
+   assert(save_items_bind_foreign(0,
+         "/saves/Gearboy/./Pokemon Red (USA).srm", bound_sav, 1));
+   assert(!strcmp(cur()->items[0].path,
+         "/saves/Gearboy/Pokemon Red (USA).srm"));
+   assert(!strcmp(cur()->items[0].legacy[0], bound_sav[0]));
+   assert(!cur()->items[0].foreign_pending);
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   assert(!save_items_has_foreign_pending());
+   assert(fi.get_path(0, NULL, 0) == strlen(cur()->items[0].path));
+   /* Bound once only. */
+   assert(!save_items_bind_foreign(0, "/saves/y.srm", NULL, 0));
+   items[0].legacy_paths = NULL;
+
+   /* Never in a folder the frontend keeps. */
+   for (k = 0; k < ARRAY_SIZE(reserved); k++)
+   {
+      register_pending(items, 1, &fp);
+      assert(!save_items_bind_foreign(0, reserved[k], NULL, 0));
+      assert(cur()->items[0].left_out && !cur()->items[0].path);
+      assert(!cur()->items[0].foreign_pending);
+      assert(has_finding(0, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT));
+   }
+
+   /* One writer per file: the second cart at one file is left out. */
+   items[0] = foreign_item("tpak1", red);
+   items[1] = foreign_item("tpak2", red);
+   items[1].port = 2;
+   register_pending(items, 2, &fp);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(1, "/saves/GEARBOY/Poke.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[1].path);
+   assert(has_finding(1, RETRO_SAVE_FIELD_PATH, RETRO_SAVE_VERDICT_LEFT_OUT));
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+#ifdef _WIN32
+   register_pending(items, 2, &fp);
+   assert(save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(0, "/saves\\Gearboy\\Poke.srm", NULL, 0));
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+#endif
+
+   /* Nor the content, nor another item's file; an earlier name at
+    * another item's file is dropped. */
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(0, "/roms/nes/Game.v1.2.nes", NULL, 0));
+   assert(cur()->items[0].left_out);
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(0, "/states/Game.v1.2.state.auto", NULL, 0));
+   assert(cur()->items[0].left_out);
+   items[0].storage = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].segments = NULL;
+   items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path = "Gearboy";
+   items[0].scope = RETRO_SAVE_SCOPE_CONTENT;
+   register_pending(items, 2, &fp);
+   assert(!save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[0].left_out);
+   items[0] = clean_item("wram");
+   items[1] = foreign_item("tpak1", red);
+   register_pending(items, 2, &fp);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(!save_items_bind_foreign(1, "/saves/Game.v1.2.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[0].left_out);
+   register_pending(items, 2, &fp);
+   {
+      static const char *const host_srm[] = { "/saves/Game.v1.2.srm" };
+      assert(save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm",
+            host_srm, 1));
+      assert(!cur()->items[1].left_out);
+      assert(!cur()->items[1].legacy || !cur()->items[1].legacy[0]);
+   }
+
+   /* Ambiguous: unbound until the user picks; or given up on. */
+   items[0] = foreign_item("tpak1", red);
+   register_pending(items, 1, &fp);
+   save_items_mark_foreign_ambiguous(0);
+   assert(!cur()->items[0].foreign_pending);
+   assert(cur()->items[0].foreign_ambiguous && !cur()->items[0].path);
+   assert(!save_items_has_foreign_pending());
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!cur()->items[0].foreign_ambiguous);
+   register_pending(items, 1, &fp);
+   save_items_clear_foreign_pending(0);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!cur()->items[0].foreign_ambiguous && !cur()->items[0].path);
+   assert(!cur()->items[0].left_out);
+
+   /* A cart moving port keeps its bound file and tail; another game
+    * waits for the lookup again. */
+   items[0] = foreign_item("tpak1", "path:/roms/Poke.gb");
+   register_pending(items, 1, &fp);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", poke_sav, 1));
+   memset(tail_buf, 0x5a, sizeof(tail_buf));
+   save_items_keep_tail(0, tail_buf, sizeof(tail_buf));
+   assert(cur()->items[0].tail_size == 8);
+   items[0] = foreign_item("tpak2", "path:/roms/Poke.gb");
+   items[0].port = 2;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+   assert(!strcmp(cur()->items[0].legacy[0], poke_sav[0]));
+   assert(cur()->items[0].prev == 0 && prev()->items[0].next == 0);
+   assert(cur()->items[0].tail_size == 8 && !prev()->items[0].tail);
+   save_items_drop_previous();
+   items[0].game_key = "path:/roms/Gold.gbc";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(cur()->items[0].foreign_pending && !cur()->items[0].path);
+   assert(!strcmp(cur()->items[0].foreign_canonical, "/saves/Gold.srm"));
+   save_items_drop_previous();
+
+   save_items_clear();
+   assert(!save_items_has_foreign_pending());
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -3866,8 +6630,27 @@ int main(void)
    test_legacy_cut();
    test_segment_bound();
    test_item_min_size();
+   test_scope_older_core();
+   test_scope_malformed();
    test_root_folder_spellings();
    test_legacy_case();
+   test_requests();
+   test_requests_drop_and_clear();
+   test_notify_events();
+   test_redirect();
+   test_redirect_basename_collision();
+   test_compare();
+   test_entries();
+   test_foreign();
+   test_foreign_source_protection();
+#ifdef _WIN32
+   test_foreign_windows_dropped_suffix();
+#endif
+   test_foreign_host_legacy();
+#ifndef _WIN32
+   test_foreign_posix_backslash();
+#endif
+   save_items_clear();
    printf("save_items_test: OK\n");
    return 0;
 }

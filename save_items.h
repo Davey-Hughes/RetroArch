@@ -51,11 +51,16 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_HARDWARE_SHARED \
     | RETRO_SAVE_FLAG_EXACT_SIZE \
     | RETRO_SAVE_FLAG_UNLOAD_WRITES \
-    | RETRO_SAVE_FLAG_CORE_ENCODES)
-#define SAVE_ITEMS_FEATURES RETRO_SAVE_FEATURE_LEGACY_LOAD
+    | RETRO_SAVE_FLAG_CORE_ENCODES \
+    | RETRO_SAVE_FLAG_SCOPE_OPTION)
+#define SAVE_ITEMS_FEATURES ( \
+      RETRO_SAVE_FEATURE_LEGACY_LOAD \
+    | RETRO_SAVE_FEATURE_REQUESTS \
+    | RETRO_SAVE_FEATURE_EVENTS \
+    | RETRO_SAVE_FEATURE_FOREIGN \
+    | RETRO_SAVE_FEATURE_ENTRIES)
 
-/* The smallest retro_save_interface::item_size accepted: version 1's
- * members, which a member appended later leaves where they are. */
+/* The required v1 prefix, ending before the optional scope mapping. */
 #define SAVE_ITEMS_ITEM_MIN_SIZE (offsetof(struct retro_save_item, \
       num_segments) + sizeof(((struct retro_save_item*)0)->num_segments))
 /* Beyond these, item_size, num_items and num_segments are taken as
@@ -64,6 +69,49 @@ RETRO_BEGIN_DECLS
 #define SAVE_ITEMS_MAX_ITEMS 4096
 #define SAVE_ITEMS_MAX_SEGMENTS 4096
 
+/* The smallest retro_save_entry_interface::entry_size accepted: version 1's
+ * members, which a member appended later leaves where they are. */
+#define SAVE_ITEMS_ENTRY_MIN_SIZE (offsetof(struct retro_save_entry, \
+      num_files) + sizeof(((struct retro_save_entry*)0)->num_files))
+#define SAVE_ITEMS_ENTRY_MAX_SIZE 4096
+#define SAVE_ITEMS_MAX_ENTRIES 65536
+/* Bytes one transfer step asks the core for or hands it. */
+#define SAVE_ITEMS_TRANSFER_CHUNK 65536
+/* An exported file larger than this ends its export. */
+#define SAVE_ITEMS_TRANSFER_MAX ((size_t)256 << 20)
+#define SAVE_ITEMS_TRANSFER_MAX_FILES 4096
+
+struct save_items_transfer;
+
+/* One file of an entry export or import. */
+typedef struct save_items_file
+{
+   /* A file name without directories. */
+   char *name;
+   void *data;
+   size_t size;
+} save_items_file_t;
+
+enum save_items_transfer_kind
+{
+   SAVE_ITEMS_EXPORT = 0,
+   SAVE_ITEMS_IMPORT
+};
+
+/* Told once when a transfer ends: @result is enum retro_save_result.
+ * An export that ends RETRO_SAVE_RESULT_DONE hands over its files,
+ * which are freed when this returns. */
+typedef void (*save_items_transfer_done_t)(const char *id,
+      unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files);
+
+typedef void (*save_items_done_t)(const char *id, unsigned op,
+      unsigned result, void *user);
+
+/* Called for each core-written item whose netplay redirect was refused,
+ * failed, or impossible (no redirect callback, or .netplay dir unavailable). */
+typedef void (*save_items_redirected_t)(const char *label, void *user);
+
 typedef struct save_item
 {
    /* Every string, list and the segment array belong to the set;
@@ -71,23 +119,55 @@ typedef struct save_item
    struct retro_save_item item;
    /* Resolved path; NULL when the item has none. */
    char *path;
+   /* Netplay-redirected destination path; NULL when not redirected. */
+   char *redirect;
    /* Resolved legacy_paths, NULL-terminated; NULL when none. */
    char **legacy;
+   /* An OTHER_CONTENT item under ROOT_FRONTEND: the file its game_key
+    * names in the save root or beside that game; NULL otherwise. */
+   char *foreign_canonical;
    /* What a longer file held past a buffer item's segments, written
     * back after them. */
    void *tail;
    size_t tail_size;
+   /* In-flight request callback and user pointer. */
+   save_items_done_t request_done;
+   void *request_user;
+   /* The core's last entry list, copied; strings belong to the set. */
+   struct retro_save_entry *entries;
    /* Index of the same id in the set this one replaced. */
    unsigned prev;
    /* Index of the same id in the set that replaced this one. */
    unsigned next;
+   /* In-flight request op (enum retro_save_op), or SAVE_ITEMS_NONE. */
+   unsigned request_op;
+   unsigned num_entries;
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
+   /* Core notified RETRO_SAVE_EVENT_CONTENTS_CHANGED; cleared on copy. */
+   bool changed;
+   /* Refused, failed, or saves_off warning already delivered once this
+    * session for this id + path. */
+   bool redirect_warned;
+   /* entries is the core's current list: no ENTRIES_CHANGED since. */
+   bool entries_valid;
+   /* Unbound, path NULL, until the foreign lookup binds it. */
+   bool foreign_pending;
+   /* The lookup found no one file to bind: path stays NULL until the
+    * user picks one. */
+   bool foreign_ambiguous;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
 } save_item_t;
+
+enum save_items_compare_result
+{
+   SAVE_ITEMS_COMPARE_UNKNOWN = 0,
+   SAVE_ITEMS_COMPARE_VERIFIED,
+   SAVE_ITEMS_COMPARE_MISMATCH
+};
 
 typedef struct save_items_set
 {
@@ -97,9 +177,17 @@ typedef struct save_items_set
    struct retro_save_entry_interface entries;
    save_item_t *items;
    unsigned num_items;
-   /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, while an item
-    * has legacy_unreported bits; NULL otherwise. */
+   /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, for late
+    * binding or an item with legacy_unreported bits. */
    char *legacy_names;
+   /* The content paths at the call, NULL-terminated, which no item
+    * bound later may write. */
+   char **contents;
+   char *savestate;
+   char *replay;
+   char *disk_index;
+   bool legacy_live[2];
+   bool foreign_netplay;
 } save_items_set_t;
 
 typedef struct save_items_state
@@ -156,14 +244,28 @@ typedef struct save_items_state
    /* The save root, tidied: the folders the frontend keeps in it hold
     * no item's files. NULL when not known. */
    char *save_dir;
-   /* The blob_size, blob_save, get_generation, can_snapshot or
-    * frontend_event call in progress, by name; NULL when none. */
+   /* Netplay session redirect target directory, tidied; NULL when none. */
+   char *redirect_dir;
+   /* The entry export or import in flight; NULL when none. */
+   struct save_items_transfer *transfer;
+   /* The scope controller owns an option change awaiting registration/fill. */
+   bool scope_switch_pending;
+   /* The blob_size, blob_save, get_generation, can_snapshot, request,
+    * get_result, redirect, frontend_event or entries.* call in progress,
+    * by name; NULL when none. */
    const char *callback;
    /* The newest event raised inside one of those calls, reported by
     * save_items_ran() */
    uint64_t event_value;
    unsigned event;
+   unsigned requests;
    bool event_pending;
+   /* Part A11: netplay client session has .netplay unavailable. */
+   bool redirect_saves_off;
+   /* Core called GET_SAVE_FRONTEND_INTERFACE as RETRO_SAVE_INSTANCE_READ_ONLY. */
+   bool read_only;
+   /* Incremented on each registration change or clear. */
+   unsigned registrations;
 } save_items_state_t;
 
 /* What names an item's file, as runloop sees it when asked. */
@@ -173,6 +275,8 @@ struct save_items_paths
    const char *core;
    /* Content paths of a subsystem session; NULL outside one. */
    const struct string_list *subsystem;
+   /* Borrowed live frontend slots of that subsystem during registration. */
+   const struct string_list *subsystem_saves;
    /* Content 0's .srm outside a subsystem session. */
    const char *savefile;
    /* GET_SAVE_DIRECTORY. */
@@ -197,6 +301,15 @@ struct save_items_paths
    /* By memory type: the core reports RETRO_MEMORY_SAVE_RAM or
     * RETRO_MEMORY_RTC, so the frontend writes its file unless retired. */
    bool legacy_live[2];
+   /* The configured save root, unsorted; NULL when saves go beside the
+    * content. OTHER_CONTENT items are named in it. */
+   const char *savefile_root;
+   /* A netplay client: OTHER_CONTENT items bind in savefile_dir. */
+   bool foreign_netplay;
+   /* Saves are off: OTHER_CONTENT items get no file. */
+   bool foreign_saves_off;
+   /* No lookup runs: OTHER_CONTENT items bind their canonical file. */
+   bool foreign_no_lookup;
 };
 
 save_items_state_t *save_items_state_get_ptr(void);
@@ -218,6 +331,41 @@ bool save_items_register(const struct retro_save_interface *iface,
  * with the legacy memories the core reports now (@live, by memory
  * type), and left out as at the call. True when it was. */
 bool save_items_check_reported(unsigned i, const bool *live);
+
+/* Whether an item of the current set waits for the foreign lookup. */
+bool save_items_has_foreign_pending(void);
+
+/* Binds waiting or ambiguous OTHER_CONTENT item @idx of the current set
+ * to @resolved_path, with @num_legacy earlier names. Left out, with a
+ * finding, and false when the file is one the frontend keeps, the
+ * content, or another item's; an earlier name at another item's file
+ * is dropped. */
+bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
+      const char *const *resolved_legacy, unsigned num_legacy);
+/* Apply the same ownership checks before a task changes the disk. */
+bool save_items_can_bind_foreign(unsigned idx, const char *resolved_path);
+
+/* Waiting item @idx stays unbound until the user picks its file. */
+void save_items_mark_foreign_ambiguous(unsigned idx);
+
+/* Waiting item @idx has no file to bind: it stays without one. */
+void save_items_clear_foreign_pending(unsigned idx);
+
+/* The file stem "path:<rom>" @game_key names: the ROM's, or an archive
+ * member's, name without directories or extension, with characters
+ * Windows refuses as '_'. With @dir and @dir_len, the directory of the
+ * ROM or its archive, "" when it has none. False when @game_key is no
+ * such key, or the stem is empty, ".", "..", ends in '.' or ' ', or
+ * does not fit. */
+bool save_items_foreign_stem(const char *game_key, char *stem,
+      size_t stem_len, char *dir, size_t dir_len);
+
+/* A path: key's ROM or containing archive, in its original spelling. */
+bool save_items_foreign_source(const char *game_key, char *buf, size_t len);
+
+/* Drop an unsafe path borrowed from item @idx, primary or legacy. */
+void save_items_reject_foreign_path(unsigned idx, const char *path,
+      const char *owner);
 
 void save_items_drop_previous(void);
 
@@ -302,6 +450,113 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
  * can_snapshot or frontend_event, it waits for save_items_ran(). */
 void save_items_frontend_event(unsigned event, uint64_t value);
 
+/* Index in current set for non-left-out item matching @id, or SAVE_ITEMS_NONE. */
+unsigned save_items_find_id(const char *id);
+
+/* Owns the key and usable choices in a copy; NULL for no usable mapping.
+ * Only allocation failure sets *ok to false. */
+const struct retro_save_scope_option *save_items_scope_option_dup(
+      const struct retro_save_scope_option *src, bool *ok);
+void save_items_scope_option_free(const struct retro_save_scope_option *opt);
+
+/* True if primary negotiated REQUESTS, item @i is valid & not left_out,
+ * core supplied request+get_result, and item has no request in flight. */
+bool save_items_can_request(unsigned i);
+
+/* Starts @op on item @i. Returns RETRO_SAVE_RESULT_* synchronously.
+ * Only when it returns RETRO_SAVE_RESULT_PENDING is @done stored and
+ * later invoked once from save_items_poll() (or with FAILED on drop/clear). */
+unsigned save_items_request(unsigned i, unsigned op,
+      save_items_done_t done, void *user);
+
+/* Polls get_result(i, op) once for each in-flight PENDING request.
+ * O(1) early-out when save_items_st.requests == 0. Main thread only. */
+void save_items_poll(void);
+
+/* Whether the core negotiated RETRO_SAVE_FEATURE_ENTRIES and
+ * registered an entry interface. */
+bool save_items_can_entries(void);
+
+/* Whether @it is the content file itself, loaded from inside an
+ * archive: described only, as the extracted copy is discarded. */
+bool save_items_in_archive(const save_item_t *it);
+
+/* The entries of @item: RETRO_SAVE_RESULT_DONE with the frontend's
+ * copy of the core's list, asked again only after ENTRIES_CHANGED.
+ * The copy lasts until a call that asks again, the item leaving the
+ * set, or save_items_clear(). PENDING: ask again later. */
+unsigned save_items_entries_list(unsigned item,
+      const struct retro_save_entry **entries, unsigned *count);
+
+/* The icon of entry @entry of that list; its pixels are the core's
+ * until the next call or ENTRIES_CHANGED. */
+bool save_items_entry_icon(unsigned item, unsigned entry,
+      struct retro_save_icon *icon);
+
+/* Removes entry @entry. Returns enum retro_save_result; a SYSTEM
+ * entry is refused without asking. */
+unsigned save_items_entry_remove(unsigned item, unsigned entry);
+
+/* Starts exporting entry @entry in @format. Returns PENDING, and
+ * save_items_transfer_step() makes the files @done is told; any other
+ * answer is told to @done now. One transfer at a time. */
+unsigned save_items_export(unsigned item, unsigned entry,
+      const char *format, save_items_transfer_done_t done);
+
+/* Starts importing @files, copied, as one entry in @format. As
+ * save_items_export(). */
+unsigned save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done);
+
+/* One step of the transfer in flight, at most
+ * SAVE_ITEMS_TRANSFER_CHUNK bytes. True while more is ready now. */
+bool save_items_transfer_step(void);
+
+/* Ends the transfer in flight uncommitted and tells it FAILED. Called
+ * before retro_unload_game(). */
+void save_items_transfer_abort(void);
+
+/* Returns whether item @i has a pending CONTENTS_CHANGED notification. */
+bool save_items_is_changed(unsigned i);
+void save_items_clear_changed(unsigned i);
+
+struct save_item_state_entry
+{
+   char *id;
+   char *label;
+   char *path;
+   unsigned item_index;
+   bool restore;       /* same scope rule as save_item_puts_back() */
+   bool writes_file;   /* RETRO_SAVE_STATE_LOAD_WRITES_FILE */
+   bool needs_flush;   /* write_timing != RETRO_SAVE_WRITE_THROUGH */
+   bool can_reload;    /* primary negotiated REQUESTS && iface.request && iface.get_result */
+};
+
+/* Collects every non-left-out CORE_FILE item marked LOAD_OVERWRITES or
+ * LOAD_WRITES_FILE when primary negotiated REQUESTS. Returns count
+ * (0 when none; *@out = NULL). Caller frees via
+ * save_items_state_snapshots_free(). */
+unsigned save_items_state_snapshots(struct save_item_state_entry **out,
+      bool block_sram_overwrite);
+void save_items_state_snapshots_free(struct save_item_state_entry *list,
+      unsigned count);
+
+/* Sets the netplay session redirect state.
+ * @dir != NULL: redirectable core items (CORE_FILE/CORE_FOLDER rooted in
+ *   SYSTEM_DIR, CONTENT_DIR, or ABSOLUTE) are redirected into @dir;
+ *   refusals/failures/missing callback invoke @cb once per item.
+ * @dir == NULL && @saves_off == true (Part A11: .netplay mkdir failed):
+ *   no redirect is attempted; every non-left-out CORE_FILE/CORE_FOLDER
+ *   item (including SAVE_DIR) invokes @cb once so the user is warned.
+ * @dir == NULL && @saves_off == false: clears netplay redirect state. */
+void save_items_redirect_session(const char *dir, bool saves_off,
+      save_items_redirected_t cb, void *user);
+
+/* Applies the active session redirect (or saves_off warning) to items
+ * added or moved by the latest SET_SAVE_INTERFACE. */
+void save_items_redirect_new(save_items_redirected_t cb, void *user);
+
 /* After retro_run(): reports an event that waited. */
 void save_items_ran(void);
 
@@ -378,6 +633,10 @@ void save_items_held_cut(save_items_held_t *held, const save_item_t *it);
 size_t save_items_held_kept(const save_items_held_t *held,
       const save_item_t *it);
 void save_items_held_free(save_items_held_t *held);
+
+bool save_items_tag_valid(const char *tag);
+unsigned save_items_compare(const char *from, unsigned from_version,
+      const char *to, unsigned to_version, const char *const *accepts);
 
 RETRO_END_DECLS
 

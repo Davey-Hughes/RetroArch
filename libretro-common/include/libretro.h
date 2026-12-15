@@ -8074,6 +8074,9 @@ enum retro_save_scope
     */
    RETRO_SAVE_SCOPE_OTHER_CONTENT = 6,
 
+   /** The option value removes the item. A choice only, not an item scope. */
+   RETRO_SAVE_SCOPE_NONE          = 7,
+
    RETRO_SAVE_SCOPE_DUMMY         = INT_MAX
 };
 
@@ -8234,6 +8237,9 @@ enum retro_save_write_timing
  * with the bytes "#RZIPv". */
 #define RETRO_SAVE_FLAG_CORE_ENCODES           ((uint64_t)1 << 11)
 
+/** The v1 item supplies \c retro_save_item::scope_option. */
+#define RETRO_SAVE_FLAG_SCOPE_OPTION           ((uint64_t)1 << 12)
+
 /** One memory block of a frontend-owned buffer. */
 struct retro_save_segment
 {
@@ -8242,9 +8248,52 @@ struct retro_save_segment
 };
 
 /**
+ * One value of the core option that selects an item's scope, mapped to a
+ * standard scope so a frontend can label and change it.
+ * @see retro_save_scope_option
+ */
+struct retro_save_scope_choice
+{
+   /** The option value exactly as the core option defines it. */
+   const char *value;
+
+   /**
+    * How the key is formed under this value: "serial", "title", "content",
+    * "region", or \c NULL when the scope has no key or the frontend names
+    * the file itself.
+    */
+   const char *key_scheme;
+
+   /** \c enum retro_save_scope, including \c RETRO_SAVE_SCOPE_NONE. */
+   unsigned scope;
+};
+
+/**
+ * The core option that controls an item's scope. The option stays the only
+ * source of truth: a frontend changes the scope by setting the option, shows
+ * its own labels for known mappings, and falls back to the core's label for
+ * other values. One option may control several items.
+ * After it reads a changed value, the core re-registers by the end of that
+ * \c retro_run or the first one after it.
+ */
+struct retro_save_scope_option
+{
+   /** The core option key. */
+   const char *key;
+
+   /** Mapped values, in any order. */
+   const struct retro_save_scope_choice *choices;
+
+   /** Number of choices, at most \c RETRO_NUM_CORE_OPTION_VALUES_MAX. */
+   unsigned num_choices;
+};
+
+/**
  * One save item. \c retro_save_interface::item_size is the stride only:
  * a member appended after version 1 is read only when
  * \c interface_version says it exists. Members are appended only.
+ * The optional v1 \c scope_option requires \c RETRO_SAVE_FLAG_SCOPE_OPTION
+ * and an \c item_size that covers the complete member.
  */
 struct retro_save_item
 {
@@ -8396,6 +8445,14 @@ struct retro_save_item
    unsigned write_timing;
 
    unsigned num_segments;
+
+   /**
+    * Optional mapping, read only if \c RETRO_SAVE_FLAG_SCOPE_OPTION is set
+    * and \c retro_save_interface::item_size covers this whole pointer.
+    * Otherwise v1 ends at \c num_segments. The frontend copies the mapping
+    * during registration and ignores malformed mappings or choices.
+    */
+   const struct retro_save_scope_option *scope_option;
 };
 
 /** \c retro_save_item::legacy_memory when no legacy memory is replaced. */
@@ -8563,6 +8620,7 @@ enum retro_save_field
    RETRO_SAVE_FIELD_STATE_RELATION    = 39,
    RETRO_SAVE_FIELD_WRITE_TIMING      = 40,
    RETRO_SAVE_FIELD_NUM_SEGMENTS      = 41,
+   RETRO_SAVE_FIELD_SCOPE_OPTION      = 42,
 
    RETRO_SAVE_FIELD_DUMMY             = INT_MAX
 };

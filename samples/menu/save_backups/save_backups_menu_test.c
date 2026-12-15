@@ -50,7 +50,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#include <encodings/utf.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -83,6 +86,7 @@
 #include "../../../runloop.h"
 #include "../../../save_backups.h"
 #include "../../../save_find.h"
+#include "../../../save_items.h"
 #include "../../../verbosity.h"
 #include "../../../frontend/frontend.h"
 #include "../../../frontend/frontend_driver.h"
@@ -110,6 +114,7 @@
 
 /* save_e2e_core's save RAM */
 #define SRM_SIZE 8192
+#define FOREIGN_SAVE_SIZE 16
 /* The Quick Menu entry's label, spelled out */
 #define ENTRY_LABEL "save_backups"
 /* Start Fresh's */
@@ -129,6 +134,20 @@ static char other_saves[PATH_MAX_LENGTH];
 static char other_states[PATH_MAX_LENGTH];
 /* The running lane's folder */
 static char lane_dir[PATH_MAX_LENGTH];
+static struct
+{
+   char canonical[PATH_MAX_LENGTH];
+   char gearboy[PATH_MAX_LENGTH];
+   char mgba[PATH_MAX_LENGTH];
+   char rom[PATH_MAX_LENGTH];
+   char bin[PATH_MAX_LENGTH];
+   char record[PATH_MAX_LENGTH];
+   bool confirm;
+   bool beside;
+} foreign;
+/* Armed only while tasks are unthreaded. */
+static char vfs_foreign_record[PATH_MAX_LENGTH];
+static bool vfs_foreign_rejected;
 
 /* Counts a failure, with its line and message, when @ok is false */
 static void check(bool ok, int line, const char *fmt, ...)
@@ -228,6 +247,14 @@ void __wrap_save_find_use_select(const char *path)
 {
    use_selects++;
    __real_save_find_use_select(path);
+}
+
+void __real_save_find_use_select_entry(const char *path, size_t token);
+
+void __wrap_save_find_use_select_entry(const char *path, size_t token)
+{
+   use_selects++;
+   __real_save_find_use_select_entry(path, token);
 }
 
 #ifdef HAVE_CLOUDSYNC
@@ -405,6 +432,11 @@ static int RETRO_CALLCONV vfs_rename(const char *old_path,
 {
    int ret;
    vfs_count();
+   if (*vfs_foreign_record && save_files_path_equal(new_path, vfs_foreign_record))
+   {
+      vfs_foreign_rejected = true;
+      return -1;
+   }
    ret = retro_vfs_file_rename_impl(old_path, new_path);
    if (     !ret && retro_atomic_load_acquire_int(&vfs_watch_on)
          && string_is_equal(new_path, vfs_watch))
@@ -585,7 +617,8 @@ static bool session_ready(void)
 {
    uint8_t hold = runloop_state_get_ptr()->save_load_hold;
    return content_running()
-      && !(hold & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_USE_JOB))
+      && !(hold & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_USE_JOB
+               | SAVE_LOAD_HOLD_FOREIGN))
       && hold != SAVE_LOAD_HOLD_PENDING;
 }
 
@@ -601,26 +634,36 @@ static void menu_on(void)
    iterate_once();
 }
 
-/* <lane dir>/<stem>.bin loaded, as @bin; its saves loaded, its tasks
- * done, the menu up */
-static void session_start(const char *stem, char *bin)
+static void session_prepare(const char *stem, char *bin)
 {
-   content_ctx_info_t info;
    char text[128];
    path_mkdir(lane_dir);
    snprintf(text, sizeof(text), "%s.bin", stem);
    fill_pathname_join(bin, lane_dir, text, PATH_MAX_LENGTH);
    snprintf(text, sizeof(text), "game %s", stem);
    filestream_write_file(bin, text, (int64_t)strlen(text));
+}
+
+static void session_finish(const char *bin)
+{
+   run_until(session_ready);
+   check(session_ready(), __LINE__, "%s did not load", bin);
+   queue_wait();
+   menu_on();
+}
+
+/* <lane dir>/<stem>.bin loaded, as @bin; its saves loaded, its tasks
+ * done, the menu up */
+static void session_start(const char *stem, char *bin)
+{
+   content_ctx_info_t info;
+   session_prepare(stem, bin);
    memset(&info, 0, sizeof(info));
    /* A close leaves no core */
    path_set(RARCH_PATH_CORE, core_path);
    check(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
          NULL, NULL), __LINE__, "%s did not start", bin);
-   run_until(session_ready);
-   check(session_ready(), __LINE__, "%s did not load", bin);
-   queue_wait();
-   menu_on();
+   session_finish(bin);
 }
 
 static void session_close(void)
@@ -1252,10 +1295,10 @@ static unsigned calls_of(const char *what)
 
 /* @exp's copies for @reason in its copy folder; those holding @want
  * into *@holding */
-static unsigned copies_of(const char *exp, const char *reason,
-      const unsigned char *want, unsigned *holding)
+static unsigned copies_of_size(const char *exp, const char *reason,
+      const unsigned char *want, size_t size, unsigned *holding)
 {
-   char dir[PATH_MAX_LENGTH];
+   char dir[DIR_MAX_LENGTH];
    char file[PATH_MAX_LENGTH];
    char head[256];
    char tail[64];
@@ -1279,11 +1322,17 @@ static unsigned copies_of(const char *exp, const char *reason,
          continue;
       n++;
       fill_pathname_join(file, dir, name, sizeof(file));
-      if (file_holds(file, want))
+      if (file_is(file, want, size))
          (*holding)++;
    }
    retro_closedir(d);
    return n;
+}
+
+static unsigned copies_of(const char *exp, const char *reason,
+      const unsigned char *want, unsigned *holding)
+{
+   return copies_of_size(exp, reason, want, SRM_SIZE, holding);
 }
 
 /* Names and sizes of the files in @dir */
@@ -1534,17 +1583,13 @@ static void use_failed_check(const char *lane, const void *want,
          "%s: no core frame ran after it", lane);
 }
 
-/* Save Backups opened from the Quick Menu, its row @path selected and
- * OK on it as the menu bound it; false when the row is not listed */
-static bool row_ok(const char *lane, const char *path)
+static file_list_t *open_backups(void)
 {
    int at;
    unsigned calls;
    menu_file_list_cbs_t cbs;
-   menu_file_list_cbs_t *row;
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *quick         = quick_menu(&calls);
-   file_list_t *list;
    if ((at = row_of(quick, ENTRY_LABEL)) >= 0)
    {
       const char *label = quick->list[at].label;
@@ -1557,19 +1602,31 @@ static bool row_ok(const char *lane, const char *path)
       run_until(list_open);
    }
    file_list_free(quick);
-   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   at   = list_open() ? row_of(list, path) : -1;
-   check(at >= 0, __LINE__, "%s: no row for %s", lane, path);
-   if (at < 0)
-      return false;
-   menu_st->selection_ptr = (size_t)at;
-   row = (menu_file_list_cbs_t*)list->list[at].actiondata;
-   /* The OK may run the command */
+   return list_open() ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+}
+
+static void activate_backup_row(file_list_t *list, size_t at)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_file_list_cbs_t *row  = (menu_file_list_cbs_t*)list->list[at].actiondata;
+   menu_st->selection_ptr     = at;
+   /* The OK may run the command. */
    use.frames      = runloop_state_get_ptr()->core_frames;
    use.frames_seen = use.frames;
    if (row && row->action_ok)
-      row->action_ok(list->list[at].path, path, list->list[at].type,
-            (size_t)at, list->list[at].entry_idx);
+      row->action_ok(list->list[at].path, list->list[at].label,
+            list->list[at].type, at, list->list[at].entry_idx);
+}
+
+/* OK on @path as the menu bound it; false when the row is not listed. */
+static bool row_ok(const char *lane, const char *path)
+{
+   file_list_t *list = open_backups();
+   int at = list ? row_of(list, path) : -1;
+   check(at >= 0, __LINE__, "%s: no row for %s", lane, path);
+   if (at < 0)
+      return false;
+   activate_backup_row(list, (size_t)at);
    return true;
 }
 
@@ -3326,6 +3383,1064 @@ static void lane_search_twice(void)
    printf("[%s] search_twice\n", failures == before ? "ok" : "FAIL");
 }
 
+static void foreign_setup(const char *stem)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   char name[128];
+   char path[DIR_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   foreign.confirm = settings->bools.menu_show_confirm;
+   foreign.beside  = settings->bools.savefiles_in_content_dir;
+   settings->bools.menu_show_confirm = false;
+   path_mkdir(lane_dir);
+   snprintf(name, sizeof(name), "%s.gb", stem);
+   fill_pathname_join(foreign.rom, lane_dir, name, sizeof(foreign.rom));
+   check(filestream_write_file(foreign.rom, "cart", 4), __LINE__,
+         "foreign: could not plant the cartridge ROM");
+   snprintf(key, sizeof(key), "path:%s", foreign.rom);
+   env_set("SAVE_E2E_CART", key);
+   fill_pathname_join(use.calls, lane_dir, "calls", sizeof(use.calls));
+   env_set("SAVE_E2E_CALLS", use.calls);
+
+   snprintf(name, sizeof(name), "%s.srm", stem);
+   fill_pathname_basedir(path, saves_dir, sizeof(path));
+   fill_pathname_join(foreign.canonical, path, name, sizeof(foreign.canonical));
+   fill_pathname_join(path, path, "Gearboy", sizeof(path));
+   path_mkdir(path);
+   fill_pathname_join(foreign.gearboy, path, name, sizeof(foreign.gearboy));
+   fill_pathname_basedir(path, saves_dir, sizeof(path));
+   fill_pathname_join(path, path, "mGBA", sizeof(path));
+   path_mkdir(path);
+   fill_pathname_join(foreign.mgba, path, name, sizeof(foreign.mgba));
+   check(filestream_write_file(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant Gearboy's save");
+}
+
+static void foreign_end(void)
+{
+   const char *paths[] = { foreign.canonical, foreign.gearboy, foreign.mgba };
+   unsigned i;
+   if (content_running())
+      session_close();
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+   {
+      if (save_backups_record_path(foreign.record, sizeof(foreign.record), paths[i]))
+         filestream_delete(foreign.record);
+      filestream_delete(paths[i]);
+   }
+   env_set("SAVE_E2E_CART", "");
+   env_set("SAVE_E2E_CART_2", "");
+   env_set("SAVE_E2E_CART_RESET", "");
+   env_set("SAVE_E2E_CART_REREG", "");
+   env_set("SAVE_E2E_CART_MOVE", "");
+   env_set("SAVE_E2E_CART_TOUCH", "");
+   env_set("SAVE_E2E_CART_UNLOAD", "");
+   env_set("SAVE_E2E_CART_EXTENSION", "");
+   env_set("SAVE_E2E_CART_LEGACY", "");
+   env_set("SAVE_E2E_CART_HOST_SLOT", "");
+   env_set("SAVE_E2E_BLOB", "");
+   env_set("SAVE_E2E_BLOB_FAIL", "");
+   env_set("SAVE_E2E_CALLS", "");
+   config_get_ptr()->bools.menu_show_confirm = foreign.confirm;
+   config_get_ptr()->bools.savefiles_in_content_dir = foreign.beside;
+}
+
+static void foreign_session(bool subsystem)
+{
+   content_ctx_info_t info;
+   if (!subsystem)
+   {
+      session_start("foreign_host", foreign.bin);
+      return;
+   }
+
+   session_prepare("foreign_host", foreign.bin);
+   memset(&info, 0, sizeof(info));
+   check(task_push_load_new_core(core_path, NULL, &info, CORE_TYPE_PLAIN,
+         NULL, NULL), __LINE__, "foreign: subsystem core did not load");
+   check(content_set_subsystem_by_name("cart_host"), __LINE__,
+         "foreign: subsystem not advertised");
+   content_add_subsystem(foreign.bin);
+   memset(&info, 0, sizeof(info));
+   check(task_push_load_subsystem_with_core(NULL, NULL, &info, CORE_TYPE_PLAIN,
+         NULL, NULL), __LINE__, "foreign: subsystem content did not start");
+   session_finish(foreign.bin);
+   check(runloop_state_get_ptr()->subsystem_current_count == 1
+         && calls_of("subsystem") == 1, __LINE__,
+         "foreign: the loaded core did not enter the subsystem");
+}
+
+static const char *foreign_path(unsigned item)
+{
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   return set && item < set->num_items ? set->items[item].path : NULL;
+}
+
+static void foreign_bound(unsigned item, const char *path, const char *call)
+{
+   check(save_files_path_equal(foreign_path(item), path)
+         && calls_of(call) == 1, __LINE__,
+         "foreign: item %u did not bind and fill exactly once at %s (%s)",
+         item, path, call);
+}
+
+static void foreign_row(file_list_t *list, const char *path)
+{
+   int at = row_of(list, path);
+   check(at >= 0 && list->list[at].type == MENU_SETTING_ITEM_SAVE_BACKUP,
+         __LINE__, "foreign: %s is missing or not a Use This Save row", path);
+}
+
+static void foreign_offers(const char *a, const char *b)
+{
+   const struct save_found_list *found = save_find_found();
+   unsigned i, rows = 0;
+   file_list_t *list = backups_list();
+   for (i = 0; found && i < found->num; i++)
+      if (found->found[i].flags & SAVE_FOUND_FOREIGN)
+         rows++;
+   check(!foreign_path(0) && rows == (b ? 2u : 1u), __LINE__,
+         "foreign: expected %u offers and an unbound item, got %u offers",
+         b ? 2u : 1u, rows);
+   foreign_row(list, a);
+   if (b)
+      foreign_row(list, b);
+   file_list_free(list);
+}
+
+static void foreign_finish_choice(void)
+{
+   /* The command can be pending on the next menu iteration. */
+   iterate_once();
+   queue_wait();
+   menu_off();
+   iterate_once();
+   check(session_ready() && !save_find_use_running(), __LINE__,
+         "foreign: the choice did not finish");
+}
+
+static void foreign_control(const char *target, const char *a, const char *b)
+{
+   struct save_record rec;
+   size_t i;
+   bool found_a = false, found_b = !b;
+   unsigned declines = b ? 2 : a ? 1 : 0;
+   if (!save_backups_record_path(foreign.record, sizeof(foreign.record),
+            foreign.canonical) || !save_backups_record_read(foreign.record, &rec))
+   {
+      check(false, __LINE__, "foreign: canonical control record missing");
+      return;
+   }
+   for (i = 0; i < rec.num_declined; i++)
+   {
+      if (a && save_files_path_equal(rec.declined[i].path, a))
+         found_a = rec.declined[i].size == FOREIGN_SAVE_SIZE;
+      if (b && save_files_path_equal(rec.declined[i].path, b))
+         found_b = rec.declined[i].size == FOREIGN_SAVE_SIZE;
+   }
+   check((target ? save_files_path_equal(rec.foreign_target, target)
+            : !rec.foreign_target)
+         && rec.num_declined == declines && (!a || found_a) && found_b,
+         __LINE__, "foreign: wrong persisted target or declines at %s",
+         foreign.record);
+   save_backups_record_free(&rec);
+}
+
+static void foreign_ambiguous_pick(bool subsystem)
+{
+   foreign_setup("Poke");
+   check(filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant mGBA's save");
+   foreign_session(subsystem);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   check(!path_is_valid(foreign.canonical), __LINE__, "foreign: stray save before choice");
+   row_ok("foreign_ambiguous_use", foreign.gearboy);
+   foreign_finish_choice();
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(calls_of("load") == 1 && !calls_of("unload"), __LINE__,
+         "foreign: Use This Save relaunched the host");
+   foreign_control(foreign.gearboy, foreign.mgba, NULL);
+   session_close();
+   check(!path_is_valid(foreign.canonical), __LINE__, "foreign: stray save after close");
+   filestream_delete(use.calls);
+}
+
+static void lane_foreign_ambiguous_use(void)
+{
+   unsigned before = failures;
+   foreign_ambiguous_pick(true);
+   foreign_session(true);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!save_find_found(), __LINE__, "foreign: persisted choice prompted again");
+   foreign_end();
+   printf("[%s] foreign_ambiguous_use\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_sibling_modified_reprompts(void)
+{
+   unsigned before = failures;
+   foreign_ambiguous_pick(false);
+   check(filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE + 1),
+         __LINE__, "foreign: could not update mGBA's save");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   session_close();
+   check(!path_is_valid(foreign.canonical), __LINE__,
+         "foreign: closing an ambiguous item created a stray save");
+   foreign_end();
+   printf("[%s] foreign_sibling_modified_reprompts\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+static void foreign_check_source(const char *source, const void *bytes,
+      size_t size, bool direct)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   check(filestream_write_file(source, bytes, size), __LINE__,
+         "foreign: could not restore cartridge bytes at %s", source);
+   filestream_delete(use.calls);
+   if (direct)
+      runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   foreign_session(false);
+   check(!foreign_path(0) && !save_find_found(), __LINE__,
+         "foreign: %s lookup offered or bound the cartridge source",
+         direct ? "direct" : "worker");
+   menu_off();
+   iterate_once();
+   session_close();
+   check(file_is(source, bytes, size), __LINE__,
+         "foreign: %s save overwrote cartridge bytes at %s",
+         direct ? "direct" : "worker", source);
+   check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+            source, INT64_MIN), __LINE__,
+         "foreign: the unfilled cartridge wrote recovery for %s", source);
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+}
+
+static void lane_foreign_source_protected(void)
+{
+   static char key[PATH_MAX_LENGTH + 8];
+   static char save[PATH_MAX_LENGTH];
+   static const unsigned char cart[FOREIGN_SAVE_SIZE] = { 0x44 };
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned before = failures;
+   foreign_setup("ProtectedCart");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   env_set("SAVE_E2E_CART_EXTENSION", "gb");
+   strlcpy(key, "path:", sizeof(key));
+   fill_pathname_join(key + 5, lane_dir, "./ProtectedCart.gb", sizeof(key) - 5);
+   env_set("SAVE_E2E_CART", key);
+   foreign_check_source(foreign.rom, "cart", 4, false);
+   foreign_check_source(foreign.rom, "cart", 4, true);
+   env_set("SAVE_E2E_CART_EXTENSION", "sav");
+   env_set("SAVE_E2E_CART_LEGACY", "gb");
+   fill_pathname_join(save, lane_dir, "ProtectedCart.sav", sizeof(save));
+   filestream_delete(use.calls);
+   foreign_session(false);
+   foreign_bound(0, save, "cart 0 0");
+   menu_off();
+   iterate_once();
+   session_close();
+   check(file_is(save, cart, sizeof(cart)) && file_is(foreign.rom, "cart", 4),
+         __LINE__, "foreign: the save picked up ROM bytes through its legacy name");
+   filestream_delete(save);
+   filestream_delete(use.calls);
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   foreign_session(false);
+   foreign_bound(0, save, "cart 0 0");
+   menu_off();
+   iterate_once();
+   session_close();
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   check(file_is(save, cart, sizeof(cart)) && file_is(foreign.rom, "cart", 4),
+         __LINE__, "foreign: direct binding failed to write the separate save");
+   filestream_delete(save);
+   foreign_end();
+   printf("[%s] foreign_source_protected\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifndef _WIN32
+static void lane_foreign_source_alias(void)
+{
+   static char source[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   foreign_setup("AliasedCart");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   fill_pathname_join(source, lane_dir, "AliasedCart.srm", sizeof(source));
+   check(filestream_write_file(source, "cart", 4)
+         && filestream_delete(foreign.rom) == 0
+         && symlink(source, foreign.rom) == 0, __LINE__,
+         "foreign: could not plant an alias to the cartridge source");
+   foreign_check_source(source, "cart", 4, false);
+   foreign_check_source(source, "cart", 4, true);
+   check(filestream_delete(foreign.rom) == 0 && link(source, foreign.rom) == 0,
+         __LINE__, "foreign: could not plant a hard link to the cartridge source");
+   foreign_check_source(source, "cart", 4, false);
+   foreign_check_source(source, "cart", 4, true);
+   filestream_delete(source);
+   foreign_end();
+   printf("[%s] foreign_source_alias\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+static void lane_foreign_sibling_source(void)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char sibling[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   foreign_setup("SiblingCart");
+   fill_pathname_join(sibling, lane_dir, "SiblingCart.gbc", sizeof(sibling));
+   check(filestream_write_file(sibling, "colour cart", 11), __LINE__,
+         "foreign: could not seed the first cartridge");
+   snprintf(key, sizeof(key), "path:%s", foreign.rom);
+   env_set("SAVE_E2E_CART_2", key);
+   snprintf(key, sizeof(key), "path:%s", sibling);
+   env_set("SAVE_E2E_CART", key);
+   env_set("SAVE_E2E_CART_EXTENSION", "gb");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   foreign_check_source(foreign.rom, "cart", 4, true);
+   check(file_is(sibling, "colour cart", 11), __LINE__,
+         "foreign: the first cartridge lost its original bytes");
+   foreign_end();
+   printf("[%s] foreign_sibling_source\n", failures == before ? "ok" : "FAIL");
+}
+
+static bool foreign_link_rom(const char *source, const char *alias)
+{
+#ifdef _WIN32
+   wchar_t *source_w = utf8_to_utf16_string_alloc(source);
+   wchar_t *alias_w  = utf8_to_utf16_string_alloc(alias);
+   bool ok          = source_w && alias_w && CreateHardLinkW(alias_w, source_w, NULL);
+   free(alias_w);
+   free(source_w);
+   return ok;
+#else
+   return symlink(source, alias) == 0;
+#endif
+}
+
+enum foreign_move_close
+{
+   FOREIGN_MOVE_AFTER_FILL,
+   FOREIGN_MOVE_BEFORE_FILL,
+   FOREIGN_MOVE_SAVE_BEFORE_FILL,
+   FOREIGN_MOVE_UNLOAD_AFTER_FILL,
+   FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM,
+   FOREIGN_MOVE_WITHOUT_SRAM
+};
+
+static void foreign_moved_source(const char *stem, bool linked, bool blob,
+      bool read_only, enum foreign_move_close close_mode)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char save[PATH_MAX_LENGTH], alias[PATH_MAX_LENGTH];
+   unsigned char edited[FOREIGN_SAVE_SIZE + 8];
+   const size_t size = blob ? FOREIGN_SAVE_SIZE : sizeof(edited);
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool unload_after_fill = close_mode == FOREIGN_MOVE_UNLOAD_AFTER_FILL
+      || close_mode == FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM;
+   bool unload_writes = unload_after_fill || close_mode == FOREIGN_MOVE_BEFORE_FILL
+      || close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL;
+   bool recovered;
+   foreign_setup(stem);
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   config_get_ptr()->uints.autosave_interval = 0;
+   if (blob)
+      env_set("SAVE_E2E_BLOB", "16");
+   if (unload_writes)
+      env_set("SAVE_E2E_CART_UNLOAD", "1");
+   fill_pathname(save, foreign.rom, ".srm", sizeof(save));
+   fill_pathname_join(alias, lane_dir, "NewCart.gb", sizeof(alias));
+   check(filestream_write_file(save, pattern, size), __LINE__,
+         "foreign: could not seed the save");
+   foreign_session(false);
+   foreign_bound(0, save, "cart 0 1400");
+   menu_off();
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   check(filestream_write_file(save, pattern, size), __LINE__,
+         "foreign: could not seed the newly attached cartridge");
+   if (linked)
+      check(foreign_link_rom(save, alias), __LINE__,
+            "foreign: could not link the new cartridge to the save");
+   snprintf(key, sizeof(key), "path:%s", linked ? alias : save);
+   env_set("SAVE_E2E_CART_2", key);
+   env_set("SAVE_E2E_CART_MOVE", "1");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   iterate_once();
+   check(calls_of("cart move") == 1, __LINE__,
+         "foreign: the core did not move its dirty cartridge");
+   check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+            save, INT64_MIN), __LINE__,
+         "foreign: registration wrote recovery");
+   save_items_state_get_ptr()->read_only = read_only;
+   if (unload_after_fill)
+   {
+      uint64_t frames = runloop_st->core_frames;
+      iterate_once();
+      check(runloop_st->core_frames > frames, __LINE__,
+            "foreign: no normal frame ran before unload");
+#ifdef HAVE_THREADS
+      if (close_mode == FOREIGN_MOVE_UNLOAD_AFTER_FILL)
+      {
+         config_get_ptr()->uints.autosave_interval = 1;
+         command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+         check(runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE, __LINE__,
+               "foreign: autosave did not start after frame-start validation");
+         iterate_once();
+         config_get_ptr()->uints.autosave_interval = 2;
+         command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
+         iterate_once();
+      }
+#endif
+   }
+   if (close_mode == FOREIGN_MOVE_SAVE_BEFORE_FILL || unload_after_fill)
+   {
+      bool sync = true;
+      command_event(CMD_EVENT_SAVE_FILES, &sync);
+      check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+                save, INT64_MIN), __LINE__,
+            "foreign: pre-unload save took the unfinished cartridge image");
+      check(file_is(save, pattern, size), __LINE__,
+            "foreign: pre-unload save rewrote the rejected primary");
+   }
+   if (!unload_writes)
+   {
+      iterate_once();
+      check(!foreign_path(0), __LINE__,
+            "foreign: moving the first cartridge kept a binding to the second ROM");
+      if (linked)
+         check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+                  save, INT64_MIN), __LINE__,
+               "foreign: frame-start fill wrote recovery");
+   }
+   save_items_state_get_ptr()->read_only = false;
+   if (     close_mode == FOREIGN_MOVE_WITHOUT_SRAM
+         || close_mode == FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM)
+      runloop_st->flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   session_close();
+   config_get_ptr()->uints.autosave_interval = 0;
+   check(file_is(key + 5, pattern, size) && file_is(save, pattern, size)
+         && file_is(foreign.rom, "cart", 4), __LINE__,
+         "foreign: the carried binding rewrote the newly attached ROM");
+   memcpy(edited, pattern, size);
+   edited[0] = 0x44;
+   if (unload_writes)
+      edited[1] = 0x88;
+   recovered = save_backups_find_recovery(foreign.record,
+         sizeof(foreign.record), save, INT64_MIN) != 0;
+   if (read_only)
+      check(!recovered, __LINE__, "foreign: a read-only cartridge wrote recovery");
+   else
+      check(recovered && file_is(foreign.record, edited, size), __LINE__,
+            "foreign: recovery did not retain the moved cartridge's exact edits and tail");
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   foreign_end();
+}
+
+static void lane_foreign_moved_source(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingCart", false, false, false, FOREIGN_MOVE_AFTER_FILL);
+   printf("[%s] foreign_moved_source\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_source_alias(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingBuffer", true, false, false, FOREIGN_MOVE_AFTER_FILL);
+   printf("[%s] foreign_moved_source_alias\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_blob_alias(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingBlob", true, true, false, FOREIGN_MOVE_AFTER_FILL);
+   printf("[%s] foreign_moved_blob_alias\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_read_only(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingReadOnly", true, false, true, FOREIGN_MOVE_AFTER_FILL);
+   printf("[%s] foreign_moved_read_only\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_unload_writes(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingUnload", true, false, false, FOREIGN_MOVE_BEFORE_FILL);
+   printf("[%s] foreign_moved_unload_writes\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_save_then_unload(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingSaveUnload", true, false, false,
+         FOREIGN_MOVE_SAVE_BEFORE_FILL);
+   printf("[%s] foreign_moved_save_then_unload\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_frame_then_unload(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingFrameUnload", true, false, false,
+         FOREIGN_MOVE_UNLOAD_AFTER_FILL);
+   printf("[%s] foreign_moved_frame_then_unload\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_no_sram_close(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingNoSram", true, false, false,
+         FOREIGN_MOVE_WITHOUT_SRAM);
+   printf("[%s] foreign_moved_no_sram_close\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_unload_no_sram(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingUnloadNoSram", true, false, false,
+         FOREIGN_MOVE_UNLOAD_WITHOUT_SRAM);
+   printf("[%s] foreign_moved_unload_no_sram\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifndef _WIN32
+static void lane_foreign_dangling_source(void)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char link_path[PATH_MAX_LENGTH], missing[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   foreign_setup("WorkingCart");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   filestream_delete(foreign.gearboy);
+   fill_pathname_join(foreign.gearboy, lane_dir, "WorkingCart.srm",
+         sizeof(foreign.gearboy));
+   check(filestream_write_file(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not seed the working cartridge's save");
+   fill_pathname_join(link_path, lane_dir, "MissingCart.srm", sizeof(link_path));
+   fill_pathname_join(missing, lane_dir, "missing-target.gb", sizeof(missing));
+   check(!path_is_valid(missing) && symlink(missing, link_path) == 0, __LINE__,
+         "foreign: could not plant a dangling cartridge source");
+   snprintf(key, sizeof(key), "path:%s", link_path);
+   env_set("SAVE_E2E_CART_2", key);
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!foreign_path(1) && !save_find_found(), __LINE__,
+         "foreign: a dangling cartridge source became a save");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   menu_off();
+   iterate_once();
+   session_close();
+   check(!path_is_valid(missing) && retro_vfs_path_is_link_impl(link_path),
+         __LINE__, "foreign: lookup replaced the dangling cartridge source");
+   {
+      unsigned char edited[FOREIGN_SAVE_SIZE];
+      memcpy(edited, pattern, sizeof(edited));
+      edited[0] = 0x44;
+      check(file_is(foreign.gearboy, edited, sizeof(edited)), __LINE__,
+            "foreign: the independent lookup did not load and save the working cartridge");
+   }
+   foreign_end();
+   printf("[%s] foreign_dangling_source\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+static void foreign_subsystem_slot(bool legacy, bool direct)
+{
+   static char host[PATH_MAX_LENGTH], save[PATH_MAX_LENGTH];
+   const struct string_list *slots;
+   unsigned char *sram;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   foreign_setup("foreign_host");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   fill_pathname_join(host, lane_dir, "foreign_host.srm", sizeof(host));
+   fill_pathname_join(save, lane_dir, "foreign_host.sav", sizeof(save));
+   filestream_delete(save);
+   filestream_delete(use.calls);
+   check(filestream_write_file(host, pattern, SRM_SIZE), __LINE__,
+         "foreign: could not seed the subsystem's live save");
+   env_set("SAVE_E2E_CART_HOST_SLOT", "1");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   if (legacy)
+   {
+      env_set("SAVE_E2E_CART_EXTENSION", "sav");
+      env_set("SAVE_E2E_CART_LEGACY", "srm");
+   }
+   if (direct)
+      runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   foreign_session(true);
+   slots = (const struct string_list*)savefile_ptr_get();
+   check(slots && slots->size == 1
+         && save_files_path_equal(slots->elems[0].data, host), __LINE__,
+         "foreign: fixture did not create a subsystem owner at %s", host);
+   sram = (unsigned char*)runloop_st->current_core.retro_get_memory_data(
+         RETRO_MEMORY_SAVE_RAM);
+   check(sram && (direct || !memcmp(sram, pattern, SRM_SIZE)), __LINE__,
+         "foreign: subsystem save did not reach host RAM");
+   if (sram)
+      memcpy(sram, changed, SRM_SIZE);
+   if (legacy)
+      foreign_bound(0, save, "cart 0 0");
+   else
+      check(!foreign_path(0) && !calls_of("cart 0 1400"), __LINE__,
+            "foreign: the subsystem's live save was offered to the cartridge");
+   menu_off();
+   iterate_once();
+   session_close();
+   check(file_is(host, changed, SRM_SIZE), __LINE__,
+         "foreign: the subsystem's writer did not retain its bytes");
+   if (legacy)
+   {
+      static const unsigned char cart[FOREIGN_SAVE_SIZE] = { 0x44 };
+      check(file_is(save, cart, sizeof(cart)), __LINE__,
+            "foreign: the separate cartridge save inherited subsystem bytes");
+   }
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   filestream_delete(host);
+   filestream_delete(save);
+   foreign_end();
+}
+
+static void lane_foreign_subsystem_slot(void)
+{
+   unsigned before = failures;
+   foreign_subsystem_slot(false, false);
+   foreign_subsystem_slot(true, false);
+   foreign_subsystem_slot(false, true);
+   printf("[%s] foreign_subsystem_slot\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_no_candidates(void)
+{
+   unsigned before = failures;
+   foreign_setup("EmptyCart");
+   check(filestream_delete(foreign.gearboy) == 0
+         && !path_is_valid(foreign.canonical) && !path_is_valid(foreign.mgba),
+         __LINE__, "foreign: empty lookup fixture has an existing save");
+   foreign_session(false);
+   foreign_bound(0, foreign.canonical, "cart 0 0");
+   check(!save_find_found(), __LINE__, "foreign: empty lookup prompted");
+   foreign_end();
+   printf("[%s] foreign_no_candidates\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_sole_unrecorded(void)
+{
+   unsigned before = failures;
+   foreign_setup("UnrecordedCart");
+   check(file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE)
+         && !path_is_valid(foreign.canonical) && !path_is_valid(foreign.mgba)
+         && save_backups_record_path(foreign.record, sizeof(foreign.record),
+               foreign.gearboy) && !path_is_valid(foreign.record), __LINE__,
+         "foreign: fixture does not have exactly one unrecorded save");
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!save_find_found(), __LINE__, "foreign: sole unrecorded save prompted");
+   session_close();
+   check(!path_is_valid(foreign.canonical)
+         && file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: sole unrecorded save was moved or replaced");
+   foreign_end();
+   printf("[%s] foreign_sole_unrecorded\n", failures == before ? "ok" : "FAIL");
+}
+
+static bool foreign_record(const char *save, const char *rom, uint32_t crc,
+      int64_t size, const char *root)
+{
+   struct save_record rec;
+   memset(&rec, 0, sizeof(rec));
+   rec.save         = (char*)save;
+   rec.content_path = (char*)rom;
+   rec.core_name    = (char*)"Gearboy";
+   rec.system       = (char*)"Game Boy";
+   rec.has_crc      = true;
+   rec.crc          = crc;
+   rec.content_size = size;
+   rec.type_size    = -1;
+   rec.type_cut_size = -1;
+   return (root ? save_backups_record_path_in(foreign.record,
+            sizeof(foreign.record), root, save)
+         : save_backups_record_path(foreign.record, sizeof(foreign.record), save))
+      && save_backups_record_write(foreign.record, &rec, NULL, true);
+}
+
+static void lane_foreign_changed_crc(void)
+{
+   static const char original[] = "Other revision.gb";
+   const struct save_found_list *found;
+   struct save_record rec;
+   unsigned i, before = failures;
+   bool likely = false, conflict = false;
+   unsigned char edited[FOREIGN_SAVE_SIZE + 1];
+   uint32_t crc = encoding_crc32(0, (const uint8_t*)"cart", 4);
+
+   foreign_ambiguous_pick(false);
+   check(foreign_record(foreign.gearboy, foreign.rom, crc, 4, NULL)
+         && foreign_record(foreign.mgba, original, crc ^ 1, 4, NULL), __LINE__,
+         "foreign: could not seed matching and conflicting identities");
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   session_close();
+   filestream_delete(use.calls);
+   check(filestream_write_file(foreign.mgba, changed, sizeof(edited)), __LINE__,
+         "foreign: could not update the declined save");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   found = save_find_found();
+   for (i = 0; found && i < found->num; i++)
+      if (found->found[i].flags & SAVE_FOUND_FOREIGN)
+      {
+         const struct save_found *row = &found->found[i];
+         if (save_files_path_equal(row->path, foreign.gearboy))
+            likely = (row->flags & SAVE_FOUND_LIKELY) != 0;
+         if (save_files_path_equal(row->path, foreign.mgba))
+            conflict = !(row->flags & SAVE_FOUND_LIKELY);
+      }
+   check(likely && conflict, __LINE__,
+         "foreign: the reopened choice lost the candidates' CRC distinction");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   if (conflict)
+   {
+      row_ok("foreign_changed_crc", foreign.mgba);
+      foreign_finish_choice();
+      iterate_once();
+   }
+   session_close();
+   memcpy(edited, changed, sizeof(edited));
+   edited[0] = 0x44;
+   check(file_is(foreign.mgba, edited, sizeof(edited))
+         && file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: picking the changed sibling did not edit it in place");
+   if (save_backups_record_path(foreign.record, sizeof(foreign.record), foreign.mgba)
+         && save_backups_record_read(foreign.record, &rec))
+   {
+      check(rec.has_crc && rec.crc == (crc ^ 1)
+            && string_is_equal(rec.content_path, original), __LINE__,
+            "foreign: the changed sibling lost its original identity");
+      save_backups_record_free(&rec);
+   }
+   else
+      check(false, __LINE__, "foreign: the changed sibling lost its record");
+   env_set("SAVE_E2E_CART_TOUCH", "");
+   filestream_delete(use.calls);
+   check(save_backups_record_path(foreign.record, sizeof(foreign.record),
+             foreign.canonical) && filestream_delete(foreign.record) == 0,
+         __LINE__, "foreign: could not remove the prior choice");
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!save_find_found(), __LINE__,
+         "foreign: unrelated conflicting save blocked an initial CRC match");
+   foreign_end();
+   printf("[%s] foreign_changed_crc\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_crc_conflict_pick(void)
+{
+   static const char patched[] = "Original.gb";
+   const uint32_t crc = 1;
+   const struct save_found_list *found;
+   unsigned i, before = failures;
+   unsigned char edited[FOREIGN_SAVE_SIZE];
+   struct save_record rec;
+
+   foreign_setup("Patched");
+   check(foreign_record(foreign.gearboy, patched, crc, 4, NULL), __LINE__,
+         "foreign: could not plant the conflicting record");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, NULL);
+   found = save_find_found();
+   for (i = 0; found && i < found->num; i++)
+      if (found->found[i].flags & SAVE_FOUND_FOREIGN)
+         check(!(found->found[i].flags & SAVE_FOUND_LIKELY), __LINE__,
+               "foreign: conflicting CRC was marked likely");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   row_ok("foreign_crc_conflict_pick", foreign.gearboy);
+   foreign_finish_choice();
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   foreign_control(foreign.gearboy, NULL, NULL);
+   iterate_once();
+   session_close();
+   memcpy(edited, pattern, sizeof(edited));
+   edited[0] = 0x44;
+   check(file_is(foreign.gearboy, edited, sizeof(edited)), __LINE__,
+         "foreign: conflict preservation did not exercise a write");
+   if (save_backups_record_path(foreign.record, sizeof(foreign.record), foreign.gearboy)
+         && save_backups_record_read(foreign.record, &rec))
+   {
+      check(rec.has_crc && rec.crc == crc && string_is_equal(rec.content_path, patched),
+            __LINE__, "foreign: the chosen save lost its original content identity");
+      save_backups_record_free(&rec);
+   }
+   else
+      check(false, __LINE__, "foreign: the chosen save lost its record");
+   env_set("SAVE_E2E_CART_TOUCH", "");
+   filestream_delete(use.calls);
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1376");
+   check(!save_find_found(), __LINE__, "foreign: approved conflict prompted again");
+   foreign_end();
+   printf("[%s] foreign_crc_conflict_pick\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_start_fresh_existing_canonical(void)
+{
+   unsigned holding, before = failures;
+   static const unsigned char blank[FOREIGN_SAVE_SIZE];
+   struct save_record control;
+   foreign_setup("Poke");
+   check(filestream_write_file(foreign.canonical, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant canonical save");
+   memset(&control, 0, sizeof(control));
+   control.save           = foreign.canonical;
+   control.foreign_target = foreign.gearboy;
+   control.content_size   = -1;
+   control.type_size      = -1;
+   control.type_cut_size  = -1;
+   check(save_backups_record_path(foreign.record, sizeof(foreign.record),
+            foreign.canonical)
+         && save_backups_record_write(foreign.record, &control, NULL, true),
+         __LINE__, "foreign: could not seed the old target for Start Fresh");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.canonical);
+   foreign_control(foreign.gearboy, NULL, NULL);
+   row_ok("foreign_start_fresh_existing_canonical", START_FRESH_LABEL);
+   foreign_finish_choice();
+   foreign_bound(0, foreign.canonical, "cart 0 0");
+   foreign_control(NULL, foreign.canonical, foreign.gearboy);
+   check(copies_of_size(foreign.canonical, "replaced", changed,
+            FOREIGN_SAVE_SIZE, &holding) == 1 && holding == 1
+         && (!path_is_valid(foreign.canonical)
+            || file_is(foreign.canonical, blank, sizeof(blank)))
+         && file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: Start Fresh did not replace only the canonical save");
+   foreign_end();
+   printf("[%s] foreign_start_fresh_existing_canonical\n",
+         failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_reload_needs_reset(void)
+{
+   unsigned before = failures;
+   foreign_setup("ResetCart");
+   env_set("SAVE_E2E_CART_RESET", "1");
+   check(filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant second reset candidate");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   row_ok("foreign_reload_needs_reset", foreign.gearboy);
+   foreign_finish_choice();
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(calls_of("reset") == 1
+         && file_has(use.calls, "cart 0 1400\nreset\n",
+            sizeof("cart 0 1400\nreset\n") - 1),
+         __LINE__, "foreign: retro_reset did not follow the filled buffer");
+   foreign_end();
+   printf("[%s] foreign_reload_needs_reset\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_start_fresh_rollback(void)
+{
+   unsigned before = failures;
+   bool threaded = tasks_threaded(false);
+   foreign_setup("RollbackCart");
+   check(filestream_write_file(foreign.canonical, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant the rollback save");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.canonical);
+   check(save_backups_record_path(vfs_foreign_record, sizeof(vfs_foreign_record),
+         foreign.canonical), __LINE__, "foreign: rollback record path missing");
+   vfs_foreign_rejected = false;
+   row_ok("foreign_start_fresh_rollback", START_FRESH_LABEL);
+   foreign_finish_choice();
+   *vfs_foreign_record = '\0';
+   check(vfs_foreign_rejected
+         && file_is(foreign.canonical, changed, FOREIGN_SAVE_SIZE)
+         && !foreign_path(0) && save_find_found(), __LINE__,
+         "foreign: failed control-record publication lost the save or its offers");
+   foreign_end();
+   tasks_threaded(threaded);
+   printf("[%s] foreign_start_fresh_rollback\n", failures == before ? "ok" : "FAIL");
+}
+
+#if defined(HAVE_ZLIB) || defined(HAVE_COMPRESSION)
+static void lane_foreign_archive_beside(void)
+{
+   /* A stored ZIP with "test Game Boy ROM" in Pokemon Red (USA).gb. */
+   static const uint8_t zip[] = {
+      0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x21, 0x00, 0x72, 0xd1, 0x9f, 0xba, 0x11, 0x00,
+      0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+      0x50, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e, 0x20, 0x52, 0x65,
+      0x64, 0x20, 0x28, 0x55, 0x53, 0x41, 0x29, 0x2e, 0x67, 0x62,
+      0x74, 0x65, 0x73, 0x74, 0x20, 0x47, 0x61, 0x6d, 0x65, 0x20,
+      0x42, 0x6f, 0x79, 0x20, 0x52, 0x4f, 0x4d, 0x50, 0x4b, 0x01,
+      0x02, 0x14, 0x03, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x21, 0x00, 0x72, 0xd1, 0x9f, 0xba, 0x11, 0x00, 0x00,
+      0x00, 0x11, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00,
+      0x00, 0x00, 0x00, 0x50, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e,
+      0x20, 0x52, 0x65, 0x64, 0x20, 0x28, 0x55, 0x53, 0x41, 0x29,
+      0x2e, 0x67, 0x62, 0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00,
+      0x00, 0x01, 0x00, 0x01, 0x00, 0x42, 0x00, 0x00, 0x00, 0x43,
+      0x00, 0x00, 0x00, 0x00, 0x00
+   };
+   static char archive[PATH_MAX_LENGTH], key[PATH_MAX_LENGTH + 32];
+   static char rom_dir[DIR_MAX_LENGTH];
+   unsigned before   = failures;
+   uint32_t crc      = encoding_crc32(0, (const uint8_t*)"test Game Boy ROM", 17);
+   foreign_setup("Pokemon Red (USA)");
+   filestream_delete(foreign.gearboy);
+   fill_pathname_join(rom_dir, lane_dir, "roms", sizeof(rom_dir));
+   path_mkdir(rom_dir);
+   fill_pathname_join(archive, rom_dir, "Pokemon Red (USA).zip", sizeof(archive));
+   fill_pathname_join(foreign.gearboy, rom_dir, "Pokemon Red (USA).srm",
+         sizeof(foreign.gearboy));
+   snprintf(key, sizeof(key), "path:%s#Pokemon Red (USA).gb", archive);
+   env_set("SAVE_E2E_CART", key);
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   check(filestream_write_file(archive, zip, sizeof(zip))
+         && filestream_write_file(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE)
+         && foreign_record(foreign.gearboy, key + 5, crc ^ 1, 17, lane_dir),
+         __LINE__, "foreign: could not plant archive and mismatched record");
+   foreign_session(false);
+   /* A sole unknown candidate would bind; a known CRC conflict must offer. */
+   foreign_offers(foreign.gearboy, NULL);
+   session_close();
+   check(foreign_record(foreign.gearboy, key + 5, crc, 17, lane_dir),
+         __LINE__, "foreign: could not plant matching archive record");
+   filestream_delete(use.calls);
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!save_find_found(), __LINE__, "foreign: matching archive member prompted");
+   session_close();
+   env_set("SAVE_E2E_CART_EXTENSION", "zip");
+   foreign_check_source(archive, zip, sizeof(zip), false);
+   foreign_check_source(archive, zip, sizeof(zip), true);
+   foreign_end();
+   printf("[%s] foreign_archive_beside\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+/* Two item identities can own offers for the same displayed path. */
+static void lane_foreign_pick_identity(void)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list;
+   int at;
+   size_t i, matches = 0, token = 0;
+   unsigned before = failures;
+   foreign_setup("Twin");
+   strlcpy(key, "path:", sizeof(key));
+   strlcat(key, foreign.rom, sizeof(key));
+   strlcat(key, "c", sizeof(key));
+   check(filestream_write_file(key + 5, "other cart", 10)
+         && filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant the second cartridge and save");
+   env_set("SAVE_E2E_CART_2", key);
+   config_get_ptr()->bools.menu_show_confirm = true;
+   foreign_session(false);
+   list = backups_list();
+   at = row_of(list, foreign.gearboy);
+   if (at >= 0)
+      token = list->list[at].entry_idx;
+   file_list_free(list);
+   check(token != 0, __LINE__, "foreign: no initial offer token to retire");
+   /* Close invalidates the offer even when the same path returns. */
+   session_close();
+   foreign_session(false);
+   if (token)
+   {
+      save_find_use_select_entry(foreign.gearboy, token);
+      check(!save_find_use() && !foreign_path(0) && !foreign_path(1), __LINE__,
+            "foreign: stale token selected a cartridge");
+   }
+   token = 0;
+   list = open_backups();
+   for (i = 0; list && i < list->size; i++)
+      if (string_is_equal(list->list[i].label, foreign.gearboy) && ++matches == 2)
+      {
+         token = list->list[i].entry_idx;
+         activate_backup_row(list, i);
+         break;
+      }
+   check(token && menu_st->dialog_st.confirm_cmd == CMD_EVENT_SAVE_USE,
+         __LINE__, "foreign: second same-path row did not await confirmation");
+   if (token && menu_st->dialog_st.confirm_cmd == CMD_EVENT_SAVE_USE)
+   {
+      save_backups_changed();
+      iterate_once();
+      queue_wait();
+      menu_dialog_confirm(menu_st);
+      foreign_finish_choice();
+      foreign_bound(1, foreign.gearboy, "cart 1 1400");
+      check(!foreign_path(0), __LINE__,
+            "foreign: selecting the second token bound the first item");
+   }
+   foreign_end();
+   printf("[%s] foreign_pick_identity\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_pick_missing(void)
+{
+   unsigned before = failures;
+   foreign_setup("MissingCart");
+   check(filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant second missing-pick candidate");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   check(filestream_delete(foreign.gearboy) == 0, __LINE__,
+         "foreign: could not retire the offered save");
+   row_ok("foreign_pick_missing", foreign.gearboy);
+   foreign_finish_choice();
+   check(!foreign_path(0) && !path_is_valid(foreign.canonical)
+         && save_find_found() && !calls_of("cart 0 1400"),
+         __LINE__, "foreign: failed pick bound a path or discarded its offers");
+   foreign_end();
+   printf("[%s] foreign_pick_missing\n", failures == before ? "ok" : "FAIL");
+}
+
+static void foreign_blob_reset(bool reject)
+{
+   unsigned before = failures;
+   const char *lane = reject ? "foreign_blob_rejected" : "foreign_blob_rereg";
+   foreign_setup("BlobCart");
+   env_set("SAVE_E2E_CART_RESET", "1");
+   env_set("SAVE_E2E_BLOB", "16");
+   env_set(reject ? "SAVE_E2E_BLOB_FAIL" : "SAVE_E2E_CART_REREG", "1");
+   check(filestream_write_file(foreign.mgba, changed, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not plant second blob candidate");
+   foreign_session(false);
+   foreign_offers(foreign.gearboy, foreign.mgba);
+   row_ok(lane, foreign.gearboy);
+   foreign_finish_choice();
+   if (reject)
+      check(!calls_of("reset") && !calls_of("cart 0 1400")
+            && !runloop_state_get_ptr()->save_foreign_reset_due, __LINE__,
+            "foreign: rejected blob reset the core or kept a reset armed");
+   else
+   {
+      foreign_bound(0, foreign.gearboy, "cart 0 1400");
+      check(calls_of("blob_rereg") == 1 && calls_of("reset") == 1
+            && file_has(use.calls, "blob_rereg\ncart 0 1400\nreset\n",
+               sizeof("blob_rereg\ncart 0 1400\nreset\n") - 1),
+            __LINE__, "foreign: same-binding re-registration lost or reordered reset");
+   }
+   foreign_end();
+   printf("[%s] %s\n", failures == before ? "ok" : "FAIL", lane);
+}
+
+static void lane_foreign_blob_rejected(void)
+{
+   foreign_blob_reset(true);
+}
+
+static void lane_foreign_blob_rereg(void)
+{
+   foreign_blob_reset(false);
+}
+
 #define LANE(name) { #name, lane_##name }
 
 /* Another core's save has a record of the same content, so it qualifies
@@ -3600,7 +4715,39 @@ static const struct
    LANE(search_entry_when_missing),
    LANE(search_another_folder),
    LANE(search_after_progress),
-   LANE(search_twice)
+   LANE(search_twice),
+   LANE(foreign_ambiguous_use),
+   LANE(foreign_sibling_modified_reprompts),
+   LANE(foreign_source_protected),
+   LANE(foreign_sibling_source),
+   LANE(foreign_moved_source),
+   LANE(foreign_moved_source_alias),
+   LANE(foreign_moved_blob_alias),
+   LANE(foreign_moved_read_only),
+   LANE(foreign_moved_unload_writes),
+   LANE(foreign_moved_save_then_unload),
+   LANE(foreign_moved_frame_then_unload),
+   LANE(foreign_moved_no_sram_close),
+   LANE(foreign_moved_unload_no_sram),
+#ifndef _WIN32
+   LANE(foreign_source_alias),
+   LANE(foreign_dangling_source),
+#endif
+   LANE(foreign_subsystem_slot),
+   LANE(foreign_no_candidates),
+   LANE(foreign_sole_unrecorded),
+   LANE(foreign_crc_conflict_pick),
+   LANE(foreign_changed_crc),
+   LANE(foreign_start_fresh_existing_canonical),
+   LANE(foreign_start_fresh_rollback),
+   LANE(foreign_reload_needs_reset),
+#if defined(HAVE_ZLIB) || defined(HAVE_COMPRESSION)
+   LANE(foreign_archive_beside),
+#endif
+   LANE(foreign_pick_identity),
+   LANE(foreign_pick_missing),
+   LANE(foreign_blob_rejected),
+   LANE(foreign_blob_rereg)
 };
 
 /* @path's file copied to @to */

@@ -61,6 +61,8 @@ void content_lend_return(struct content_lend *lend);
 
 /* Load a state from memory. */
 bool content_load_state_from_ram(void);
+bool content_load_state_from_ram_notify(retro_task_callback_t cb,
+      void *user_data);
 
 /* Save a state to memory. */
 bool content_save_state_to_ram(void);
@@ -165,6 +167,10 @@ void content_wait_for_load_state_task(void);
  * main-thread callback has applied the state. */
 bool content_load_state_in_progress(void* data);
 
+/* True while a state load with core-written files holds core frames
+ * (from FLUSH/copy start until apply callback entry). Main thread only. */
+bool content_load_state_holds_frames(void);
+
 /* Frame-thread query, including state tasks waiting for their callback. */
 bool content_state_file_in_use(const char *path);
 
@@ -173,6 +179,8 @@ bool content_rename_state(const char *origin, const char *dest);
 
 /* Undoes the last load state operation that was done */
 bool content_undo_load_state(void);
+bool content_undo_load_state_notify(retro_task_callback_t cb,
+      void *user_data);
 
 /* Restores the last savestate file which was overwritten */
 bool content_undo_save_state(void);

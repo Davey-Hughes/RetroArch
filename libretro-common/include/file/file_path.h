@@ -801,6 +801,16 @@ bool path_is_character_special(const char *path);
 int path_stat(const char *path);
 
 bool path_is_valid(const char *path);
+enum path_presence
+{
+   PATH_PRESENCE_UNKNOWN = -1,
+   PATH_PRESENCE_ABSENT,
+   PATH_PRESENCE_PRESENT,
+   PATH_PRESENCE_LINK
+};
+/* One lookup of a name. LINK means the entry exists but its target
+ * was not checked. UNKNOWN does not establish absence. */
+int path_get_presence(const char *path);
 
 /**
  * path_set_private:

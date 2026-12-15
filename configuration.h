@@ -1776,6 +1776,11 @@ bool config_load_override(void *data);
  */
 bool config_load_override_file(const char *path);
 
+#ifdef HAVE_NETWORKING
+/* Base port seen by the loader before it applied the active override. */
+unsigned config_netplay_port_after_override(void);
+#endif
+
 /**
  * config_unload_override:
  *

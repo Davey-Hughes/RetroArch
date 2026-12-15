@@ -190,6 +190,26 @@ void ui_companion_driver_msg_queue_push(const char *msg, unsigned priority,
 void path_deinit_savefile(void) { }
 void path_init_savefile_new(void) { }
 void path_init_savefile_rtc(const char *savefile_path) { (void)savefile_path; }
+static unsigned redir_session_calls;
+static bool redir_last_has_dir;
+static char redir_last_dir[DIR_MAX_LENGTH];
+static bool redir_last_saves_off;
+static save_items_redirected_t redir_last_cb;
+void save_items_redirect_session(const char *dir, bool saves_off,
+      save_items_redirected_t cb, void *user)
+{
+   (void)user;
+   redir_session_calls++;
+   redir_last_has_dir   = dir != NULL;
+   strlcpy(redir_last_dir, dir ? dir : "", sizeof(redir_last_dir));
+   redir_last_saves_off = saves_off;
+   redir_last_cb        = cb;
+}
+void save_items_redirect_new(save_items_redirected_t cb, void *user)
+{
+   (void)cb;
+   (void)user;
+}
 /* The members file_archive_get_file_list() lists: pack.7z's, and any
  * other archive's. Each listing is counted. */
 static const char *archive_members[4];
@@ -423,12 +443,15 @@ static void netplay_no_folder(void)
    CHECK(filestream_write_file(ROOT "/saves/snes/.netplay", "x", 1));
 
    redirect("/roms/snes/Game", false);
-   netplay_client    = true;
-   saves_off_notices = 0;
+   netplay_client      = true;
+   saves_off_notices   = 0;
+   redir_session_calls = 0;
    load("/roms/snes/Game");
    CHECK(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
    CHECK(!(runloop_state.flags & RUNLOOP_FLAG_USE_SRAM));
    CHECK(saves_off_notices == 1);
+   CHECK(redir_session_calls > 0);
+   CHECK(!redir_last_has_dir && redir_last_saves_off && redir_last_cb != NULL);
 
    /* The next content, not under netplay, saves again. */
    netplay_client = false;
@@ -436,15 +459,18 @@ static void netplay_no_folder(void)
    CHECK(!(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED));
    CHECK(runloop_state.flags & RUNLOOP_FLAG_USE_SRAM);
    CHECK(saves_off_notices == 1);
+   CHECK(!redir_last_has_dir && !redir_last_saves_off && redir_last_cb == NULL);
 
    /* --sram-mode's own setting outlives the netplay session. */
    runloop_state.flags |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
    netplay_client       = true;
    load("/roms/snes/Game");
+   CHECK(!redir_last_has_dir && redir_last_saves_off);
    netplay_client       = false;
    load("/roms/snes/Game");
    CHECK(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
    CHECK(saves_off_notices == 1);
+   CHECK(!redir_last_has_dir && !redir_last_saves_off);
 
    /* A folder that can be made: saves on. */
    CHECK(filestream_delete(ROOT "/saves/snes/.netplay") == 0);
@@ -454,6 +480,8 @@ static void netplay_no_folder(void)
    CHECK(path_is_directory(ROOT "/saves/snes/.netplay"));
    CHECK(!(runloop_state.flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED));
    CHECK(saves_off_notices == 1);
+   CHECK(redir_last_has_dir && !redir_last_saves_off && redir_last_cb != NULL);
+   CHECK(same_path(redir_last_dir, ROOT "/saves/snes/.netplay"));
    netplay_client       = false;
 }
 

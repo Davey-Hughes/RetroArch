@@ -218,6 +218,16 @@ bool path_is_valid(const char *path)
    return (path_stat32_cb(path, NULL) & RETRO_VFS_STAT_IS_VALID) != 0;
 }
 
+int path_get_presence(const char *path)
+{
+#ifndef __WINRT__
+   if (path_stat64_cb == retro_vfs_stat_64_impl
+         || (!path_stat64_cb && path_stat32_cb == retro_vfs_stat_impl))
+      return retro_vfs_get_presence_impl(path);
+#endif
+   return path_is_valid(path) ? PATH_PRESENCE_PRESENT : PATH_PRESENCE_UNKNOWN;
+}
+
 bool path_set_private(const char *path)
 {
    return retro_vfs_restrict_permissions_impl(path) == 0;

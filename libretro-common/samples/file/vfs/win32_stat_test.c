@@ -2,6 +2,7 @@
 /* Windows stat normalization contracts; native SDK calls are injected. */
 #include <assert.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,8 @@
 #define GetFileAttributesExA mock_attributes_a
 #define GetFileAttributesExW mock_attributes_w
 #define GetFileExInfoStandard 0
+#define GetLastError mock_last_error
+#define ERROR_FILE_NOT_FOUND 2
 #define FILE_ATTRIBUTE_DIRECTORY 16
 #define FILE_ATTRIBUTE_READONLY 1
 #define FILE_ATTRIBUTE_REPARSE_POINT 0x400
@@ -60,6 +63,12 @@ struct mock_stat64
 static const char *original, *expected;
 static unsigned conversions, releases, attributes, stats, stack_converts;
 static int mode, fail_conversion, fail_attributes, fail_stat, dbcs, reparse;
+static DWORD stat_error;
+
+static DWORD mock_last_error(void)
+{
+   return stat_error;
+}
 
 int win32_needs_local_encoding(void)
 {
@@ -239,6 +248,7 @@ int main(void)
    long_path[PATH_MAX_LENGTH + 1] = 0;
    for (run = 0; run < 2; run++)
    {
+      bool missing = false;
       mode = (int)run;
       check("C:\\folder", "C:\\folder");
       check("C:\\folder\\//", "C:\\folder");
@@ -258,6 +268,11 @@ int main(void)
       fail_conversion = 0;
       fail_attributes = 1;
       check("file/", "file");
+      stat_error = ERROR_FILE_NOT_FOUND;
+      assert(!test_stat_presence(original, NULL, NULL, &missing) && missing);
+      missing = false;
+      stat_error = 5; /* ERROR_ACCESS_DENIED */
+      assert(!test_stat_presence(original, NULL, NULL, &missing) && !missing);
       fail_attributes = 0;
       fail_stat = 1;
       check("file/", "file");

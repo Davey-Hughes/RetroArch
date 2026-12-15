@@ -573,6 +573,13 @@ static void task_netplay_join_no_park(void)
    task_content_load_no_park(task_netplay_join_refused);
 #endif
 }
+
+static bool task_netplay_enable(bool client)
+{
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   return netplay_driver_ctl(client ? RARCH_NETPLAY_CTL_ENABLE_CLIENT
+                                   : RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+}
 #endif
 
 static void task_netplay_crc_scan_callback(retro_task_t *task,
@@ -582,6 +589,28 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
       (struct netplay_crc_scan_state*)task->state;
    struct netplay_crc_scan_data  *data  =
       (struct netplay_crc_scan_data*)task_data;
+#ifdef HAVE_DYNAMIC
+   struct netplay_deferred_endpoint endpoint;
+   bool client = *data->hostname != '\0';
+#endif
+
+   /* A lookup can finish after the switch started. Leave the
+    * running content alone before requesting its staged unload. */
+   if (save_items_scope_busy())
+      return;
+
+#ifdef HAVE_DYNAMIC
+   if (client)
+   {
+      unsigned fallback_port = config_get_ptr()->uints.netplay_port;
+#ifdef HAVE_CONFIGFILE
+      if (data->current.core_loaded)
+         fallback_port = config_netplay_port_after_override();
+#endif
+      if (!command_netplay_resolve_deferred(data->hostname, fallback_port, &endpoint))
+         return;
+   }
+#endif
 
    switch (state->state & STATE_MASK)
    {
@@ -603,18 +632,9 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             RARCH_LOG("[Lobby] Loading core \"%s\" with content file \"%s\".\n",
                data->core, content_path);
 
-            command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-
-            if (!*data->hostname)
-            {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
-            }
-            else
-            {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
-               command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
-                  data->hostname);
-            }
+            if (     !task_netplay_enable(client)
+                  || (client && !command_event_netplay_init_deferred(&endpoint)))
+               break;
 
             if (     !task_push_load_new_core(data->core,
                      NULL, NULL, CORE_TYPE_PLAIN, NULL, NULL)
@@ -653,12 +673,8 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             RARCH_LOG("[Lobby] Loading core \"%s\" with subsystem \"%s\".\n",
                data->core, subsystem);
 
-            command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-
-            if (*data->hostname)
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
-            else
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+            if (!task_netplay_enable(client))
+               break;
 
             task_push_load_new_core(data->core,
                NULL, NULL, CORE_TYPE_PLAIN, NULL, NULL);
@@ -673,9 +689,8 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
                for (i = 0; i < subsystem_content->size; i++)
                   content_add_subsystem(subsystem_content->elems[i].data);
 
-               if (*data->hostname)
-                  command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
-                     data->hostname);
+               if (client && !command_event_netplay_init_deferred(&endpoint))
+                  break;
 
                task_push_load_subsystem_with_core(NULL, NULL,
                   &content_info, CORE_TYPE_PLAIN, NULL, NULL);
@@ -716,18 +731,9 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
 
             RARCH_LOG("[Lobby] Loading contentless core \"%s\".\n", data->core);
 
-            command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-
-            if (!*data->hostname)
-            {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
-            }
-            else
-            {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
-               command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
-                  data->hostname);
-            }
+            if (     !task_netplay_enable(client)
+                  || (client && !command_event_netplay_init_deferred(&endpoint)))
+               break;
 
             if (     !task_push_load_new_core(data->core,
                      NULL, NULL, CORE_TYPE_PLAIN, NULL, NULL)
@@ -749,18 +755,9 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
                const char *_msg;
                command_event(CMD_EVENT_UNLOAD_CORE, NULL);
 
-               command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-
-               if (!*data->hostname)
-               {
-                  netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
-               }
-               else
-               {
-                  netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
-                  command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
-                     data->hostname);
-               }
+               if (     !task_netplay_enable(client)
+                     || (client && !command_event_netplay_init_deferred(&endpoint)))
+                  break;
 
                if (     !task_push_load_new_core(data->core,
                         NULL, NULL, CORE_TYPE_PLAIN, NULL, NULL)
@@ -822,7 +819,7 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
    struct retro_system_info *sysinfo    = &runloop_state_get_ptr()->system.info;
 
    /* Do not run more than one CRC scan task at a time. */
-   if (scan_state.running)
+   if (scan_state.running || save_items_scope_busy())
       return false;
 
    data = (struct netplay_crc_scan_data*)calloc(1, sizeof(*data));
@@ -935,7 +932,7 @@ bool task_push_netplay_content_reload(const char *hostname)
    uint8_t flags;
 
    /* Do not run more than one CRC scan task at a time. */
-   if (scan_state.running)
+   if (scan_state.running || save_items_scope_busy())
       return false;
 
    pcore = path_get(RARCH_PATH_CORE);

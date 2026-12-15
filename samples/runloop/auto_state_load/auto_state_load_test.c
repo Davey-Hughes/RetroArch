@@ -122,8 +122,14 @@ bool verbosity_is_enabled(void) { return false; }
 /* core_run() loads held saves (runloop_content_saves_ready) */
 bool event_load_save_files(bool is_sram_load_disabled)
 { (void)is_sram_load_disabled; return true; }
+static bool scope_test_register_on_reset;
 bool command_event(enum event_command cmd, void *data)
-{ (void)cmd; (void)data; return true; }
+{
+   (void)data;
+   if (cmd == CMD_EVENT_RESET && scope_test_register_on_reset)
+      save_items_state_get_ptr()->registrations++;
+   return true;
+}
 
 /* save.c's: an item registered inside a frame waits for the next
  * frame start's fill */
@@ -132,8 +138,33 @@ static unsigned fills, loads_unfilled;
 bool event_save_items_fill_pending(void) { return fill_pending; }
 /* The frame start's fill wrote into the core */
 static bool fill_wrote;
+static bool scope_test_pending, scope_test_hold_on_fill, scope_test_state_hold;
+static unsigned scope_test_fills, scope_test_finishes;
 bool event_save_items_fill(bool is_sram_load_disabled)
-{ (void)is_sram_load_disabled; return fill_wrote; }
+{
+   (void)is_sram_load_disabled;
+   if (scope_test_pending)
+   {
+      scope_test_fills++;
+      scope_test_state_hold |= scope_test_hold_on_fill;
+   }
+   return fill_wrote;
+}
+bool content_load_state_holds_frames(void) { return scope_test_state_hold; }
+bool save_items_scope_busy(void) { return scope_test_pending; }
+bool save_items_scope_copy_selected(core_option_manager_t *opts)
+{ (void)opts; return false; }
+void event_save_items_scope_cancel(void) {}
+bool event_save_items_scope_probe(void) { return true; }
+unsigned save_items_scope_removed(const save_items_scope_removed_t **list)
+{ (void)list; return 0; }
+void save_items_scope_finish(core_option_manager_t *opts)
+{
+   (void)opts;
+   assert(scope_test_pending);
+   scope_test_finishes++;
+   scope_test_pending = false;
+}
 
 /* The runs inside which the core registers a save item */
 static unsigned register_first, register_last;
@@ -481,6 +512,49 @@ void save_find_input_free(struct save_find_input *in)
 }
 bool task_push_save_find(struct save_find_input *in)
 { save_find_input_free(in); return false; }
+
+save_items_state_t *save_items_state_get_ptr(void)
+{
+   static save_items_state_t items;
+   return &items;
+}
+bool save_items_has_foreign_pending(void) { return false; }
+void save_items_clear_foreign_pending(unsigned idx) { (void)idx; }
+bool save_items_foreign_stem(const char *key, char *stem, size_t stem_len,
+      char *dir, size_t dir_len)
+{ (void)key; (void)stem; (void)stem_len; (void)dir; (void)dir_len; return false; }
+size_t save_backups_record_path(char *s, size_t len, const char *path)
+{ (void)s; (void)len; (void)path; return 0; }
+
+void save_find_foreign_input_free(struct save_foreign_find_input *in)
+{
+   size_t i, j;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_items; i++)
+   {
+      struct save_foreign_find_item *item = &in->items[i];
+      free(item->item_id);
+      free(item->foreign_rom);
+      free(item->stem);
+      free(item->ext);
+      free(item->canonical_path);
+      free(item->canonical_record);
+      free(item->foreign_content_dir_name);
+      free(item->foreign_dir);
+      for (j = 0; j < item->num_legacy_exts; j++)
+         free(item->legacy_exts[j]);
+      free(item->legacy_exts);
+   }
+   free(in->items);
+   free(in->save_root);
+   free(in);
+}
+bool task_push_save_foreign_find(struct save_foreign_find_input *in)
+{ save_find_foreign_input_free(in); return false; }
+void save_find_foreign_cancel(void)
+{ runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN); }
+void save_find_foreign_prune(void) { }
 bool task_push_save_list(struct save_list_input *in)
 {
    size_t i;
@@ -1569,6 +1643,41 @@ static void sync_done(void)
    hold_done(SAVE_LOAD_HOLD_CLOUD_SYNC);
 }
 
+static void test_scope_fill_holds(void)
+{
+   scope_test_pending = scope_test_state_hold = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(!scope_test_fills && !scope_test_finishes);
+
+   scope_test_state_hold = false;
+   scope_test_hold_on_fill = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 1 && !scope_test_finishes);
+
+   scope_test_hold_on_fill = scope_test_state_hold = false;
+   use_job_running = true;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 1 && !scope_test_finishes);
+
+   use_job_running = false;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(scope_test_fills == 2 && scope_test_finishes == 1);
+}
+
+static void test_scope_reset_registers(void)
+{
+   scope_test_pending = scope_test_register_on_reset = fill_wrote = true;
+   runloop_state.save_foreign_reset_due = true;
+   assert(!runloop_save_items_fill(&runloop_state));
+   assert(scope_test_pending && scope_test_fills == 3
+         && scope_test_finishes == 1);
+
+   scope_test_register_on_reset = fill_wrote = false;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(!scope_test_pending && scope_test_fills == 4
+         && scope_test_finishes == 2);
+}
+
 #ifdef HAVE_NETWORKING
 /* A fill that wrote into the core goes to netplay as a state load, so
  * a rollback keeps it and the clients get it: from the host only */
@@ -2056,6 +2165,8 @@ int main(void)
    test_state_name_for_content();
    test_suspend_slot();
    test_slots_after_hold();
+   test_scope_fill_holds();
+   test_scope_reset_registers();
 #ifdef HAVE_NETWORKING
    test_fill_netplay();
 #endif

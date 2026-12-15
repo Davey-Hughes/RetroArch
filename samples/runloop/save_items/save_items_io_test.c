@@ -11,6 +11,12 @@
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 /* Mallocs of fail_malloc_size bytes, save.c's callocs and reallocs
  * and save_items.c's reallocs fail while these are set. */
@@ -172,7 +178,58 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
 #define retro_atomic_cas_int(p, expected, desired) \
    io_test_cas((p), (expected), (desired))
 #endif
+#include <streams/file_stream.h>
+#include <compat/strl.h>
+#include <file/file_path.h>
+#include <string/stdstring.h>
+
+static bool scope_count_facts;
+static bool scope_foreign_parent;
+static unsigned scope_fact_calls;
+static const char *scope_spelling_input;
+static const char *scope_spelling_resolved;
+
+static char *test_scope_resolve_path(char *path, size_t len)
+{
+   if (!scope_spelling_input)
+      return path_resolve_realpath_weak(path, len);
+   if (string_is_equal(path, scope_spelling_input)
+         && strlcpy(path, scope_spelling_resolved, len) >= len)
+      return NULL;
+   return path;
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+/* Exercise discovery with case-folding file equality on Linux too. */
+static bool test_save_path_equal(const char *a, const char *b)
+{
+   return scope_spelling_input ? string_is_equal_noncase(a, b)
+      : string_is_equal(a, b);
+}
+#define SAVE_PATH_EQUAL(a, b) test_save_path_equal(a, b)
+#endif
+
+static int test_scope_stat_identity(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   int result = filestream_stat_identity(path, id);
+   if (scope_count_facts)
+      scope_fact_calls++;
+   if (scope_foreign_parent && result == 1
+         && id->type == RETRO_VFS_IDENTITY_DIRECTORY)
+   {
+      id->flags |= RETRO_VFS_IDENTITY_HAS_OWNER;
+      id->uid++;
+      id->perm = 0755;
+   }
+   return result;
+}
+
+#define filestream_stat_identity test_scope_stat_identity
+#define path_resolve_realpath_weak test_scope_resolve_path
 #include "save_io_stubs.h"
+#undef path_resolve_realpath_weak
+#undef filestream_stat_identity
 #undef filestream_write_file_atomic
 bool filestream_write_file_atomic(const char *path, const void *data,
       int64_t size);
@@ -449,6 +506,7 @@ static unsigned rereg_n;
 static unsigned rereg_inside;
 static unsigned rereg_refusals;
 static bool blob_reregister;
+static bool blob_change_scope_option;
 static bool in_set;
 static unsigned core_calls_in_set;
 /* The SET's savefile: the at-call and first-fill checks of save RAM
@@ -572,6 +630,8 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
    if (in_set)
       core_calls_in_set++;
    blob_loads++;
+   if (blob_change_scope_option)
+      scope_option_changed = true;
    if (blob_reregister)
    {
       blob_reregister = false;
@@ -697,7 +757,8 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    memset(&paths, 0, sizeof(paths));
    paths.savefile          = set_savefile;
    paths.subsystem         = set_subsystem;
-   paths.savefile_dir      = set_savefile_dir;
+    paths.savefile_dir      = set_savefile_dir;
+    paths.savefile_root     = set_savefile_dir;
    iface.interface_version = 1;
    iface.num_items         = n;
    iface.item_size         = sizeof(struct retro_save_item);
@@ -712,7 +773,7 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    iface.frontend_event    = use_frontend_event ? core_frontend_event : NULL;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
-   fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
+   fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD | RETRO_SAVE_FEATURE_FOREIGN;
    CHECK(save_items_get_frontend_interface(&fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
@@ -792,9 +853,16 @@ static void relaunch(void)
    rereg_inside   = 0;
    rereg_refusals = 0;
    blob_reregister   = false;
+   blob_change_scope_option = false;
+   scope_option_changed = false;
    core_calls_in_set = 0;
    fail_malloc_size  = 0;
    fail_callocs      = false;
+   scope_copy_id     = NULL;
+   scope_copy_outcome = SAVE_ITEMS_SCOPE_NOT_COPIED;
+   scope_saves_off   = false;
+   runloop_st.flags &= ~(RUNLOOP_FLAG_USE_SRAM
+         | RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED | RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
    card_seg.data  = card;
    card_seg.size  = sizeof(card);
    segs[0].data   = wram;
@@ -3704,6 +3772,555 @@ static void test_orphans(void)
    CHECK(     !save_files()
          && !event_save_files_held() && !event_save_files_in_memory()
          && !exists(a_sav), "orphans: an unfilled item written");
+}
+
+static void register_scope_destination(const struct retro_save_item *items,
+      unsigned count)
+{
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   scope_copy_id = "card";
+   scope_copy_registration = save_items_state_get_ptr()->registrations + 1;
+   scope_copy_outcome = SAVE_ITEMS_SCOPE_NOT_COPIED;
+   register_items(items, count);
+}
+
+static bool fill_scope_destination(bool disabled)
+{
+   if (!runloop_st.save_load_hold)
+      CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   return event_save_items_fill(disabled);
+}
+
+static void test_scope_projection_spelling(void)
+{
+   static const struct
+   {
+      const char *input;
+      const char *resolved;
+      unsigned facts;
+      const char *failure;
+   } cases[] = {
+      { "s/scope-dest.sav", "s/scope-dest.sav", SAVE_SCOPE_DISTINCT,
+         "scope projection: identical spellings should allow a copy" },
+      { "s/scope-dest.sav", "s/Scope-dest.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: destination case change should prevent a copy" },
+      { "s/scope-source.sav", "s/Scope-source.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: source case change should prevent a copy" },
+      { "s/scope-owner.sav", "s/Scope-owner.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: owner case change should prevent a copy" },
+#ifdef _WIN32
+      { "s/scope-dest.sav", "s\\scope-dest.sav", SAVE_SCOPE_DISTINCT,
+         "scope projection: Windows separator change should allow a copy" },
+#endif
+   };
+   unsigned i;
+   char dest[] = "s/scope-dest.sav";
+   char source[] = "s/scope-source.sav";
+   static char resolved[PATH_MAX_LENGTH];
+   struct string_list *paths = string_list_new();
+   union string_list_elem_attr attr;
+   attr.i = SAVE_FOREIGN_OWNER_SOURCE;
+   if (!paths || !string_list_append(paths, "s/scope-owner.sav", attr))
+   {
+      CHECK(false, "scope projection: could not make the owner list");
+      string_list_free(paths);
+      return;
+   }
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      struct save_scope_probe probe = {0};
+      probe.paths    = paths;
+      probe.from     = source;
+      probe.path     = dest;
+      probe.resolved = resolved;
+      probe.facts    = SAVE_SCOPE_CHECKING;
+      scope_spelling_input    = cases[i].input;
+      scope_spelling_resolved = cases[i].resolved;
+      while (save_scope_probe_step(&probe))
+         ;
+      CHECK(probe.facts == cases[i].facts, cases[i].failure);
+   }
+   scope_spelling_input = NULL;
+   string_list_free(paths);
+}
+
+static void test_scope_copy(void)
+{
+   static const unsigned char seed[16] = {
+      3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9
+   };
+   unsigned char want[sizeof(seed)];
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   put(a_sav, seed, sizeof(seed));
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 4;
+   memcpy(want, seed, sizeof(want));
+   want[0] = 4;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(save_files() && !save_item_files.num_orphans,
+         "scope copy: old image did not drain during the hold");
+   CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   scope_fact_calls = 0;
+   scope_count_facts = true;
+   CHECK(event_save_items_fill(false) && wram[0] == 4
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope copy: missing outgoing bytes in the empty destination");
+   scope_count_facts = false;
+   CHECK(!scope_fact_calls, "scope copy: extra identity I/O in the fill");
+   CHECK(!exists(b_path) && holds(a_sav, want, sizeof(want)),
+         "scope copy: fill published a file or altered the old write");
+   CHECK(save_files() && holds(b_path, want, sizeof(want)),
+         "scope copy: manual save did not persist the filled bytes and tail");
+}
+
+static void test_scope_copy_sibling(void)
+{
+   struct retro_save_item items[2];
+
+   start();
+   items[1] = buffer_item("card", a_sav);
+   register_items(&items[1], 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   items[0] = blob_item("sibling", card_path);
+   put(card_path, "sibling", 7);
+   items[1].path = b_path;
+   register_scope_destination(items, 2);
+   wram[0] = 0;
+   blob_change_scope_option = true;
+   fill_scope_destination(false);
+   CHECK(scope_option_changed && blob_len == 7,
+         "scope copy: sibling did not change the selected option");
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: scattered after the sibling changed the option");
+}
+
+static void test_scope_copy_foreign_owner(void)
+{
+#ifndef _WIN32
+   struct retro_save_item item;
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   wram[0] = 0;
+   scope_foreign_parent = true;
+   fill_scope_destination(false);
+   scope_foreign_parent = false;
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: foreign owner's write bit was treated as access");
+#endif
+}
+
+static void test_scope_copy_stale_probe(void)
+{
+   struct retro_save_item item;
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   scope_probe_defer = true;
+   CHECK(!event_save_items_scope_probe() && scope_probe_waiting,
+         "scope copy: fixture did not defer the lookup");
+   scope_probe_defer = false;
+   item.path = cart_path;
+   register_items(&item, 1);
+   wram[0] = 0;
+   if (scope_probe_waiting)
+   {
+      finish_scope_probe(scope_probe_waiting);
+      scope_probe_waiting = NULL;
+   }
+   CHECK(!event_save_items_fill(false) && !wram[0]
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: stale facts filled a replacement card");
+}
+
+static int RETRO_CALLCONV scope_stat_without_absence(const char *path, int32_t *size)
+{
+   return retro_vfs_stat_impl(path, size);
+}
+
+static void test_scope_copy_unknown_lookup(void)
+{
+   struct retro_vfs_interface iface;
+   struct retro_vfs_interface_info info;
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x31;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   wram[0] = 0;
+   CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
+   memset(&iface, 0, sizeof(iface));
+   iface.stat = scope_stat_without_absence;
+   info.iface = &iface;
+   info.required_interface_version = PATH_REQUIRED_VFS_VERSION;
+   path_vfs_init(&info);
+   event_save_items_fill(false);
+   info.iface = NULL;
+   path_vfs_init(&info);
+   CHECK(!wram[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope copy: a final lookup with no absence fact seeded the card");
+}
+
+static void test_scope_copy_arrival(void)
+{
+   enum { PRIMARY, EMPTY, LEGACY, UNREADABLE };
+   static const unsigned char existing[12] = { 0x53 };
+   static const unsigned char outgoing[12] = { 0x27 };
+   static const unsigned char bad[32] = {
+      '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0,
+      0, 0, 0, 0, 8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+   };
+   const char *legacy_names[2];
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = PRIMARY; n <= UNREADABLE; n++)
+   {
+      start();
+      item = buffer_item("card", a_sav);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      legacy_names[0] = size_path;
+      legacy_names[1] = NULL;
+      item.path = b_path;
+      item.legacy_paths = legacy_names;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      runloop_st.save_load_hold = SAVE_LOAD_HOLD_USE_JOB;
+      CHECK(!event_save_items_fill(false) && wram[0] == 0,
+            "scope arrival: filled during hold");
+      if (n == PRIMARY)
+      {
+         runloop_st.save_load_hold = 0;
+         CHECK(event_save_items_scope_probe(), "scope arrival: facts were not ready");
+      }
+      if (n == UNREADABLE)
+         put(b_path, bad, sizeof(bad));
+      else
+         put(n == LEGACY ? size_path : b_path, existing,
+               n == EMPTY ? 0 : sizeof(existing));
+      runloop_st.save_load_hold = 0;
+      fill_scope_destination(false);
+      CHECK(scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING
+            && wram[0] == (n == PRIMARY || n == LEGACY ? 0x53 : 0),
+            "scope arrival: destination did not win");
+      if (n == UNREADABLE)
+         CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+               "scope arrival: unreadable primary bypassed normal recovery");
+      CHECK(save_files() && holds(a_sav, outgoing, sizeof(outgoing)),
+            "scope arrival: outgoing image did not persist");
+   }
+}
+
+static void test_scope_copy_late_symlink(void)
+{
+#if defined(__unix__) || defined(__APPLE__)
+   enum { PRIMARY_DANGLING, LEGACY_DANGLING, PRIMARY_LINK, LEGACY_LINK,
+      PRIMARY_FALLBACK, LEGACY_FALLBACK, LEGACY_UNREADABLE,
+      LEGACY_UNREADABLE_FALLBACK, LEGACY_ACCESS_DENIED };
+   static const unsigned char existing[12] = { 0x53 };
+#ifdef HAVE_COMPRESSION
+   static const unsigned char bad[32] = {
+      '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0,
+      0, 0, 0, 0, 8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+   };
+#endif
+   const char *legacy_names[3];
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = PRIMARY_DANGLING; n <= LEGACY_ACCESS_DENIED; n++)
+   {
+      bool primary = n == PRIMARY_DANGLING || n == PRIMARY_LINK
+         || n == PRIMARY_FALLBACK;
+      bool unreadable = n == LEGACY_UNREADABLE || n == LEGACY_ACCESS_DENIED;
+      bool loads = n >= PRIMARY_LINK && !unreadable;
+      bool linked;
+      if (n == LEGACY_ACCESS_DENIED && geteuid() == 0)
+         continue;
+      start();
+      item = buffer_item("card", a_sav);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      legacy_names[0] = size_path;
+      legacy_names[1] = n == LEGACY_FALLBACK || n == LEGACY_UNREADABLE_FALLBACK
+         ? flash_path : NULL;
+      legacy_names[2] = NULL;
+      item.path = b_path;
+      item.legacy_paths = legacy_names;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      CHECK(event_save_items_scope_probe()
+            && save_item_files.scope_image.facts == SAVE_SCOPE_DISTINCT,
+            "scope link: fixture did not check the empty destination");
+      if (n == PRIMARY_LINK || n == LEGACY_LINK)
+         put(cart_path, existing, sizeof(existing));
+      else if (n == PRIMARY_FALLBACK || n == LEGACY_FALLBACK)
+         put(n == PRIMARY_FALLBACK ? size_path : flash_path,
+               existing, sizeof(existing));
+      else if (n == LEGACY_UNREADABLE || n == LEGACY_UNREADABLE_FALLBACK)
+      {
+#ifdef HAVE_COMPRESSION
+         put(cart_path, bad, sizeof(bad));
+#else
+         CHECK(path_mkdir(cart_path), "scope link: could not create unreadable target");
+#endif
+         if (n == LEGACY_UNREADABLE_FALLBACK)
+            put(flash_path, existing, sizeof(existing));
+      }
+      else if (n == LEGACY_ACCESS_DENIED)
+      {
+         put(cart_path, existing, sizeof(existing));
+         CHECK(chmod(cart_path, 0) == 0, "scope link: could not deny read access");
+      }
+      linked = symlink(cart_path, primary ? b_path : size_path) == 0;
+      CHECK(linked, "scope link: could not plant the late symlink");
+      if (!linked)
+         continue;
+      if (loads)
+         CHECK(event_save_items_fill(false) && wram[0] == existing[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope link: working link or fallback did not load");
+      else if (unreadable)
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope link: unreadable legacy target was not kept");
+      else if (primary)
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+               "scope link: seeded after a late dangling primary link");
+      else
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+               "scope link: seeded after a late dangling legacy link");
+#ifndef HAVE_COMPRESSION
+      if (n == LEGACY_UNREADABLE || n == LEGACY_UNREADABLE_FALLBACK)
+         path_rmdir(cart_path);
+#endif
+   }
+#endif
+}
+
+static void test_scope_copy_retargeted_directory(void)
+{
+#if defined(__unix__) || defined(__APPLE__)
+   static const unsigned char legacy[12] = { 0x53 };
+   static char destination[PATH_MAX_LENGTH];
+   static char sibling[PATH_MAX_LENGTH];
+   const char *legacy_names[] = { size_path, NULL };
+   struct retro_save_item items[2];
+   unsigned n;
+
+   for (n = 0; n < 2; n++)
+   {
+      start();
+      CHECK(path_mkdir("scope-original") && path_mkdir("scope-reserved")
+            && symlink("scope-original", "scope-link") == 0,
+            "scope directory: could not create linked save directory");
+      strlcpy(destination, "scope-link/card.sav", sizeof(destination));
+      strlcpy(sibling, "scope-reserved/card.sav", sizeof(sibling));
+      CHECK(path_resolve_realpath(destination, sizeof(destination), false)
+            && path_resolve_realpath(sibling, sizeof(sibling), false),
+            "scope directory: could not make paths absolute");
+      items[0] = buffer_item("card", a_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      items[0].path = destination;
+      items[0].legacy_paths = legacy_names;
+      items[1] = buffer_item("sibling", sibling);
+      items[1].flags |= RETRO_SAVE_FLAG_LIVE_ELSEWHERE;
+      register_scope_destination(items, 2);
+      wram[0] = 0;
+      CHECK(event_save_items_scope_probe(), "scope directory: facts still pending");
+      CHECK(unlink("scope-link") == 0
+            && symlink("scope-reserved", "scope-link") == 0
+            && !exists(destination) && !exists(sibling),
+            "scope directory: could not redirect the still-empty name");
+      if (n)
+         put(size_path, legacy, sizeof(legacy));
+      scope_fact_calls = 0;
+      scope_count_facts = true;
+      event_save_items_fill(false);
+      scope_count_facts = false;
+      CHECK(!scope_fact_calls, "scope directory: extra identity I/O in the fill");
+      CHECK(wram[0] == (n ? 0x53 : 0)
+            && scope_copy_outcome == (n ? SAVE_ITEMS_SCOPE_KEPT_EXISTING
+                  : SAVE_ITEMS_SCOPE_NOT_COPIED),
+            "scope directory: stale projection seeded a sibling or hid legacy bytes");
+      if (!n)
+         CHECK(save_files() && !exists(sibling),
+               "scope directory: a seeded card was written to the sibling's path");
+      filestream_delete(sibling);
+      unlink("scope-link");
+      path_rmdir("scope-reserved");
+      path_rmdir("scope-original");
+   }
+#endif
+}
+
+static void test_scope_copy_return(void)
+{
+   static const unsigned char a[12] = { 0x41 };
+   static const unsigned char b[12] = { 0x42 };
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = a[0];
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(fill_scope_destination(false) && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope return: empty B was not seeded");
+   wram[0] = b[0];
+   item.path = a_sav;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(!exists(a_sav) && !exists(b_path) && fill_scope_destination(false)
+         && wram[0] == a[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+         "scope return: A's waiting writer lost to B");
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(a_sav, a, sizeof(a)) && holds(b_path, b, sizeof(b)),
+         "scope return: unload did not persist both cards");
+}
+
+static void test_scope_copy_alias(void)
+{
+   static const unsigned char primary[12] = { 0x45 };
+   struct retro_save_item item;
+   bool linked;
+
+   start();
+   put(a_sav, primary, sizeof(primary));
+#ifdef _WIN32
+   linked = CreateHardLinkA(b_path, a_sav, NULL) != 0;
+#else
+   linked = link(a_sav, b_path) == 0;
+#endif
+   CHECK(linked, "scope alias: could not plant destination hard link");
+   if (!linked)
+      return;
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x46;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(fill_scope_destination(false) && wram[0] == primary[0]
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope alias: destination link was treated as a distinct card");
+}
+
+static void test_scope_copy_decline(void)
+{
+   enum
+   {
+      SCOPE_UNFILLED, SCOPE_TORN, SCOPE_GROW, SCOPE_FORMAT, SCOPE_VERSION,
+      SCOPE_SIZE, SCOPE_EXACT, SCOPE_NO_LOAD, SCOPE_NO_SAVE, SCOPE_FOLDER_OFF,
+      SCOPE_READ_ONLY, SCOPE_REPLACE, SCOPE_CANCEL, SCOPE_UNLOAD
+   };
+   static const unsigned char old[16] = { 1 };
+   static const char *const why[] = {
+      "scope decline: unfilled image copied",
+      "scope decline: torn image copied",
+      "scope decline: pending grow copied",
+      "scope decline: incompatible format copied",
+      "scope decline: incompatible version copied",
+      "scope decline: different size copied",
+      "scope decline: exact destination lost tail",
+      "scope decline: copied with loads disabled",
+      "scope decline: copied with saves disabled",
+      "scope decline: copied with folder off",
+      "scope decline: copied in read-only session",
+      "scope decline: copied during replacement",
+      "scope decline: copied after a later registration"
+   };
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = SCOPE_UNFILLED; n <= SCOPE_UNLOAD; n++)
+   {
+      start();
+      put(a_sav, old, sizeof(old));
+      use_can_snapshot = true;
+      item = buffer_item("card", a_sav);
+      /* Use the kept tail for the unfilled grow. */
+      if (n == SCOPE_GROW)
+         segs[0].size--;
+      register_items(&item, 1);
+      if (n != SCOPE_UNFILLED)
+         event_load_save_files(false);
+      wram[0] = 0x27;
+      if (n == SCOPE_GROW)
+      {
+         segs[0].size++;
+         register_items(&item, 1);
+         CHECK(save_item_files.files[0].grow_from,
+               "scope decline: fixture did not leave a grow pending");
+      }
+      item.path = b_path;
+      if (n == SCOPE_TORN)
+         snapshot_ready = false;
+      if (n == SCOPE_FORMAT)
+         item.format = "other:card";
+      if (n == SCOPE_VERSION)
+         item.format_version = 1;
+      if (n == SCOPE_SIZE)
+         segs[0].size--;
+      if (n == SCOPE_EXACT)
+         item.flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      if (n == SCOPE_REPLACE)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_REPLACED;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      runloop_st.save_load_hold = 0;
+      if (n == SCOPE_NO_SAVE)
+         runloop_st.flags |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+      if (n == SCOPE_FOLDER_OFF)
+         scope_saves_off = true;
+      if (n == SCOPE_READ_ONLY)
+         save_items_state_get_ptr()->read_only = true;
+      if (n == SCOPE_CANCEL)
+         register_items(&item, 1);
+      if (n == SCOPE_UNLOAD)
+      {
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         CHECK(!save_item_files.scope_image.data && !exists(b_path),
+               "scope decline: unload retained or published the pending image");
+         continue;
+      }
+      CHECK(!fill_scope_destination(n == SCOPE_NO_LOAD) && !wram[0]
+            && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
+            && !exists(b_path), why[n]);
+   }
 }
 
 /* A card whose folder a core folder item now selects: the card's last
@@ -8366,9 +8983,12 @@ static int remove_syncs;
 static unsigned removed;
 static unsigned removed_early;
 static struct retro_vfs_interface rename_iface;
+static bool scope_copy_vfs_facts;
 /* The renames onto a record (*.json) that landed; while record_refuse
  * is set, the next one is refused */
 static bool record_hooked;
+static bool watch_record_io;
+static unsigned record_io;
 static retro_atomic_int_t record_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t record_refuse  = RETRO_ATOMIC_INT_INITIALIZER(0);
 #ifdef HAVE_THREADS
@@ -8398,6 +9018,8 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+   if (watch_record_io)
+      record_io++;
 #ifdef HAVE_THREADS
    if (periodic_takeover_image && (mode & RETRO_VFS_FILE_ACCESS_WRITE))
       retro_atomic_fetch_add_int(&periodic_write_opens, 1);
@@ -8443,6 +9065,8 @@ static sthread_t *stat_hold_thread;
 
 static void stat_hold_here(const char *path)
 {
+   if (watch_record_io)
+      record_io++;
    if (     strstr(path, "backups")
          && retro_atomic_cas_int(&stat_hold_mode, 1, 2))
       while (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
@@ -8672,11 +9296,14 @@ static void rename_vfs(void)
    rename_iface.truncate     = retro_vfs_file_truncate_impl;
    rename_iface.stat         = holding_stat;
    rename_iface.mkdir        = retro_vfs_mkdir_impl;
-   rename_iface.stat_64      = holding_stat_64;
+   rename_iface.stat_64      = scope_copy_vfs_facts
+      ? retro_vfs_stat_64_impl : holding_stat_64;
    rename_iface.set_readonly = retro_vfs_set_readonly_impl;
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
-   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   rename_iface.stat_identity = retro_vfs_stat_identity_impl;
+   info.required_interface_version = scope_copy_vfs_facts
+      ? 7 : METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
       || write_hooked || stat_hooked || failing_bytes || remove_watch
       || record_hooked || blob_order_hooked
@@ -8697,6 +9324,7 @@ static void unhook_vfs(void)
    stat_hooked     = false;
    record_hooked   = false;
    blob_order_hooked = false;
+   scope_copy_vfs_facts = false;
    failing_bytes   = NULL;
 #ifdef HAVE_THREADS
    refuse_recovery_sync = false;
@@ -13386,6 +14014,57 @@ static void retired_release(void)
    retro_atomic_store_release_int(&worker_rename_mode, 0);
    retired_gone();
    worker_rename(NULL, 0);
+}
+
+static void test_scope_copy_retired(void)
+{
+   static const unsigned char outgoing[12] = { 0x67 };
+   static const unsigned char changed[12] = { 0x54 };
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = 0; n < 2; n++)
+   {
+      start();
+      item = buffer_item("card", srm_path);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      scope_copy_vfs_facts = true;
+      worker_rename(srm_path, 2);
+      wram[0] = outgoing[0];
+      item.path = b_path;
+      register_scope_destination(&item, 1);
+      wait_rename_held();
+      memset(wram, 0, sizeof(wram));
+      if (!n)
+      {
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+         CHECK(!event_save_items_fill(false) && !wram[0],
+               "scope retired: foreign sibling hold allowed fill");
+         retired_release();
+         CHECK(!save_file_writer(srm_path) && holds(srm_path, outgoing, 12),
+               "scope retired: fixture did not reap the old writer");
+         runloop_st.save_load_hold = 0;
+      }
+      CHECK(fill_scope_destination(false) && wram[0] == outgoing[0]
+            && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+            "scope retired: old writer's bytes did not reach B");
+      if (n)
+      {
+         wram[0] = changed[0];
+         item.path = srm_path;
+         register_scope_destination(&item, 1);
+         memset(wram, 0, sizeof(wram));
+         CHECK(!exists(srm_path) && fill_scope_destination(false)
+               && wram[0] == outgoing[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope retired: B won over A's stalled final writer");
+         retired_release();
+      }
+      autosave_deinit();
+   }
 }
 
 /* An item filled from its file's retired writer's last image: the
@@ -20250,8 +20929,8 @@ static void test_stopped_reshaped(void)
    event_save_items_deinit();
 }
 
-/* As test_stopped_reshaped, with a segment appended instead ("sram" ->
- * "sram+rtc"): the stopped copy X is of the old size. Pass 0: netplay's
+/* As test_stopped_reshaped, with a segment appended instead ("gb:sram"
+ * -> "gb:sram+rtc"): the stopped copy X is of the old size. Pass 0: netplay's
  * stop; X goes to a recovery file. Pass 1: a disk append's restart; the
  * new worker writes the grown image. The game starts a write, then the
  * content closes. */
@@ -20274,7 +20953,7 @@ static void test_stopped_grown(void)
       put(srm_path, f0, sizeof(f0));
       items[0]              = buffer_item("srm", srm_path);
       items[0].num_segments = 1;
-      items[0].format       = "sram";
+      items[0].format       = "gb:sram";
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_init(false, 1), "stopped_grown: autosave_init");
@@ -20301,7 +20980,7 @@ static void test_stopped_grown(void)
       else
          core_frames(1, 60.0);
       items[0].num_segments = 2;
-      items[0].format       = "sram+rtc";
+      items[0].format       = "gb:sram+rtc";
       register_items(items, 1);
       core_frames(1, 60.0);
       if (h)
@@ -20347,7 +21026,7 @@ static void test_stopped_grown_saving(void)
       put(srm_path, f0, sizeof(f0));
       items[0]              = buffer_item("srm", srm_path);
       items[0].num_segments = 1;
-      items[0].format       = "sram";
+      items[0].format       = "gb:sram";
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_init(false, 1), "stopped_saving: autosave_init");
@@ -20373,7 +21052,7 @@ static void test_stopped_grown_saving(void)
       else
          core_frames(1, 60.0);
       items[0].num_segments = 2;
-      items[0].format       = "sram+rtc";
+      items[0].format       = "gb:sram+rtc";
       register_items(items, 1);
       core_frames(1, 60.0);
       if (h)
@@ -28426,6 +29105,461 @@ static void rec_clear(const char *path)
    record_hook(false);
 }
 
+static void test_foreign_records(void)
+{
+   enum { MATCH, PICK, BSV } pass;
+   const char *gearboy = DIR_S "/Gearboy";
+   const char *backups = DIR_S "/Gearboy/backups";
+   const char *poke    = DIR_S "/Gearboy/Poke.srm";
+   const char *patched = DIR_S "/Gearboy/Patched.srm";
+   const char *other   = DIR_S "/Other.srm";
+   static char rec[PATH_MAX_LENGTH];
+   struct retro_save_item items[2];
+   struct retro_save_segment seg;
+   struct save_records_session session;
+   struct save_record old, result;
+   struct save_record_declined declined;
+   unsigned char data[32];
+   unsigned char foreign_ram[16];
+
+   memset(&session, 0, sizeof(session));
+   session.core_name    = "ParaLLEl N64";
+   session.core_version = "1.0";
+   session.system       = "Nintendo 64";
+   session.content_path = "/roms/Stadium.z64";
+   session.content_size = -1;
+   session.crc          = 0xAABBCCDD;
+   session.has_crc      = true;
+   seg.data            = foreign_ram;
+   seg.size            = sizeof(foreign_ram);
+
+   for (pass = MATCH; pass <= BSV; pass++)
+   {
+      struct save_foreign_facts facts;
+      const char *path = pass == PICK ? patched : poke;
+      const char *rom  = pass == PICK ? "/roms/Patched.gb" : "/roms/Poke.gb";
+      start();
+      CHECK(path_mkdir(gearboy), "foreign_record: save folder");
+      memset(foreign_ram, 0, sizeof(foreign_ram));
+      fill_bytes(data, sizeof(data), 0x61);
+      put(path, data, sizeof(data));
+
+      memset(&old, 0, sizeof(old));
+      declined.path       = (char*)DIR_S "/alternate/Poke.srm";
+      declined.size       = 64;
+      declined.mtime      = 42;
+      old.save            = (char*)path;
+      old.core_name       = (char*)"Gearboy";
+      old.core_version    = (char*)"3.0";
+      old.system          = (char*)"Game Boy";
+      old.content_path    = (char*)(pass == PICK ? "/roms/Orig.gb" : rom);
+      old.content_size    = pass == PICK ? 16384 : 32768;
+      old.crc             = pass == PICK ? 0x55667788 : 0x11223344;
+      old.has_crc         = true;
+      old.type_size       = -1;
+      old.type_cut_size   = -1;
+      old.foreign_target  = (char*)DIR_S "/Gambatte/Poke.srm";
+      old.declined        = &declined;
+      old.num_declined    = 1;
+      CHECK(     save_backups_record_path(rec, sizeof(rec), path)
+              && save_backups_record_write(rec, &old, NULL, false),
+            "foreign_record: plant Gearboy record");
+
+      session.off = pass == BSV;
+      event_save_records_session(&session);
+      if (pass != PICK)
+         event_load_save_files(false);
+      set_savefile_dir     = DIR_S;
+      items[0]             = buffer_item("tpak1", "srm");
+      items[0].scope       = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+      items[0].root        = RETRO_SAVE_ROOT_FRONTEND;
+      items[0].game_key    = pass == PICK ? "path:/roms/Patched.gb"
+         : "path:/roms/Poke.gb";
+      items[0].format      = "gb:sram";
+      items[0].port        = 1;
+      items[0].segments    = &seg;
+      items[0].num_segments = 1;
+      items[1]             = buffer_item("host", srm_path);
+      register_items(items, 2);
+      CHECK(save_items_bind_foreign(0, path, NULL, 0),
+            "foreign_record: bind foreign path");
+      memset(&facts, 0, sizeof(facts));
+      facts.content_path            = rom;
+      facts.content_size            = 32768;
+      facts.crc                     = pass == PICK ? 0x99887766 : 0x11223344;
+      facts.has_crc                 = true;
+      facts.preserve_content_record = pass == PICK;
+      facts.nonempty_save           = true;
+      if (pass != BSV)
+      {
+         if (rec_read(path, &result))
+            facts.previous_record = &result;
+         else
+            CHECK(false, "foreign_record: lookup reads record");
+      }
+      record_hook(true);
+      watch_record_io = true;
+      record_io       = 0;
+      event_save_items_foreign_bound(0, &facts);
+      watch_record_io = false;
+      CHECK(!record_io && !record_writes(),
+            "foreign_record: binding does no record reads, stats or writes");
+      if (facts.previous_record)
+         save_backups_record_free(&result);
+      if (pass == PICK)
+         CHECK(event_load_save_files(false), "foreign_record: initial fill");
+      else
+      {
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+         CHECK(!event_save_items_fill(false) && !loaded_calls,
+               "foreign_record: fill ran during lookup");
+         runloop_st.save_load_hold = 0;
+         CHECK(event_save_items_fill(false), "foreign_record: post-load fill");
+      }
+      CHECK(!memcmp(foreign_ram, data, sizeof(foreign_ram)),
+            "foreign_record: fill first 16 bytes");
+      data[0] = foreign_ram[0] ^= 0xff;
+      wram[0] = 1;
+      CHECK(save_files() && holds(path, data, sizeof(data)),
+            "foreign_record: write keeps 16-byte tail");
+      if (pass == MATCH)
+      {
+         CHECK(copies(backups, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+               && !copies(backups, SAVE_BACKUP_OTHER_CONTENT, NULL, 0),
+               "foreign_record: back up the core change only");
+         items[0].id   = "tpak2";
+         items[0].port = 2;
+         record_hook(true);
+         watch_record_io = true;
+         record_io       = 0;
+         register_items(items, 2);
+         CHECK(!event_save_items_fill(false), "foreign_record: port move refilled");
+         watch_record_io = false;
+         CHECK(!record_io && !record_writes(),
+               "foreign_record: same-ROM port move did record I/O");
+         CHECK(save_files(), "foreign_record: flush port's type change");
+         record_hook(true);
+         event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+         data[1] = foreign_ram[1] ^= 0xff;
+         wram[0] = 2;
+         CHECK(save_files() && holds(path, data, sizeof(data)),
+               "foreign_record: write after port move");
+         CHECK(record_writes() == 1,
+               "foreign_record: host CRC should republish only the host record");
+      }
+      if (pass == BSV)
+         CHECK(!record_writes(), "foreign_record: BSV wrote a record");
+
+      if (rec_read(path, &result))
+      {
+         CHECK(string_is_equal(result.core_name,
+                  pass == BSV ? "Gearboy" : "ParaLLEl N64")
+               && string_is_equal(result.system, "Game Boy")
+               && string_is_equal(result.content_path, old.content_path)
+               && result.content_size == old.content_size
+               && result.has_crc && result.crc == old.crc,
+               "foreign_record: record identifies the actual ROM and writer");
+         CHECK(string_is_equal(result.foreign_target, old.foreign_target)
+               && result.num_declined == 1
+               && string_is_equal(result.declined[0].path, declined.path)
+               && result.declined[0].size == declined.size
+               && result.declined[0].mtime == declined.mtime,
+               "foreign_record: binding and writes retain lookup decisions");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_record: missing Gearboy save record");
+      if (pass == MATCH && rec_read(srm_path, &result))
+      {
+         CHECK(result.has_crc && result.crc == 0xDEADBEEF,
+               "foreign_record: host still accepts host CRC");
+         save_backups_record_free(&result);
+      }
+      else if (pass == MATCH)
+         CHECK(false, "foreign_record: missing host record");
+      rec_clear(srm_path);
+      rec_clear(path);
+      clear_dir(backups);
+      path_rmdir(backups);
+      clear_dir(gearboy);
+      path_rmdir(gearboy);
+   }
+
+   start();
+   set_savefile_dir    = DIR_S;
+   session.off         = false;
+   event_save_records_session(&session);
+   items[0]            = buffer_item("other", "Other.srm");
+   items[0].scope      = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].root       = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].game_key   = "path:/roms/Other.gb";
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_record: SAVE_DIR write");
+   if (rec_read(other, &result))
+   {
+      CHECK(string_is_equal(result.content_path, "/roms/Other.gb")
+            && !result.system && !result.has_crc,
+            "foreign_record: SAVE_DIR uses its own unknown ROM facts");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_record: no SAVE_DIR record");
+   rec_clear(other);
+}
+
+static void test_foreign_record_identity(void)
+{
+   static const char *const keys[] = { "path:/roms/Other.gb",
+                                     "path:/roms/Different.gb", NULL };
+   struct save_records_session session;
+   struct retro_save_item items[2];
+   struct save_record result;
+   unsigned initial_loads, i;
+
+   start();
+   memset(&session, 0, sizeof(session));
+   session.core_name    = "ParaLLEl N64";
+   session.system       = "Nintendo 64";
+   session.content_path = "/roms/Stadium.z64";
+   session.content_size = -1;
+   session.crc          = 0xAABBCCDD;
+   session.has_crc      = true;
+   event_save_records_session(&session);
+   items[0] = buffer_item("reused", srm_path);
+   items[1] = card_item("host", card_path);
+   register_items(items, 2);
+   event_load_save_files(false);
+   initial_loads = loaded_calls;
+   wram[0] = card[0] = 1;
+   CHECK(save_files(), "foreign_identity: initial host writes");
+
+   for (i = 0; i < ARRAY_SIZE(keys); i++)
+   {
+      uint32_t host_crc = 0xDEADBEEF + i;
+      items[0].scope    = keys[i] ? RETRO_SAVE_SCOPE_OTHER_CONTENT
+         : RETRO_SAVE_SCOPE_UNKNOWN;
+      items[0].game_key = keys[i];
+      record_hook(true);
+      watch_record_io = true;
+      record_io       = 0;
+      register_items(items, 2);
+      watch_record_io = false;
+      CHECK(!record_io && !record_writes(),
+            "foreign_identity: same-path registration did record I/O");
+      event_save_records_crc(host_crc - 1, runloop_st.save_load_gen);
+      CHECK(!event_save_items_fill(false) && loaded_calls == initial_loads
+            && wram[0] == i + 1,
+            "foreign_identity: refresh refilled the taken-up memory");
+      event_save_records_crc(host_crc, runloop_st.save_load_gen);
+      wram[0]++;
+      card[0]++;
+      CHECK(save_files(), "foreign_identity: save with changed identity");
+      CHECK(record_writes() == 2,
+            "foreign_identity: expected one record write for each path");
+      if (rec_read(srm_path, &result))
+      {
+         CHECK(string_is_equal(result.content_path,
+                  keys[i] ? keys[i] + STRLEN_CONST("path:") : session.content_path),
+               "foreign_identity: reused path carries the wrong ROM");
+         CHECK(keys[i] ? !result.has_crc : result.has_crc && result.crc == host_crc,
+               "foreign_identity: reused path was updated by the wrong CRC");
+         CHECK(keys[i] ? !result.system
+                  : string_is_equal(result.system, session.system),
+               "foreign_identity: reused path carries the wrong system");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_identity: missing reused path's record");
+      if (rec_read(card_path, &result))
+      {
+         CHECK(result.has_crc && result.crc == host_crc,
+               "foreign_identity: sibling host missed its CRC update");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_identity: missing sibling host record");
+   }
+
+   items[0].scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].game_key = keys[0];
+   register_items(items, 2);
+   event_save_records_crc(0x12345678, runloop_st.save_load_gen);
+   items[0].scope    = RETRO_SAVE_SCOPE_UNKNOWN;
+   items[0].game_key = NULL;
+   register_items(items, 2);
+   CHECK(!event_save_items_fill(false) && loaded_calls == initial_loads,
+         "foreign_identity: reverting a registration refilled the memory");
+   wram[0]++;
+   CHECK(save_files(), "foreign_identity: save after reverting a registration");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(result.has_crc && result.crc == 0x12345678,
+            "foreign_identity: reverting a registration lost the host CRC");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_identity: missing host record after revert");
+
+   rec_clear(srm_path);
+   rec_clear(card_path);
+
+   /* The base already reads this foreign record correctly at load. */
+   start();
+   event_save_records_session(&session);
+   items[0].scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].game_key = keys[0];
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_identity: initial foreign write");
+   items[0].scope    = RETRO_SAVE_SCOPE_UNKNOWN;
+   items[0].game_key = NULL;
+   record_hook(true);
+   watch_record_io = true;
+   record_io       = 0;
+   register_items(items, 1);
+   watch_record_io = false;
+   CHECK(!record_io && !record_writes(),
+         "foreign_identity: foreign-to-host registration read the sidecar");
+   wram[0]++;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12),
+         "foreign_identity: final write after returning to host");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(string_is_equal(result.content_path, session.content_path)
+            && result.has_crc && result.crc == 0xAABBCCDD,
+            "foreign_identity: reusing an initially foreign path lost host facts");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_identity: missing host record after reuse");
+   rec_clear(srm_path);
+}
+
+static void test_foreign_refresh_removed(void)
+{
+   struct retro_save_item item;
+   struct save_record result;
+   start();
+   path_init_savefile_rtc(srm_path);
+   record_session("1");
+   item = buffer_item("shared-slot", srm_path);
+   item.legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_removed: initial item write");
+
+   item.scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   item.game_key = "path:/roms/Poke.gb";
+   record_hook(true);
+   watch_record_io = true;
+   record_io       = 0;
+   register_items(&item, 1);
+   CHECK(event_save_items_fill_pending(),
+         "foreign_removed: expected an outstanding refresh");
+   event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+   wram[1] = 2;
+   register_items(NULL, 0);
+   watch_record_io = false;
+   CHECK(!record_io && !record_writes(),
+         "foreign_removed: registration accessed the save or record");
+
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   CHECK(save_files() && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "foreign_removed: legacy SRAM did not take back its file");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(result.has_crc && result.crc == 0xDEADBEEF,
+            "foreign_removed: resuming legacy SRAM lost a pending host CRC");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_removed: missing legacy SRAM record");
+   rec_clear(srm_path);
+}
+
+static void test_foreign_refresh_matching_system(void)
+{
+   static char path[PATH_MAX_LENGTH];
+   struct retro_save_item item;
+   struct save_record old, result;
+   start();
+   memset(&old, 0, sizeof(old));
+   old.save          = (char*)srm_path;
+   old.core_name     = (char*)"Gearboy";
+   old.system        = (char*)"Game Boy";
+   old.content_path  = (char*)"/roms/Poke.gb";
+   old.content_size  = 32768;
+   old.type_size     = -1;
+   old.type_cut_size = -1;
+   CHECK(     save_backups_record_path(path, sizeof(path), srm_path)
+           && save_backups_record_write(path, &old, NULL, false),
+         "foreign_system: plant the prior ROM record");
+   record_session("1");
+   item = buffer_item("reused", srm_path);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   /* The host has initialized its own record in memory, but has not
+    * written over the matching foreign record on disk. */
+   item.scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   item.game_key = "path:/roms/Poke.gb";
+   register_items(&item, 1);
+   event_save_items_fill(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_system: write the reused path");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(string_is_equal(result.content_path, "/roms/Poke.gb")
+            && string_is_equal(result.system, "Game Boy"),
+            "foreign_system: refresh lost the matching ROM's system");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_system: missing reused path's record");
+   rec_clear(srm_path);
+}
+
+static void test_foreign_hold(void)
+{
+   struct retro_save_item item;
+   start();
+   item = buffer_item("host", srm_path);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+   CHECK(content_savefile_is_live(srm_path), "foreign_hold: host is live");
+   wram[0] = 1;
+   CHECK(save_files() && holds(srm_path, image(), 12),
+         "foreign_hold: save files");
+   wram[1] = 2;
+   event_flush_save_files(true, false, 0);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: flush files");
+   wram[2] = 3;
+   event_flush_save_items(true, false, 0);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: flush items");
+   wram[3] = 4;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12), "foreign_hold: final unload writes");
+
+   start();
+   item.flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   register_items(&item, 1);
+   event_load_save_files(false);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN | SAVE_LOAD_HOLD_PENDING;
+   wram[0] = 5;
+   CHECK(!save_files(), "foreign_hold: pending initial load blocks saves");
+   event_save_items_final(true, false, false);
+   CHECK(!exists(srm_path), "foreign_hold: pending initial load blocks final");
+   runloop_st.save_load_hold = 0;
+}
+
 /* A session's record is written once: by the thread of its first write,
  * or at the close. The next session's, at another core version, once
  * more, with the first write carried over. */
@@ -29268,6 +30402,155 @@ static void test_save_files_absent_rtc_receipt(void)
          "absent_rtc: empty subsystem core-owned only returned true");
 }
 
+#ifdef HAVE_THREADS
+/* CONTENTS_CHANGED wakes autosave across unchanged generation, settles
+ * past AUTOSAVE_ASK_CHECK, preserves changed while can_snapshot() says
+ * false, and wakes items parked in start_failed or start_empty. */
+static void test_notify_contents_changed(void)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_item items[1];
+   autosave_t *h;
+   unsigned saves;
+   int w;
+
+   /* 1. Unchanged-generation gate + can_snapshot() false preservation. */
+   start();
+   use_generation   = true;
+   generation       = 1;
+   use_can_snapshot = true;
+   snapshot_ready   = true;
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_changed: get_frontend_interface");
+   if (!(h = start_autosave(false)))
+      return;
+
+   wram[0] = 0x11;
+   capture(h);
+   CHECK(!exists(srm_path), "notify_changed: copied without notify");
+
+   snapshot_ready = false;
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   CHECK(save_items_is_changed(0), "notify_changed: not marked changed");
+   autosave_check();
+   CHECK(     save_items_is_changed(0) && !exists(srm_path)
+         && retro_atomic_load_acquire_int(&h->snapshot_requested),
+         "notify_changed: cleared changed before snapshot");
+
+   snapshot_ready = true;
+   capture(h);
+   CHECK(!save_items_is_changed(0), "notify_changed: not cleared after copy");
+   CHECK(holds(srm_path, image(), 12),
+         "notify_changed: updated file not written");
+   autosave_deinit();
+
+   /* 2. AUTOSAVE_ASK_CHECK quiet shortcut bypass (interval <= settle). */
+   generation = 1;
+   if (!(h = settle_start(SETTLE_GEN | SETTLE_CAN, 1)))
+      return;
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_changed: get_frontend_interface settle");
+   w = writes();
+   wram[0]        = 0x22;
+   snapshot_ready = false;
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   capture(h);
+   CHECK(save_items_is_changed(0) && writes() == w,
+         "notify_changed: settle cleared changed while can_snapshot false");
+
+   snapshot_ready = true;
+   capture(h);
+   CHECK(!save_items_is_changed(0) && !h->checked,
+         "notify_changed: took AUTOSAVE_ASK_CHECK quiet shortcut");
+   runloop_st.core_frames += AUTOSAVE_SETTLE_FRAMES;
+   capture(h);
+   capture(h);
+   CHECK(writes() == w + 1 && holds(srm_path, image(), 12),
+         "notify_changed: settled write missing");
+   settle_end();
+
+   /* 3. autosave_items_start() wakes item parked in start_failed. */
+   start();
+   use_generation = true;
+   generation     = 1;
+   items[0]       = flash_blob();
+   memcpy(blob_state, "data", 4);
+   blob_len       = 4;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_start_failed: get_frontend_interface");
+   blob_fail_save = true;
+   saves          = blob_saves;
+   CHECK(autosave_init(false, 1), "notify_start_failed: autosave_init");
+   CHECK(     !save_item_files.files[0].autosave
+         && save_item_files.files[0].start_failed
+         && blob_saves == saves + 1,
+         "notify_start_failed: not parked");
+   blob_fail_save = false;
+   event_save_items_fill(false);
+   CHECK(!save_item_files.files[0].autosave,
+         "notify_start_failed: woke without notify");
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   event_save_items_fill(false);
+   CHECK(     save_item_files.files[0].autosave != NULL
+         && !save_item_files.files[0].start_failed
+         && !save_items_is_changed(0),
+         "notify_start_failed: did not wake on CONTENTS_CHANGED");
+   autosave_deinit();
+
+   /* 4. autosave_items_start() wakes item parked in start_empty. */
+   start();
+   use_generation              = false;
+   items[0]                    = flash_blob();
+   blob_len                    = 0;
+   video_st.av_info.timing.fps = 60.0;
+   register_items(items, 1);
+   event_load_save_files(false);
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   fi.features = RETRO_SAVE_FEATURE_LEGACY_LOAD
+      | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS;
+   CHECK(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+         "notify_start_empty: get_frontend_interface");
+   CHECK(autosave_init(false, 1), "notify_start_empty: autosave_init");
+   CHECK(     !save_item_files.files[0].autosave
+         && save_item_files.files[0].start_empty,
+         "notify_start_empty: not parked");
+   memcpy(blob_state, "wake", 4);
+   blob_len = 4;
+   event_save_items_fill(false);
+   CHECK(!save_item_files.files[0].autosave,
+         "notify_start_empty: woke before interval without notify");
+   fi.notify(RETRO_SAVE_EVENT_CONTENTS_CHANGED, 0);
+   event_save_items_fill(false);
+   CHECK(     save_item_files.files[0].autosave != NULL
+         && !save_item_files.files[0].start_empty
+         && !save_items_is_changed(0),
+         "notify_start_empty: did not wake on CONTENTS_CHANGED");
+   autosave_deinit();
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -29308,6 +30591,14 @@ int main(void)
    fill_pathname_join(blk_srm, dir_s, "blk", sizeof(blk_srm));
    fill_pathname_join(blk_flash, blk_srm, "game.flash", sizeof(blk_flash));
    fill_pathname_join(blk_srm, blk_srm, "game.srm", sizeof(blk_srm));
+
+   test_scope_projection_spelling();
+
+#ifndef HAVE_COMPRESSION
+   puts("save items io: raw scope legacy reads");
+   test_scope_copy_late_symlink();
+   goto cleanup;
+#endif
 
    test_write_on_difference();
    test_untouched_buffer_no_file();
@@ -29380,6 +30671,17 @@ int main(void)
    test_loaded_reregister_moves();
    test_left_out_back();
    test_orphans();
+   test_scope_copy();
+   test_scope_copy_sibling();
+   test_scope_copy_foreign_owner();
+   test_scope_copy_stale_probe();
+   test_scope_copy_unknown_lookup();
+   test_scope_copy_arrival();
+   test_scope_copy_late_symlink();
+   test_scope_copy_retargeted_directory();
+   test_scope_copy_return();
+   test_scope_copy_alias();
+   test_scope_copy_decline();
    test_orphan_core_folder();
 #if !defined(_WIN32) && !defined(__APPLE__)
    test_orphan_core_other_case();
@@ -29568,6 +30870,7 @@ int main(void)
    test_explicit_save_same_retired();
    test_explicit_save_orphan_retired();
    test_left_out_back_retired();
+   test_scope_copy_retired();
    test_retired_other_spelling();
    test_waiting_image();
    test_waiting_other_spelling();
@@ -29801,6 +31104,11 @@ int main(void)
    test_enable_unwritten();
 #endif
    test_record_written_once();
+   test_foreign_records();
+   test_foreign_record_identity();
+   test_foreign_refresh_removed();
+   test_foreign_refresh_matching_system();
+   test_foreign_hold();
    test_record_at_close();
    test_record_not_written_unchanged();
 #ifdef HAVE_THREADS
@@ -29827,7 +31135,13 @@ int main(void)
    test_type_record_waits_for_writer();
 #endif
    test_save_files_absent_rtc_receipt();
+#ifdef HAVE_THREADS
+   test_notify_contents_changed();
+#endif
 
+#ifndef HAVE_COMPRESSION
+cleanup:
+#endif
    save_items_clear();
    event_save_items_deinit();
    path_deinit_savefile();

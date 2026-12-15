@@ -65,6 +65,7 @@
 #include <string.h>
 #include <time.h>
 #ifndef _WIN32
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -113,6 +114,10 @@
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../verbosity.h"
+#ifdef HAVE_MENU
+#include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_driver.h"
+#endif
 #ifdef HAVE_NETWORKING
 #include "../../../network/netplay/netplay.h"
 #endif
@@ -150,9 +155,12 @@ typedef void (*core_late_t)(unsigned frames, const char *path,
       int after_rollback);
 typedef unsigned (*core_count_t)(void);
 typedef void (*core_again_t)(void);
+typedef void (*core_foreign_t)(const char *key, const char *stale_key);
 typedef void (*core_busy_t)(int on);
 typedef void (*core_fps_t)(double rate);
 typedef void (*core_version_t)(const char *version);
+typedef void (*core_cfile_cfg_t)(int flush_polls, int reload_polls,
+      int reload_fail, unsigned ov_byte);
 
 static core_log_t   core_log;
 static core_wram_t  core_wram;
@@ -169,6 +177,15 @@ static core_fps_t   core_fps;
 static core_busy_t  core_state_pad;
 static core_version_t core_version;
 static core_busy_t  core_boot_type;
+static core_wram_t      core_cfile_mem;
+static core_log_t       core_cfile_path;
+static core_count_t     core_cfile_flushes;
+static core_count_t     core_cfile_reloads;
+static core_count_t     core_cfile_runs;
+static core_count_t     core_runs;
+static void (*core_scope_behavior)(unsigned behavior);
+static core_foreign_t   core_foreign;
+static core_cfile_cfg_t core_cfile_cfg;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
 static char cards[CARDS][PATH_MAX_LENGTH];
@@ -241,7 +258,8 @@ static void iterate_once(void)
 static bool saves_pending(void)
 {
    uint8_t hold = runloop_state_get_ptr()->save_load_hold;
-   return (hold & SAVE_LOAD_HOLD_DISCOVERY) || hold == SAVE_LOAD_HOLD_PENDING;
+   return (hold & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_FOREIGN))
+      || hold == SAVE_LOAD_HOLD_PENDING;
 }
 
 /* Passes of the frontend's main loop, until @done or 600 of them; and
@@ -551,9 +569,7 @@ static void lane_file(char *s, const char *name, const char *ext)
    fill_pathname_join(s, dir, base, PATH_MAX_LENGTH);
 }
 
-/* Switches to content @bin, whose own save files are now read, and
- * runs it once. */
-static void switch_to(const char *bin)
+static void switch_begin(const char *bin)
 {
    content_ctx_info_t info;
    memset(&info, 0, sizeof(info));
@@ -562,6 +578,13 @@ static void switch_to(const char *bin)
    path_set(RARCH_PATH_CORE, core_path);
    CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
             NULL, NULL), "%s did not start", bin);
+}
+
+/* Switches to content @bin, whose own save files are now read, and
+ * runs it once. */
+static void switch_to(const char *bin)
+{
+   switch_begin(bin);
    run_until(mode_ran);
 }
 
@@ -734,7 +757,9 @@ static void lane_late(void)
    /* The switch may have left the Quick Menu up; the second content's
     * first frames run before the lane starts. */
    log_mark = strlen(core_log());
+#ifdef HAVE_MENU
    retroarch_menu_running_finished(false);
+#endif
    run_until(b_ran);
 
    late_register("new item", 0, 0);
@@ -3188,17 +3213,22 @@ static bool queue_empty(void)
    return !task_queue_find(&find);
 }
 
-/* The task queue empty, 10 s at most: its worker runs when it is
- * scheduled, not within a count of passes */
-static void queue_wait(void)
+/* Harvest the completed tasks without advancing the runloop. */
+static void queue_drain(void)
 {
    unsigned i;
-   run_until(queue_empty);
    for (i = 0; i < 10000 && !queue_empty(); i++)
    {
       retro_sleep(1);
       task_queue_check();
    }
+}
+
+/* The worker runs when it is scheduled, not within a count of passes. */
+static void queue_wait(void)
+{
+   run_until(queue_empty);
+   queue_drain();
 }
 
 /* The task queue threaded or not from here, through the setting each
@@ -6896,6 +6926,1516 @@ static void lane_listing_sliced(void)
 }
 #endif
 
+static bool cfile_settled(void)
+{
+   return !content_load_state_in_progress(NULL);
+}
+
+static void cfile_wait(void)
+{
+   run_until_ms(cfile_settled, 10000);
+}
+
+static bool tmp_beside(const char *path)
+{
+   char tmp[PATH_MAX_LENGTH];
+   return filestream_atomic_temp_name(tmp, sizeof(tmp), path)
+      && path_is_valid(tmp);
+}
+
+/* CORE_FILE item (SHARED, LOAD_WRITES_FILE, WRITE_DEBOUNCED):
+ * FLUSH (PENDING) -> frame hold (playing and menu open) -> backup copy ->
+ * state load overwrites file -> W2 write-back -> RELOAD (PENDING -> DONE) ->
+ * async Undo Load and RAM Load defer post-load/netplay/OSD until apply. */
+static void lane_core_file_state(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char v_stale[16], v_flushed[16], v_undo[16], v_ram[16];
+   unsigned before = failures;
+   unsigned n, runs0;
+   retro_time_t end;
+
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   config_get_ptr()->uints.autosave_interval = 0;
+
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   CHECK(*cf != '\0', "core_file_state: no cfile path resolved");
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "cfile.state", sizeof(st));
+   filestream_delete(st);
+
+   memset(core_cfile_mem(), 0x11, 16);
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   CHECK(path_is_valid(st), "core_file_state: no state saved");
+
+   memset(v_stale, 0x10, sizeof(v_stale));
+   memset(v_flushed, 0x22, sizeof(v_flushed));
+   filestream_write_file(cf, v_stale, sizeof(v_stale));
+   memcpy(core_cfile_mem(), v_flushed, sizeof(v_flushed));
+   core_cfile_cfg(3, 1, 0, 0x77);
+
+   runs0 = core_cfile_runs();
+   n     = core_unserializes();
+   ra_log_start();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   CHECK(content_load_state_holds_frames(),
+         "core_file_state: holds frames on load push");
+   CHECK(core_cfile_flushes() == 1 && core_unserializes() == n,
+         "core_file_state: FLUSH called before state load");
+
+   /* Frame hold suppresses retro_run() while FLUSH is pending (in-game + menu) */
+   iterate_once();
+   CHECK(content_load_state_holds_frames() && core_cfile_runs() == runs0
+         && core_unserializes() == n,
+         "core_file_state: in-game iteration skips retro_run while held");
+#ifdef HAVE_MENU
+   {
+      bool menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+      config_get_ptr()->bools.menu_pause_libretro = false;
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+      iterate_once();
+      CHECK(core_cfile_runs() == runs0,
+            "core_file_state: menu-open display_menu_libretro skips retro_run while held");
+      retroarch_menu_running_finished(false);
+      config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+   }
+#endif
+
+   cfile_wait();
+   passes(2); /* drain PENDING RELOAD via runloop save_items_poll() */
+   CHECK(!content_load_state_holds_frames(),
+         "core_file_state: frame hold cleared after load apply");
+   CHECK(core_unserializes() == n + 1 && core_cfile_reloads() == 1,
+         "core_file_state: unserialize %u and RELOAD %u",
+         core_unserializes() - n, core_cfile_reloads());
+   CHECK(copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+            v_flushed, sizeof(v_flushed)) == 1,
+         "core_file_state: backup copy holds flushed 0x22 bytes");
+   CHECK(file_holds(cf, v_flushed, sizeof(v_flushed)) && !tmp_beside(cf)
+         && core_cfile_mem()[0] == 0x22,
+         "core_file_state: W2 wrote 0x22 back, no .tmp, RELOAD restored mem");
+
+   /* Async CMD_EVENT_UNDO_LOAD_STATE: holds frames and logs UNDID only after apply */
+   memset(v_undo, 0x33, sizeof(v_undo));
+   memcpy(core_cfile_mem(), v_undo, sizeof(v_undo));
+   core_cfile_cfg(2, 0, 0, 0x88);
+   ra_log_start();
+   n = core_unserializes();
+   command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL);
+   CHECK(content_load_state_holds_frames() && core_unserializes() == n
+         && log_count("Undid load state") == 0,
+         "core_file_state: Undo Load waits in held path without premature OSD");
+   cfile_wait();
+   passes(1);
+   CHECK(!content_load_state_holds_frames() && core_unserializes() == n + 1
+         && log_count("Undid load state") == 1
+         && file_holds(cf, v_undo, sizeof(v_undo))
+         && core_cfile_mem()[0] == 0x33,
+         "core_file_state: Undo Load applied W2/RELOAD and logged on apply");
+
+   /* Async CMD_EVENT_LOAD_STATE_FROM_RAM */
+   memset(v_ram, 0x44, sizeof(v_ram));
+   memcpy(core_cfile_mem(), v_ram, sizeof(v_ram));
+   command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL);
+   memset(v_ram, 0x55, sizeof(v_ram));
+   memcpy(core_cfile_mem(), v_ram, sizeof(v_ram));
+   core_cfile_cfg(1, 0, 0, 0x99);
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL);
+   CHECK(content_load_state_holds_frames(),
+         "core_file_state: RAM load enters held path");
+   cfile_wait();
+   passes(1);
+   CHECK(!content_load_state_holds_frames() && core_unserializes() == n + 1
+         && file_holds(cf, v_ram, sizeof(v_ram))
+         && core_cfile_mem()[0] == 0x55,
+         "core_file_state: RAM load restored W2/RELOAD cleanly");
+
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_state\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_core_file_r9_and_refusal(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char st[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   char core_dir[PATH_MAX_LENGTH];
+   unsigned char v_card[16], v_ov[16], v_flush[16];
+   unsigned before = failures;
+   unsigned n;
+   retro_time_t end;
+
+   /* 1. !can_reload warns MSG_SAVE_ITEM_STATE_ROLLBACK before unserialize */
+   lane_file(cf, "cfilenreq", "cf");
+   lane_file(srmf, "cfilenreq", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfilenreq", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(core_dir, dir, "save_core", sizeof(core_dir));
+   fill_pathname_join(st, core_dir, "cfilenreq.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   memset(v_card, 0x22, sizeof(v_card));
+   memset(v_ov, 0x66, sizeof(v_ov));
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   core_cfile_cfg(0, 0, 0, 0x66);
+   ra_log_start();
+   n = core_unserializes();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   CHECK(core_unserializes() == n + 1 && log_count("may be rolled back") >= 1
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_card, sizeof(v_card)) == 1
+         && file_holds(cf, v_ov, sizeof(v_ov)),
+         "core_file_r9_refusal: !can_reload backed up and warned ROLLBACK");
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+
+   /* 2. RELOAD PENDING->FAILED logs ROLLED_BACK; LOAD_OVERWRITES reloads;
+    * unreadable file refuses load without unserialize. */
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(st, core_dir, "cfile.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   memcpy(core_cfile_mem(), v_card, sizeof(v_card));
+   core_cfile_cfg(0, 2, 1, 0x77);
+   ra_log_start();
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   passes(4);
+   CHECK(log_count("could not be reloaded") >= 1,
+         "core_file_r9_refusal: failed async RELOAD warned ROLLED_BACK");
+
+#ifndef _WIN32
+   if (geteuid() != 0)
+   {
+      chmod(cf, 0);
+      n = core_unserializes();
+      ra_log_start();
+      command_event(CMD_EVENT_LOAD_STATE, NULL);
+      cfile_wait();
+      passes(1);
+      chmod(cf, 0600);
+      CHECK(core_unserializes() == n && !content_load_state_holds_frames()
+            && log_count("State not loaded:") >= 1,
+            "core_file_r9_refusal: unreadable core file refused load safely");
+   }
+#endif
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+
+   /* 3. LOAD_OVERWRITES reloads on PENDING->DONE without W2 rewrite */
+   lane_file(cf, "cfileov", "cf");
+   lane_file(srmf, "cfileov", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   mode_start("cfileov", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(st, core_dir, "cfileov.state", sizeof(st));
+   command_event(CMD_EVENT_SAVE_STATE, NULL);
+   end = cpu_features_get_time_usec() + 10000000;
+   while ((content_save_state_in_progress(NULL) || !path_is_valid(st))
+         && cpu_features_get_time_usec() < end)
+      passes(1);
+   passes(2);
+   filestream_write_file(cf, v_card, sizeof(v_card));
+   memset(v_flush, 0x11, sizeof(v_flush));
+   memcpy(core_cfile_mem(), v_flush, sizeof(v_flush));
+   core_cfile_cfg(1, 1, 0, 0x88);
+   command_event(CMD_EVENT_LOAD_STATE, NULL);
+   cfile_wait();
+   passes(2);
+   CHECK(core_cfile_flushes() == 1 && core_cfile_reloads() == 1
+         && core_cfile_mem()[0] == 0x11
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_flush, sizeof(v_flush)) == 1
+         && !tmp_beside(cf),
+         "core_file_r9_refusal: LOAD_OVERWRITES flushed and reloaded");
+
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(st);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_r9_and_refusal\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_core_file_replay(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   static char rp[PATH_MAX_LENGTH];
+   static char cf[PATH_MAX_LENGTH];
+   static char srmf[PATH_MAX_LENGTH];
+   unsigned char v_stale[16], v_rec[16], v_ov[16];
+   settings_t *settings = config_get_ptr();
+   unsigned before      = failures;
+   unsigned n;
+
+   lane_file(cf, "cfile", "cf");
+   lane_file(srmf, "cfile", "srm");
+   filestream_delete(cf);
+   if (save_backups_dir(bak, sizeof(bak), cf))
+      folder_clear(bak);
+   settings->uints.autosave_interval = 0;
+   settings->ints.replay_slot        = 0;
+   settings->bools.replay_auto_index = false;
+   core_state_pad(1);
+   mode_start("cfile", bin);
+   strlcpy(cf, core_cfile_path(), sizeof(cf));
+   fill_pathname_join(rp, dir, "save_core/cfile.replay0", sizeof(rp));
+   filestream_delete(rp);
+
+   command_event(CMD_EVENT_RECORD_REPLAY, NULL);
+   replay_wait(true);
+   passes(30);
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+   CHECK(path_is_valid(rp), "core_file_replay: nothing recorded");
+
+   memset(v_stale, 0x10, sizeof(v_stale));
+   memset(v_rec, 0x44, sizeof(v_rec));
+   memset(v_ov, 0x77, sizeof(v_ov));
+   filestream_write_file(cf, v_stale, sizeof(v_stale));
+   memcpy(core_cfile_mem(), v_rec, sizeof(v_rec));
+   core_cfile_cfg(0, 0, 0, 0x77);
+   n = core_unserializes();
+   command_event(CMD_EVENT_PLAY_REPLAY, NULL);
+   steep_wait(n);
+   passes(2);
+   CHECK(core_cfile_flushes() == 1 && core_cfile_reloads() == 0
+         && copies_holding(bak, cf, SAVE_BACKUP_BEFORE_STATE_LOAD,
+               v_rec, sizeof(v_rec)) == 1
+         && file_holds(cf, v_ov, sizeof(v_ov)),
+         "core_file_replay: flushed+copied without W2 or RELOAD");
+   command_event(CMD_EVENT_HALT_REPLAY, NULL);
+   replay_wait(false);
+
+   core_state_pad(0);
+   switch_to(idle_bin);
+   filestream_delete(bin);
+   filestream_delete(rp);
+   filestream_delete(cf);
+   filestream_delete(srmf);
+   folder_clear(bak);
+   printf("[%s] core_file_replay\n", failures == before ? "ok" : "FAIL");
+}
+
+static unsigned ent_xfer_calls;
+static unsigned ent_xfer_kind;
+static unsigned ent_xfer_result;
+static unsigned ent_xfer_files;
+static char ent_xfer_id[32];
+static char ent_xfer_name[4][64];
+static unsigned char *ent_xfer_data[4];
+static size_t ent_xfer_size[4];
+
+static void ent_xfer_reset(void)
+{
+   unsigned i;
+   ent_xfer_calls  = 0;
+   ent_xfer_kind   = 0;
+   ent_xfer_result = 0;
+   ent_xfer_files  = 0;
+   ent_xfer_id[0]  = '\0';
+   for (i = 0; i < 4; i++)
+   {
+      ent_xfer_name[i][0] = '\0';
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i]    = NULL;
+      ent_xfer_size[i]    = 0;
+   }
+}
+
+static void ent_xfer_done(const char *id, unsigned kind, unsigned result,
+      const save_items_file_t *files, unsigned num_files)
+{
+   unsigned i;
+   ent_xfer_calls++;
+   strlcpy(ent_xfer_id, id ? id : "", sizeof(ent_xfer_id));
+   ent_xfer_kind   = kind;
+   ent_xfer_result = result;
+   ent_xfer_files  = num_files;
+   for (i = 0; i < num_files && i < 4; i++)
+   {
+      free(ent_xfer_data[i]);
+      ent_xfer_data[i] = NULL;
+      strlcpy(ent_xfer_name[i], files[i].name ? files[i].name : "",
+            sizeof(ent_xfer_name[i]));
+      ent_xfer_size[i] = files[i].size;
+      if (files[i].size)
+      {
+         ent_xfer_data[i] = (unsigned char*)malloc(files[i].size);
+         CHECK(ent_xfer_data[i] != NULL, "entries: oom");
+         if (ent_xfer_data[i])
+            memcpy(ent_xfer_data[i], files[i].data, files[i].size);
+      }
+   }
+}
+
+static bool ent_xfer_finished(void)
+{
+   return ent_xfer_calls > 0;
+}
+
+static void lane_entries(void)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char srm[PATH_MAX_LENGTH];
+   static char bak[PATH_MAX_LENGTH];
+   const struct retro_save_entry *ents = NULL;
+   unsigned count                      = 0;
+   unsigned before                     = failures;
+   unsigned runs_before;
+   unsigned i;
+   size_t k;
+   unsigned char *want0;
+   unsigned char *want1;
+   save_items_file_t imp_files[2];
+   const char *log;
+   const char *tend;
+   const char *unld;
+#ifdef HAVE_MENU
+   bool menu_pause;
+#endif
+
+   lane_file(srm, "entries", "srm");
+   filestream_delete(srm);
+   if (save_backups_dir(bak, sizeof(bak), srm))
+      folder_clear(bak);
+
+   want0 = (unsigned char*)malloc(70000);
+   want1 = (unsigned char*)malloc(256);
+   CHECK(want0 && want1, "entries: oom want");
+   if (want0 && want1)
+   {
+      for (k = 0; k < 70000; k++)
+         want0[k] = (unsigned char)((k * 37u + 1u) & 0xffu);
+      for (k = 0; k < 256; k++)
+         want1[k] = (unsigned char)((0xa0u + k) & 0xffu);
+   }
+
+   /* 1. Load "entries" mode and run a frame so items are registered. */
+   mode_start("entries", bin);
+   CHECK(save_items_can_entries(), "entries: can_entries");
+
+   /* 2. List entries -> verify initial 1 entry. */
+   CHECK(save_items_entries_list(0, &ents, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 1 && ents && ents[0].num_files == 2,
+         "entries: initial list count=%u", count);
+
+   /* 3. Pause / open menu and export entry 0 across runloop_iterate(). */
+#ifdef HAVE_MENU
+   menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = true;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+#else
+   command_event(CMD_EVENT_PAUSE, NULL);
+#endif
+   runs_before = core_runs();
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 0, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export entry 0 did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && !strcmp(ent_xfer_id, "box")
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && ent_xfer_files == 2
+         && !strcmp(ent_xfer_name[0], "alpha.bin")
+         && !strcmp(ent_xfer_name[1], "beta.txt")
+         && ent_xfer_size[0] == 70000
+         && want0 && !memcmp(ent_xfer_data[0], want0, 70000)
+         && ent_xfer_size[1] == 256
+         && want1 && !memcmp(ent_xfer_data[1], want1, 256)
+         && core_runs() == runs_before,
+         "entries: paused export calls=%u res=%u files=%u runs=%u/%u",
+         ent_xfer_calls, ent_xfer_result, ent_xfer_files,
+         core_runs(), runs_before);
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+#else
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
+
+   memset(imp_files, 0, sizeof(imp_files));
+   for (i = 0; i < 2; i++)
+   {
+      imp_files[i].name = strdup(ent_xfer_name[i]);
+      imp_files[i].size = ent_xfer_size[i];
+      if (imp_files[i].size)
+      {
+         imp_files[i].data = malloc(imp_files[i].size);
+         if (imp_files[i].data && ent_xfer_data[i])
+            memcpy(imp_files[i].data, ent_xfer_data[i], imp_files[i].size);
+      }
+   }
+
+   /* 4. Netplay guard refuses import synchronously without touching core. */
+#ifdef HAVE_NETWORKING
+   ent_xfer_reset();
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_REFUSED
+         && ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED
+         && !strcmp(ent_xfer_id, "box")
+         && !strstr(core_log() + lane_mark, "import_begin"),
+         "entries: netplay refused import");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+
+   /* 5. save_load_hold guard refuses import synchronously without touching core. */
+   ent_xfer_reset();
+   runloop_save_load_hold(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_REFUSED
+         && ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_REFUSED
+         && !strcmp(ent_xfer_id, "box")
+         && !strstr(core_log() + lane_mark, "import_begin"),
+         "entries: save_load_hold refused import");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB | SAVE_LOAD_HOLD_PENDING);
+
+   /* 6. Import exported files, drive across runloop_iterate(), refresh list. */
+   ent_xfer_reset();
+   CHECK(runloop_save_items_import(0, "box", "Import 1",
+            imp_files, 2, ent_xfer_done) == RETRO_SAVE_RESULT_PENDING,
+         "entries: import did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_IMPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && !strcmp(ent_xfer_id, "box")
+         && strstr(core_log() + lane_mark, "import_begin\n")
+         && strstr(core_log() + lane_mark, "transfer_end 1\n"),
+         "entries: import res=%u", ent_xfer_result);
+   ents  = NULL;
+   count = 0;
+   CHECK(save_items_entries_list(0, &ents, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 2 && ents && !strcmp(ents[1].title, "Import 1")
+         && ents[1].num_files == 2,
+         "entries: list count after import=%u", count);
+
+   /* 7. Export entry 1 and verify byte-for-byte match. */
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 1, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export entry 1 did not start");
+   run_until(ent_xfer_finished);
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_DONE
+         && ent_xfer_files == 2
+         && ent_xfer_size[0] == imp_files[0].size
+         && !memcmp(ent_xfer_data[0], imp_files[0].data, imp_files[0].size)
+         && ent_xfer_size[1] == imp_files[1].size
+         && !memcmp(ent_xfer_data[1], imp_files[1].data, imp_files[1].size),
+         "entries: re-exported entry 1 mismatch");
+
+   /* 8. Start export, step once (leave in flight), close -> FAILED + transfer_end 0 before unload. */
+   log_mark = strlen(core_log());
+   ent_xfer_reset();
+   CHECK(save_items_export(0, 0, "box", ent_xfer_done)
+         == RETRO_SAVE_RESULT_PENDING,
+         "entries: export before unload did not start");
+   iterate_once();
+   CHECK(ent_xfer_calls == 0 && save_items_state_get_ptr()->transfer != NULL,
+         "entries: transfer did not stay in flight after one step");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   CHECK(closed(), "entries: content did not close");
+   CHECK(ent_xfer_calls == 1
+         && ent_xfer_kind == SAVE_ITEMS_EXPORT
+         && ent_xfer_result == RETRO_SAVE_RESULT_FAILED,
+         "entries: unload abort calls=%u res=%u",
+         ent_xfer_calls, ent_xfer_result);
+   log  = core_log() + log_mark;
+   tend = strstr(log, "transfer_end 0\n");
+   unld = strstr(log, "unload\n");
+   CHECK(tend && unld && tend < unld,
+         "entries: transfer_end 0 before unload:\n%s", log);
+
+   ent_xfer_reset();
+   for (i = 0; i < 2; i++)
+   {
+      free(imp_files[i].name);
+      free(imp_files[i].data);
+   }
+   free(want0);
+   free(want1);
+   filestream_delete(bin);
+   filestream_delete(srm);
+   if (save_backups_dir(bak, sizeof(bak), srm))
+      folder_clear(bak);
+   printf("[%s] entries\n", failures == before ? "ok" : "FAIL");
+}
+
+static unsigned scope_calls, scope_outcome, scope_callback_run;
+static bool scope_reenter;
+static char scope_value[16];
+
+static void scope_callback(const char *id, const char *value, unsigned outcome)
+{
+   CHECK(!strcmp(id, "card"), "scope: callback ID %s", id);
+   CHECK(!runloop_state_get_ptr()->in_core_frame, "scope: callback inside core");
+   scope_calls++;
+   scope_callback_run = core_runs();
+   scope_outcome      = outcome;
+   strlcpy(scope_value, value, sizeof(scope_value));
+   if (scope_reenter)
+   {
+      scope_reenter = false;
+      CHECK(outcome == SAVE_ITEMS_SCOPE_SWITCHED,
+            "scope: removal with copy returned %u", outcome);
+      CHECK(runloop_save_items_scope_set(SAVE_ITEMS_SCOPE_REMOVED, "game",
+               true, scope_callback) == RETRO_SAVE_RESULT_PENDING,
+            "scope: callback could not start switch-back");
+      CHECK(!strcmp(id, "card") && !strcmp(value, "none"),
+            "scope: callback strings invalidated by re-entry");
+   }
+}
+
+static void scope_tick(unsigned count)
+{
+   while (count--)
+      iterate_once();
+}
+
+static bool scope_switched_back(void)
+{
+   return scope_calls >= 3;
+}
+
+static bool scope_finished(void)
+{
+   return !save_items_scope_busy();
+}
+
+#ifdef HAVE_NETWORKING
+static bool scope_netplay_lookup_dispatched(void)
+{
+   runloop_state_t *rl = runloop_state_get_ptr();
+   return rl->content_switching || rl->content_closing || queue_empty();
+}
+#endif
+
+#if defined(HAVE_NETWORKING) && defined(HAVE_MENU)
+static int scope_netplay_menu_action(enum msg_hash_enums label, unsigned type)
+{
+   menu_file_list_cbs_t cbs;
+   memset(&cbs, 0, sizeof(cbs));
+   cbs.enum_idx = label;
+   if (menu_cbs_init_bind_ok(&cbs, "", "", 0, type, 0, "", 0) != 0
+         || !cbs.action_ok)
+   {
+      CHECK(false, "scope: netplay menu action %u did not bind", (unsigned)label);
+      return 0;
+   }
+   return cbs.action_ok("", "", type, 0, 0);
+}
+
+static void scope_netplay_menu_refused(void)
+{
+   static struct retro_netpacket_callback packets;
+   static struct netplay_room room;
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   struct retro_netpacket_callback *old_packets = net->core_netpacket_interface;
+   struct netplay_room *old_rooms = net->room_list;
+   int old_room_count = net->room_count;
+   char server[sizeof(settings->paths.netplay_server)];
+   strlcpy(server, settings->paths.netplay_server, sizeof(server));
+   strlcpy(settings->paths.netplay_server, "127.0.0.1|9", sizeof(server));
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, 0) < 0,
+         "scope: menu client admitted a reload");
+   strlcpy(room.address, "127.0.0.1", sizeof(room.address));
+   room.port = 9;
+   net->room_list = &room;
+   net->room_count = 1;
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM,
+         MENU_SETTINGS_NETPLAY_ROOMS_START) < 0,
+         "scope: lobby admitted content lookup");
+   net->core_netpacket_interface = &packets;
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, 0) < 0,
+         "scope: menu client admitted an in-place join");
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM,
+         MENU_SETTINGS_NETPLAY_ROOMS_START) < 0,
+         "scope: lobby admitted an in-place join");
+   net->room_list = old_rooms;
+   net->room_count = old_room_count;
+   net->core_netpacket_interface = old_packets;
+   strlcpy(settings->paths.netplay_server, server, sizeof(server));
+}
+#endif
+
+static void lane_scope(void)
+{
+   static char bin[PATH_MAX_LENGTH], original_card[PATH_MAX_LENGTH];
+   static const unsigned char copied[CARD_SIZE] = { 0x63 };
+   save_items_state_t *state = save_items_state_get_ptr();
+   runloop_state_t *rl = runloop_state_get_ptr();
+   unsigned before = failures;
+   unsigned card_item, frame, calls, mode_kind;
+   unsigned num_others = 99;
+   unsigned interval = config_get_ptr()->uints.autosave_interval;
+   const struct retro_save_entry *entries;
+   unsigned count;
+   size_t opt_idx;
+   save_items_file_t file = { 0 };
+   save_items_scope_target_t targets[4];
+   char label[64];
+#ifdef HAVE_MENU
+   bool menu_pause = config_get_ptr()->bools.menu_pause_libretro;
+   unsigned menu_rate = config_get_ptr()->uints.menu_frame_rate;
+   const unsigned switch_back_frames = 1;
+#else
+   /* Without the option display callback, each value is read in retro_run. */
+   const unsigned switch_back_frames = 3;
+#endif
+#ifdef HAVE_RUNAHEAD
+   settings_t *settings = config_get_ptr();
+   bool ahead = settings->bools.run_ahead_enabled;
+   unsigned ahead_frames = settings->uints.run_ahead_frames;
+#endif
+
+   config_get_ptr()->uints.autosave_interval = 0;
+   mode_start("scope", bin);
+   card_item = save_items_find_id("card");
+   CHECK(card_item == 2, "scope: card not registered");
+   if (card_item != 2)
+      goto close;
+   strlcpy(original_card, state->current->items[card_item].path,
+         sizeof(original_card));
+   CHECK(save_items_scope_targets(card_item, rl->core_options, targets, 4) == 4,
+         "scope: targets missing");
+   runloop_save_items_scope_label(&targets[0], label, sizeof(label));
+   CHECK(!strcmp(label, "Per Content"), "scope: content label %s", label);
+   runloop_save_items_scope_label(&targets[3], label, sizeof(label));
+   CHECK(!strcmp(label, "odd"), "scope: fallback label %s", label);
+   targets[0].key_scheme = "serial";
+   runloop_save_items_scope_label(&targets[0], label, sizeof(label));
+   CHECK(!strcmp(label, "Per Content (Serial)"), "scope: keyed label %s", label);
+   CHECK(runloop_save_items_scope_set(card_item, "game", false, scope_callback)
+         == RETRO_SAVE_RESULT_DONE && !scope_calls, "scope: current value");
+   CHECK(runloop_save_items_scope_set(card_item, "invalid", false, scope_callback)
+         == RETRO_SAVE_RESULT_UNSUPPORTED && !scope_calls, "scope: invalid value");
+#ifdef HAVE_NETWORKING
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+   CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+         == RETRO_SAVE_RESULT_REFUSED && !scope_calls, "scope: netplay admission");
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+   runloop_save_load_hold_only(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+         == RETRO_SAVE_RESULT_REFUSED && !scope_calls, "scope: held admission");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   CHECK(save_items_entries_list(0, &entries, &count) == RETRO_SAVE_RESULT_DONE
+         && count == 1, "scope: entry listing");
+   CHECK(save_items_export(0, 0, "box", NULL) == RETRO_SAVE_RESULT_PENDING,
+         "scope: export did not start");
+   CHECK(state->transfer && runloop_save_items_scope_set(card_item, "shared",
+         false, scope_callback) == RETRO_SAVE_RESULT_REFUSED,
+         "scope: switch overlapped export");
+   save_items_transfer_abort();
+   file.name = "entry";
+   CHECK(save_items_import(0, "box", "Name", &file, 1, NULL)
+         == RETRO_SAVE_RESULT_PENDING, "scope: import did not start");
+   CHECK(state->transfer && runloop_save_items_scope_set(card_item, "shared",
+         false, scope_callback) == RETRO_SAVE_RESULT_REFUSED,
+         "scope: switch overlapped import");
+   save_items_transfer_abort();
+
+   frame = core_runs();
+   log_mark = strlen(core_log());
+   core_scope_behavior(8);
+#ifdef HAVE_RUNAHEAD
+   settings->bools.run_ahead_enabled = true;
+   settings->uints.run_ahead_frames = 2;
+#endif
+   CHECK(runloop_save_items_scope_change(card_item, RETRO_SAVE_SCOPE_SHARED,
+         NULL, true, NULL, 0, &num_others, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING && !num_others && !scope_calls,
+         "scope: shared switch admission");
+#ifdef HAVE_NETWORKING
+   {
+      bool host = netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      bool client = netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+      CHECK(!host && !client
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "scope: netplay enabled during switch (host=%d client=%d)", host, client);
+      if (host || client)
+         netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      else
+         CHECK(!command_event(CMD_EVENT_NETPLAY_ENABLE_HOST, NULL),
+               "scope: host command admitted during switch");
+   }
+#endif
+   CHECK(save_items_export(0, 0, "box", NULL) == RETRO_SAVE_RESULT_REFUSED
+         && save_items_import(0, "box", "Name", &file, 1, NULL)
+         == RETRO_SAVE_RESULT_REFUSED, "scope: transfers overlapped switch");
+   iterate_once();
+   CHECK(core_runs() == frame + 1 && !scope_calls && save_items_scope_busy(),
+         "scope: register in one retained frame before callback");
+   runloop_save_load_hold_only(SAVE_LOAD_HOLD_USE_JOB);
+   scope_tick(2);
+   CHECK(core_runs() == frame + 1 && !scope_calls, "scope: filled during hold");
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   run_until_ms(scope_finished, 10000);
+   CHECK(scope_calls == 1 && scope_callback_run == frame + 1
+         && scope_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope: copy at boundary: calls=%u run=%u outcome=%u",
+         scope_calls, scope_callback_run, scope_outcome);
+   CHECK(strstr(core_log() + log_mark, "loaded 2 99\n")
+         && strstr(core_log() + log_mark, "scope frame 99\n"),
+         "scope: copied bytes missing in loaded or first retained frame:\n%s",
+         core_log() + log_mark);
+#ifdef HAVE_RUNAHEAD
+   settings->bools.run_ahead_enabled = ahead;
+   settings->uints.run_ahead_frames = ahead_frames;
+#endif
+   if (scope_calls != 1)
+      goto close;
+   CHECK(!path_is_valid(state->current->items[card_item].path),
+         "scope: the fill published a save");
+   save_files_wait(state->current->items[card_item].path, copied, sizeof(copied));
+   CHECK(file_holds(original_card, copied, sizeof(copied))
+         && file_holds(state->current->items[card_item].path, copied, sizeof(copied)),
+         "scope: manual save with autosave off lost old or copied bytes");
+
+   core_scope_behavior(4);
+   scope_reenter = true;
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = true;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+#else
+   command_event(CMD_EVENT_PAUSE, NULL);
+#endif
+   frame = core_runs();
+   CHECK(runloop_save_items_scope_set(card_item, "none", true, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING && scope_calls == 1,
+         "scope: synchronous SET called done");
+   scope_tick(65);
+   CHECK(scope_calls == 1 && core_runs() == frame, "scope: paused completion");
+#ifdef HAVE_MENU
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+#else
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
+   run_until(scope_switched_back);
+   CHECK(scope_calls == 3 && !strcmp(scope_value, "game")
+         && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
+         && core_runs() == frame + switch_back_frames
+         && !save_items_scope_removed(NULL) && save_items_find_id("card") == card_item,
+         "scope: removal/switch-back: calls=%u value=%s frames=%u",
+         scope_calls, scope_value, core_runs() - frame);
+   scope_reenter = false;
+#ifdef HAVE_MENU
+   calls = scope_calls;
+   config_get_ptr()->bools.menu_pause_libretro = false;
+   config_get_ptr()->uints.menu_frame_rate = MENU_FRAME_RATE_CONTENT;
+   command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   core_scope_behavior(0);
+   CHECK(runloop_save_items_scope_set(card_item, "odd", false, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope: live menu admission");
+   scope_tick(8);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED
+         && !strcmp(scope_value, "odd"),
+         "scope: unmapped switch in live menu: calls=%u value=%s runs=%u",
+         scope_calls, scope_value, core_runs() - frame);
+   retroarch_menu_running_finished(false);
+   config_get_ptr()->bools.menu_pause_libretro = menu_pause;
+   config_get_ptr()->uints.menu_frame_rate = menu_rate;
+   if (scope_calls != calls + 1)
+      goto close;
+#endif
+
+   for (mode_kind = 1; mode_kind <= 2; mode_kind++)
+   {
+      const char *value = mode_kind == 1 ? "shared" : "odd";
+      calls = scope_calls;
+      frame = core_runs();
+      core_scope_behavior(mode_kind);
+      CHECK(runloop_save_items_scope_set(card_item, value, false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: timeout admission %u", mode_kind);
+      scope_tick(SAVE_ITEMS_SCOPE_FRAMES);
+      CHECK(scope_calls == calls && core_runs() == frame + SAVE_ITEMS_SCOPE_FRAMES,
+            "scope: early timeout %u", mode_kind);
+      iterate_once();
+      CHECK(scope_calls == calls + 1 && scope_outcome == (mode_kind == 1
+               ? SAVE_ITEMS_SCOPE_REFUSED : SAVE_ITEMS_SCOPE_NOT_APPLIED)
+            && core_option_manager_get_idx(rl->core_options, "save_core_card", &opt_idx)
+            && !strcmp(core_option_manager_get_val(rl->core_options, opt_idx), value),
+            "scope: timeout %u: outcome=%u", mode_kind, scope_outcome);
+   }
+
+   calls = scope_calls;
+   core_scope_behavior(3);
+   CHECK(runloop_save_items_scope_set(card_item, "none", false, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope: refused SET admission");
+   scope_tick(2);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_REFUSED
+         && !save_items_scope_removed(NULL), "scope: refused SET remembered card");
+   CHECK(core_options_create_override(true), "scope: per-game override");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   mode_start("scope", bin);
+   CHECK(core_option_manager_get_idx(rl->core_options, "save_core_card", &opt_idx)
+         && !strcmp(core_option_manager_get_val(rl->core_options, opt_idx), "none")
+         && save_items_find_id("card") == SAVE_ITEMS_NONE
+         && !save_items_scope_removed(NULL), "scope: override reload/initial absence");
+   CHECK(core_options_remove_override(true), "scope: remove per-game override");
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   mode_start("scope", bin);
+   card_item = save_items_find_id("card");
+   CHECK(card_item != SAVE_ITEMS_NONE, "scope: card absent after removing override");
+   if (card_item != SAVE_ITEMS_NONE)
+   {
+      static char final_card[PATH_MAX_LENGTH];
+      unsigned char image[CARD_SIZE];
+      calls = scope_calls;
+      frame = core_runs();
+      memset(image, 0x65, sizeof(image));
+      lane_file(final_card, "scope-chain-5", "card");
+      save_plant(final_card, image, sizeof(image));
+      core_scope_behavior(5);
+      CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: fill chain admission");
+      iterate_once();
+      CHECK(!event_save_items_fill_pending() || scope_calls == calls,
+            "scope: completed before processing the fill chain");
+      iterate_once();
+      CHECK(event_save_items_fill_pending() && scope_calls == calls
+            && core_runs() == frame + 1,
+            "scope: resumed before bounded fill chain settled (calls=%u runs=%u)",
+            scope_calls - calls, core_runs() - frame);
+      iterate_once();
+      CHECK(!event_save_items_fill_pending() && scope_calls == calls + 1
+            && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED && core_runs() == frame + 2
+            && !memcmp(core_card(), image, sizeof(image)),
+            "scope: final registration did not fill before resuming");
+      filestream_delete(final_card);
+
+      calls = scope_calls;
+#ifdef HAVE_NETWORKING
+      CHECK(task_push_netplay_content_reload("127.0.0.1|9"),
+            "scope: netplay lookup did not queue before switch");
+#endif
+      core_scope_behavior(2);
+      CHECK(runloop_save_items_scope_set(card_item, "game", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: unload admission");
+#ifdef HAVE_NETWORKING
+      CHECK(!init_netplay_deferred("127.0.0.1", 9, ""),
+            "scope: deferred endpoint accepted with netplay disabled");
+      init_netplay_deferred(NULL, 0, NULL);
+      CHECK(!command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
+               (void*)"127.0.0.1|9")
+            && !(networking_state_get_ptr()->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED),
+            "scope: deferred startup changed client state during switch");
+      init_netplay_deferred(NULL, 0, NULL);
+#ifdef HAVE_MENU
+      scope_netplay_menu_refused();
+      init_netplay_deferred(NULL, 0, NULL);
+#endif
+      command_event(CMD_EVENT_PAUSE, NULL);
+      run_until_ms(scope_netplay_lookup_dispatched, 2000);
+      CHECK(queue_empty() && !rl->content_switching && !rl->content_closing
+            && save_items_scope_busy() && scope_calls == calls
+            && !(networking_state_get_ptr()->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "scope: delayed netplay lookup did not retire cleanly");
+      CHECK(!task_push_netplay_content_reload("127.0.0.1|9"),
+            "scope: admitted netplay reload during switch");
+      command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until(closed);
+      CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_APPLIED
+            && !save_items_scope_busy(), "scope: unload pending request");
+   }
+close:
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   filestream_delete(bin);
+   config_get_ptr()->uints.autosave_interval = interval;
+   printf("[%s] scope\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifdef HAVE_NETWORKING
+static void lane_netplay_bad_endpoint(const char *hostname, unsigned port)
+{
+   static char bin[PATH_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   unsigned saved_port = settings->uints.netplay_port;
+   unsigned before = failures;
+   unsigned runs_before;
+
+   mode_start("bad_endpoint", bin);
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL)
+         && init_netplay_deferred("127.0.0.1", 9, "sentinel"),
+         "netplay endpoint: could not stage the existing client");
+   settings->uints.netplay_port = port;
+   log_mark = strlen(core_log());
+   runs_before = core_runs();
+   task_push_netplay_content_reload(hostname);
+   run_until_ms(queue_empty, 2000);
+   passes(2);
+   CHECK(queue_empty() && content_running() && core_runs() > runs_before
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), bin)
+         && !strstr(core_log() + log_mark, "unload\n"),
+         "netplay endpoint: refused reload of '%s' closed content", hostname);
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && (net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+         && net->server_port_deferred == 9
+         && !strcmp(net->server_address_deferred, "127.0.0.1")
+         && !strcmp(net->server_session_deferred, "sentinel"),
+         "netplay endpoint: refused reload of '%s' replaced the client", hostname);
+
+   settings->uints.netplay_port = saved_port;
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   filestream_delete(bin);
+   printf("[%s] netplay endpoint: '%s'\n", failures == before ? "ok" : "FAIL",
+         hostname);
+}
+
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
+static void lane_netplay_override_port(const char *hostname, int global_port,
+      unsigned override_port, unsigned port)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char override[PATH_MAX_LENGTH];
+   static char base[PATH_MAX_LENGTH], saved_path[PATH_MAX_LENGTH];
+   char config[64];
+   config_file_t *conf;
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   runloop_state_t *rl = runloop_state_get_ptr();
+   bool saved_minimal = settings->bools.config_save_minimal;
+   unsigned restored_port = global_port < 0 ? 55435 : (unsigned)global_port;
+   unsigned direct_port = strchr(hostname, '|') ? port : override_port;
+   unsigned before = failures;
+
+   mode_start("override_port", bin);
+   strlcpy(saved_path, path_get(RARCH_PATH_CONFIG), sizeof(saved_path));
+   lane_file(base, "netplay_base", "cfg");
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf, "netplay endpoint: could not read the base config");
+   if (!conf)
+      return;
+   config_unset(conf, "netplay_ip_port");
+   if (global_port < 0)
+      config_set_string(conf, "config_save_minimal", "true");
+   else
+      config_set_uint(conf, "netplay_ip_port", (unsigned)global_port);
+   CHECK(config_file_write(conf, base, true) && path_is_valid(base),
+         "netplay endpoint: could not write the test base config");
+   config_file_free(conf);
+   path_set(RARCH_PATH_CONFIG, base);
+   lane_file(override, "netplay_port", "cfg");
+   snprintf(config, sizeof(config), "netplay_ip_port = \"%u\"\n", override_port);
+   CHECK(filestream_write_file(override, config, strlen(config))
+         && config_load_override_file(override)
+         && (rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+         && settings->uints.netplay_port == override_port,
+         "netplay endpoint: outgoing override was not applied");
+
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL)
+         && command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED, (void*)hostname)
+            == (direct_port != 0),
+         "netplay endpoint: direct join did not use the live override");
+   CHECK((rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE) && content_running()
+         && (direct_port ? (net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+                              && net->server_port_deferred == direct_port
+                         : !(net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)),
+         "netplay endpoint: direct join staged the wrong fallback");
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+
+   log_mark = strlen(core_log());
+   CHECK(task_push_netplay_content_reload(hostname),
+         "netplay endpoint: could not queue reload for '%s'", hostname);
+   /* Observe the staged endpoint before the runloop attempts a connection. */
+   queue_drain();
+   if (port)
+   {
+      CHECK(!(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+            && settings->uints.netplay_port == restored_port,
+            "netplay endpoint: reload did not restore the global port");
+      CHECK((net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+            && net->server_port_deferred == port,
+            "netplay endpoint: '%s' expected deferred port %u, got %u (flags %u)",
+            hostname, port, net->server_port_deferred, (unsigned)net->flags);
+   }
+   else
+      CHECK((rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE) && content_running()
+            && string_is_equal(path_get(RARCH_PATH_CONTENT), bin)
+            && !strstr(core_log() + log_mark, "unload\n")
+            && !(net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED),
+            "netplay endpoint: reload unloaded content with a zero global port");
+
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   if (port && !(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE))
+      run_until(content_running);
+   path_set(RARCH_PATH_CONFIG, saved_path);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   settings->bools.config_save_minimal = saved_minimal;
+   settings->uints.netplay_port = 55435;
+   filestream_delete(base);
+   filestream_delete(override);
+   filestream_delete(bin);
+   printf("[%s] netplay override port: '%s' (global %d, override %u)\n",
+         failures == before ? "ok" : "FAIL", hostname, global_port, override_port);
+}
+#endif
+#endif
+
+static bool foreign_ready(void)
+{
+   return !(runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_FOREIGN);
+}
+
+static void foreign_first_frame(const char *bin)
+{
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   switch_begin(bin);
+   lane_mark = log_mark;
+   /* Don't harvest the registration's task on the frame it was queued. */
+   while (!mode_ran() && cpu_features_get_time_usec() < end)
+   {
+      runloop_iterate();
+      if (!mode_ran())
+         task_queue_check();
+   }
+   CHECK(mode_ran(), "foreign host did not run");
+}
+
+static bool foreign_second_frame(void)
+{
+   return core_runs() >= 2;
+}
+
+static bool foreign_scope_finished(void)
+{
+   return !save_items_scope_busy();
+}
+
+static bool scope_sibling_loaded(void)
+{
+   return strstr(core_log() + log_mark, "loaded 2 ") != NULL;
+}
+
+static void scope_sibling_copy(void)
+{
+   static char bin[PATH_MAX_LENGTH], blob[PATH_MAX_LENGTH];
+   static char source[PATH_MAX_LENGTH];
+   const save_items_state_t *state = save_items_state_get_ptr();
+   unsigned card, sibling, registration, calls;
+
+   lane_file(bin, "scope-callback", "bin");
+   CHECK(filestream_write_file(bin, "mode:scope", 10),
+         "scope sibling: could not plant content");
+   switch_to(bin);
+   card = save_items_find_id("card");
+   CHECK(card != SAVE_ITEMS_NONE, "scope sibling: missing outgoing card");
+   if (card == SAVE_ITEMS_NONE)
+      return;
+   strlcpy(source, state->current->items[card].path, sizeof(source));
+   calls = scope_calls;
+   log_mark = strlen(core_log());
+   core_scope_behavior(9);
+   CHECK(runloop_save_items_scope_set(card, "shared", true, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope sibling: copy not admitted");
+   iterate_once();
+   registration = state->registrations;
+   sibling = save_items_find_id("scope-sibling");
+   CHECK(sibling != SAVE_ITEMS_NONE, "scope sibling: blob was not registered");
+   if (sibling != SAVE_ITEMS_NONE)
+   {
+      strlcpy(blob, state->current->items[sibling].path, sizeof(blob));
+      CHECK(filestream_write_file(blob, "S", 1),
+            "scope sibling: could not plant the blob");
+   }
+   run_until_ms(scope_sibling_loaded, 10000);
+   CHECK(scope_sibling_loaded() && state->registrations == registration
+         && strstr(core_log() + log_mark, "scope sibling changed option")
+         && strstr(core_log() + log_mark, "loaded 2 0\n")
+         && !core_card()[0] && scope_calls == calls,
+         "scope sibling: expected no scatter (registration %u -> %u, calls %u -> %u):\n%s",
+         registration, state->registrations, calls, scope_calls, core_log() + log_mark);
+   run_until_ms(scope_finished, 10000);
+   CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope sibling: cancellation after move did not finish");
+   switch_to(idle_bin);
+   filestream_delete(source);
+   filestream_delete(blob);
+   filestream_delete(bin);
+}
+
+static void foreign_scope_copy(bool unload, bool after_fill)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char source[PATH_MAX_LENGTH], dest[PATH_MAX_LENGTH];
+   static const unsigned char expected[CARD_SIZE] = { 0x63 };
+   unsigned calls, frame, card;
+   const save_items_state_t *state = save_items_state_get_ptr();
+
+   lane_file(bin, after_fill ? "scope-filled-close"
+         : unload ? "scope-lookup-close" : "scope-lookup", "bin");
+   filestream_write_file(bin, "mode:scope", 10);
+   switch_to(bin);
+   card = save_items_find_id("card");
+   if (card == SAVE_ITEMS_NONE
+         || state->current->items[card].item.scope != RETRO_SAVE_SCOPE_CONTENT)
+   {
+      CHECK(runloop_save_items_scope_set(card, "game", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope foreign: could not select game");
+      run_until_ms(foreign_scope_finished, 10000);
+      card = save_items_find_id("card");
+   }
+   CHECK(card != SAVE_ITEMS_NONE, "scope foreign: no outgoing card");
+   if (card == SAVE_ITEMS_NONE)
+      return;
+   strlcpy(source, state->current->items[card].path, sizeof(source));
+   frame = core_runs();
+   calls = scope_calls;
+   log_mark = strlen(core_log());
+   core_scope_behavior(after_fill ? 10 : 7);
+   CHECK(runloop_save_items_scope_set(card, "shared", true, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope foreign: copy not admitted");
+   runloop_iterate();
+   if (after_fill)
+   {
+      unsigned tick;
+      for (tick = 0; tick < 2000 && foreign_ready() && save_items_scope_busy(); tick++)
+      {
+         task_queue_check();
+         runloop_iterate();
+         if (foreign_ready())
+            retro_sleep(1);
+      }
+      CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1
+            && core_card()[0] == expected[0]
+            && strstr(core_log() + log_mark, "loaded 2 99\n"),
+            "scope foreign: loaded() did not carry the copied card into a hold");
+   }
+   else
+   {
+      CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1,
+            "scope foreign: sibling lookup did not hold the copy");
+      runloop_iterate();
+      CHECK(!core_card()[0] && !strstr(core_log() + log_mark, "loaded 2 ")
+            && scope_calls == calls, "scope foreign: copy filled during lookup");
+   }
+   card = save_items_find_id("card");
+   if (card != SAVE_ITEMS_NONE)
+      strlcpy(dest, state->current->items[card].path, sizeof(dest));
+   if (unload)
+   {
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until_ms(closed, 10000);
+      queue_drain();
+      CHECK(scope_calls == calls + 1 && !save_items_scope_busy()
+            && scope_outcome == (after_fill ? SAVE_ITEMS_SCOPE_COPIED
+                  : SAVE_ITEMS_SCOPE_NOT_COPIED),
+            "scope foreign: unload while held reported outcome %u (filled=%u)",
+            scope_outcome, (unsigned)after_fill);
+      CHECK(file_holds(source, expected, sizeof(expected))
+            && (after_fill ? file_holds(dest, expected, sizeof(expected))
+                  : !path_is_valid(dest)),
+            "scope foreign: held unload persisted the wrong card bytes");
+      filestream_delete(source);
+      filestream_delete(dest);
+      filestream_delete(bin);
+      return;
+   }
+   run_until_ms(foreign_scope_finished, 10000);
+   card = save_items_find_id("card");
+   CHECK(card != SAVE_ITEMS_NONE && scope_calls == calls + 1
+         && scope_outcome == SAVE_ITEMS_SCOPE_COPIED
+         && scope_callback_run == frame + 1
+         && strstr(core_log() + log_mark, "loaded 2 99\n")
+         && strstr(core_log() + log_mark, "loaded 3 "),
+         "scope foreign: fill did not follow sibling lookup");
+   if (card != SAVE_ITEMS_NONE)
+   {
+      core_scope_behavior(0);
+      CHECK(runloop_save_items_scope_set(card, "game", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope foreign: could not restore game");
+      run_until_ms(foreign_scope_finished, 10000);
+   }
+   switch_to(idle_bin);
+   CHECK(file_holds(source, expected, sizeof(expected))
+         && file_holds(dest, expected, sizeof(expected)),
+         "scope foreign: unload with autosave off lost one of the cards");
+   filestream_delete(source);
+   filestream_delete(dest);
+   filestream_delete(bin);
+}
+
+static void lane_foreign(void)
+{
+   static const char *const reserved[] = {
+      "backups", "records", "system", "cloud-sync"
+   };
+   static const char *const modes[] = {
+      "foreign_late", "foreign_swap", "foreign_dupe", "foreign_stale",
+      "foreign_close"
+   };
+   static char gb[PATH_MAX_LENGTH], old[PATH_MAX_LENGTH];
+   static char key[PATH_MAX_LENGTH + 5], stale_key[PATH_MAX_LENGTH + 5];
+   static char gearboy[PATH_MAX_LENGTH], save[PATH_MAX_LENGTH];
+   static char canonical[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+   static char rec_path[PATH_MAX_LENGTH], late[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH], host[PATH_MAX_LENGTH];
+   static const uint8_t rom[512] = { 0x31, 0xfe, 0xff, 0xc3, 0x50, 1 };
+   uint8_t original[32], edited[32];
+   int64_t host_size = 0;
+   void *host_bytes = NULL;
+   unsigned i, before = failures;
+   const char *loaded, *second_frame;
+   const save_items_set_t *set;
+   struct save_record rec;
+
+   lane_file(gb, "Poke", "gb");
+   lane_file(canonical, "Poke", "srm");
+   lane_file(old, "OldCart", "gb");
+   snprintf(key, sizeof(key), "path:%s", gb);
+   snprintf(stale_key, sizeof(stale_key), "path:%s", old);
+   core_foreign(key, stale_key);
+   fill_pathname_join(gearboy, dir, "Gearboy", sizeof(gearboy));
+   path_mkdir(gearboy);
+   fill_pathname_join(save, gearboy, "Poke.srm", sizeof(save));
+   memset(original, 7, 16);
+   for (i = 16; i < sizeof(original); i++)
+      original[i] = (uint8_t)(0x80 + i);
+   memcpy(edited, original, sizeof(edited));
+   CHECK(filestream_write_file(gb, rom, sizeof(rom))
+         && filestream_write_file(save, original, sizeof(original)),
+         "foreign: could not plant cartridge and save");
+   for (i = 0; i < ARRAY_SIZE(reserved); i++)
+   {
+      fill_pathname_join(path, dir, reserved[i], sizeof(path));
+      path_mkdir(path);
+      fill_pathname_join(path, path, "Poke.srm", sizeof(path));
+      CHECK(filestream_write_file(path, "decoy", 5),
+            "foreign: could not plant %s", path);
+   }
+   memset(&rec, 0, sizeof(rec));
+   rec.save         = save;
+   rec.system       = (char*)"Game Boy";
+   rec.content_path = gb;
+   rec.core_name    = (char*)"Gearboy";
+   rec.core_version = (char*)"1";
+   rec.content_size = sizeof(rom);
+   rec.type_size    = -1;
+   rec.type_cut_size = -1;
+   rec.has_crc      = true;
+   rec.crc          = encoding_crc32(0, rom, sizeof(rom));
+   CHECK(save_backups_record_path(rec_path, sizeof(rec_path), save)
+         && save_backups_record_write(rec_path, &rec, NULL, true),
+         "foreign: could not plant Gearboy record");
+
+   lane_file(late, "foreign_late", "bin");
+   CHECK(filestream_write_file(late, "mode:foreign_late", 17),
+         "foreign: could not plant late host");
+   config_get_ptr()->bools.run_ahead_enabled = true;
+   config_get_ptr()->uints.run_ahead_frames = 1;
+   config_get_ptr()->bools.run_ahead_secondary_instance = false;
+   foreign_first_frame(late);
+   CHECK(runloop_state_get_ptr()->save_load_hold == SAVE_LOAD_HOLD_FOREIGN,
+         "foreign: frame-one registration did not hold the host");
+   CHECK(core_runs() == 1 && !strstr(core_log() + lane_mark, "tpak_bytes "),
+         "foreign: run-ahead ran a second frame before loaded()");
+   runloop_iterate();
+   CHECK(core_runs() == 1, "foreign: core ran while lookup was held");
+   i = core_unserializes();
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(foreign_second_frame, 10000);
+   loaded = strstr(core_log() + lane_mark, "loaded 3 112\n");
+   second_frame = strstr(core_log() + lane_mark, "tpak_bytes 112\n");
+   CHECK(loaded && second_frame && loaded < second_frame
+         && core_unserializes() > i,
+         "foreign: cartridge wasn't filled before the next frame");
+   config_get_ptr()->bools.run_ahead_enabled = false;
+   switch_to(idle_bin);
+   edited[0] = 0x33;
+   CHECK(file_holds(save, edited, sizeof(edited)) && !path_is_valid(canonical),
+         "foreign: close did not edit Gearboy's save in place with its tail");
+   CHECK(save_backups_dir(path, sizeof(path), save)
+         && copies_holding(path, save, SAVE_BACKUP_CORE_CHANGED,
+               original, sizeof(original)) == 1
+         && copies_in(path, save, SAVE_BACKUP_OTHER_CONTENT) == 0,
+         "foreign: close did not keep the original as CORE_CHANGED only");
+   if (save_backups_record_read(rec_path, &rec))
+   {
+      CHECK(rec.system && !strcmp(rec.system, "Game Boy")
+            && rec.has_crc && rec.crc == encoding_crc32(0, rom, sizeof(rom)),
+            "foreign: host write lost the Game Boy identity");
+      save_backups_record_free(&rec);
+   }
+   else
+      CHECK(false, "foreign: Gearboy record missing after close");
+
+   mode_start("foreign_swap", bin);
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(foreign_second_frame, 10000);
+   set = save_items_state_get_ptr()->current;
+   loaded = strstr(core_log() + lane_mark, "loaded 3 156\n");
+   CHECK(loaded && !strstr(loaded + 1, "loaded 3 ")
+         && strstr(loaded, "tpak_bytes 217\n") && set && set->num_items == 4
+         && string_is_equal(set->items[3].item.id, "tpak2")
+         && set->items[3].item.port == 2
+         && save_files_path_equal(set->items[3].path, save),
+         "foreign: port move did not carry the same live save without reloading");
+   switch_to(idle_bin);
+   edited[1] = 0x44;
+   CHECK(file_holds(save, edited, sizeof(edited)),
+         "foreign: port move lost edits or the tail");
+
+   mode_start("foreign_dupe", bin);
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(mode_ran, 10000);
+   CHECK(strstr(core_log() + lane_mark, "loaded 3 217\n")
+         && strstr(core_log() + lane_mark, "tpak2 no path\n")
+         && !strstr(core_log() + lane_mark, "loaded 4 "),
+         "foreign: duplicate did not leave the second writer out");
+   switch_to(idle_bin);
+
+   CHECK(filestream_write_file(old, "old cartridge", 13),
+         "foreign: could not plant the superseded cartridge");
+   lane_file(path, "OldCart", "srm");
+   CHECK(filestream_write_file(path, original, sizeof(original)),
+         "foreign: could not plant the superseded save");
+   lane_file(bin, "foreign_stale", "bin");
+   CHECK(filestream_write_file(bin, "mode:foreign_stale", 18),
+         "foreign: could not plant the replacement host");
+   foreign_first_frame(bin);
+   CHECK(core_runs() == 1 && !foreign_ready() && !queue_empty(),
+         "foreign: replacement lookup did not hold the first frame");
+   run_until_ms(foreign_second_frame, 10000);
+   queue_drain();
+   loaded = strstr(core_log() + lane_mark, "loaded 3 ");
+   second_frame = strstr(core_log() + lane_mark, "tpak_bytes 217\n");
+   CHECK(queue_empty() && foreign_ready() && loaded && second_frame
+         && loaded < second_frame && !strncmp(loaded, "loaded 3 217\n", 13)
+         && !strstr(loaded + 1, "loaded 3 "),
+         "foreign: replacement did not fill exactly once before frame two");
+   switch_to(idle_bin);
+   CHECK(file_holds(path, original, sizeof(original)),
+         "foreign: superseded registration wrote the old cartridge");
+   filestream_delete(path);
+
+   lane_file(host, "foreign_close", "srm");
+   lane_file(bin, "foreign_close", "bin");
+   CHECK(filestream_write_file(host, pattern, sizeof(pattern))
+         && filestream_write_file(bin, "mode:foreign_close", 18),
+         "foreign: could not plant legacy host RAM");
+   foreign_first_frame(bin);
+   CHECK(!foreign_ready() && !queue_empty() && core_wram()[1] == pattern[1],
+         "foreign: close fixture did not load the host and start lookup");
+   core_wram()[1] = 0x64;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until_ms(closed, 10000);
+   queue_drain();
+   CHECK(closed() && queue_empty() && foreign_ready()
+         && !strstr(core_log() + lane_mark, "loaded 3 "),
+         "foreign: close delivered stale data or leaked the hold");
+   CHECK(filestream_read_file(host, &host_bytes, &host_size) && host_size > 1
+         && ((const uint8_t*)host_bytes)[1] == 0x64,
+         "foreign: closing mid-lookup did not flush loaded host RAM");
+   free(host_bytes);
+   foreign_scope_copy(true, false);
+   foreign_scope_copy(true, true);
+   foreign_scope_copy(false, false);
+   scope_sibling_copy();
+   scope_calls = 0;
+   core_foreign("", "");
+   for (i = 0; i < ARRAY_SIZE(reserved); i++)
+   {
+      fill_pathname_join(path, dir, reserved[i], sizeof(path));
+      fill_pathname_join(path, path, "Poke.srm", sizeof(path));
+      filestream_delete(path);
+      path_basedir(path);
+      path_rmdir(path);
+   }
+   tree_clear(gearboy);
+   filestream_delete(gb);
+   filestream_delete(old);
+   filestream_delete(canonical);
+   for (i = 0; i < ARRAY_SIZE(modes); i++)
+   {
+      lane_file(path, modes[i], "bin");
+      filestream_delete(path);
+      lane_file(path, modes[i], "srm");
+      filestream_delete(path);
+   }
+   printf("[%s] foreign\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -6973,7 +8513,25 @@ int main(int argc, char *argv[])
          || !(core_boot_type = (core_busy_t)dylib_proc(lib,
                "save_core_set_boot_type"))
          || !(core_version = (core_version_t)dylib_proc(lib,
-               "save_core_set_version")))
+               "save_core_set_version"))
+         || !(core_cfile_mem = (core_wram_t)dylib_proc(lib,
+               "save_core_cfile_mem"))
+         || !(core_cfile_path = (core_log_t)dylib_proc(lib,
+               "save_core_cfile_path"))
+         || !(core_cfile_flushes = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_flushes"))
+         || !(core_cfile_reloads = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_reloads"))
+         || !(core_cfile_runs = (core_count_t)dylib_proc(lib,
+               "save_core_cfile_runs"))
+         || !(core_runs = (core_count_t)dylib_proc(lib,
+               "save_core_runs"))
+         || !(core_scope_behavior = (void (*)(unsigned))dylib_proc(lib,
+               "save_core_scope_behavior"))
+         || !(core_foreign = (core_foreign_t)dylib_proc(lib,
+               "save_core_foreign"))
+         || !(core_cfile_cfg = (core_cfile_cfg_t)dylib_proc(lib,
+               "save_core_cfile_cfg")))
    {
       fprintf(stderr, "FAIL: cannot load %s\n", core_path);
       return 1;
@@ -7024,6 +8582,7 @@ int main(int argc, char *argv[])
    fprintf(f, "savestate_auto_load = \"false\"\n");
    fprintf(f, "save_file_compression = \"0\"\n");
    fprintf(f, "autosave_interval = \"0\"\n");
+   fprintf(f, "netplay_ip_port = \"55435\"\n");
    fprintf(f, "core_assets_directory = \"%s/assets\"\n", dir);
    fclose(f);
    fill_pathname_join(ra_log, dir, "ra.log", sizeof(ra_log));
@@ -7157,6 +8716,24 @@ int main(int argc, char *argv[])
 #endif
    lane_listing_state_undo();
    lane_listing_sliced();
+#endif
+   lane_core_file_state();
+   lane_core_file_r9_and_refusal();
+   lane_core_file_replay();
+   lane_entries();
+   lane_foreign();
+   lane_scope();
+#ifdef HAVE_NETWORKING
+   lane_netplay_bad_endpoint("|", 55435);
+   lane_netplay_bad_endpoint("127.0.0.1", 0);
+   lane_netplay_bad_endpoint("127.0.0.1", 65536);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
+   lane_netplay_override_port("127.0.0.1", 55435, 55436, 55435);
+   lane_netplay_override_port("127.0.0.1", 55435, 0, 55435);
+   lane_netplay_override_port("127.0.0.1", 0, 55436, 0);
+   lane_netplay_override_port("127.0.0.1", -1, 0, 55435);
+   lane_netplay_override_port("127.0.0.1|55437", 0, 0, 55437);
+#endif
 #endif
    /* Last: it quits. */
    lane_quit();

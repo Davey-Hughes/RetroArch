@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <errno.h>
 #include <encodings/utf.h>
 
 #ifdef HAVE_CONFIG_H
@@ -499,7 +500,9 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
 
    if (!fp)
    {
+      int open_error = errno;
       free(output);
+      errno = open_error;
       return NULL;
    }
 
@@ -2438,7 +2441,8 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
    return (int64_t)used;
 }
 
-int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
+int64_t filestream_read_file_with_presence(const char *path, void **buf,
+      int64_t *len, bool *occupied)
 {
    int close_result;
    int64_t ret              = 0;
@@ -2451,9 +2455,15 @@ int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
     * take the whole file in one go, close.  Saying so lets the VFS
     * skip a read buffer that cannot be reused - the bytes are already
     * going straight into storage the caller keeps. */
-   RFILE *file              = filestream_open(path,
+   RFILE *file;
+   if (occupied)
+      errno = 0;
+   file                     = filestream_open(path,
          RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   if (occupied)
+      *occupied = file || (!filestream_open_cb
+            && (errno == EACCES || errno == EPERM));
 
    if (!file)
    {
@@ -2614,6 +2624,11 @@ error:
       *len = -1;
    *buf = NULL;
    return 0;
+}
+
+int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
+{
+   return filestream_read_file_with_presence(path, buf, len, NULL);
 }
 
 bool filestream_write_file(const char *path, const void *data, int64_t size)

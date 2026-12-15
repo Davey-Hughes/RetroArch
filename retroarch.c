@@ -4025,6 +4025,54 @@ static void command_event_record_replay_done(retro_task_t *task,
 }
 #endif
 
+#ifdef HAVE_NETWORKING
+bool command_netplay_resolve_deferred(const char *hostname, unsigned fallback_port,
+      struct netplay_deferred_endpoint *endpoint)
+{
+   endpoint->server[0]  = '\0';
+   endpoint->session[0] = '\0';
+   endpoint->port       = 0;
+   if (!netplay_decode_hostname(hostname, endpoint->server,
+            &endpoint->port, endpoint->session, sizeof(endpoint->server)))
+      return false;
+   if (!endpoint->port && fallback_port <= 65535)
+      endpoint->port = fallback_port;
+   return endpoint->server[0] && endpoint->port;
+}
+
+bool command_event_netplay_init_deferred(
+      const struct netplay_deferred_endpoint *endpoint)
+{
+   if (save_items_scope_busy()
+         || !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return false;
+
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   RARCH_LOG("[Netplay] Connecting to %s|%u (deferred).\n",
+         endpoint->server, endpoint->port);
+
+   if (!init_netplay_deferred(endpoint->server, endpoint->port, endpoint->session))
+   {
+      command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      return false;
+   }
+
+   /* Disable rewind & SRAM autosave if it was enabled. */
+#ifdef HAVE_REWIND
+   {
+      runloop_state_t *runloop_st = runloop_state_get_ptr();
+      state_manager_event_deinit(&runloop_st->rewind_st,
+            &runloop_st->current_core);
+   }
+#endif
+#ifdef HAVE_THREADS
+   autosave_deinit();
+#endif
+   return true;
+}
+#endif
+
 bool command_event(enum event_command cmd, void *data)
 {
    struct rarch_state *p_rarch     = &rarch_st;
@@ -6122,6 +6170,9 @@ bool command_event(enum event_command cmd, void *data)
             char *netplay_session = NULL;
             unsigned netplay_port = 0;
 
+            if (save_items_scope_busy())
+               return false;
+
             /* Hosting through a relay whose address is still being
              * asked for: set up once the answer is in, from the frame
              * loop, rather than waiting for it here. */
@@ -6197,6 +6248,9 @@ bool command_event(enum event_command cmd, void *data)
             char netplay_session[256];
             unsigned netplay_port = 0;
 
+            if (save_items_scope_busy())
+               return false;
+
             command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 
             netplay_server[0]  = '\0';
@@ -6230,43 +6284,15 @@ bool command_event(enum event_command cmd, void *data)
          /* init netplay via lobby when content is not loaded */
       case CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED:
          {
-            char netplay_server[256];
-            char netplay_session[256];
-            unsigned netplay_port = 0;
-
-            command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-
-            netplay_server[0]  = '\0';
-            netplay_session[0] = '\0';
-            netplay_decode_hostname((char*) data, netplay_server,
-               &netplay_port, netplay_session, sizeof(netplay_server));
-
-            if (!netplay_port)
-               netplay_port = settings->uints.netplay_port;
-
-            RARCH_LOG("[Netplay] Connecting to %s|%d (deferred).\n",
-               netplay_server, netplay_port);
-
-            if (!init_netplay_deferred(netplay_server, netplay_port, netplay_session))
-            {
-               command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-               return false;
-            }
-
-            /* Disable rewind if it was enabled
-             * TODO/FIXME: Add a setting for these tweaks */
-#ifdef HAVE_REWIND
-            state_manager_event_deinit(&runloop_st->rewind_st,
-                  &runloop_st->current_core);
-#endif
-#ifdef HAVE_THREADS
-            autosave_deinit();
-#endif
+            struct netplay_deferred_endpoint endpoint;
+            /* Starting also disarms an enabled client on invalid input. */
+            command_netplay_resolve_deferred((const char*)data,
+                  settings->uints.netplay_port, &endpoint);
+            return command_event_netplay_init_deferred(&endpoint);
          }
-         break;
       case CMD_EVENT_NETPLAY_ENABLE_HOST:
          {
-            if (command_state_held())
+            if (save_items_scope_busy() || command_state_held())
                return false;
 
             /* Ask the lobby server for the tunnel address now.
@@ -6288,7 +6314,8 @@ bool command_event(enum event_command cmd, void *data)
             if (     netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL)
                   || netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_LOCKSTEP, NULL))
             {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+               if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL))
+                  return false;
                command_event(CMD_EVENT_NETPLAY_INIT, NULL);
             }
             else if (!task_push_netplay_content_reload(NULL))
@@ -6296,7 +6323,8 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_DYNAMIC
                const char *_msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_START_WHEN_LOADED);
                command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+               if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL))
+                  return false;
 
                runloop_msg_queue_push(_msg, strlen(_msg), 1, 480, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);

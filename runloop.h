@@ -46,6 +46,8 @@
 #include "runahead.h"
 #endif
 #include "tasks/tasks_internal.h"
+#include "save_items.h"
+#include "save_items_scope.h"
 
 /* Arbitrary twenty subsystems limit */
 #define SUBSYSTEM_MAX_SUBSYSTEMS 20
@@ -107,6 +109,7 @@ enum save_load_hold_flags
    SAVE_LOAD_HOLD_REPLACED   = (1 << 2),
    /* A load waiting for a Use This Save job still writing its file */
    SAVE_LOAD_HOLD_USE_JOB    = (1 << 3),
+   SAVE_LOAD_HOLD_FOREIGN    = (1 << 4),
    /* Set with the first hold; cleared when the saves load or the content
     * unloads, so a close while held loads and writes none of them. */
    SAVE_LOAD_HOLD_PENDING    = (1 << 7)
@@ -463,6 +466,10 @@ struct runloop
    /* Discovery waits for the cloud sync's hold (core_run()). Main
     * thread only. */
    bool save_find_due;
+   bool save_foreign_find_due;
+   bool save_foreign_reset_due;
+   /* The initial save load has started, even for legacy-only cores. */
+   bool save_load_started;
    /* The remembered state slot, read while the saves were held and
     * checked against the state folder once they load; -1 for none.
     * Main thread only. */
@@ -1258,6 +1265,7 @@ bool runloop_save_files_recovered(void);
 
 /* Saving is off for want of a save folder */
 bool runloop_save_files_off(void);
+bool runloop_save_scope_held(const runloop_state_t *runloop_st);
 
 /* Any thread: the main thread does runloop_flush_save_files() at its
  * next frame. */
@@ -1460,6 +1468,7 @@ bool runloop_is_content_switching(void);
  * returns.
  */
 void runloop_save_load_hold(uint8_t bit);
+void runloop_save_load_hold_only(uint8_t bit);
 
 /**
  * runloop_save_load_release:
@@ -1474,6 +1483,20 @@ void runloop_save_load_release(uint8_t bit);
  * results are appended to Found Elsewhere, offer-only. Main thread.
  * False when nothing is missing or the push failed. */
 bool runloop_save_find_extra(const char *dir);
+
+/* Starts an entry import unless netplay, a held load or a Use This
+ * Save job blocks it. */
+unsigned runloop_save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done);
+
+size_t runloop_save_items_scope_label(const save_items_scope_target_t *t,
+      char *s, size_t len);
+unsigned runloop_save_items_scope_set(unsigned item, const char *value,
+      bool copy, save_items_scope_done_t done);
+unsigned runloop_save_items_scope_change(unsigned item, unsigned scope,
+      const char *key_scheme, bool copy, unsigned *others, unsigned cap,
+      unsigned *num_others, save_items_scope_done_t done);
 
 RETRO_END_DECLS
 

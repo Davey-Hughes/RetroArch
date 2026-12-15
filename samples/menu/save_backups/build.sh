@@ -28,6 +28,7 @@ wraps="$wraps -Wl,--wrap=runloop_msg_queue_push"
 wraps="$wraps -Wl,--wrap=runloop_save_load_release"
 wraps="$wraps -Wl,--wrap=task_push_load_content_with_new_core_from_menu"
 wraps="$wraps -Wl,--wrap=save_find_use_select"
+wraps="$wraps -Wl,--wrap=save_find_use_select_entry"
 
 cd "$root"
 

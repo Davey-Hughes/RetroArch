@@ -354,23 +354,24 @@ static const char *save_backups_below(const char *root, const char *path)
 
 /* The root @path's copies are placed by, its part below it in *@rest;
  * -1 for none */
-static int save_backups_root_of(const char *path, const char **rest)
+static int save_backups_root_of(char *const *roots, const char *path,
+      const char **rest)
 {
    unsigned i;
    size_t root_len = 0;
    int which       = -1;
    for (i = SAVE_BACKUPS_ROOT_SAVEFILE; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
    {
-      const char *below = save_backups_below(save_backups_roots[i], path);
-      if (below && strlen(save_backups_roots[i]) > root_len)
+      const char *below = save_backups_below(roots[i], path);
+      if (below && strlen(roots[i]) > root_len)
       {
-         root_len = strlen(save_backups_roots[i]);
+         root_len = strlen(roots[i]);
          *rest    = below;
          which    = (int)i;
       }
    }
    if (which == SAVE_BACKUPS_ROOT_SYSTEM
-         && !save_backups_roots[SAVE_BACKUPS_ROOT_SAVEFILE])
+         && !roots[SAVE_BACKUPS_ROOT_SAVEFILE])
       which = -1;
    return which;
 }
@@ -405,7 +406,7 @@ size_t save_backups_dir(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(save_backups_roots, path, &rest)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       _len = fill_pathname_join(s, s, SAVE_BACKUPS_DIR, len);
@@ -785,7 +786,8 @@ static size_t save_backups_record_at(char *s, size_t len, const char *root,
          save_backups_join_rest(s, len, _len, rest), path);
 }
 
-size_t save_backups_record_path(char *s, size_t len, const char *path)
+static size_t save_backups_record_path_for(char *s, size_t len,
+      const char *path, char *const *roots)
 {
    int which;
    const char *rest = NULL;
@@ -793,16 +795,43 @@ size_t save_backups_record_path(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(roots, path, &rest)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       return save_backups_record_at(s, len, s, false,
             path_basename_nocompression(path), path);
    }
    return save_backups_record_at(s, len,
-         save_backups_roots[which == SAVE_BACKUPS_ROOT_SYSTEM
+         roots[which == SAVE_BACKUPS_ROOT_SYSTEM
             ? SAVE_BACKUPS_ROOT_SAVEFILE : which],
          which == SAVE_BACKUPS_ROOT_SYSTEM, rest, path);
+}
+
+size_t save_backups_record_path(char *s, size_t len, const char *path)
+{
+   return save_backups_record_path_for(s, len, path, save_backups_roots);
+}
+
+bool save_backups_record_roots_copy(struct save_backups_record_roots *roots)
+{
+   unsigned i;
+   for (i = 0; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
+      if (save_backups_roots[i] && !(roots->dirs[i] = strdup(save_backups_roots[i])))
+         return false;
+   return true;
+}
+
+void save_backups_record_roots_free(struct save_backups_record_roots *roots)
+{
+   unsigned i;
+   for (i = 0; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
+      free(roots->dirs[i]);
+}
+
+size_t save_backups_record_path_snapshot(char *s, size_t len, const char *path,
+      const struct save_backups_record_roots *roots)
+{
+   return save_backups_record_path_for(s, len, path, roots->dirs);
 }
 
 size_t save_backups_record_path_in(char *s, size_t len, const char *root,
@@ -2425,6 +2454,7 @@ enum save_record_key
    SAVE_RECORD_CUT_FORMAT,
    SAVE_RECORD_CUT_SIZE,
    SAVE_RECORD_STORAGE,
+   SAVE_RECORD_FOREIGN_TARGET,
    SAVE_RECORD_KEY_LAST
 };
 
@@ -2432,7 +2462,7 @@ static const char *const save_record_keys[SAVE_RECORD_KEY_LAST] =
 {
    "version", "save", "content", "core", "first_written", "last_written",
    "declined", "type", "crc32", "path", "size", "mtime", "name", "system",
-   "id", "format", "cut_format", "cut_size", "storage"
+   "id", "format", "cut_format", "cut_size", "storage", "foreign_target"
 };
 
 /* A whole number of up to 18 digits, else -1 */
@@ -2497,6 +2527,12 @@ static bool save_record_take(struct save_record *r, int in, int key,
       case SAVE_RECORD_KEY_LAST:
          if (key == SAVE_RECORD_SAVE)
             to = &r->save;
+         else if (key == SAVE_RECORD_FOREIGN_TARGET && t == RJSON_STRING)
+         {
+            /* The last pick stands */
+            free(r->foreign_target);
+            return (r->foreign_target = strdup(str)) != NULL;
+         }
          else if ((key == SAVE_RECORD_FIRST_WRITTEN
                   || key == SAVE_RECORD_LAST_WRITTEN)
                && t == RJSON_STRING && strlen(str) < sizeof(r->last_written))
@@ -2552,6 +2588,14 @@ static bool save_record_take(struct save_record *r, int in, int key,
    if (storage >= 0)
       r->type_storage = (unsigned)storage;
    return true;
+}
+
+bool save_backups_name_reserved(const char *name)
+{
+   return   string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
 bool save_backups_record_read(const char *file, struct save_record *r)
@@ -2726,6 +2770,9 @@ bool save_backups_record_write(const char *file,
          r->first_written[0] ? r->first_written : *now ? now : NULL);
    save_record_put_str(w, sep, &first, SAVE_RECORD_LAST_WRITTEN,
          *now ? now : NULL);
+   if (r->foreign_target && *r->foreign_target)
+      save_record_put_str(w, sep, &first, SAVE_RECORD_FOREIGN_TARGET,
+            r->foreign_target);
 
    if (r->num_declined)
    {
@@ -2793,6 +2840,7 @@ bool save_backups_record_copy(struct save_record *to,
    ok = save_record_dup(&to->type_id, from->type_id) && ok;
    ok = save_record_dup(&to->type_format, from->type_format) && ok;
    ok = save_record_dup(&to->type_cut_format, from->type_cut_format) && ok;
+   ok = save_record_dup(&to->foreign_target, from->foreign_target) && ok;
    if (from->num_declined)
    {
       if ((to->declined = (struct save_record_declined*)calloc(
@@ -2828,6 +2876,7 @@ void save_backups_record_free(struct save_record *r)
    free(r->type_id);
    free(r->type_format);
    free(r->type_cut_format);
+   free(r->foreign_target);
    memset(r, 0, sizeof(*r));
 }
 

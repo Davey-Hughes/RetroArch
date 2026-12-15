@@ -330,6 +330,38 @@ runloop_state_t *runloop_state_get_ptr(void)
    return &runloop_st;
 }
 
+bool save_items_scope_copy_requested(const char *id)
+{
+   (void)id;
+   return false;
+}
+
+void save_items_scope_copy_result(unsigned outcome)
+{
+   (void)outcome;
+}
+
+bool save_items_scope_copy_selected(core_option_manager_t *opts)
+{
+   (void)opts;
+   return false;
+}
+
+void save_items_scope_copy_carried(const char *id)
+{
+   (void)id;
+}
+
+bool runloop_save_files_off(void)
+{
+   return false;
+}
+
+bool runloop_save_scope_held(const runloop_state_t *runloop_st)
+{
+   return runloop_st->save_load_hold != 0;
+}
+
 static video_driver_state_t video_st;
 
 video_driver_state_t *video_state_get_ptr(void)

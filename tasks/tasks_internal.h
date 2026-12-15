@@ -628,6 +628,20 @@ struct save_records_session
  * the facts this session's records carry. Copied. */
 void event_save_records_session(const struct save_records_session *s);
 
+struct save_record;
+struct save_foreign_facts
+{
+   const char *content_path;
+   int64_t content_size;
+   uint32_t crc;
+   bool has_crc;
+   bool preserve_content_record;
+   /* From the lookup task, for the bound path. Binding may take fields
+    * from previous_record; the caller frees what is left. */
+   struct save_record *previous_record;
+   bool nonempty_save;
+};
+
 struct content_lend;
 
 /* Takes @lend; CRCs it (CONTENT_LEND_STEP per call on an unthreaded
@@ -734,6 +748,15 @@ bool event_save_files_in_memory(void);
 /* After each registration of save items, and a refused one that ended
  * the set before */
 void event_save_items_registered(void);
+void event_save_items_scope_cancel(void);
+bool event_save_items_scope_probe(void);
+void event_save_items_scope_facts(unsigned registration, unsigned facts);
+
+/* Main thread, after binding a resolved path. Does no record I/O. */
+void event_save_items_foreign_bound(unsigned idx,
+      const struct save_foreign_facts *facts);
+/* Reset only after this selected item's file actually fills it. */
+void event_save_items_foreign_reset(unsigned idx);
 
 /* At each frame start: items added or grown since are filled. True
  * when a fill wrote into an item. */
@@ -762,6 +785,8 @@ void event_save_items_deinit(void);
 void path_init_savefile_rtc(const char *savefile_path);
 
 void *savefile_ptr_get(void);
+/* Add legacy saves and departing writers to the alias check snapshot. */
+bool event_save_find_owner_paths(struct string_list *owners);
 
 void path_init_savefile_new(void);
 

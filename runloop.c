@@ -484,6 +484,7 @@ static bool runloop_netplay_saves_off = false;
  * (runloop_path_set_redirect), and whether that turned saves off. */
 static enum runloop_save_root runloop_save_roots[2];
 static bool runloop_save_folder_off = false;
+static bool runloop_savefile_dir_exists;
 /* Seed the recovery CRC at the next frame */
 static bool runloop_save_folder_seed = false;
 /* The main config file's folder, as last loaded */
@@ -2393,14 +2394,31 @@ static const char *runloop_system_dir(settings_t *settings)
    return dir_get_ptr(RARCH_DIR_SYSTEM);
 }
 
+static bool runloop_save_find_off(runloop_state_t *runloop_st);
+static bool runloop_save_foreign_find_start(runloop_state_t *runloop_st);
+#ifdef HAVE_NETWORKING
+static bool runloop_netplay_client(void);
+#endif
+
+static const char *runloop_save_foreign_root(void)
+{
+   const char *root = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   return    !config_get_ptr()->bools.savefiles_in_content_dir
+          && !string_is_empty(root)
+          && runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE ? root : NULL;
+}
+
 /* What a save item's root names, as the core was told it. */
 static void runloop_save_items_paths(runloop_state_t *runloop_st,
       struct save_items_paths *paths)
 {
    unsigned i;
+   memset(paths, 0, sizeof(*paths));
    paths->core                = runloop_st->system.info.library_name;
    paths->subsystem           = path_is_empty(RARCH_PATH_SUBSYSTEM)
       ? NULL : runloop_st->subsystem_fullpaths;
+   paths->subsystem_saves     = paths->subsystem
+      ? (const struct string_list*)savefile_ptr_get() : NULL;
    paths->savefile            = runloop_st->name.savefile;
    paths->savefile_dir        = runloop_st->savefile_dir;
    paths->save_root           = dir_get_ptr(RARCH_DIR_SAVEFILE);
@@ -2411,8 +2429,20 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->replay              = runloop_st->name.replay;
    paths->disk_index          = runloop_st->system.disk_control.record_enabled
       ? runloop_st->system.disk_control.index_record.file_path : NULL;
-   paths->savefile_dir_is_dir = paths->subsystem
-      && path_is_directory(runloop_st->savefile_dir);
+   paths->savefile_dir_is_dir  = paths->subsystem && runloop_savefile_dir_exists;
+   paths->savefile_root        = runloop_save_foreign_root();
+#ifdef HAVE_NETWORKING
+   paths->foreign_netplay   = runloop_netplay_client();
+   paths->foreign_saves_off = runloop_netplay_saves_off;
+#endif
+   paths->foreign_saves_off |= runloop_save_folder_off;
+   paths->foreign_no_lookup  = !paths->foreign_netplay
+      && (runloop_save_find_off(runloop_st)
+#ifdef HAVE_BSV_MOVIE
+         || (input_state_get_ptr()->bsv_movie_state.flags
+               & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
+#endif
+         );
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;
@@ -2421,6 +2451,27 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
       mem.size              = 0;
       paths->legacy_live[i] = core_get_memory(&mem) && mem.data && mem.size;
    }
+}
+
+static void runloop_save_foreign_registered(runloop_state_t *runloop_st)
+{
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_FOREIGN)
+      save_find_foreign_cancel();
+   save_find_foreign_prune();
+   if (runloop_st->save_load_started && save_find_use_running())
+   {
+      /* An invalidated choice can be finishing its disk transaction.
+       * The new set must neither fill nor search those files yet. */
+      runloop_st->save_foreign_find_due = true;
+      runloop_save_load_hold_only(SAVE_LOAD_HOLD_FOREIGN);
+   }
+   else if (runloop_st->save_load_started)
+   {
+      runloop_st->save_foreign_find_due = false;
+      runloop_save_foreign_find_start(runloop_st);
+   }
+   else
+      runloop_st->save_foreign_find_due = save_items_has_foreign_pending();
 }
 
 /* A refused registration, or the left-out item @name; the log has
@@ -2439,6 +2490,18 @@ void runloop_save_items_notice(const char *name)
       strlcat(msg, msg_hash_to_str(MSG_SAVE_ITEMS_DETAILS_IN_LOG),
             sizeof(msg));
    }
+   RARCH_WARN("[SRAM] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+static void runloop_save_items_redirected(const char *label, void *user)
+{
+   char msg[512];
+   (void)user;
+   snprintf(msg, sizeof(msg),
+         msg_hash_to_str(MSG_SAVE_ITEM_NETPLAY_SHARED),
+         label ? label : "");
    RARCH_WARN("[SRAM] %s\n", msg);
    runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
@@ -4297,7 +4360,11 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          struct save_items_paths paths;
          const char *left_out;
          if (!save_items_can_register())
+         {
+            save_items_scope_registered(runloop_st->core_options, false);
+            event_save_items_scope_cancel();
             return false;
+         }
 #ifdef HAVE_THREADS
          save_items_check_caller(runloop_st->system.info.library_name,
                runloop_msg_queue_off_main(runloop_st));
@@ -4313,18 +4380,26 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!save_items_register(
                   (const struct retro_save_interface*)data, &paths))
          {
+            save_items_scope_registered(runloop_st->core_options, false);
+            event_save_items_scope_cancel();
             if (save_items_take_refusal())
                runloop_save_items_notice(NULL);
             /* A refused set ended the one before. */
             if (save_items_state_get_ptr()->dropped)
+            {
                event_save_items_registered();
+               runloop_save_foreign_registered(runloop_st);
+            }
             save_items_drop_previous();
             return false;
          }
          while ((left_out = save_items_take_left_out()))
             runloop_save_items_notice(left_out);
+         save_items_scope_registered(runloop_st->core_options, true);
          event_save_items_registered();
+         save_items_redirect_new(runloop_save_items_redirected, NULL);
          save_items_drop_previous();
+         runloop_save_foreign_registered(runloop_st);
          break;
       }
 
@@ -6069,6 +6144,8 @@ static bool core_unload_game(void)
 {
    runloop_state_t *runloop_st    = &runloop_state;
 
+   event_save_items_scope_cancel();
+   save_items_scope_clear();
 #ifdef HAVE_RUNAHEAD
    serialization_clear_history();
 #endif
@@ -6085,6 +6162,9 @@ static bool core_unload_game(void)
    {
       bool use_sram = (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
       RARCH_LOG("[Core] Unloading game...\n");
+      save_find_foreign_cancel();
+      runloop_st->save_foreign_reset_due = false;
+      save_items_transfer_abort();
       event_save_items_unloading(use_sram, runloop_save_folder_off);
 #ifdef HAVE_THREADS
       video_thread_core_context_take();
@@ -6451,6 +6531,8 @@ void runloop_event_deinit_core(void)
    runloop_st->save_load_hold   = 0;
    runloop_st->save_load_rescan = false;
    runloop_st->save_find_due    = false;
+   runloop_st->save_foreign_find_due = false;
+   runloop_st->save_load_started = false;
    content_lend_return(runloop_st->save_find_lend);
    runloop_st->save_find_lend = NULL;
    save_find_clear();
@@ -6466,6 +6548,8 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
 
    if (!sys_info || subsystem_path_empty)
       return false;
+
+   runloop_savefile_dir_exists = path_is_directory(savefile_dir);
 
    /* For subsystems, we know exactly which RAM types are supported. */
    /* We'll handle this error gracefully later. */
@@ -6498,7 +6582,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
                   runloop_st->subsystem_fullpaths->elems[i].data, "",
                   sizeof(savename));
 
-            if (path_is_directory(savefile_dir))
+            if (runloop_savefile_dir_exists)
             {
                /* Use SRAM dir */
                /* Redirect content fullpath to save directory. */
@@ -6725,6 +6809,7 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
    if (rescan && !replay_picked)
       command_event_set_replay_auto_index(settings);
 
+   runloop_st->save_load_started = true;
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
 
@@ -6826,6 +6911,11 @@ void runloop_save_load_hold(uint8_t bit)
    /* A sync may download states or replays; discovery copies neither */
    if (bit & SAVE_LOAD_HOLD_CLOUD_SYNC)
       runloop_state.save_load_rescan = true;
+}
+
+void runloop_save_load_hold_only(uint8_t bit)
+{
+   runloop_state.save_load_hold |= bit;
 }
 
 /* The slots shown while the saves are held, once the content load has
@@ -7243,6 +7333,93 @@ static bool runloop_save_find_off(runloop_state_t *runloop_st)
    return off;
 }
 
+static bool runloop_save_foreign_snapshot(
+      struct save_foreign_find_item *item, const save_item_t *it, char *buf)
+{
+   const char *const *legacy = it->item.legacy_paths;
+   const char *rom           = it->item.game_key + STRLEN_CONST("path:");
+   char *dir                 = buf + PATH_MAX_LENGTH;
+   const char *archive       = path_get_archive_delim(rom);
+   size_t n;
+   if (     !save_items_foreign_stem(it->item.game_key, buf,
+               PATH_MAX_LENGTH, dir, PATH_MAX_LENGTH)
+         || !(item->stem = strdup(buf))
+         || !(item->item_id = strdup(it->item.id))
+         || !(item->foreign_rom = strdup(rom))
+         || !(item->ext = strdup(it->item.path))
+         || !(item->canonical_path = strdup(it->foreign_canonical))
+         || (path_is_absolute(dir) && !(item->foreign_dir = strdup(dir))))
+      return false;
+   if (save_backups_record_path(buf, PATH_MAX_LENGTH, item->canonical_path)
+         && !(item->canonical_record = strdup(buf)))
+      return false;
+   n = archive ? (size_t)(archive - rom) : strlen(rom);
+   if (n >= PATH_MAX_LENGTH)
+      return false;
+   memcpy(buf, rom, n);
+   buf[n] = '\0';
+   fill_pathname_parent_dir_name(dir, buf, PATH_MAX_LENGTH);
+   if (*dir && !(item->foreign_content_dir_name = strdup(dir)))
+      return false;
+   for (n = 0; legacy && legacy[n]; n++)
+      ;
+   if (n && !(item->legacy_exts = (char**)calloc(n, sizeof(char*))))
+      return false;
+   for (; item->num_legacy_exts < n; item->num_legacy_exts++)
+      if (!(item->legacy_exts[item->num_legacy_exts] =
+            strdup(legacy[item->num_legacy_exts])))
+         return false;
+   return true;
+}
+
+static VIDEO_NOINLINE bool runloop_save_foreign_find_start(
+      runloop_state_t *runloop_st)
+{
+   unsigned i;
+   const save_items_state_t *items = save_items_state_get_ptr();
+   const save_items_set_t *set     = items->current;
+   const char *root                = runloop_save_foreign_root();
+   char *buf                      = NULL;
+   struct save_foreign_find_input *in = NULL;
+   if (!set || !save_items_has_foreign_pending())
+      return false;
+   if (     !(in = (struct save_foreign_find_input*)calloc(1, sizeof(*in)))
+         || !(in->items = (struct save_foreign_find_item*)calloc(
+                 set->num_items, sizeof(*in->items)))
+         || (root && !(in->save_root = strdup(root)))
+         || !(buf = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      goto failed;
+   in->gen           = runloop_st->save_load_gen;
+   in->registrations = items->registrations;
+   in->initial_load  = !runloop_st->save_load_started;
+   in->read_only     = items->read_only;
+   in->offer_only    = in->read_only
+      || (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
+   for (i = 0; i < set->num_items; i++)
+   {
+      struct save_foreign_find_item *item;
+      const save_item_t *it = &set->items[i];
+      if (it->left_out || !it->foreign_pending)
+         continue;
+      item = &in->items[in->num_items++];
+      item->item_idx = i;
+      if (!runloop_save_foreign_snapshot(item, it, buf))
+         goto failed;
+   }
+   free(buf);
+   if (task_push_save_foreign_find(in))
+      return true;
+   in  = NULL;
+   buf = NULL;
+failed:
+   free(buf);
+   save_find_foreign_input_free(in);
+   for (i = 0; i < set->num_items; i++)
+      save_items_clear_foreign_pending(i);
+   RARCH_WARN("[SRAM] Could not start foreign save lookup.\n");
+   return false;
+}
+
 /* N, the save file's name, without its player's tag into a new *@rest,
  * and that tag into a new *@tag; false, *@rest NULL, when out of memory */
 static bool runloop_save_find_stem(runloop_state_t *runloop_st,
@@ -7589,6 +7766,9 @@ static bool event_init_content(
    runloop_st->save_load_rescan                 = false;
    runloop_st->save_load_gen++;
    runloop_st->save_find_due                    = false;
+   runloop_st->save_foreign_find_due            = false;
+   runloop_st->save_foreign_reset_due           = false;
+   runloop_st->save_load_started                = false;
    content_lend_return(runloop_st->save_find_lend);
    runloop_st->save_find_lend                   = NULL;
    runloop_st->save_find_has_crc                = false;
@@ -7761,7 +7941,14 @@ static bool event_init_content(
          & (SAVE_LOAD_HOLD_CLOUD_SYNC | SAVE_LOAD_HOLD_USE_JOB))
       runloop_st->save_find_due = true;
    else
+   {
       runloop_save_find_start(runloop_st);
+      if (runloop_st->save_foreign_find_due)
+      {
+         runloop_st->save_foreign_find_due = false;
+         runloop_save_foreign_find_start(runloop_st);
+      }
+   }
 
    if (!runloop_st->save_load_hold)
       runloop_content_saves_ready(runloop_st);
@@ -9524,22 +9711,193 @@ void runloop_msg_queue_push(
 
 static void runloop_load_deferred_auto_state(void);
 
-/* Fills the save items registered since the last frame start */
-static void runloop_save_items_fill(runloop_state_t *runloop_st)
+bool runloop_save_scope_held(const runloop_state_t *runloop_st)
 {
+   return runloop_st->save_load_hold || runloop_st->content_closing
+      || runloop_st->content_switching || content_load_state_holds_frames()
+      || save_find_use_running();
+}
+
+static bool runloop_save_scope_refused(void)
+{
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      return true;
+#endif
+   return !runloop_state.save_load_started
+      || save_items_state_get_ptr()->unloading
+      || save_items_state_get_ptr()->transfer || save_items_scope_busy()
+      || runloop_save_scope_held(&runloop_state);
+}
+
+size_t runloop_save_items_scope_label(const save_items_scope_target_t *t,
+      char *s, size_t len)
+{
+   enum msg_hash_enums scope, key;
+   if (!t)
+      return strlcpy(s, "", len);
+   if (!save_items_scope_mapped(t->scope, t->key_scheme))
+      return strlcpy(s, !string_is_empty(t->label) ? t->label
+            : t->value ? t->value : "", len);
+   switch (t->scope)
+   {
+      case RETRO_SAVE_SCOPE_CONTENT:   scope = MSG_SAVE_SCOPE_CONTENT; break;
+      case RETRO_SAVE_SCOPE_GAME:      scope = MSG_SAVE_SCOPE_GAME; break;
+      case RETRO_SAVE_SCOPE_SHARED:    scope = MSG_SAVE_SCOPE_SHARED; break;
+      case RETRO_SAVE_SCOPE_ACCESSORY: scope = MSG_SAVE_SCOPE_ACCESSORY; break;
+      case RETRO_SAVE_SCOPE_CONSOLE:   scope = MSG_SAVE_SCOPE_CONSOLE; break;
+      default:                        scope = MSG_SAVE_SCOPE_NONE; break;
+   }
+   if (!t->key_scheme)
+      return strlcpy(s, msg_hash_to_str(scope), len);
+   if (string_is_equal(t->key_scheme, "serial"))
+      key = MSG_SAVE_SCOPE_SERIAL;
+   else if (string_is_equal(t->key_scheme, "title"))
+      key = MSG_SAVE_SCOPE_TITLE;
+   else if (string_is_equal(t->key_scheme, "content"))
+      key = MSG_SAVE_SCOPE_CONTENT_KEY;
+   else
+      key = MSG_SAVE_SCOPE_REGION;
+   return snprintf(s, len, msg_hash_to_str(MSG_SAVE_SCOPE_KEYED),
+         msg_hash_to_str(scope), msg_hash_to_str(key));
+}
+
+unsigned runloop_save_items_scope_set(unsigned item, const char *value,
+      bool copy, save_items_scope_done_t done)
+{
+   if (runloop_save_scope_refused())
+      return RETRO_SAVE_RESULT_REFUSED;
+   return save_items_scope_start(item, value, copy, runloop_state.core_options,
+         NULL, 0, NULL, done);
+}
+
+unsigned runloop_save_items_scope_change(unsigned item, unsigned scope,
+      const char *key_scheme, bool copy, unsigned *others, unsigned cap,
+      unsigned *num_others, save_items_scope_done_t done)
+{
+   const char *value;
+   if (num_others)
+      *num_others = 0;
+   if (runloop_save_scope_refused())
+      return RETRO_SAVE_RESULT_REFUSED;
+   value = save_items_scope_pick(item, scope, key_scheme,
+         runloop_state.core_options);
+   return save_items_scope_start(item, value, copy, runloop_state.core_options,
+         others, cap, num_others, done);
+}
+
+/* Fills the save items registered since the last frame start */
+static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
+{
+   unsigned filled_registration = 0;
+   bool filled;
+   bool switching = save_items_scope_busy();
    bool sram_load_disabled =
       (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
-   if (!event_save_items_fill(sram_load_disabled))
-      return;
+   if (switching && runloop_save_scope_held(runloop_st))
+      return true;
+   if (switching && !save_items_scope_copy_selected(runloop_st->core_options))
+      event_save_items_scope_cancel();
+   if (switching && !event_save_items_scope_probe())
+      return false;
+   filled = event_save_items_fill(sram_load_disabled);
+   if (switching)
+      filled_registration = save_items_state_get_ptr()->registrations;
+   if (filled && runloop_st->save_foreign_reset_due)
+   {
+      runloop_st->save_foreign_reset_due = false;
+      command_event(CMD_EVENT_RESET, NULL);
+   }
    /* A rollback to a state from before the fill would undo it */
 #ifdef HAVE_RUNAHEAD
-   runahead_drop_history();
+   if (filled || switching)
+      runahead_drop_history();
 #endif
 #ifdef HAVE_NETWORKING
    /* As after a state load; the clients get the filled bytes */
-   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
+   if (filled && netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
       netplay_driver_ctl(RARCH_NETPLAY_CTL_LOAD_SAVESTATE, NULL);
 #endif
+   if (     (save_items_scope_busy() || save_items_scope_removed(NULL))
+         && !runloop_save_scope_held(runloop_st))
+   {
+      unsigned registrations = save_items_state_get_ptr()->registrations;
+      /* loaded() can exhaust the fill passes; reset can register
+       * another set after them. Neither set is ready to run. */
+      if (switching && (event_save_items_fill_pending()
+            || filled_registration != registrations))
+         return false;
+      save_items_scope_finish(runloop_st->core_options);
+      /* A completion may synchronously register the next card. */
+      return registrations == save_items_state_get_ptr()->registrations;
+   }
+   return true;
+}
+
+static void runloop_save_items_retained(runloop_state_t *runloop_st)
+{
+   runloop_st->core_frames++;
+   event_save_items_ran();
+   if (     save_items_scope_busy()
+         && !(runloop_st->flags & RUNLOOP_FLAG_PAUSED)
+         && !runloop_save_scope_held(runloop_st))
+      save_items_scope_ran();
+}
+
+/* Steps an entry transfer in flight within the frame's shared I/O
+ * window; out-of-line so runloop_iterate keeps its frame and size. */
+static VIDEO_NOINLINE void runloop_save_items_transfer(
+      runloop_state_t *runloop_st)
+{
+   nbio_budget_t b;
+   bool more;
+
+   if (     !save_items_state_get_ptr()->transfer
+         || runloop_st->save_load_hold
+         || runloop_st->content_closing
+         || runloop_st->content_switching
+         || content_load_state_holds_frames()
+         || save_find_use_running())
+      return;
+
+   task_nbio_slice_open(&b);
+   do
+   {
+      more = save_items_transfer_step();
+   } while (more && task_nbio_slice_within_budget(&b, 0, 0));
+   task_nbio_slice_close(&b);
+}
+
+unsigned runloop_save_items_import(unsigned item, const char *format,
+      const char *name_hint, const save_items_file_t *files,
+      unsigned num_files, save_items_transfer_done_t done)
+{
+   bool refused = false;
+
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+      refused = true;
+#endif
+   if (     runloop_state.save_load_hold
+         || runloop_state.content_closing
+         || runloop_state.content_switching
+         || content_load_state_holds_frames()
+         || save_find_use_running())
+      refused = true;
+
+   if (refused)
+   {
+      if (done)
+      {
+         const save_items_set_t *set = save_items_state_get_ptr()->current;
+         const char *id              = (set && item < set->num_items)
+            ? set->items[item].item.id : NULL;
+         done(id, SAVE_ITEMS_IMPORT, RETRO_SAVE_RESULT_REFUSED, NULL, 0);
+      }
+      return RETRO_SAVE_RESULT_REFUSED;
+   }
+
+   return save_items_import(item, format, name_hint, files, num_files, done);
 }
 
 #ifdef HAVE_MENU
@@ -9558,27 +9916,26 @@ static bool display_menu_libretro(
          && video_st->poke->set_texture_enable)
       video_st->poke->set_texture_enable(video_st->data, true, false);
 
-   if (libretro_running)
+   if (libretro_running && !content_load_state_holds_frames())
    {
+      bool ready;
       if (!(input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT))
          input_st->flags |= INP_FLAG_BLOCK_LIBRETRO_INPUT;
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
-      runloop_save_items_fill(runloop_st);
+      ready = runloop_save_items_fill(runloop_st);
       runloop_st->in_core_frame = true;
-      if (core_run())
-      {
-         runloop_st->core_frames++;
-         event_save_items_ran();
-      }
+      if (ready && core_run())
+         runloop_save_items_retained(runloop_st);
       runloop_st->in_core_frame = false;
-      runloop_load_deferred_auto_state();
+      if (ready)
+         runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
       input_st->flags                     &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;
 
-      return false;
+      return !ready;
    }
 
    if (runloop_idle)
@@ -12061,6 +12418,8 @@ int runloop_iterate(void)
    if (save_find_listing_stale())
       runloop_save_listing_start(runloop_st);
    save_find_use_check();
+   save_items_poll();
+   runloop_save_items_transfer(runloop_st);
 
 #ifdef HAVE_COMMAND
    /* before the frame is decided: a STEPS checkpoint with the core off
@@ -12223,10 +12582,10 @@ int runloop_iterate(void)
 #endif
          goto end;
       case RUNLOOP_STATE_ITERATE:
-         /* A staged content load has no core to run between its
-          * stages: poll, present what is on screen, and pace as a
-          * paused frame does. */
-         if (runloop_st->content_switching)
+         /* A staged content load or a held core-written state load
+          * runs no core frames: poll, present what is on screen, and
+          * pace as a paused frame does. */
+         if (runloop_st->content_switching || content_load_state_holds_frames())
          {
             input_driver_poll_between_frames(input_driver_poll);
             video_driver_cached_frame();
@@ -12238,7 +12597,12 @@ int runloop_iterate(void)
 
    /* Before any retro_run() of this frame: run-ahead and preemptive
     * frames call it without core_run(). */
-   runloop_save_items_fill(runloop_st);
+   if (!runloop_save_items_fill(runloop_st))
+   {
+      input_driver_poll_between_frames(input_driver_poll);
+      video_driver_cached_frame();
+      goto end;
+   }
 
 #ifdef HAVE_THREADS
    if (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
@@ -12285,8 +12649,10 @@ int runloop_iterate(void)
           (runloop_st->core_options && runloop_st->core_options->updated))
          serialization_clear_history();
 
-      /* core_run() alone knows the content's saves are held */
-      if (runloop_st->save_load_hold)
+      /* Keep the registering frame, and never replay across the switch. */
+      if (runloop_st->save_load_hold || save_items_scope_busy()
+            || content_load_state_holds_frames() || runloop_st->content_closing
+            || runloop_st->content_switching)
          frame_advanced = core_run();
       else if (want_runahead)
          frame_advanced = runahead_run(
@@ -12302,10 +12668,7 @@ int runloop_iterate(void)
    }
    runloop_st->in_core_frame = false;
    if (frame_advanced)
-   {
-      runloop_st->core_frames++;
-      event_save_items_ran();
-   }
+      runloop_save_items_retained(runloop_st);
 
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
@@ -13364,7 +13727,10 @@ bool core_run(void)
     * keeps being drawn.  Same shape as the netplay-paused case
     * below, for the same reason: a frame that stops being produced
     * reads as a hang. */
-   if (runloop_st->content_closing || runloop_st->content_switching)
+   if (     runloop_st->content_closing || runloop_st->content_switching
+         || content_load_state_holds_frames()
+         || (save_items_scope_busy() && !runloop_st->save_load_hold
+               && save_find_use_running()))
    {
       input_driver_poll_between_frames(input_driver_poll);
       video_driver_cached_frame();
@@ -13384,13 +13750,25 @@ bool core_run(void)
     * frame nothing holds them, and the core runs from the next one. */
    if (runloop_st->save_load_hold)
    {
-      if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
+      if (     runloop_st->save_load_hold == SAVE_LOAD_HOLD_FOREIGN
+            && runloop_st->save_foreign_find_due && !save_find_use_running())
+      {
+         runloop_st->save_foreign_find_due = false;
+         runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN);
+         runloop_save_foreign_find_start(runloop_st);
+      }
+      else if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
       {
          bool held = false;
          if (runloop_st->save_find_due)
          {
             runloop_st->save_find_due = false;
             held = runloop_save_find_start(runloop_st);
+         }
+         if (runloop_st->save_foreign_find_due)
+         {
+            runloop_st->save_foreign_find_due = false;
+            held |= runloop_save_foreign_find_start(runloop_st);
          }
          if (!held)
             runloop_content_saves_ready(runloop_st);
@@ -14016,6 +14394,9 @@ void runloop_path_set_redirect(settings_t *settings,
    bool sort_savestates_by_content   = settings->bools.sort_savestates_by_content_enable;
    bool savefiles_in_content_dir     = settings->bools.savefiles_in_content_dir;
    bool savestates_in_content_dir    = settings->bools.savestates_in_content_dir;
+#ifdef HAVE_NETWORKING
+   bool netplay_dir_failed           = false;
+#endif
 
    content_dir_name[0] = '\0';
 
@@ -14233,6 +14614,7 @@ void runloop_path_set_redirect(settings_t *settings,
             && !path_mkdir(new_savefile_dir))
       {
          path_basedir(new_savefile_dir);
+         netplay_dir_failed = true;
          /* The client's saves would land on the user's own: none are
           * written this session. */
          if (!(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
@@ -14242,12 +14624,25 @@ void runloop_path_set_redirect(settings_t *settings,
          }
       }
    }
+
+   if (runloop_netplay_client())
+   {
+      bool netplay_off = runloop_netplay_saves_off
+         || runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE
+         || netplay_dir_failed;
+      save_items_redirect_session(netplay_off ? NULL : new_savefile_dir,
+            netplay_off, runloop_save_items_redirected, NULL);
+   }
+   else
+      save_items_redirect_session(NULL, false, NULL, NULL);
 #endif
 
+   runloop_savefile_dir_exists = false;
    if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
    {
       bool savefile_is_dir  = path_is_directory(new_savefile_dir);
       bool savestate_is_dir = path_is_directory(new_savestate_dir);
+      runloop_savefile_dir_exists = savefile_is_dir;
       /* A root that can't be used keeps the names in it, so
        * nothing lands beside the content instead */
       if (runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE)

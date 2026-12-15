@@ -142,6 +142,11 @@ int retro_vfs_file_remove_impl(const char *path);
 
 int retro_vfs_file_rename_impl(const char *old_path, const char *new_path);
 
+/* Restore a native file at an unused name. Never replace the destination.
+ * Returns failure if atomic no-replace publication is unavailable. */
+int retro_vfs_file_restore_noreplace_impl(const char *old_path,
+      const char *new_path);
+
 /* As retro_vfs_file_rename_impl(), and on Windows the rename is on the
  * storage device before this returns (MOVEFILE_WRITE_THROUGH). Blocks
  * on the disk: not for the frame loop. */
@@ -209,6 +214,14 @@ bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
  * both. */
 int retro_vfs_stat_identity_impl(const char *path,
       struct retro_vfs_file_identity *id);
+int retro_vfs_get_presence_impl(const char *path);
+#if defined(_WIN32) && !defined(_XBOX)
+/* Directory metadata from a handle granted permission to add and
+ * traverse files. Does not create anything. Returns as
+ * retro_vfs_stat_identity_impl(). */
+int retro_vfs_save_directory_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id);
+#endif
 
 /* struct retro_vfs_volume and its flags are libretro.h's (VFS API v7) */
 
