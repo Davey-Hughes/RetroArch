@@ -439,6 +439,21 @@ struct rarch_state;
  **/
 bool command_event(enum event_command action, void *data);
 
+#ifdef HAVE_NETWORKING
+struct netplay_deferred_endpoint
+{
+   char server[256];
+   char session[256];
+   unsigned port;
+};
+
+/* Resolve the endpoint before a staged unload can restore settings. */
+bool command_netplay_resolve_deferred(const char *hostname,
+      struct netplay_deferred_endpoint *endpoint);
+bool command_event_netplay_init_deferred(
+      const struct netplay_deferred_endpoint *endpoint);
+#endif
+
 /* @action, with @arg (or NULL) as its int argument, carried out on the
  * main thread when it next retires finished tasks: for a thread that
  * is not the main one - the video thread - asking for what only the

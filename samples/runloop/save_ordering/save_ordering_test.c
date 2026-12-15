@@ -7892,6 +7892,48 @@ close:
    printf("[%s] scope\n", failures == before ? "ok" : "FAIL");
 }
 
+#ifdef HAVE_NETWORKING
+static void lane_netplay_bad_endpoint(const char *hostname, unsigned port)
+{
+   static char bin[PATH_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   unsigned saved_port = settings->uints.netplay_port;
+   unsigned before = failures;
+   unsigned runs_before;
+
+   mode_start("bad_endpoint", bin);
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL)
+         && init_netplay_deferred("127.0.0.1", 9, "sentinel"),
+         "netplay endpoint: could not stage the existing client");
+   settings->uints.netplay_port = port;
+   log_mark = strlen(core_log());
+   runs_before = core_runs();
+   task_push_netplay_content_reload(hostname);
+   run_until_ms(queue_empty, 2000);
+   passes(2);
+   CHECK(queue_empty() && content_running() && core_runs() > runs_before
+         && string_is_equal(path_get(RARCH_PATH_CONTENT), bin)
+         && !strstr(core_log() + log_mark, "unload\n"),
+         "netplay endpoint: refused reload of '%s' closed content", hostname);
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL)
+         && (net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+         && net->server_port_deferred == 9
+         && !strcmp(net->server_address_deferred, "127.0.0.1")
+         && !strcmp(net->server_session_deferred, "sentinel"),
+         "netplay endpoint: refused reload of '%s' replaced the client", hostname);
+
+   settings->uints.netplay_port = saved_port;
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   filestream_delete(bin);
+   printf("[%s] netplay endpoint: '%s'\n", failures == before ? "ok" : "FAIL",
+         hostname);
+}
+#endif
+
 static bool foreign_ready(void)
 {
    return !(runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_FOREIGN);
@@ -8398,6 +8440,10 @@ int main(int argc, char *argv[])
    lane_entries();
    lane_foreign();
    lane_scope();
+#ifdef HAVE_NETWORKING
+   lane_netplay_bad_endpoint("|", 55435);
+   lane_netplay_bad_endpoint("127.0.0.1", 0);
+#endif
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();
