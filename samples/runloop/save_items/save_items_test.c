@@ -6037,6 +6037,7 @@ static void test_foreign_source_protection(void)
    struct retro_save_interface iface;
    struct retro_save_frontend_interface fi;
    struct save_items_paths p = plain_paths();
+   struct retro_save_item pair[2];
 
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(&fi,
@@ -6058,6 +6059,17 @@ static void test_foreign_source_protection(void)
    p.savefile_root   = "/saves";
    register_pending(&item, 1, &p);
    assert(save_items_bind_foreign(0, "/roms/.netplay/Poke.srm", archive, 1));
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+
+   pair[0] = foreign_item("tpak1", "path:/roms/.netplay/Poke.gbc");
+   pair[1] = foreign_item("tpak2", "path:/roms/.netplay/Poke.zip#Poke.gb");
+   pair[0].legacy_paths = extensions;
+   pair[1].path = "sav";
+   pair[1].port = 2;
+   p.foreign_netplay = true;
+   iface_of(&iface, pair, 2);
+   assert(save_items_register(&iface, &p));
+   assert(cur()->items[0].path && cur()->items[1].path);
    assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
 }
 

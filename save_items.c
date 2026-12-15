@@ -1720,19 +1720,27 @@ static void save_items_filter_legacy_path(save_item_t *it, const char *path)
       it->legacy[n] = NULL;
 }
 
-static void save_items_check_foreign_source(save_items_check_t *c,
+static bool save_items_foreign_source_name(const save_item_t *it, char *buf)
+{
+   if (     it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT
+         || !save_items_foreign_source(it->item.game_key, buf, PATH_MAX_LENGTH))
+      return false;
+   save_items_tidy_path(buf);
+   return true;
+}
+
+static void save_items_check_foreign_sources(save_items_check_t *c,
       save_items_set_t *set, unsigned i, char *buf)
 {
+   unsigned j;
    save_item_t *it = &set->items[i];
-   if (     buf
-         && it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
-         && save_items_foreign_source(it->item.game_key, buf, PATH_MAX_LENGTH))
-   {
-      save_items_tidy_path(buf);
-      save_items_check_content_file(c, set, i, buf);
-      if (!it->left_out)
-         save_items_filter_legacy_path(it, buf);
-   }
+   for (j = 0; buf && !it->left_out && j < set->num_items; j++)
+      if (save_items_foreign_source_name(&set->items[j], buf))
+      {
+         save_items_check_content_file(c, set, i, buf);
+         if (!it->left_out)
+            save_items_filter_legacy_path(it, buf);
+      }
 }
 
 static void save_items_check_file_pair(save_items_check_t *c,
@@ -1845,7 +1853,7 @@ static void save_items_check_files(save_items_check_t *c,
          save_items_check_content_file(c, set, i, paths->content);
       if (!a->left_out && a->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
       {
-         save_items_check_foreign_source(c, set, i, buf);
+         save_items_check_foreign_sources(c, set, i, buf);
          for (k = 0; !a->left_out && paths->subsystem_saves
                && k < paths->subsystem_saves->size; k++)
          {
@@ -3456,7 +3464,7 @@ static bool save_items_bind_foreign_path(unsigned idx,
                save_items_tidy_path(it->legacy[n++]);
       }
       if (!it->left_out)
-         save_items_check_foreign_source(&c, set, idx, buf);
+         save_items_check_foreign_sources(&c, set, idx, buf);
       for (i = 0; !it->left_out && i < set->num_items; i++)
          save_items_check_file_pair(&c, set, idx, i, NULL, buf, true);
       save_items_check_legacy_file(&c, set, idx, set->legacy_names,

@@ -4696,6 +4696,7 @@ struct save_item_orphan
    uint64_t flags;
    unsigned storage;
    bool initial;
+   bool foreign;
    /* Saves off: a recovery file holds it, synced */
    bool rec_kept;
    bool rec_synced;
@@ -5788,48 +5789,69 @@ static bool save_item_foreign_alias(const char *path, const char *owner,
 
 /* Direct bindings have no lookup task. Check for on-disk aliases at
  * the first save I/O, before records, recovery and legacy loads. */
+static const char *save_item_foreign_conflict(const save_items_set_t *set,
+      const char *path, unsigned i, char *buf)
+{
+   char *const *legacy = i != SAVE_ITEMS_NONE ? set->items[i].legacy : NULL;
+   const struct string_list *slots = runloop_state_get_ptr()->subsystem_current_count
+      ? task_save_files : NULL;
+   size_t j, k;
+   size_t count = set ? set->num_items : 0;
+   if (!buf)
+      return "unverified content";
+   for (j = 0; j < count + (slots ? slots->size : 0); j++)
+   {
+      const char *owner;
+      if (j < count)
+      {
+         const save_item_t *source = &set->items[j];
+         if (     source->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT
+               || !string_starts_with(source->item.game_key, "path:"))
+            continue;
+         if (!save_items_foreign_source(source->item.game_key, buf, PATH_MAX_LENGTH))
+         {
+            if (!source->left_out)
+               return "unverified content";
+            continue;
+         }
+         owner = buf;
+      }
+      else
+         owner = slots->elems[j - count].data;
+      if (save_item_foreign_alias(path, owner, buf + PATH_MAX_LENGTH))
+         return owner;
+      for (k = 0; legacy && legacy[k];)
+         if (save_item_foreign_alias(legacy[k], owner, buf + PATH_MAX_LENGTH))
+            save_items_reject_foreign_path(i, legacy[k], owner);
+         else
+            k++;
+   }
+   return NULL;
+}
+
 static bool save_item_check_foreign_path(const save_items_set_t *set, unsigned i)
 {
    const save_item_t *it = &set->items[i];
    struct save_item_file *r = &save_item_files.files[i];
-   const struct string_list *slots = runloop_state_get_ptr()->subsystem_current_count
-      ? task_save_files : NULL;
-   const char *owner = "unverified content";
-   unsigned source_count;
+   const char *owner;
    char *buf;
-   size_t j, k;
    if (r->foreign_path_checked || it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
       return true;
-   source_count = string_starts_with(it->item.game_key, "path:") ? 1 : 0;
-   if (!source_count && !slots)
-      return true;
-   if (     !(buf = (char*)malloc(3 * PATH_MAX_LENGTH))
-         || (source_count && !save_items_foreign_source(it->item.game_key,
-                  buf, PATH_MAX_LENGTH)))
-      goto unsafe;
-   r->foreign_path_checked = true;
-   for (j = 0; j < (slots ? slots->size : 0) + source_count; j++)
+   buf = (char*)malloc(3 * PATH_MAX_LENGTH);
+   owner = save_item_foreign_conflict(set, it->path, i, buf);
+   if (owner)
    {
-      owner = j < source_count ? buf : slots->elems[j - source_count].data;
-      if (save_item_foreign_alias(it->path, owner, buf + PATH_MAX_LENGTH))
-         goto unsafe;
-      for (k = 0; it->legacy && it->legacy[k];)
-         if (save_item_foreign_alias(it->legacy[k], owner, buf + PATH_MAX_LENGTH))
-            save_items_reject_foreign_path(i, it->legacy[k], owner);
-         else
-            k++;
+#ifdef HAVE_THREADS
+      autosave_item_retire(i);
+#endif
+      r->tell = false;
+      save_items_reject_foreign_path(i, it->path, owner);
+      free(buf);
+      return false;
    }
+   r->foreign_path_checked = true;
    free(buf);
    return true;
-
-unsafe:
-#ifdef HAVE_THREADS
-   autosave_item_retire(i);
-#endif
-   r->tell = false;
-   save_items_reject_foreign_path(i, it->path, owner);
-   free(buf);
-   return false;
 }
 
 static bool save_item_record_current(const struct save_file *f,
@@ -5851,9 +5873,10 @@ static void save_item_refresh_records(void)
    for (i = 0; set && i < save_item_files.num; i++)
    {
       struct save_item_file *r = &save_item_files.files[i];
-      if (     r->taken_up && r->file && r->file->record_refresh
+      if (     r->taken_up
             && save_items_frontend_owned(&set->items[i])
-            && save_item_check_foreign_path(set, i))
+            && save_item_check_foreign_path(set, i)
+            && r->file && r->file->record_refresh)
          save_item_init_record(r->file, &set->items[i]);
    }
 }
@@ -7116,6 +7139,16 @@ static bool save_item_orphan_kept(const struct save_item_orphan *o,
    return kept;
 }
 
+static bool save_item_orphan_conflicts(const struct save_item_orphan *o)
+{
+   bool conflict;
+   char *buf = (char*)malloc(3 * PATH_MAX_LENGTH);
+   conflict = save_item_foreign_conflict(save_items_state_get_ptr()->current,
+         o->path, SAVE_ITEMS_NONE, buf) != NULL;
+   free(buf);
+   return conflict;
+}
+
 /* Images waiting at one path, with the newest: one more lets the
  * oldest go to a recovery file, or the user is told it is lost. */
 #define SAVE_ITEM_WAITING_MAX 4
@@ -7367,6 +7400,16 @@ static bool content_save_orphans(unsigned compression, bool sync,
          RARCH_WARN("[SRAM] \"%s\" is a core-owned item's file now: the "
                "last image of the item that left it is not written.\n",
                o->path);
+      else if (o->foreign && save_item_orphan_conflicts(o))
+      {
+         if (!save_item_orphan_kept(o, sync))
+         {
+            ret = false;
+            save_files_in_memory = true;
+            save_item_files.orphans[k++] = *o;
+            continue;
+         }
+      }
       else if (     (ahead = save_item_orphans_ahead(o, k, &first))
                && !save_item_untouched(o->initial, o->initial_crc,
                   o->initial_size, o->path, o->data, o->len))
@@ -7719,12 +7762,15 @@ static void autosave_item_copy_next(autosave_t *h, bool start)
 static void autosave_items_check(void)
 {
    unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
    /* Files held at one check share one notice, as a save's do */
    save_files_rec_begin();
    for (i = 0; i < save_item_files.num; i++)
    {
       autosave_t *h = save_item_files.files[i].autosave;
-      if (!h)
+      if (     !h
+            || (   !save_item_files.files[i].foreign_path_checked
+                && set && set->items[i].item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT))
          continue;
       autosave_serve(h);
       save_file_settle_held(h->file);
@@ -8001,6 +8047,7 @@ static void autosave_items_start(bool fresh)
       if (     r->autosave
             || !r->taken_up
             || !save_items_frontend_owned(it)
+            || (!r->foreign_path_checked && it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
             || save_file_open(it->path)
             || save_item_waiting(it->path))
          continue;
@@ -8192,6 +8239,7 @@ static void save_item_orphan_add(const save_item_t *it, unsigned item,
    o->rec_synced   = false;
    o->failed       = false;
    o->initial      = r->initial;
+   o->foreign      = it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT;
    o->initial_crc  = r->initial_crc;
    o->initial_size = r->initial_size;
    o->flags        = it->item.flags;
@@ -8279,7 +8327,7 @@ static void save_item_file_give_up(const save_items_set_t *old,
  * without its record (save_items_register()) gives that tail back to
  * the image. */
 static void save_item_file_close(const save_items_set_t *old,
-      unsigned i, const save_items_set_t *set)
+      unsigned i, const save_items_set_t *set, bool sources_changed)
 {
    void *image                = NULL;
    void *room                 = NULL;
@@ -8304,13 +8352,19 @@ static void save_item_file_close(const save_items_set_t *old,
       save_files_given_back(it->item.legacy_memory);
    /* Its writer's room, unless a memory or a type change waits on the
     * image's write */
-   if (     h && !held && !(r->file && save_file_type_owed(r->file))
+   if (     h && !held
+         /* A new source may alias the old save; the deferred image can
+          * check that ownership outside SET_SAVE_INTERFACE. */
+         && !(sources_changed && it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
+         && !(r->file && save_file_type_owed(r->file))
          && save_item_left_out_memory(it, set)
             == RETRO_SAVE_NO_LEGACY_MEMORY)
    {
       room     = h->final;
       room_cap = h->final_cap;
    }
+#else
+   (void)sources_changed;
 #endif
 
    save_item_file_give_up(old, i, r);
@@ -8543,6 +8597,26 @@ static void save_item_owe_given_back(unsigned type)
    }
 }
 
+static bool save_item_sources_changed(const save_items_set_t *old,
+      const save_items_set_t *set)
+{
+   unsigned i;
+   if (!old || !set || old->num_items != set->num_items)
+      return true;
+   for (i = 0; i < set->num_items; i++)
+   {
+      const struct retro_save_item *before = &old->items[i].item;
+      const struct retro_save_item *after  = &set->items[i].item;
+      const char *a = before->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+         ? before->game_key : NULL;
+      const char *b = after->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+         ? after->game_key : NULL;
+      if (!string_is_equal(a, b))
+         return true;
+   }
+   return false;
+}
+
 void event_save_items_registered(void)
 {
    unsigned i;
@@ -8550,6 +8624,7 @@ void event_save_items_registered(void)
    const save_items_set_t *set  = st->current;
    const save_items_set_t *old  = st->previous;
    struct save_item_file *files = NULL;
+   bool sources_changed        = save_item_sources_changed(old, set);
 
    save_item_files.registrations++;
    if (     set
@@ -8586,7 +8661,7 @@ void event_save_items_registered(void)
             files[next].reset_loaded  = false;
             files[next].foreign_path_checked = false;
          }
-         else if (old->items[i].item.scope != set->items[next].item.scope)
+         if (sources_changed && set->items[next].item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
             files[next].foreign_path_checked = false;
 #ifdef HAVE_THREADS
          if (files[next].autosave)
@@ -8598,7 +8673,7 @@ void event_save_items_registered(void)
       }
       else
       {
-         save_item_file_close(old, i, set);
+         save_item_file_close(old, i, set, sources_changed);
          save_item_aside_tell(old, i);
          free(save_item_files.files[i].stopped);
          free(save_item_files.files[i].handed_rec);
@@ -8675,8 +8750,10 @@ void event_save_items_registered(void)
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */
    for (i = 0; save_item_files.loaded && i < save_item_files.num; i++)
-      if (     (!save_item_files.files[i].taken_up
-               && save_items_frontend_owned(&set->items[i]))
+      if (     (   save_items_frontend_owned(&set->items[i])
+                && (   !save_item_files.files[i].taken_up
+                    || (   !save_item_files.files[i].foreign_path_checked
+                        && set->items[i].item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)))
             || (!save_item_files.files[i].checked
                && set->items[i].legacy_unreported))
          save_item_files.fill_pending = true;

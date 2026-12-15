@@ -26,6 +26,7 @@
  *    (16-byte buffers, or a blob with SAVE_E2E_BLOB).
  * SAVE_E2E_CART_EXTENSION, SAVE_E2E_CART_LEGACY: primary and legacy extensions.
  * SAVE_E2E_CART_HOST_SLOT=1: the subsystem declares host SRAM.
+ * SAVE_E2E_CART_MOVE=1: re-register cart 1 on a new port and attach cart 2.
  * SAVE_E2E_CART_RESET, SAVE_E2E_CART_REREG, SAVE_E2E_CART_TOUCH:
  *    require reset, re-register from blob_load(), or edit after fill. */
 #include <stdio.h>
@@ -49,6 +50,7 @@ static struct retro_save_segment cart_segs[2];
 static struct retro_save_item cart_items[2];
 static struct retro_save_interface cart_interface;
 static bool cart_filled;
+static bool cart_moved;
 static const struct retro_subsystem_memory_info cart_memory[] = {
    { "srm", RETRO_MEMORY_SAVE_RAM }
 };
@@ -242,14 +244,14 @@ static bool cart_register(const char *key)
       struct retro_save_item *item = &cart_items[i];
       cart_segs[i].data     = carts[i];
       cart_segs[i].size     = CART_SIZE;
-      item->id             = i == 0 ? "cart1" : "cart2";
+      item->id             = i == 0 ? (cart_moved ? "cart3" : "cart1") : "cart2";
       item->label          = i == 0 ? "Cartridge 1" : "Cartridge 2";
       item->storage        = blob ? RETRO_SAVE_STORAGE_FRONTEND_BLOB
          : RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
       item->root           = RETRO_SAVE_ROOT_FRONTEND;
       item->path           = extension && *extension ? extension : "srm";
       item->scope          = RETRO_SAVE_SCOPE_OTHER_CONTENT;
-      item->port           = i + 1;
+      item->port           = i == 0 && cart_moved ? 3 : i + 1;
       item->legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
       item->segments       = blob ? NULL : &cart_segs[i];
       item->num_segments   = blob ? 0 : 1;
@@ -311,6 +313,13 @@ RETRO_API void retro_run(void)
 {
    if (cart_filled && env_long("SAVE_E2E_CART_TOUCH", 0))
       carts[0][0] = 0x44;
+   if (cart_interface.num_items == 1 && !cart_moved
+         && env_long("SAVE_E2E_CART_MOVE", 0))
+   {
+      cart_moved = true;
+      if (cart_register(getenv("SAVE_E2E_CART")))
+         calls_add("cart move");
+   }
    if (!frame)
       first_run();
    touch_list();
@@ -381,6 +390,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    blob_len    = (size_t)env_long("SAVE_E2E_BLOB", 0);
    blob_fail   = env_long("SAVE_E2E_BLOB_FAIL", 0);
    cart_filled = false;
+   cart_moved  = false;
    cart_interface.num_items = 0;
    if (rtc_size)
    {

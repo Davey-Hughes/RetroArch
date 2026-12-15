@@ -3429,6 +3429,7 @@ static void foreign_end(void)
    env_set("SAVE_E2E_CART_2", "");
    env_set("SAVE_E2E_CART_RESET", "");
    env_set("SAVE_E2E_CART_REREG", "");
+   env_set("SAVE_E2E_CART_MOVE", "");
    env_set("SAVE_E2E_CART_TOUCH", "");
    env_set("SAVE_E2E_CART_EXTENSION", "");
    env_set("SAVE_E2E_CART_LEGACY", "");
@@ -3673,6 +3674,121 @@ static void lane_foreign_source_alias(void)
    filestream_delete(source);
    foreign_end();
    printf("[%s] foreign_source_alias\n", failures == before ? "ok" : "FAIL");
+}
+#endif
+
+static void lane_foreign_sibling_source(void)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char sibling[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   foreign_setup("SiblingCart");
+   fill_pathname_join(sibling, lane_dir, "SiblingCart.gbc", sizeof(sibling));
+   check(filestream_write_file(sibling, "colour cart", 11), __LINE__,
+         "foreign: could not seed the first cartridge");
+   snprintf(key, sizeof(key), "path:%s", foreign.rom);
+   env_set("SAVE_E2E_CART_2", key);
+   snprintf(key, sizeof(key), "path:%s", sibling);
+   env_set("SAVE_E2E_CART", key);
+   env_set("SAVE_E2E_CART_EXTENSION", "gb");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   foreign_check_source(foreign.rom, "cart", 4, true);
+   check(file_is(sibling, "colour cart", 11), __LINE__,
+         "foreign: the first cartridge lost its original bytes");
+   foreign_end();
+   printf("[%s] foreign_sibling_source\n", failures == before ? "ok" : "FAIL");
+}
+
+static void foreign_moved_source(bool linked)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char save[PATH_MAX_LENGTH], alias[PATH_MAX_LENGTH];
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   foreign_setup("MovingCart");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   fill_pathname_join(save, lane_dir, "MovingCart.srm", sizeof(save));
+   fill_pathname_join(alias, lane_dir, "NewCart.gb", sizeof(alias));
+   check(filestream_write_file(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: could not seed the save");
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   foreign_session(false);
+   foreign_bound(0, save, "cart 0 0");
+   menu_off();
+   check(filestream_write_file(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: could not seed the newly attached cartridge");
+#ifndef _WIN32
+   if (linked)
+      check(symlink(save, alias) == 0, __LINE__,
+            "foreign: could not link the new cartridge to the save");
+#endif
+   snprintf(key, sizeof(key), "path:%s", linked ? alias : save);
+   env_set("SAVE_E2E_CART_2", key);
+   env_set("SAVE_E2E_CART_MOVE", "1");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   iterate_once();
+   iterate_once();
+   check(calls_of("cart move") == 1 && !foreign_path(0), __LINE__,
+         "foreign: moving the first cartridge kept a binding to the second ROM");
+   session_close();
+   check(file_is(key + 5, pattern, FOREIGN_SAVE_SIZE)
+         && file_is(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: the carried binding rewrote the newly attached ROM");
+   runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   foreign_end();
+}
+
+static void lane_foreign_moved_source(void)
+{
+   unsigned before = failures;
+   foreign_moved_source(false);
+   printf("[%s] foreign_moved_source\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifndef _WIN32
+static void lane_foreign_moved_source_alias(void)
+{
+   unsigned before = failures;
+   foreign_moved_source(true);
+   printf("[%s] foreign_moved_source_alias\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_dangling_source(void)
+{
+   static char key[PATH_MAX_LENGTH + 5];
+   static char link_path[PATH_MAX_LENGTH], missing[PATH_MAX_LENGTH];
+   unsigned before = failures;
+   foreign_setup("WorkingCart");
+   config_get_ptr()->bools.savefiles_in_content_dir = true;
+   filestream_delete(foreign.gearboy);
+   fill_pathname_join(foreign.gearboy, lane_dir, "WorkingCart.srm",
+         sizeof(foreign.gearboy));
+   check(filestream_write_file(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE),
+         __LINE__, "foreign: could not seed the working cartridge's save");
+   fill_pathname_join(link_path, lane_dir, "MissingCart.srm", sizeof(link_path));
+   fill_pathname_join(missing, lane_dir, "missing-target.gb", sizeof(missing));
+   check(!path_is_valid(missing) && symlink(missing, link_path) == 0, __LINE__,
+         "foreign: could not plant a dangling cartridge source");
+   snprintf(key, sizeof(key), "path:%s", link_path);
+   env_set("SAVE_E2E_CART_2", key);
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!foreign_path(1) && !save_find_found(), __LINE__,
+         "foreign: a dangling cartridge source became a save");
+   env_set("SAVE_E2E_CART_TOUCH", "1");
+   menu_off();
+   iterate_once();
+   session_close();
+   check(!path_is_valid(missing) && retro_vfs_path_is_link_impl(link_path),
+         __LINE__, "foreign: lookup replaced the dangling cartridge source");
+   {
+      unsigned char edited[FOREIGN_SAVE_SIZE];
+      memcpy(edited, pattern, sizeof(edited));
+      edited[0] = 0x44;
+      check(file_is(foreign.gearboy, edited, sizeof(edited)), __LINE__,
+            "foreign: the independent lookup did not load and save the working cartridge");
+   }
+   foreign_end();
+   printf("[%s] foreign_dangling_source\n", failures == before ? "ok" : "FAIL");
 }
 #endif
 
@@ -4449,8 +4565,12 @@ static const struct
    LANE(foreign_ambiguous_use),
    LANE(foreign_sibling_modified_reprompts),
    LANE(foreign_source_protected),
+   LANE(foreign_sibling_source),
+   LANE(foreign_moved_source),
 #ifndef _WIN32
    LANE(foreign_source_alias),
+   LANE(foreign_moved_source_alias),
+   LANE(foreign_dangling_source),
 #endif
    LANE(foreign_subsystem_slot),
    LANE(foreign_no_candidates),

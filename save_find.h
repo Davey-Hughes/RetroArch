@@ -306,7 +306,8 @@ enum save_find_foreign_owner
    SAVE_FOREIGN_OWNER_LEGACY = 0,
    SAVE_FOREIGN_OWNER_FILE,
    SAVE_FOREIGN_OWNER_FOLDER,
-   SAVE_FOREIGN_OWNER_PROTECTED
+   SAVE_FOREIGN_OWNER_PROTECTED,
+   SAVE_FOREIGN_OWNER_SOURCE
 };
 
 /* Main-thread snapshot. The task owns every string. */

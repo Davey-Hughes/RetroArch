@@ -2630,18 +2630,21 @@ static struct string_list *save_find_foreign_owners(void)
    for (i = 0; set && i < set->num_items; i++)
    {
       const save_item_t *it = &set->items[i];
-      if (it->left_out)
-         continue;
-      if (!save_find_foreign_owner_add(owners, it->path,
+      if (!it->left_out && !save_find_foreign_owner_add(owners, it->path,
                it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
                ? SAVE_FOREIGN_OWNER_FOLDER : SAVE_FOREIGN_OWNER_FILE))
          goto fail;
       if (     it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
-            && it->item.game_key && string_starts_with(it->item.game_key, "path:")
-            && (   !save_items_foreign_source(it->item.game_key, source, sizeof(source))
-                || !save_find_foreign_owner_add(owners, source,
-                        SAVE_FOREIGN_OWNER_PROTECTED)))
-         goto fail;
+            && string_starts_with(it->item.game_key, "path:"))
+      {
+         if (save_items_foreign_source(it->item.game_key, source, sizeof(source)))
+         {
+            if (!save_find_foreign_owner_add(owners, source, SAVE_FOREIGN_OWNER_SOURCE))
+               goto fail;
+         }
+         else if (!it->left_out)
+            goto fail;
+      }
    }
    for (i = 0; set && set->contents && set->contents[i]; i++)
       if (!save_find_foreign_owner_add(owners, set->contents[i], SAVE_FOREIGN_OWNER_FILE))
@@ -2662,18 +2665,20 @@ static bool save_find_foreign_owner_resolve(const struct save_foreign_paths *pat
    struct retro_vfs_file_identity id;
    struct save_foreign_owner *owner;
    bool physical;
+   bool projected;
    size_t len;
    memset(&id, 0, sizeof(id));
    strlcpy(buf, elem->data, PATH_MAX_LENGTH);
-   if (!path_resolve_realpath_weak(buf, PATH_MAX_LENGTH))
-   {
-      if (!save_find_foreign_plain_path(paths, elem->data, buf))
-         return false;
-   }
-   else if (     save_files_path_equal(buf, elem->data)
-              && retro_vfs_path_is_link_impl(elem->data))
-      return false;
-   if (elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED)
+   projected = path_resolve_realpath_weak(buf, PATH_MAX_LENGTH)
+      ? !save_files_path_equal(buf, elem->data) || !retro_vfs_path_is_link_impl(elem->data)
+      : save_find_foreign_plain_path(paths, elem->data, buf);
+   if (!projected)
+      /* A missing ROM has a name to protect, but no live writer or
+       * physical file whose ownership could make other picks unsafe. */
+      return elem->attr.i == SAVE_FOREIGN_OWNER_SOURCE
+         && filestream_stat_identity(elem->data, &id) == 0;
+   if (     elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED
+         || elem->attr.i == SAVE_FOREIGN_OWNER_SOURCE)
       filestream_stat_identity(buf, &id);
    physical = !save_files_path_equal(buf, elem->data);
    if (!physical && !id.type)
@@ -2753,7 +2758,8 @@ static bool save_find_foreign_unaliased(const struct save_foreign_paths *paths,
          (const struct save_foreign_owner*)elem->userdata;
       bool owner_projected = owner && owner->path;
       const char *name     = owner_projected ? owner->path : elem->data;
-      if (elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED)
+      if (     elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED
+            || elem->attr.i == SAVE_FOREIGN_OWNER_SOURCE)
       {
          if (     save_files_path_equal(path, elem->data)
                || save_files_path_equal(buf, name))
