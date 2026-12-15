@@ -4480,6 +4480,46 @@ static int win32_rename_replace_local(const char *old_local,
 }
 #endif
 
+int retro_vfs_file_restore_noreplace_impl(const char *old_path,
+      const char *new_path)
+{
+   if (     !old_path || !*old_path || !new_path || !*new_path
+         || strstr(old_path, "://") || strstr(new_path, "://"))
+      return -1;
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(old_path) || path_is_saf(new_path))
+      return -1;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) \
+      && (!defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME))
+   {
+      wchar_t *src;
+      wchar_t *dst;
+      int ret = -1;
+#if defined(LEGACY_WIN32_RUNTIME)
+      if (win32_needs_local_encoding())
+         return -1;
+#endif
+      src = utf8_to_utf16_string_alloc(old_path);
+      dst = utf8_to_utf16_string_alloc(new_path);
+      if (src && dst && MoveFileExW(src, dst, 0))
+         ret = 0;
+      free(src);
+      free(dst);
+      return ret;
+   }
+#elif defined(VFS_HAVE_POSIX_METADATA)
+   /* link() won't replace a name, even if it appeared during rollback.
+    * Across volumes or on a filesystem without hard links, keep the backup. */
+   if (link(old_path, new_path) == 0)
+   {
+      unlink(old_path);
+      return 0;
+   }
+#endif
+   return -1;
+}
+
 /* @write_through: on Windows, the rename is on the disk before this
  * returns (MOVEFILE_WRITE_THROUGH), as a synced write needs. */
 static int retro_vfs_file_rename_flags(const char *old_path,

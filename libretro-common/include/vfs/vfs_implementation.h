@@ -142,6 +142,11 @@ int retro_vfs_file_remove_impl(const char *path);
 
 int retro_vfs_file_rename_impl(const char *old_path, const char *new_path);
 
+/* Restore a native file at an unused name. Never replace the destination.
+ * Returns failure if atomic no-replace publication is unavailable. */
+int retro_vfs_file_restore_noreplace_impl(const char *old_path,
+      const char *new_path);
+
 /* As retro_vfs_file_rename_impl(), and on Windows the rename is on the
  * storage device before this returns (MOVEFILE_WRITE_THROUGH). Blocks
  * on the disk: not for the frame loop. */

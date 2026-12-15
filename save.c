@@ -4718,7 +4718,7 @@ static struct save_item_files
    struct save_item_file *files;
    struct save_item_orphan *orphans;
    /* The blob whose own blob_load() runs: not saved if it leaves. */
-   const struct save_item_file *filling;
+   struct save_item_file *filling;
    /* The bytes the item being filled may load, 0 for all */
    size_t fill_kept;
    unsigned num;
@@ -5825,7 +5825,6 @@ static bool content_fill_items(bool is_sram_load_disabled)
       if (r->taken_up || !save_items_frontend_owned(it))
          continue;
       reset            = r->reset_on_load;
-      r->reset_on_load = false;
       r->tell     = true;
       r->taken_up = true;
       if (!r->file)
@@ -5842,12 +5841,15 @@ static bool content_fill_items(bool is_sram_load_disabled)
       save_item_check_memory_size(set, i);
       if (is_sram_load_disabled)
       {
+         r->reset_on_load = false;
          if (path_is_valid(it->path))
             save_file_owe(r->file, SAVE_BACKUP_NOT_LOADED);
          save_item_take_up(set, i, r);
       }
       else
       {
+         bool loaded;
+         struct save_item_file *filled;
          if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
             save_item_files.filling = r;
          if (appends && own > given_up)
@@ -5860,12 +5862,15 @@ static bool content_fill_items(bool is_sram_load_disabled)
             given_up = 0;
          }
          save_item_files.fill_kept = kept;
-         if (content_load_item_file(set, i, r, reset))
+         loaded = content_load_item_file(set, i, r, reset);
+         filled = regs == save_item_files.registrations ? r
+            : save_item_files.filling;
+         if (reset && filled && filled->reset_on_load)
          {
-            if (reset && regs == save_item_files.registrations)
-               save_item_files.files[i].reset_loaded = true;
-            ret = true;
+            filled->reset_on_load = false;
+            filled->reset_loaded  = loaded;
          }
+         ret |= loaded;
          save_item_files.fill_kept = 0;
          save_item_files.filling = NULL;
          if (given_up && regs == save_item_files.registrations)
@@ -8503,6 +8508,12 @@ void event_save_items_registered(void)
             files[next].reset_on_load = false;
             files[next].reset_loaded  = false;
             save_file_keep_held(save_file_at(set->items[next].path));
+         }
+         if (!string_is_equal(old->items[i].item.game_key,
+                  set->items[next].item.game_key))
+         {
+            files[next].reset_on_load = false;
+            files[next].reset_loaded  = false;
          }
 #ifdef HAVE_THREADS
          if (files[next].autosave)
