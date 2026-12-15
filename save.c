@@ -5767,6 +5767,7 @@ static void save_file_record_init_for(struct save_file *f,
       const struct save_foreign_facts *foreign, const char *game_key,
       bool looked_up);
 static void save_item_init_record(struct save_file *f, const save_item_t *it);
+static void save_item_recover_foreign_alias(const save_items_set_t *set, unsigned i);
 
 static bool save_item_foreign_alias(const char *path, const char *owner,
       char *buf)
@@ -5844,6 +5845,8 @@ static bool save_item_check_foreign_path(const save_items_set_t *set, unsigned i
 #ifdef HAVE_THREADS
       autosave_item_retire(i);
 #endif
+      if (r->taken_up && !save_items_state_get_ptr()->read_only)
+         save_item_recover_foreign_alias(set, i);
       r->tell = false;
       save_items_reject_foreign_path(i, it->path, owner);
       free(buf);
@@ -6762,6 +6765,18 @@ done:
    free(rec);
    free(data);
    return receipt;
+}
+
+/* The old path is still needed to name the recovery, but is now a ROM. */
+static void save_item_recover_foreign_alias(const save_items_set_t *set, unsigned i)
+{
+   void *data;
+   size_t len;
+   if (save_item_take(set, i, &data, &len, true) && data)
+   {
+      save_item_aside(set, i, data, len, 0, NULL);
+      save_item_aside_tell(set, i);
+   }
 }
 
 #ifdef HAVE_THREADS
@@ -9394,6 +9409,7 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
       struct save_item_file *r = &save_item_files.files[i];
       if (     !r->taken_up
             || !save_items_frontend_owned(&set->items[i])
+            || !save_item_check_foreign_path(set, i)
             || (set->items[i].item.flags & RETRO_SAVE_FLAG_UNLOAD_WRITES))
          continue;
       r->unloading   = true;

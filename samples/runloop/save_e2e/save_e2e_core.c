@@ -197,8 +197,9 @@ static bool RETRO_CALLCONV e2e_blob_load(unsigned item,
 
 static void RETRO_CALLCONV cart_loaded(unsigned item)
 {
-   const unsigned char *data = blob ? blob : carts[item];
-   size_t i, len             = blob ? blob_len : CART_SIZE;
+   bool is_blob = cart_items[item].storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+   const unsigned char *data = is_blob ? blob : carts[item];
+   size_t i, len             = is_blob ? blob_len : CART_SIZE;
    unsigned sum              = 0;
    char line[64];
    for (i = 0; i < len; i++)
@@ -224,7 +225,8 @@ static bool cart_register(const char *key)
    if (!env_cb(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &front)
          || !(front.features & RETRO_SAVE_FEATURE_FOREIGN))
       return false;
-   memset(carts, 0, sizeof(carts));
+   if (!cart_moved)
+      memset(carts, 0, sizeof(carts));
    memset(cart_items, 0, sizeof(cart_items));
    memset(&cart_interface, 0, sizeof(cart_interface));
    cart_items[0].game_key = key;
@@ -241,20 +243,21 @@ static bool cart_register(const char *key)
    }
    for (i = 0; i < 2 && cart_items[i].game_key && *cart_items[i].game_key; i++)
    {
+      bool is_blob = blob && (!cart_moved || i == 0);
       struct retro_save_item *item = &cart_items[i];
       cart_segs[i].data     = carts[i];
       cart_segs[i].size     = CART_SIZE;
       item->id             = i == 0 ? (cart_moved ? "cart3" : "cart1") : "cart2";
       item->label          = i == 0 ? "Cartridge 1" : "Cartridge 2";
-      item->storage        = blob ? RETRO_SAVE_STORAGE_FRONTEND_BLOB
+      item->storage        = is_blob ? RETRO_SAVE_STORAGE_FRONTEND_BLOB
          : RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
       item->root           = RETRO_SAVE_ROOT_FRONTEND;
       item->path           = extension && *extension ? extension : "srm";
       item->scope          = RETRO_SAVE_SCOPE_OTHER_CONTENT;
       item->port           = i == 0 && cart_moved ? 3 : i + 1;
       item->legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
-      item->segments       = blob ? NULL : &cart_segs[i];
-      item->num_segments   = blob ? 0 : 1;
+      item->segments       = is_blob ? NULL : &cart_segs[i];
+      item->num_segments   = is_blob ? 0 : 1;
       legacy[0] = getenv("SAVE_E2E_CART_LEGACY");
       if (legacy[0] && *legacy[0])
          item->legacy_paths = legacy;
@@ -312,7 +315,12 @@ static void first_run(void)
 RETRO_API void retro_run(void)
 {
    if (cart_filled && env_long("SAVE_E2E_CART_TOUCH", 0))
-      carts[0][0] = 0x44;
+   {
+      if (blob)
+         blob[0] = 0x44;
+      else
+         carts[0][0] = 0x44;
+   }
    if (cart_interface.num_items == 1 && !cart_moved
          && env_long("SAVE_E2E_CART_MOVE", 0))
    {

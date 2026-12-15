@@ -50,7 +50,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#include <encodings/utf.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -3608,6 +3611,9 @@ static void foreign_check_source(const char *source, const void *bytes,
    check(file_is(source, bytes, size), __LINE__,
          "foreign: %s save overwrote cartridge bytes at %s",
          direct ? "direct" : "worker", source);
+   check(!save_backups_find_recovery(foreign.record, sizeof(foreign.record),
+            source, INT64_MIN), __LINE__,
+         "foreign: the unfilled cartridge wrote recovery for %s", source);
    runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
 }
 
@@ -3699,40 +3705,72 @@ static void lane_foreign_sibling_source(void)
    printf("[%s] foreign_sibling_source\n", failures == before ? "ok" : "FAIL");
 }
 
-static void foreign_moved_source(bool linked)
+static bool foreign_link_rom(const char *source, const char *alias)
+{
+#ifdef _WIN32
+   wchar_t *source_w = utf8_to_utf16_string_alloc(source);
+   wchar_t *alias_w  = utf8_to_utf16_string_alloc(alias);
+   bool ok          = source_w && alias_w && CreateHardLinkW(alias_w, source_w, NULL);
+   free(alias_w);
+   free(source_w);
+   return ok;
+#else
+   return symlink(source, alias) == 0;
+#endif
+}
+
+static void foreign_moved_source(const char *stem, bool linked, bool blob,
+      bool read_only)
 {
    static char key[PATH_MAX_LENGTH + 5];
    static char save[PATH_MAX_LENGTH], alias[PATH_MAX_LENGTH];
+   unsigned char edited[FOREIGN_SAVE_SIZE + 8];
+   const size_t size = blob ? FOREIGN_SAVE_SIZE : sizeof(edited);
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   foreign_setup("MovingCart");
+   bool recovered;
+   foreign_setup(stem);
    config_get_ptr()->bools.savefiles_in_content_dir = true;
-   fill_pathname_join(save, lane_dir, "MovingCart.srm", sizeof(save));
+   config_get_ptr()->uints.autosave_interval = 0;
+   if (blob)
+      env_set("SAVE_E2E_BLOB", "16");
+   fill_pathname(save, foreign.rom, ".srm", sizeof(save));
    fill_pathname_join(alias, lane_dir, "NewCart.gb", sizeof(alias));
-   check(filestream_write_file(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+   check(filestream_write_file(save, pattern, size), __LINE__,
          "foreign: could not seed the save");
-   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
    foreign_session(false);
-   foreign_bound(0, save, "cart 0 0");
+   foreign_bound(0, save, "cart 0 1400");
    menu_off();
-   check(filestream_write_file(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+   runloop_st->flags |= RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
+   check(filestream_write_file(save, pattern, size), __LINE__,
          "foreign: could not seed the newly attached cartridge");
-#ifndef _WIN32
    if (linked)
-      check(symlink(save, alias) == 0, __LINE__,
+      check(foreign_link_rom(save, alias), __LINE__,
             "foreign: could not link the new cartridge to the save");
-#endif
    snprintf(key, sizeof(key), "path:%s", linked ? alias : save);
    env_set("SAVE_E2E_CART_2", key);
    env_set("SAVE_E2E_CART_MOVE", "1");
    env_set("SAVE_E2E_CART_TOUCH", "1");
    iterate_once();
+   check(calls_of("cart move") == 1, __LINE__,
+         "foreign: the core did not move its dirty cartridge");
+   save_items_state_get_ptr()->read_only = read_only;
    iterate_once();
-   check(calls_of("cart move") == 1 && !foreign_path(0), __LINE__,
+   check(!foreign_path(0), __LINE__,
          "foreign: moving the first cartridge kept a binding to the second ROM");
+   save_items_state_get_ptr()->read_only = false;
    session_close();
-   check(file_is(key + 5, pattern, FOREIGN_SAVE_SIZE)
-         && file_is(save, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+   check(file_is(key + 5, pattern, size) && file_is(save, pattern, size)
+         && file_is(foreign.rom, "cart", 4), __LINE__,
          "foreign: the carried binding rewrote the newly attached ROM");
+   memcpy(edited, pattern, size);
+   edited[0] = 0x44;
+   recovered = save_backups_find_recovery(foreign.record,
+         sizeof(foreign.record), save, INT64_MIN) != 0;
+   if (read_only)
+      check(!recovered, __LINE__, "foreign: a read-only cartridge wrote recovery");
+   else
+      check(recovered && file_is(foreign.record, edited, size), __LINE__,
+            "foreign: recovery did not retain the moved cartridge's exact edits and tail");
    runloop_st->flags &= ~RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED;
    foreign_end();
 }
@@ -3740,18 +3778,32 @@ static void foreign_moved_source(bool linked)
 static void lane_foreign_moved_source(void)
 {
    unsigned before = failures;
-   foreign_moved_source(false);
+   foreign_moved_source("MovingCart", false, false, false);
    printf("[%s] foreign_moved_source\n", failures == before ? "ok" : "FAIL");
 }
 
-#ifndef _WIN32
 static void lane_foreign_moved_source_alias(void)
 {
    unsigned before = failures;
-   foreign_moved_source(true);
+   foreign_moved_source("MovingBuffer", true, false, false);
    printf("[%s] foreign_moved_source_alias\n", failures == before ? "ok" : "FAIL");
 }
 
+static void lane_foreign_moved_blob_alias(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingBlob", true, true, false);
+   printf("[%s] foreign_moved_blob_alias\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_moved_read_only(void)
+{
+   unsigned before = failures;
+   foreign_moved_source("MovingReadOnly", true, false, true);
+   printf("[%s] foreign_moved_read_only\n", failures == before ? "ok" : "FAIL");
+}
+
+#ifndef _WIN32
 static void lane_foreign_dangling_source(void)
 {
    static char key[PATH_MAX_LENGTH + 5];
@@ -4567,9 +4619,11 @@ static const struct
    LANE(foreign_source_protected),
    LANE(foreign_sibling_source),
    LANE(foreign_moved_source),
+   LANE(foreign_moved_source_alias),
+   LANE(foreign_moved_blob_alias),
+   LANE(foreign_moved_read_only),
 #ifndef _WIN32
    LANE(foreign_source_alias),
-   LANE(foreign_moved_source_alias),
    LANE(foreign_dangling_source),
 #endif
    LANE(foreign_subsystem_slot),
