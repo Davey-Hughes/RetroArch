@@ -43,6 +43,7 @@ HEADER_CHECK(scope_shared, RETRO_SAVE_SCOPE_SHARED == 3);
 HEADER_CHECK(scope_accessory, RETRO_SAVE_SCOPE_ACCESSORY == 4);
 HEADER_CHECK(scope_console, RETRO_SAVE_SCOPE_CONSOLE == 5);
 HEADER_CHECK(scope_other_content, RETRO_SAVE_SCOPE_OTHER_CONTENT == 6);
+HEADER_CHECK(scope_none, RETRO_SAVE_SCOPE_NONE == 7);
 HEADER_CHECK(scope_dummy, RETRO_SAVE_SCOPE_DUMMY == INT_MAX);
 
 HEADER_CHECK(root_frontend, RETRO_SAVE_ROOT_FRONTEND == 0);
@@ -90,6 +91,7 @@ HEADER_CHECK(flag_hardware_shared, RETRO_SAVE_FLAG_HARDWARE_SHARED == 256);
 HEADER_CHECK(flag_exact_size, RETRO_SAVE_FLAG_EXACT_SIZE == 512);
 HEADER_CHECK(flag_unload_writes, RETRO_SAVE_FLAG_UNLOAD_WRITES == 1024);
 HEADER_CHECK(flag_core_encodes, RETRO_SAVE_FLAG_CORE_ENCODES == 2048);
+HEADER_CHECK(flag_scope_option, RETRO_SAVE_FLAG_SCOPE_OPTION == 4096);
 HEADER_CHECK(compression_off, RETRO_SAVE_COMPRESSION_OFF == 0);
 HEADER_CHECK(compression_standard, RETRO_SAVE_COMPRESSION_STANDARD == 1);
 HEADER_CHECK(compression_core, RETRO_SAVE_COMPRESSION_CORE == 2);
@@ -177,6 +179,7 @@ HEADER_CHECK(field_role, RETRO_SAVE_FIELD_ROLE == 38);
 HEADER_CHECK(field_state_relation, RETRO_SAVE_FIELD_STATE_RELATION == 39);
 HEADER_CHECK(field_write_timing, RETRO_SAVE_FIELD_WRITE_TIMING == 40);
 HEADER_CHECK(field_num_segments, RETRO_SAVE_FIELD_NUM_SEGMENTS == 41);
+HEADER_CHECK(field_scope_option, RETRO_SAVE_FIELD_SCOPE_OPTION == 42);
 HEADER_CHECK(field_dummy, RETRO_SAVE_FIELD_DUMMY == INT_MAX);
 HEADER_CHECK(issue_no_item, RETRO_SAVE_ISSUE_NO_ITEM == 0xffffffffu);
 
@@ -205,6 +208,10 @@ HEADER_CHECK(entry_protected, RETRO_SAVE_ENTRY_PROTECTED == 2);
 HEADER_CHECK(entry_mounted, RETRO_SAVE_ENTRY_MOUNTED == 4);
 
 HEADER_ORDER(segment_1, retro_save_segment, data, size);
+HEADER_ORDER(choice_1, retro_save_scope_choice, value, key_scheme);
+HEADER_ORDER(choice_2, retro_save_scope_choice, key_scheme, scope);
+HEADER_ORDER(option_1, retro_save_scope_option, key, choices);
+HEADER_ORDER(option_2, retro_save_scope_option, choices, num_choices);
 
 HEADER_ORDER(item_1, retro_save_item, flags, id);
 HEADER_ORDER(item_2, retro_save_item, id, label);
@@ -231,6 +238,18 @@ HEADER_ORDER(item_22, retro_save_item, format_version, role);
 HEADER_ORDER(item_23, retro_save_item, role, state_relation);
 HEADER_ORDER(item_24, retro_save_item, state_relation, write_timing);
 HEADER_ORDER(item_25, retro_save_item, write_timing, num_segments);
+HEADER_ORDER(item_26, retro_save_item, num_segments, scope_option);
+
+#define HEADER_ITEM_MIN (offsetof(struct retro_save_item, num_segments) \
+      + sizeof(((struct retro_save_item*)0)->num_segments))
+#if defined(__ARM_EABI__) || (defined(_WIN32) && defined(__i386__))
+HEADER_CHECK(item_min_size, HEADER_ITEM_MIN == 108);
+HEADER_CHECK(scope_option_end,
+      offsetof(struct retro_save_item, scope_option) == 108
+      && sizeof(struct retro_save_item) == 112);
+#elif defined(__LP64__) || defined(_WIN64)
+HEADER_CHECK(item_min_size, HEADER_ITEM_MIN == 164);
+#endif
 
 HEADER_ORDER(issue_1, retro_save_issue, item, field);
 HEADER_ORDER(issue_2, retro_save_issue, field, verdict);
@@ -295,7 +314,7 @@ static const unsigned header_values[] = {
    RETRO_SAVE_SCOPE_UNKNOWN, RETRO_SAVE_SCOPE_CONTENT,
    RETRO_SAVE_SCOPE_GAME, RETRO_SAVE_SCOPE_SHARED,
    RETRO_SAVE_SCOPE_ACCESSORY, RETRO_SAVE_SCOPE_CONSOLE,
-   RETRO_SAVE_SCOPE_OTHER_CONTENT,
+   RETRO_SAVE_SCOPE_OTHER_CONTENT, RETRO_SAVE_SCOPE_NONE,
    RETRO_SAVE_ROOT_FRONTEND, RETRO_SAVE_ROOT_SAVE_DIR,
    RETRO_SAVE_ROOT_SYSTEM_DIR, RETRO_SAVE_ROOT_CONTENT_DIR,
    RETRO_SAVE_ROOT_CONTENT_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
@@ -340,7 +359,7 @@ static const unsigned header_values[] = {
    RETRO_SAVE_FIELD_ROOT, RETRO_SAVE_FIELD_LEGACY_MEMORY,
    RETRO_SAVE_FIELD_FORMAT_VERSION, RETRO_SAVE_FIELD_ROLE,
    RETRO_SAVE_FIELD_STATE_RELATION, RETRO_SAVE_FIELD_WRITE_TIMING,
-   RETRO_SAVE_FIELD_NUM_SEGMENTS,
+   RETRO_SAVE_FIELD_NUM_SEGMENTS, RETRO_SAVE_FIELD_SCOPE_OPTION,
    RETRO_SAVE_ENTRY_KIND_UNKNOWN, RETRO_SAVE_ENTRY_KIND_MANUAL,
    RETRO_SAVE_ENTRY_KIND_AUTO, RETRO_SAVE_ENTRY_KIND_QUICK,
    RETRO_SAVE_ENTRY_KIND_SYSTEM,
@@ -602,6 +621,7 @@ void header_fill_item(struct retro_save_item *item,
    item->state_relation = RETRO_SAVE_STATE_LOAD_OVERWRITES;
    item->write_timing   = RETRO_SAVE_WRITE_FRONTEND;
    item->num_segments   = num_segments;
+   item->scope_option   = NULL;
 }
 
 void header_fill_interface(struct retro_save_interface *iface,

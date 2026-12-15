@@ -51,7 +51,8 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FLAG_HARDWARE_SHARED \
     | RETRO_SAVE_FLAG_EXACT_SIZE \
     | RETRO_SAVE_FLAG_UNLOAD_WRITES \
-    | RETRO_SAVE_FLAG_CORE_ENCODES)
+    | RETRO_SAVE_FLAG_CORE_ENCODES \
+    | RETRO_SAVE_FLAG_SCOPE_OPTION)
 #define SAVE_ITEMS_FEATURES ( \
       RETRO_SAVE_FEATURE_LEGACY_LOAD \
     | RETRO_SAVE_FEATURE_REQUESTS \
@@ -59,8 +60,7 @@ RETRO_BEGIN_DECLS
     | RETRO_SAVE_FEATURE_FOREIGN \
     | RETRO_SAVE_FEATURE_ENTRIES)
 
-/* The smallest retro_save_interface::item_size accepted: version 1's
- * members, which a member appended later leaves where they are. */
+/* The required v1 prefix, ending before the optional scope mapping. */
 #define SAVE_ITEMS_ITEM_MIN_SIZE (offsetof(struct retro_save_item, \
       num_segments) + sizeof(((struct retro_save_item*)0)->num_segments))
 /* Beyond these, item_size, num_items and num_segments are taken as
@@ -450,6 +450,12 @@ void save_items_frontend_event(unsigned event, uint64_t value);
 
 /* Index in current set for non-left-out item matching @id, or SAVE_ITEMS_NONE. */
 unsigned save_items_find_id(const char *id);
+
+/* Owns the key and usable choices in a copy; NULL for no usable mapping.
+ * Only allocation failure sets *ok to false. */
+const struct retro_save_scope_option *save_items_scope_option_dup(
+      const struct retro_save_scope_option *src, bool *ok);
+void save_items_scope_option_free(const struct retro_save_scope_option *opt);
 
 /* True if primary negotiated REQUESTS, item @i is valid & not left_out,
  * core supplied request+get_result, and item has no request in flight. */

@@ -194,8 +194,9 @@ static void test_negotiate(void)
    assert(fi.storage_kinds == SAVE_ITEMS_STORAGE_KINDS);
    assert(fi.storage_kinds == 0x7f);
    assert(fi.item_flags == SAVE_ITEMS_ITEM_FLAGS);
-   assert(fi.item_flags == 0xfff);
+   assert(fi.item_flags == 0x1fff);
    assert(fi.features == SAVE_ITEMS_FEATURES);
+   assert(fi.features == 0x1f);
    assert(fi.features == (RETRO_SAVE_FEATURE_LEGACY_LOAD
          | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
          | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
@@ -336,6 +337,8 @@ static void test_deep_copy(void)
       uint64_t newer_member;
    } wide[2];
    struct retro_save_interface iface;
+   struct retro_save_scope_option *option;
+   struct retro_save_scope_choice *choices;
    struct retro_save_segment *heap_segs;
    const char **legacy;
    char *id;
@@ -345,7 +348,18 @@ static void test_deep_copy(void)
 
    heap_segs = (struct retro_save_segment*)malloc(2 * sizeof(*heap_segs));
    legacy    = (const char**)malloc(3 * sizeof(*legacy));
-   assert(heap_segs && legacy);
+   option    = (struct retro_save_scope_option*)malloc(sizeof(*option));
+   choices   = (struct retro_save_scope_choice*)malloc(2 * sizeof(*choices));
+   assert(heap_segs && legacy && option && choices);
+   choices[0].value      = dup_str("per-game");
+   choices[0].key_scheme = dup_str("serial");
+   choices[0].scope      = RETRO_SAVE_SCOPE_GAME;
+   choices[1].value      = dup_str("disabled");
+   choices[1].key_scheme = NULL;
+   choices[1].scope      = RETRO_SAVE_SCOPE_NONE;
+   option->key           = dup_str("card_mode");
+   option->choices       = choices;
+   option->num_choices   = 2;
    heap_segs[0].data = wram;
    heap_segs[0].size = sizeof(wram);
    heap_segs[1].data = iram;
@@ -360,7 +374,9 @@ static void test_deep_copy(void)
    memset(wide, 0xa5, sizeof(wide));
    header_fill_item(&wide[0].item, heap_segs, 2);
    wide[0].item.flags       |= RETRO_SAVE_FLAG_EXACT_SIZE
-                             | RETRO_SAVE_FLAG_UNLOAD_WRITES;
+                             | RETRO_SAVE_FLAG_UNLOAD_WRITES
+                             | RETRO_SAVE_FLAG_SCOPE_OPTION;
+   wide[0].item.scope_option = option;
    wide[0].item.id           = id;
    wide[0].item.label        = label;
    wide[0].item.legacy_paths = legacy;
@@ -370,11 +386,20 @@ static void test_deep_copy(void)
    wide[1].item.root         = RETRO_SAVE_ROOT_SYSTEM_DIR;
    wide[1].item.path         = "clock.bin";
    wide[1].item.legacy_memory = RETRO_MEMORY_RTC;
+   wide[1].item.scope_option  = (const struct retro_save_scope_option*)
+         (uintptr_t)1;
    header_fill_interface(&iface, &wide[0].item, 2);
    iface.item_size   = sizeof(wide[0]);
    iface.legacy_load = test_legacy_load;
 
    assert(save_items_register(&iface, &p));
+   c = &cur()->items[0].item;
+   assert(c->scope_option && c->scope_option != option);
+   assert(c->scope_option->choices != choices);
+   assert(c->scope_option->key != option->key);
+   assert(c->scope_option->choices[0].value != choices[0].value);
+   assert(c->scope_option->choices[0].key_scheme != choices[0].key_scheme);
+   assert(!cur()->items[1].item.scope_option);
 
    /* Everything the core owned may go now; only segment data stays.
     * Scribbled first, so a shallow copy fails without ASan too. */
@@ -389,6 +414,17 @@ static void test_deep_copy(void)
    free(label);
    memset(heap_segs, 0, 2 * sizeof(*heap_segs));
    free(heap_segs);
+   memset((void*)option->key, 'X', strlen(option->key));
+   memset((void*)choices[0].value, 'X', strlen(choices[0].value));
+   memset((void*)choices[0].key_scheme, 'X', strlen(choices[0].key_scheme));
+   free((void*)option->key);
+   free((void*)choices[0].value);
+   free((void*)choices[0].key_scheme);
+   free((void*)choices[1].value);
+   memset(choices, 0, 2 * sizeof(*choices));
+   memset(option, 0, sizeof(*option));
+   free(choices);
+   free(option);
    memset(wide, 0, sizeof(wide));
 
    assert(cur()->num_items == 2);
@@ -427,12 +463,27 @@ static void test_deep_copy(void)
    assert(c->write_timing == RETRO_SAVE_WRITE_FRONTEND);
    assert(c->flags
          == (SAVE_ITEMS_ITEM_FLAGS & ~RETRO_SAVE_FLAG_CORE_ENCODES));
+   assert(!strcmp(c->scope_option->key, "card_mode"));
+   assert(c->scope_option->num_choices == 2);
+   assert(!strcmp(c->scope_option->choices[0].value, "per-game"));
+   assert(!strcmp(c->scope_option->choices[0].key_scheme, "serial"));
+   assert(c->scope_option->choices[0].scope == RETRO_SAVE_SCOPE_GAME);
+   assert(!strcmp(c->scope_option->choices[1].value, "disabled"));
+   assert(!c->scope_option->choices[1].key_scheme);
+   assert(c->scope_option->choices[1].scope == RETRO_SAVE_SCOPE_NONE);
 
    c = &cur()->items[1].item;
    assert(!strcmp(c->id, "rtc"));
    assert(c->legacy_memory == RETRO_MEMORY_RTC);
    assert(!strcmp(cur()->items[1].path, "/bios/clock.bin"));
 
+   wide[0].item = clean_item("wram");
+   iface_of(&iface, &wide[0].item, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].item.scope_option);
+   assert(!strcmp(prev()->items[0].item.scope_option->key, "card_mode"));
+   save_items_drop_previous();
+   assert(!prev());
    save_items_clear();
 }
 
@@ -1323,7 +1374,7 @@ static void test_header(void)
    struct retro_save_icon icon;
    header_fill_entry(&entry, &icon);
    assert(entry.num_files == 1 && icon.frames == 1);
-   assert(header_sum_values() == 1035);
+   assert(header_sum_values() == 1084);
 }
 
 
@@ -3736,8 +3787,125 @@ static void test_item_min_size(void)
    assert(save_items_register(&iface, &p));
    assert(!strcmp(cur()->items[1].item.id, "y"));
    assert(cur()->items[1].item.num_segments == 2);
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option);
    iface.item_size = v1 - 1;
    expect_refused(&iface);
+   save_items_clear();
+}
+
+static void test_scope_older_core(void)
+{
+   struct retro_save_item items[2];
+   struct retro_save_item packed[2];
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct save_items_paths p = plain_paths();
+   const struct retro_save_issue *issues;
+   size_t partial = offsetof(struct retro_save_item, scope_option)
+      + sizeof(items[0].scope_option) - 1;
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   items[0] = clean_item("x");
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "y.sav");
+   items[0].scope_option = (const struct retro_save_scope_option*)(uintptr_t)1;
+   items[1].scope_option = items[0].scope_option;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(&iface, &p));
+   assert(fi.get_issues(&issues) == 0);
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option);
+
+   /* The option flag alone cannot make a partial pointer readable. */
+   items[1].flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;
+   memcpy(packed, &items[0], partial);
+   memcpy((unsigned char*)packed + partial, &items[1], partial);
+   iface.items     = packed;
+   iface.item_size = partial;
+   assert(save_items_register(&iface, &p));
+   assert(!strcmp(cur()->items[1].item.id, "y"));
+   assert(!cur()->items[0].item.scope_option);
+   assert(!cur()->items[1].item.scope_option && !cur()->items[1].left_out);
+   assert(fi.get_issues(&issues) == 1);
+   assert(issues[0].item == 1);
+   assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE_OPTION);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+   save_items_clear();
+}
+
+static void test_scope_malformed(void)
+{
+   static const struct retro_save_scope_choice choices[] = {
+      { NULL, "title", RETRO_SAVE_SCOPE_GAME },
+      { "game", "serial", RETRO_SAVE_SCOPE_GAME },
+      { "game", NULL, RETRO_SAVE_SCOPE_NONE },
+      { "future", "future scheme", 99 },
+      { "disabled", NULL, RETRO_SAVE_SCOPE_NONE }
+   };
+   static const struct retro_save_scope_option options[] = {
+      { NULL, choices, 5 },
+      { "", choices, 5 },
+      { "card", NULL, 5 },
+      { "card", choices, 0 },
+      { "card", choices, RETRO_NUM_CORE_OPTION_VALUES_MAX + 1 },
+      { "card", choices, 1 },
+      { "card", choices, 5 }
+   };
+   unsigned i;
+   const struct retro_save_scope_option *opt;
+   const struct retro_save_issue *issues;
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct retro_save_frontend_interface secondary;
+   struct retro_save_item item = clean_item("x");
+   struct save_items_paths p = plain_paths();
+
+   save_items_clear();
+   header_fill_frontend(&fi);
+   header_fill_frontend(&secondary);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_get_frontend_interface(&secondary,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   item.flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;
+   iface_of(&iface, &item, 1);
+   for (i = 0; i <= ARRAY_SIZE(options); i++)
+   {
+      item.scope_option = i ? &options[i - 1] : NULL;
+      assert(save_items_register(&iface, &p));
+      assert(!cur()->items[0].left_out);
+      assert(fi.get_issues(&issues) == 1);
+      assert(issues[0].item == 0);
+      assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE_OPTION);
+      assert(issues[0].verdict == RETRO_SAVE_VERDICT_IGNORED);
+      assert(strstr(issues[0].text, "scope_option ="));
+      if (i < ARRAY_SIZE(options))
+         assert(!cur()->items[0].item.scope_option);
+      assert(save_items_check(&iface, p.core));
+      assert(secondary.get_issues(&issues) == 0 && !issues);
+   }
+
+   opt = cur()->items[0].item.scope_option;
+   assert(opt && opt->num_choices == 3);
+   assert(!strcmp(opt->choices[0].value, "game"));
+   assert(!strcmp(opt->choices[0].key_scheme, "serial"));
+   assert(opt->choices[0].scope == RETRO_SAVE_SCOPE_GAME);
+   assert(!strcmp(opt->choices[1].value, "future"));
+   assert(!strcmp(opt->choices[1].key_scheme, "future scheme"));
+   assert(opt->choices[1].scope == 99);
+   assert(!strcmp(opt->choices[2].value, "disabled"));
+   assert(opt->choices[2].scope == RETRO_SAVE_SCOPE_NONE);
+
+   item.flags = 0;
+   item.scope = RETRO_SAVE_SCOPE_NONE;
+   assert(save_items_register(&iface, &p));
+   assert(cur()->items[0].item.scope == RETRO_SAVE_SCOPE_UNKNOWN);
+   assert(!cur()->items[0].item.scope_option);
+   assert(fi.get_issues(&issues) == 2);
+   assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE);
    save_items_clear();
 }
 
@@ -6462,6 +6630,8 @@ int main(void)
    test_legacy_cut();
    test_segment_bound();
    test_item_min_size();
+   test_scope_older_core();
+   test_scope_malformed();
    test_root_folder_spellings();
    test_legacy_case();
    test_requests();

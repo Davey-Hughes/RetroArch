@@ -51,7 +51,7 @@ static const char *const save_items_field_names[] = {
    "path", "legacy_paths", "include", "exclude", "format", "accepts",
    "base_hash", "segments", "max_size", "storage", "scope",
    "content_index", "port", "root", "legacy_memory", "format_version",
-   "role", "state_relation", "write_timing", "num_segments"
+   "role", "state_relation", "write_timing", "num_segments", "scope_option"
 };
 
 /* One registration's findings. */
@@ -159,6 +159,64 @@ static const struct retro_save_segment *save_items_segments_dup(
    return copy;
 }
 
+void save_items_scope_option_free(const struct retro_save_scope_option *opt)
+{
+   unsigned i;
+   if (!opt)
+      return;
+   for (i = 0; i < opt->num_choices; i++)
+   {
+      free((void*)opt->choices[i].value);
+      free((void*)opt->choices[i].key_scheme);
+   }
+   free((void*)opt->choices);
+   free((void*)opt->key);
+   free((void*)opt);
+}
+
+const struct retro_save_scope_option *save_items_scope_option_dup(
+      const struct retro_save_scope_option *src, bool *ok)
+{
+   unsigned i, j;
+   struct retro_save_scope_option *opt;
+   struct retro_save_scope_choice *choices;
+
+   if (     !src || string_is_empty(src->key) || !src->choices
+         || !src->num_choices
+         || src->num_choices > RETRO_NUM_CORE_OPTION_VALUES_MAX)
+      return NULL;
+   if (!(opt = (struct retro_save_scope_option*)malloc(sizeof(*opt))))
+   {
+      *ok = false;
+      return NULL;
+   }
+   opt->num_choices = 0;
+   opt->choices     = choices = (struct retro_save_scope_choice*)
+         malloc(src->num_choices * sizeof(*choices));
+   opt->key         = save_items_strdup(src->key, ok);
+   if (!choices)
+      *ok = false;
+   for (i = 0; *ok && i < src->num_choices; i++)
+   {
+      const struct retro_save_scope_choice *choice = &src->choices[i];
+      if (!choice->value)
+         continue;
+      for (j = 0; j < opt->num_choices; j++)
+         if (string_is_equal(choices[j].value, choice->value))
+            break;
+      if (j < opt->num_choices)
+         continue;
+      choices[j].value      = save_items_strdup(choice->value, ok);
+      choices[j].key_scheme = save_items_strdup(choice->key_scheme, ok);
+      choices[j].scope      = choice->scope;
+      opt->num_choices++;
+   }
+   if (*ok && opt->num_choices)
+      return opt;
+   save_items_scope_option_free(opt);
+   return NULL;
+}
+
 /* Assigns every pointer member, so a failed copy still frees cleanly. */
 static bool save_items_copy_item(struct retro_save_item *dst,
       const struct retro_save_item *src)
@@ -179,6 +237,7 @@ static bool save_items_copy_item(struct retro_save_item *dst,
    dst->accepts        = save_items_strv_dup(src->accepts,      &ok);
    dst->segments       = save_items_segments_dup(src->segments,
          src->num_segments, &ok);
+   dst->scope_option   = save_items_scope_option_dup(src->scope_option, &ok);
    if (!dst->segments)
       dst->num_segments = 0;
    return ok;
@@ -199,6 +258,7 @@ static void save_items_free_item(struct retro_save_item *item)
    save_items_strv_free(item->exclude);
    save_items_strv_free(item->accepts);
    free((void*)item->segments);
+   save_items_scope_option_free(item->scope_option);
 }
 
 static void save_items_entries_free(struct retro_save_entry *entries,
@@ -243,16 +303,18 @@ static void save_items_set_free(save_items_set_t *set)
    free(set);
 }
 
-/* Item i of the core's array, read at the core's stride; members its
- * header lacks stay zero. */
+/* The optional pointer can occupy padding in an older core's stride. */
 static void save_items_read_item(struct retro_save_item *out,
       const struct retro_save_interface *iface, unsigned i)
 {
-   size_t size = iface->item_size < sizeof(*out)
-      ? iface->item_size : sizeof(*out);
-   memset(out, 0, sizeof(*out));
-   memcpy(out, (const unsigned char*)iface->items
-         + (size_t)i * iface->item_size, size);
+   const unsigned char *row = (const unsigned char*)iface->items
+         + (size_t)i * iface->item_size;
+   size_t offset = offsetof(struct retro_save_item, scope_option);
+   memcpy(out, row, SAVE_ITEMS_ITEM_MIN_SIZE);
+   out->scope_option = NULL;
+   if (     (out->flags & RETRO_SAVE_FLAG_SCOPE_OPTION)
+         && iface->item_size >= offset + sizeof(out->scope_option))
+      memcpy(&out->scope_option, row + offset, sizeof(out->scope_option));
 }
 
 static bool save_items_safe_name(const char *s);
@@ -1051,6 +1113,17 @@ static void save_items_check_item(save_items_check_t *c,
             (unsigned long)(unknown >> 32),
             (unsigned long)(unknown & 0xffffffffu));
       it->flags &= SAVE_ITEMS_ITEM_FLAGS;
+   }
+   if (src->flags & RETRO_SAVE_FLAG_SCOPE_OPTION)
+   {
+      if (!it->scope_option)
+         save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE_OPTION,
+               RETRO_SAVE_VERDICT_IGNORED, NULL,
+               "missing mapping, key or usable choices");
+      else if (it->scope_option->num_choices < src->scope_option->num_choices)
+         save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE_OPTION,
+               RETRO_SAVE_VERDICT_IGNORED, NULL,
+               "choices with NULL or repeated values are dropped");
    }
    if (known && (src->flags & RETRO_SAVE_FLAG_EXACT_SIZE) && !buffer)
       save_items_find(c, i, src, RETRO_SAVE_FIELD_FLAGS,
