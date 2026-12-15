@@ -164,6 +164,7 @@ struct save_foreign_paths
    const struct save_backups_record_roots *roots;
    const struct string_list *owners;
    const char *beside;
+   char *const *projected;
    char *projection;
 };
 
@@ -183,6 +184,7 @@ struct save_foreign_find
    uint8_t *hash_buf;
    int64_t remaining;
    size_t item;
+   size_t legacy_item;
    size_t dir;
    size_t owner;
    int foreign_gen;
@@ -2518,6 +2520,13 @@ static size_t save_find_foreign_trim_dir(char *buf)
    return n;
 }
 
+static const char *save_find_foreign_root(const struct save_foreign_paths *paths,
+      unsigned i)
+{
+   return i < ARRAY_SIZE(paths->roots->dirs) ? paths->roots->dirs[i]
+      : paths->beside;
+}
+
 /* Keep logical paths for binding and records. For validation, allow
  * the trusted root's projection, never a link in the suffix. */
 static bool save_find_foreign_plain_path(const struct save_foreign_paths *paths,
@@ -2526,27 +2535,36 @@ static bool save_find_foreign_plain_path(const struct save_foreign_paths *paths,
    unsigned i;
    size_t n;
    char *projection = paths->projection;
-   const char *root = NULL;
    const char *tail = path;
+   unsigned root = ARRAY_SIZE(paths->roots->dirs) + 1;
    if (strlcpy(buf, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
          || !(n = save_find_foreign_trim_dir(buf)))
       return false;
    for (i = 0; i <= ARRAY_SIZE(paths->roots->dirs); i++)
    {
-      const char *dir = i < ARRAY_SIZE(paths->roots->dirs)
-         ? paths->roots->dirs[i] : paths->beside;
-      const char *below = save_find_foreign_below(path, dir);
-      if (below && (!root || below > tail))
+      const char *below = save_find_foreign_below(path,
+            save_find_foreign_root(paths, i));
+      if (below && below > tail)
       {
-         root = dir;
+         root = i;
          tail = below;
       }
    }
-   if (root)
+   if (tail != path)
    {
-      strlcpy(projection, root, PATH_MAX_LENGTH);
-      if (!path_resolve_realpath_weak(projection, PATH_MAX_LENGTH))
-         tail = path;
+      if (paths->projected)
+      {
+         if (paths->projected[root])
+            strlcpy(projection, paths->projected[root], PATH_MAX_LENGTH);
+         else
+            tail = path;
+      }
+      else
+      {
+         strlcpy(projection, save_find_foreign_root(paths, root), PATH_MAX_LENGTH);
+         if (!path_resolve_realpath_weak(projection, PATH_MAX_LENGTH))
+            tail = path;
+      }
    }
    if (tail == path)
       strlcpy(projection, buf, PATH_MAX_LENGTH);
@@ -2642,8 +2660,14 @@ static bool save_find_foreign_reserved(const struct save_foreign_paths *paths,
       size_t n = 0;
       if (!paths->roots->dirs[i])
          continue;
-      strlcpy(root, paths->roots->dirs[i], PATH_MAX_LENGTH);
-      path_resolve_realpath_weak(root, PATH_MAX_LENGTH);
+      if (paths->projected && paths->projected[i])
+         strlcpy(root, paths->projected[i], PATH_MAX_LENGTH);
+      else
+      {
+         strlcpy(root, paths->roots->dirs[i], PATH_MAX_LENGTH);
+         if (!paths->projected)
+            path_resolve_realpath_weak(root, PATH_MAX_LENGTH);
+      }
       if (!(p = save_find_foreign_below(physical, root)))
          continue;
       under_root = true;
@@ -3037,6 +3061,40 @@ static bool save_find_foreign_step(struct save_foreign_find *st)
    return false;
 }
 
+/* All primary decisions must be visible, including those after this item. */
+static void save_find_foreign_filter_legacy(struct save_foreign_find *st, size_t i)
+{
+   struct save_foreign_result *r = &st->results[i];
+   const struct save_foreign_find_item *item = &st->in->items[i];
+   size_t k;
+   if (!r->legacy || r->decision == SAVE_FOREIGN_UNRESOLVABLE)
+      return;
+   st->paths.beside = item->foreign_dir;
+   for (k = 0; k < item->num_legacy_exts; k++)
+   {
+      size_t j;
+      if (!r->legacy[k])
+         continue;
+      if (save_find_foreign_plain_path(&st->paths, r->legacy[k], st->resolved))
+      {
+         for (j = 0; j < st->in->num_items; j++)
+         {
+            const struct save_foreign_result *other = &st->results[j];
+            if (     i != j
+                  && (   other->decision == SAVE_FOREIGN_BIND_NEW
+                      || other->decision == SAVE_FOREIGN_BIND_IN_PLACE)
+                  && save_files_path_equal(st->resolved,
+                        other->physical ? other->physical : other->bound))
+               break;
+         }
+         if (j == st->in->num_items)
+            continue;
+      }
+      free(r->legacy[k]);
+      r->legacy[k] = NULL;
+   }
+}
+
 static void save_find_foreign_handler(retro_task_t *task)
 {
    struct save_foreign_find *st = (struct save_foreign_find*)task->state;
@@ -3051,8 +3109,15 @@ static void save_find_foreign_handler(retro_task_t *task)
          if (save_find_foreign_owner_resolve(&st->paths,
                   &st->owners->elems[st->owner++], st->resolved))
             continue;
-         st->item = st->in->num_items;
+         st->legacy_item = st->in->num_items;
          break;
+      }
+      if (st->item == st->in->num_items)
+      {
+         save_find_foreign_filter_legacy(st, st->legacy_item++);
+         if (st->legacy_item == st->in->num_items)
+            break;
+         continue;
       }
       if (!save_find_foreign_step(st))
       {
@@ -3066,8 +3131,7 @@ static void save_find_foreign_handler(retro_task_t *task)
          st->dir   = 0;
          st->scan  = 0;
          st->phase = SAVE_FOREIGN_READ;
-         if (++st->item == st->in->num_items)
-            break;
+         st->item++;
       }
       /* Hash at most one block per tick. */
       if (st->rom)
@@ -3077,7 +3141,7 @@ static void save_find_foreign_handler(retro_task_t *task)
       }
    } while (task_nbio_slice_within_budget(&budget, 0, 0));
    task_nbio_slice_close(&budget);
-   if (     st->item == st->in->num_items
+   if (     st->legacy_item == st->in->num_items
          || save_find_foreign_cancelled(task, st->foreign_gen))
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
@@ -3463,6 +3527,7 @@ static const char *save_find_foreign_write_edit(struct save_foreign_action *acti
       struct save_foreign_edit *edit, const struct save_record *record)
 {
    bool moved = false;
+   const char *error = "the foreign save or its backup location changed";
    const char *path = edit->physical ? edit->physical : edit->canonical;
    const char *record_path = edit->record_resolved
       ? edit->record_resolved : edit->canonical_record;
@@ -3492,12 +3557,25 @@ static const char *save_find_foreign_write_edit(struct save_foreign_action *acti
          return "the existing save could not be backed up";
       moved = true;
    }
-   if (save_backups_record_write(record_path, record, NULL, true))
-      return NULL;
+   if (     save_find_foreign_plain_path(&action->paths, edit->canonical,
+               action->resolved)
+         && save_find_foreign_plain_path(&action->paths, edit->canonical_record,
+               action->resolved)
+         && (!moved || save_find_foreign_plain_path(&action->paths,
+               edit->backup_dir, action->resolved))
+         && (!edit->chosen || save_find_foreign_plain_path(&action->paths,
+               edit->chosen, action->resolved))
+         && (!edit->chosen_record || save_find_foreign_plain_path(&action->paths,
+               edit->chosen_record, action->resolved)))
+   {
+      if (save_backups_record_write(record_path, record, NULL, true))
+         return NULL;
+      error = "the foreign save record could not be written";
+   }
    if (moved)
    {
-      if (     save_find_foreign_plain_path(&action->paths, edit->canonical,
-                  action->resolved)
+      /* Roll back to the original directory even if its alias was retargeted. */
+      if (     save_find_foreign_plain_path(&action->paths, path, action->resolved)
             && save_files_path_equal(path, action->resolved)
             && retro_vfs_file_restore_noreplace_impl(action->buf, path) == 0)
          moved = false;
@@ -3505,7 +3583,7 @@ static const char *save_find_foreign_write_edit(struct save_foreign_action *acti
          RARCH_ERR("[Save] Could not restore \"%s\"; its bytes remain in \"%s\".\n",
                path, action->buf);
    }
-   return "the foreign save record could not be written";
+   return error;
 }
 
 static const char *save_find_foreign_edit_disk(retro_task_t *task,
@@ -3516,7 +3594,6 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
    const char *record_path;
    bool canonical = !edit->chosen
       || save_files_path_equal(edit->chosen, edit->canonical);
-   action->paths.beside = edit->offer->foreign_dir;
    if (!save_find_foreign_unaliased(&action->paths, edit->canonical, action->resolved))
       return "the foreign save location is aliased";
    if (!edit->chosen)
@@ -3546,12 +3623,10 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
       RFILE *file;
       char byte;
       bool readable;
-      if (     !save_find_foreign_regular(edit->chosen)
-            || !save_find_foreign_unaliased(&action->paths, edit->chosen,
+      if (     !save_find_foreign_unaliased(&action->paths, edit->chosen,
                   action->resolved)
-            || (edit->chosen_record && !save_find_foreign_plain_path(
-                  &action->paths, edit->chosen_record, action->resolved))
-            || !(file = filestream_open(edit->chosen, RETRO_VFS_FILE_ACCESS_READ,
+            || !save_find_foreign_regular(action->resolved)
+            || !(file = filestream_open(action->resolved, RETRO_VFS_FILE_ACCESS_READ,
                         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
          return "the chosen save could not be read";
       edit->facts.nonempty_save = filestream_get_size(file) > 0;
@@ -3563,9 +3638,14 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
                edit->offer->num_legacy_exts, action->buf, &action->paths,
                action->resolved))
          return "out of memory";
-      if (     !canonical && edit->chosen_record
-            && save_backups_record_read(edit->chosen_record, &edit->record))
-         edit->facts.previous_record = &edit->record;
+      if (edit->chosen_record)
+      {
+         if (!save_find_foreign_plain_path(&action->paths, edit->chosen_record,
+                  action->resolved))
+            return "the chosen save record or its location changed";
+         if (!canonical && save_backups_record_read(action->resolved, &edit->record))
+            edit->facts.previous_record = &edit->record;
+      }
    }
    if (!save_backups_record_read(record_path, &control))
    {
@@ -3596,6 +3676,34 @@ static const char *save_find_foreign_edit_disk(retro_task_t *task,
    return error;
 }
 
+static const char *save_find_foreign_edit_projected(retro_task_t *task,
+      struct save_foreign_action *action, struct save_foreign_edit *edit)
+{
+   char *projected[ARRAY_SIZE(action->roots.dirs) + 1] = { NULL };
+   const char *error = "out of memory";
+   unsigned i;
+   action->paths.beside = edit->offer->foreign_dir;
+   for (i = 0; i < ARRAY_SIZE(projected); i++)
+   {
+      const char *root = save_find_foreign_root(&action->paths, i);
+      if (     root && strlcpy(action->resolved, root, PATH_MAX_LENGTH) < PATH_MAX_LENGTH
+            && path_resolve_realpath_weak(action->resolved, PATH_MAX_LENGTH)
+            && !(projected[i] = strdup(action->resolved)))
+         break;
+   }
+   if (i == ARRAY_SIZE(projected))
+   {
+      /* Keep the save, backup and control record on one mapping until
+       * the edit commits or rolls back. */
+      action->paths.projected = projected;
+      error = save_find_foreign_edit_disk(task, action, edit);
+      action->paths.projected = NULL;
+   }
+   while (i)
+      free(projected[--i]);
+   return error;
+}
+
 static void save_find_foreign_action_handler(retro_task_t *task)
 {
    struct save_foreign_action *action = (struct save_foreign_action*)task->state;
@@ -3616,7 +3724,7 @@ static void save_find_foreign_action_handler(retro_task_t *task)
          break;
       }
       edit = &action->edits[action->next++];
-      edit->error = save_find_foreign_edit_disk(task, action, edit);
+      edit->error = save_find_foreign_edit_projected(task, action, edit);
       edit->ok    = !edit->error;
    } while (action->next < action->num_edits
          && task_nbio_slice_within_budget(&budget, 0, 0));
