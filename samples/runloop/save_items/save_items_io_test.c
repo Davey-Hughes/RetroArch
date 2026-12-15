@@ -8370,8 +8370,8 @@ static struct retro_vfs_interface rename_iface;
 /* The renames onto a record (*.json) that landed; while record_refuse
  * is set, the next one is refused */
 static bool record_hooked;
-static bool watch_foreign_bind;
-static unsigned foreign_bind_io;
+static bool watch_record_io;
+static unsigned record_io;
 static retro_atomic_int_t record_renames = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t record_refuse  = RETRO_ATOMIC_INT_INITIALIZER(0);
 #ifdef HAVE_THREADS
@@ -8401,8 +8401,8 @@ static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
-   if (watch_foreign_bind)
-      foreign_bind_io++;
+   if (watch_record_io)
+      record_io++;
 #ifdef HAVE_THREADS
    if (periodic_takeover_image && (mode & RETRO_VFS_FILE_ACCESS_WRITE))
       retro_atomic_fetch_add_int(&periodic_write_opens, 1);
@@ -8448,8 +8448,8 @@ static sthread_t *stat_hold_thread;
 
 static void stat_hold_here(const char *path)
 {
-   if (watch_foreign_bind)
-      foreign_bind_io++;
+   if (watch_record_io)
+      record_io++;
    if (     strstr(path, "backups")
          && retro_atomic_cas_int(&stat_hold_mode, 1, 2))
       while (retro_atomic_load_acquire_int(&stat_hold_mode) == 2)
@@ -28526,11 +28526,11 @@ static void test_foreign_records(void)
             CHECK(false, "foreign_record: lookup reads record");
       }
       record_hook(true);
-      watch_foreign_bind = true;
-      foreign_bind_io    = 0;
+      watch_record_io = true;
+      record_io       = 0;
       event_save_items_foreign_bound(0, &facts);
-      watch_foreign_bind = false;
-      CHECK(!foreign_bind_io && !record_writes(),
+      watch_record_io = false;
+      CHECK(!record_io && !record_writes(),
             "foreign_record: binding does no record reads, stats or writes");
       if (facts.previous_record)
          save_backups_record_free(&result);
@@ -28557,13 +28557,23 @@ static void test_foreign_records(void)
                "foreign_record: back up the core change only");
          items[0].id   = "tpak2";
          items[0].port = 2;
+         record_hook(true);
+         watch_record_io = true;
+         record_io       = 0;
          register_items(items, 2);
          CHECK(!event_save_items_fill(false), "foreign_record: port move refilled");
+         watch_record_io = false;
+         CHECK(!record_io && !record_writes(),
+               "foreign_record: same-ROM port move did record I/O");
+         CHECK(save_files(), "foreign_record: flush port's type change");
+         record_hook(true);
          event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
          data[1] = foreign_ram[1] ^= 0xff;
          wram[0] = 2;
          CHECK(save_files() && holds(path, data, sizeof(data)),
                "foreign_record: write after port move");
+         CHECK(record_writes() == 1,
+               "foreign_record: host CRC should republish only the host record");
       }
       if (pass == BSV)
          CHECK(!record_writes(), "foreign_record: BSV wrote a record");
@@ -28626,6 +28636,137 @@ static void test_foreign_records(void)
    else
       CHECK(false, "foreign_record: no SAVE_DIR record");
    rec_clear(other);
+}
+
+static void test_foreign_record_identity(void)
+{
+   static const char *const keys[] = { "path:/roms/Other.gb",
+                                     "path:/roms/Different.gb", NULL };
+   struct save_records_session session;
+   struct retro_save_item items[2];
+   struct save_record result;
+   unsigned initial_loads, i;
+
+   start();
+   memset(&session, 0, sizeof(session));
+   session.core_name    = "ParaLLEl N64";
+   session.system       = "Nintendo 64";
+   session.content_path = "/roms/Stadium.z64";
+   session.content_size = -1;
+   session.crc          = 0xAABBCCDD;
+   session.has_crc      = true;
+   event_save_records_session(&session);
+   items[0] = buffer_item("reused", srm_path);
+   items[1] = card_item("host", card_path);
+   register_items(items, 2);
+   event_load_save_files(false);
+   initial_loads = loaded_calls;
+   wram[0] = card[0] = 1;
+   CHECK(save_files(), "foreign_identity: initial host writes");
+
+   for (i = 0; i < ARRAY_SIZE(keys); i++)
+   {
+      uint32_t host_crc = 0xDEADBEEF + i;
+      items[0].scope    = keys[i] ? RETRO_SAVE_SCOPE_OTHER_CONTENT
+         : RETRO_SAVE_SCOPE_UNKNOWN;
+      items[0].game_key = keys[i];
+      record_hook(true);
+      watch_record_io = true;
+      record_io       = 0;
+      register_items(items, 2);
+      watch_record_io = false;
+      CHECK(!record_io && !record_writes(),
+            "foreign_identity: same-path registration did record I/O");
+      event_save_records_crc(host_crc - 1, runloop_st.save_load_gen);
+      CHECK(!event_save_items_fill(false) && loaded_calls == initial_loads
+            && wram[0] == i + 1,
+            "foreign_identity: refresh refilled the taken-up memory");
+      event_save_records_crc(host_crc, runloop_st.save_load_gen);
+      wram[0]++;
+      card[0]++;
+      CHECK(save_files(), "foreign_identity: save with changed identity");
+      CHECK(record_writes() == 2,
+            "foreign_identity: expected one record write for each path");
+      if (rec_read(srm_path, &result))
+      {
+         CHECK(string_is_equal(result.content_path,
+                  keys[i] ? keys[i] + STRLEN_CONST("path:") : session.content_path),
+               "foreign_identity: reused path carries the wrong ROM");
+         CHECK(keys[i] ? !result.has_crc : result.has_crc && result.crc == host_crc,
+               "foreign_identity: reused path was updated by the wrong CRC");
+         CHECK(keys[i] ? !result.system
+                  : string_is_equal(result.system, session.system),
+               "foreign_identity: reused path carries the wrong system");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_identity: missing reused path's record");
+      if (rec_read(card_path, &result))
+      {
+         CHECK(result.has_crc && result.crc == host_crc,
+               "foreign_identity: sibling host missed its CRC update");
+         save_backups_record_free(&result);
+      }
+      else
+         CHECK(false, "foreign_identity: missing sibling host record");
+   }
+
+   items[0].scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].game_key = keys[0];
+   register_items(items, 2);
+   event_save_records_crc(0x12345678, runloop_st.save_load_gen);
+   items[0].scope    = RETRO_SAVE_SCOPE_UNKNOWN;
+   items[0].game_key = NULL;
+   register_items(items, 2);
+   CHECK(!event_save_items_fill(false) && loaded_calls == initial_loads,
+         "foreign_identity: reverting a registration refilled the memory");
+   wram[0]++;
+   CHECK(save_files(), "foreign_identity: save after reverting a registration");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(result.has_crc && result.crc == 0x12345678,
+            "foreign_identity: reverting a registration lost the host CRC");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_identity: missing host record after revert");
+
+   rec_clear(srm_path);
+   rec_clear(card_path);
+
+   /* The base already reads this foreign record correctly at load. */
+   start();
+   event_save_records_session(&session);
+   items[0].scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   items[0].game_key = keys[0];
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_identity: initial foreign write");
+   items[0].scope    = RETRO_SAVE_SCOPE_UNKNOWN;
+   items[0].game_key = NULL;
+   record_hook(true);
+   watch_record_io = true;
+   record_io       = 0;
+   register_items(items, 1);
+   watch_record_io = false;
+   CHECK(!record_io && !record_writes(),
+         "foreign_identity: foreign-to-host registration read the sidecar");
+   wram[0]++;
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(srm_path, image(), 12),
+         "foreign_identity: final write after returning to host");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(string_is_equal(result.content_path, session.content_path)
+            && result.has_crc && result.crc == 0xAABBCCDD,
+            "foreign_identity: reusing an initially foreign path lost host facts");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_identity: missing host record after reuse");
+   rec_clear(srm_path);
 }
 
 static void test_foreign_hold(void)
@@ -30188,6 +30329,7 @@ int main(void)
 #endif
    test_record_written_once();
    test_foreign_records();
+   test_foreign_record_identity();
    test_foreign_hold();
    test_record_at_close();
    test_record_not_written_unchanged();

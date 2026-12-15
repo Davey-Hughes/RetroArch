@@ -253,7 +253,9 @@ struct save_file
    retro_atomic_ptr_t record;
    retro_atomic_int_t record_due; /* enum save_record_due */
    struct save_file_record *record_old; /* main thread */
+   char *record_game_key;             /* main thread */
    bool foreign_record;               /* main thread */
+   bool record_refresh;               /* main thread */
 };
 
 typedef struct autosave autosave_t;
@@ -365,7 +367,9 @@ static struct save_file *save_file_at(const char *path)
    f->given_up_from = 0;
    f->record_path   = NULL;
    f->record_old    = NULL;
+   f->record_game_key = NULL;
    f->foreign_record = false;
+   f->record_refresh = false;
    for (g = save_file_list; g; g = g->next)
       save_file_share_name(f, g);
    f->next        = save_file_list;
@@ -5747,9 +5751,36 @@ static void content_check_items_reported(bool at_load)
 }
 
 static void save_items_seed_late(void);
+static void save_file_record_apply_host_crc(struct save_file *f);
 static void save_file_record_init_for(struct save_file *f,
-      const struct save_foreign_facts *foreign, bool looked_up);
+      const struct save_foreign_facts *foreign, const char *game_key,
+      bool looked_up);
 static void save_item_init_record(struct save_file *f, const save_item_t *it);
+
+static bool save_item_record_current(const struct save_file *f,
+      const save_item_t *it)
+{
+   if (it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
+      return !f->foreign_record && f->record_path;
+   return   f->foreign_record
+         && (!f->record_path || string_is_equal(f->record_game_key,
+               it->item.game_key));
+}
+
+/* An item can keep its memory when it changes ROMs. Refresh its record
+ * before a fill or write, outside the registration callback. */
+static void save_item_refresh_records(void)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   for (i = 0; set && i < save_item_files.num; i++)
+   {
+      struct save_item_file *r = &save_item_files.files[i];
+      if (     r->taken_up && r->file && r->file->record_refresh
+            && save_items_frontend_owned(&set->items[i]))
+         save_item_init_record(r->file, &set->items[i]);
+   }
+}
 
 /* Fills each frontend-owned item not filled yet from its file, or
  * takes it up as it is with loading off, then tells the core. */
@@ -5761,6 +5792,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
 
    save_item_files.fill_pending = false;
    content_check_items_reported(save_item_files.loading);
+   save_item_refresh_records();
    /* blob_load() and loaded() may register again: the set is read
     * anew for each item, and a record carried across is not filled
     * twice. */
@@ -5786,8 +5818,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       r->taken_up = true;
       if (!r->file)
          r->file = save_file_at(it->path);
-      if (it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
-         save_item_init_record(r->file, it);
+      save_item_init_record(r->file, it);
       /* Another program's save there is finished */
       if (save_file_differs(r->file, it->path))
          save_file_set_torn(r->file, false);
@@ -7312,6 +7343,7 @@ static bool content_save_items_any(unsigned compression, bool sync,
    bool ret;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
 
+   save_item_refresh_records();
    save_files_rec_begin();
    if (any)
       for (i = 0; i < save_item_files.num_orphans; i++)
@@ -8488,13 +8520,30 @@ void event_save_items_registered(void)
       else
          save_file_type_seed(&set->items[i]);
 
-   /* A new foreign file's record is taken at the fill or supplied by
-    * the lookup task, outside SET_SAVE_INTERFACE. */
+   /* Refresh identity separately from taking up the buffer. Foreign
+    * initialization and any reuse of a foreign record happen later. */
    for (i = 0; save_item_files.loaded && i < save_item_files.num; i++)
-      if (     save_items_frontend_owned(&set->items[i])
-            && set->items[i].item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
-         save_item_init_record(save_file_at(set->items[i].path),
-               &set->items[i]);
+   {
+      const save_item_t *it = &set->items[i];
+      struct save_file *f;
+      bool was_refreshing;
+      if (     !save_items_frontend_owned(it)
+            || !(f = save_file_at(it->path)))
+         continue;
+      was_refreshing    = f->record_refresh;
+      f->record_refresh = (f->record_path || f->foreign_record)
+         && !save_item_record_current(f, it);
+      if (f->record_refresh)
+         save_item_files.fill_pending = true;
+      else if (it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
+      {
+         save_item_init_record(f, it);
+         /* A registration reverted before the fill can keep its old
+          * record; catch up with a CRC delivered during the change. */
+         if (was_refreshing)
+            save_file_record_apply_host_crc(f);
+      }
+   }
 
    /* An item added after the load, or moved to another file, is filled
     * before the core runs again, never inside this call. */
@@ -8517,7 +8566,7 @@ void event_save_items_foreign_bound(unsigned idx,
       return;
    if ((f = save_file_type_seed(&set->items[idx])))
    {
-      save_file_record_init_for(f, facts, true);
+      save_file_record_init_for(f, facts, set->items[idx].item.game_key, true);
       /* Never fall back to unknown ROM facts at a later fill. */
       f->foreign_record = true;
    }
@@ -9180,6 +9229,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
    if (     !task_save_files || !(is_sram_used || saves_off)
          || (runloop_state_get_ptr()->save_load_hold & ~SAVE_LOAD_HOLD_FOREIGN))
       return;
+   save_item_refresh_records();
    save_files_rec_begin();
    if (is_sram_used)
    {
@@ -9375,6 +9425,26 @@ static void save_file_record_republish(struct save_file *f,
       retro_atomic_fetch_or_int(&f->record_due, SAVE_RECORD_AGAIN);
 }
 
+static void save_file_record_apply_host_crc(struct save_file *f)
+{
+   struct save_file_record *r;
+   const struct save_record *cur = (const struct save_record*)
+      retro_atomic_load_acquire_ptr(&f->record);
+   if (     f->foreign_record || f->record_refresh || !cur
+         || !save_records_facts_set || !save_records_facts.has_crc
+         || (cur->has_crc && cur->crc == save_records_facts.crc)
+         || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
+      return;
+   if (!save_backups_record_copy(&r->record, cur))
+   {
+      free(r);
+      return;
+   }
+   r->record.crc     = save_records_facts.crc;
+   r->record.has_crc = true;
+   save_file_record_republish(f, r);
+}
+
 void event_save_records_crc(uint32_t crc, unsigned gen)
 {
    struct save_file *f;
@@ -9384,22 +9454,7 @@ void event_save_records_crc(uint32_t crc, unsigned gen)
    save_records_facts.crc     = crc;
    save_records_facts.has_crc = true;
    for (f = save_file_list; f; f = f->next)
-   {
-      struct save_file_record *r;
-      const struct save_record *cur = (const struct save_record*)
-         retro_atomic_load_acquire_ptr(&f->record);
-      if (     f->foreign_record || !cur
-            || !(r = (struct save_file_record*)calloc(1, sizeof(*r))))
-         continue;
-      if (!save_backups_record_copy(&r->record, cur))
-      {
-         free(r);
-         continue;
-      }
-      r->record.crc     = crc;
-      r->record.has_crc = true;
-      save_file_record_republish(f, r);
-   }
+      save_file_record_apply_host_crc(f);
 }
 
 bool event_save_records_decline(const char *expected,
@@ -9573,17 +9628,18 @@ static void save_file_record_compare_with(struct save_file *f,
 /* The session's record for @f and the copies its prior writer owes.
  * A lookup has already read the prior record and checked the save. */
 static void save_file_record_init_for(struct save_file *f,
-      const struct save_foreign_facts *foreign, bool looked_up)
+      const struct save_foreign_facts *foreign, const char *game_key,
+      bool looked_up)
 {
    struct save_record disk, session_facts;
    struct save_record *old = NULL;
    struct save_file_record *r = NULL;
    bool nonempty_save;
    bool preserve_content;
+   bool change_key;
    char *path;
+   char *record_game_key = NULL;
    if (     !f || !save_records_facts_set
-         || (   f->record_path && !looked_up
-             && f->foreign_record == (foreign != NULL))
          || !(path = (char*)malloc(PATH_MAX_LENGTH)))
       return;
    if (     !save_backups_record_path(path, PATH_MAX_LENGTH, f->path)
@@ -9615,13 +9671,16 @@ static void save_file_record_init_for(struct save_file *f,
       session_facts.crc          = foreign->crc;
       session_facts.has_crc      = foreign->has_crc;
    }
+   change_key = !string_is_equal(f->record_game_key, game_key);
    if (     !save_backups_record_copy(&r->record, &session_facts)
+         || (change_key && game_key && !(record_game_key = strdup(game_key)))
          || (!f->record_path && !(f->record_path = strdup(path))))
    {
       if (old == &disk)
          save_backups_record_free(old);
       save_backups_record_free(&r->record);
       free(r);
+      free(record_game_key);
       free(path);
       return;
    }
@@ -9641,7 +9700,9 @@ static void save_file_record_init_for(struct save_file *f,
       old->foreign_target      = NULL;
       if (foreign)
       {
-         if (!string_is_empty(old->system))
+         /* A direct-path registration can repurpose the file for a
+          * different ROM, whose system the old record cannot tell us. */
+         if ((looked_up || !f->record_refresh) && !string_is_empty(old->system))
          {
             r->record.system = old->system;
             old->system      = NULL;
@@ -9661,25 +9722,31 @@ static void save_file_record_init_for(struct save_file *f,
          save_backups_record_free(old);
    }
    save_file_record_type_set(&r->record, &f->type_held);
+   if (change_key)
+   {
+      free(f->record_game_key);
+      f->record_game_key = record_game_key;
+   }
    f->foreign_record = foreign != NULL;
+   f->record_refresh = false;
    save_file_record_republish(f, r);
 }
 
 static void save_item_init_record(struct save_file *f, const save_item_t *it)
 {
+   if (!f || save_item_record_current(f, it))
+      return;
    if (it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
    {
       struct save_foreign_facts facts;
-      if (!f || f->foreign_record)
-         return;
       memset(&facts, 0, sizeof(facts));
       if (it->item.game_key && string_starts_with(it->item.game_key, "path:"))
          facts.content_path = it->item.game_key + STRLEN_CONST("path:");
       facts.content_size = -1;
-      save_file_record_init_for(f, &facts, false);
+      save_file_record_init_for(f, &facts, it->item.game_key, false);
    }
    else
-      save_file_record_init_for(f, NULL, false);
+      save_file_record_init_for(f, NULL, NULL, false);
 }
 
 /* An item reads @f, its own file */
@@ -9844,8 +9911,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
       for (i = 0; i < task_save_files->size; i++)
       {
          f = save_file_get(i);
-         if (f && !f->foreign_record)
-            save_file_record_init_for(f, NULL, false);
+         if (f && !f->foreign_record && !f->record_path)
+            save_file_record_init_for(f, NULL, NULL, false);
       }
       /* The .srm or .rtc may be a core item's file, its temps the core's */
       for (i = 0; i < task_save_files->size; i++)
@@ -10031,6 +10098,7 @@ void path_deinit_savefile(void)
          free(r);
       }
       free(save_file_list->record_path);
+      free(save_file_list->record_game_key);
       save_items_held_free(&save_file_list->type_held);
       save_items_held_free(&save_file_list->type_claim);
       free(save_file_list->given_up_tag);
