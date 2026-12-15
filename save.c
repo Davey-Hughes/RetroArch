@@ -8506,6 +8506,21 @@ void event_save_items_registered(void)
       struct save_file *f = save_file_at(old->items[i].path);
       if (f && !f->type_held.known)
          save_items_held_set(&f->type_held, &old->items[i]);
+      if (f && f->record_refresh)
+      {
+         unsigned j;
+         /* Items match by identity as well as file. Another item at this
+          * path still gets to choose the record in the new set. */
+         for (j = 0; j < save_item_files.num; j++)
+            if (     save_items_frontend_owned(&set->items[j])
+                  && SAVE_PATH_EQUAL(f->path, set->items[j].path))
+               break;
+         if (j == save_item_files.num)
+         {
+            f->record_refresh = false;
+            save_file_record_apply_host_crc(f);
+         }
+      }
    }
    /* An item still to be filled takes its file at its fill */
    for (i = 0; i < save_item_files.num; i++)
@@ -9700,9 +9715,13 @@ static void save_file_record_init_for(struct save_file *f,
       old->foreign_target      = NULL;
       if (foreign)
       {
-         /* A direct-path registration can repurpose the file for a
-          * different ROM, whose system the old record cannot tell us. */
-         if ((looked_up || !f->record_refresh) && !string_is_empty(old->system))
+         /* A direct refresh can keep the disk's system when it already
+          * names the incoming ROM; the in-memory record may differ. */
+         if (     !string_is_empty(old->system)
+               && (   looked_up || !f->record_refresh
+                   || (   !string_is_empty(session_facts.content_path)
+                       && SAVE_PATH_EQUAL(old->content_path,
+                             session_facts.content_path))))
          {
             r->record.system = old->system;
             old->system      = NULL;

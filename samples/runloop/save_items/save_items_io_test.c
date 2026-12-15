@@ -28769,6 +28769,90 @@ static void test_foreign_record_identity(void)
    rec_clear(srm_path);
 }
 
+static void test_foreign_refresh_removed(void)
+{
+   struct retro_save_item item;
+   struct save_record result;
+   start();
+   path_init_savefile_rtc(srm_path);
+   record_session("1");
+   item = buffer_item("shared-slot", srm_path);
+   item.legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_removed: initial item write");
+
+   item.scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   item.game_key = "path:/roms/Poke.gb";
+   record_hook(true);
+   watch_record_io = true;
+   record_io       = 0;
+   register_items(&item, 1);
+   CHECK(event_save_items_fill_pending(),
+         "foreign_removed: expected an outstanding refresh");
+   event_save_records_crc(0xDEADBEEF, runloop_st.save_load_gen);
+   wram[1] = 2;
+   register_items(NULL, 0);
+   watch_record_io = false;
+   CHECK(!record_io && !record_writes(),
+         "foreign_removed: registration accessed the save or record");
+
+   memset(legacy_ram, 9, sizeof(legacy_ram));
+   CHECK(save_files() && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "foreign_removed: legacy SRAM did not take back its file");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(result.has_crc && result.crc == 0xDEADBEEF,
+            "foreign_removed: resuming legacy SRAM lost a pending host CRC");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_removed: missing legacy SRAM record");
+   rec_clear(srm_path);
+}
+
+static void test_foreign_refresh_matching_system(void)
+{
+   static char path[PATH_MAX_LENGTH];
+   struct retro_save_item item;
+   struct save_record old, result;
+   start();
+   memset(&old, 0, sizeof(old));
+   old.save          = (char*)srm_path;
+   old.core_name     = (char*)"Gearboy";
+   old.system        = (char*)"Game Boy";
+   old.content_path  = (char*)"/roms/Poke.gb";
+   old.content_size  = 32768;
+   old.type_size     = -1;
+   old.type_cut_size = -1;
+   CHECK(     save_backups_record_path(path, sizeof(path), srm_path)
+           && save_backups_record_write(path, &old, NULL, false),
+         "foreign_system: plant the prior ROM record");
+   record_session("1");
+   item = buffer_item("reused", srm_path);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   /* The host has initialized its own record in memory, but has not
+    * written over the matching foreign record on disk. */
+   item.scope    = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   item.game_key = "path:/roms/Poke.gb";
+   register_items(&item, 1);
+   event_save_items_fill(false);
+   wram[0] = 1;
+   CHECK(save_files(), "foreign_system: write the reused path");
+   if (rec_read(srm_path, &result))
+   {
+      CHECK(string_is_equal(result.content_path, "/roms/Poke.gb")
+            && string_is_equal(result.system, "Game Boy"),
+            "foreign_system: refresh lost the matching ROM's system");
+      save_backups_record_free(&result);
+   }
+   else
+      CHECK(false, "foreign_system: missing reused path's record");
+   rec_clear(srm_path);
+}
+
 static void test_foreign_hold(void)
 {
    struct retro_save_item item;
@@ -30330,6 +30414,8 @@ int main(void)
    test_record_written_once();
    test_foreign_records();
    test_foreign_record_identity();
+   test_foreign_refresh_removed();
+   test_foreign_refresh_matching_system();
    test_foreign_hold();
    test_record_at_close();
    test_record_not_written_unchanged();
