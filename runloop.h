@@ -465,6 +465,10 @@ struct runloop
    /* Discovery waits for the cloud sync's hold (core_run()). Main
     * thread only. */
    bool save_find_due;
+   bool save_foreign_find_due;
+   bool save_foreign_reset_due;
+   /* The initial save load has started, even for legacy-only cores. */
+   bool save_load_started;
    /* The remembered state slot, read while the saves were held and
     * checked against the state folder once they load; -1 for none.
     * Main thread only. */
@@ -1462,6 +1466,8 @@ bool runloop_is_content_switching(void);
  * returns.
  */
 void runloop_save_load_hold(uint8_t bit);
+void runloop_save_load_hold_only(uint8_t bit);
+void runloop_save_foreign_reset_arm(void);
 
 /**
  * runloop_save_load_release:

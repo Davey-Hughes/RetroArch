@@ -37,8 +37,9 @@ enum save_found_flags
    SAVE_FOUND_COPIED   = (1 << 4), /* the auto-copy's source */
    SAVE_FOUND_STAND_IN = (1 << 5), /* C3: elsewhere under a temporary save folder:
                                     * offered only; its file is not copied */
-   SAVE_FOUND_SEARCHED = (1 << 6)  /* in a folder the user picked:
+   SAVE_FOUND_SEARCHED = (1 << 6), /* in a folder the user picked:
                                     * offered only */
+   SAVE_FOUND_FOREIGN  = (1 << 7)
 };
 
 struct save_found
@@ -294,6 +295,40 @@ void save_find_listing_add(struct save_find_input *in, const char *dir,
 bool task_push_save_find(struct save_find_input *in);
 /* Returns a lend it still holds */
 void save_find_input_free(struct save_find_input *in);
+
+/* Main-thread snapshot. The task owns every string. */
+struct save_foreign_find_item
+{
+   char *item_id;
+   char *foreign_rom;
+   char *stem;
+   char *ext;
+   char **legacy_exts;
+   size_t num_legacy_exts;
+   char *canonical_path;
+   char *canonical_record;
+   char *foreign_content_dir_name;
+   char *foreign_dir;
+   unsigned item_idx;
+};
+
+struct save_foreign_find_input
+{
+   struct save_foreign_find_item *items;
+   size_t num_items;
+   char *save_root;
+   unsigned registrations;
+   unsigned gen;
+   bool initial_load;
+   bool read_only;
+   bool offer_only;
+};
+
+/* Takes @in even on failure. Main thread. */
+bool task_push_save_foreign_find(struct save_foreign_find_input *in);
+void save_find_foreign_input_free(struct save_foreign_find_input *in);
+void save_find_foreign_cancel(void);
+void save_find_foreign_prune(void);
 
 RETRO_END_DECLS
 

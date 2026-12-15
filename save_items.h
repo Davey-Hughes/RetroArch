@@ -338,6 +338,8 @@ bool save_items_has_foreign_pending(void);
  * is dropped. */
 bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
       const char *const *resolved_legacy, unsigned num_legacy);
+/* Apply the same ownership checks before a task changes the disk. */
+bool save_items_can_bind_foreign(unsigned idx, const char *resolved_path);
 
 /* Waiting item @idx stays unbound until the user picks its file. */
 void save_items_mark_foreign_ambiguous(unsigned idx);

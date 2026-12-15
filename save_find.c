@@ -19,6 +19,9 @@
 
 #include <compat/strl.h>
 #include <encodings/crc32.h>
+#ifdef HAVE_COMPRESSION
+#include <file/archive_file.h>
+#endif
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
@@ -26,6 +29,7 @@
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
+#include <retro_dirent.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 #if defined(HAVE_COMPRESSION)
@@ -80,8 +84,128 @@
 #define SAVE_FIND_NOT_OWN 1
 #define SAVE_FIND_OWN     2
 
+#define SAVE_FOREIGN_ROM_LIMIT (64 * 1024 * 1024)
+
+/* A file's size (-1: none) and mtime */
+struct save_find_stat
+{
+   int64_t size;
+   int64_t mtime;
+};
+
+/* Rows own references on the main thread. A queued choice retains
+ * one until its cleanup, which may follow a worker out of teardown. */
+struct save_find_foreign_offer
+{
+   int64_t foreign_size;
+   char *item_id;
+   char *foreign_rom;
+   char **legacy_exts;
+   size_t num_legacy_exts;
+   size_t num_rows;
+   retro_atomic_int_t refs;
+   uint32_t foreign_crc;
+   bool foreign_has_crc;
+};
+
+struct save_find_foreign_meta
+{
+   struct save_find_foreign_offer *offer;
+   char *record_path;
+   bool crc_conflict;
+};
+
+struct save_foreign_candidate
+{
+   struct save_record record;
+   char *path;
+   char *record_path;
+   struct save_find_stat stat;
+   bool has_record;
+};
+
+enum save_foreign_decision
+{
+   SAVE_FOREIGN_UNRESOLVABLE = 0,
+   SAVE_FOREIGN_BIND_NEW,
+   SAVE_FOREIGN_BIND_IN_PLACE,
+   SAVE_FOREIGN_OFFER_AMBIGUOUS
+};
+
+struct save_foreign_result
+{
+   struct save_record canonical;
+   struct save_foreign_candidate *candidates;
+   size_t num_candidates;
+   size_t capacity;
+   char **legacy;
+   struct save_foreign_facts facts;
+   const char *bound;
+   enum save_foreign_decision decision;
+   bool has_canonical;
+};
+
+enum save_foreign_find_phase
+{
+   SAVE_FOREIGN_READ = 0,
+   SAVE_FOREIGN_DIRS,
+   SAVE_FOREIGN_PROBE,
+   SAVE_FOREIGN_HASH,
+   SAVE_FOREIGN_DECIDE
+};
+
+struct save_foreign_find
+{
+   struct save_foreign_find_input *in;
+   struct save_foreign_result *results;
+   struct string_list *dirs;
+   struct RDIR *listing;
+   RFILE *rom;
+   char *path;
+   char *scratch;
+   uint8_t *hash_buf;
+   int64_t remaining;
+   size_t item;
+   size_t dir;
+   int foreign_gen;
+   unsigned scan;
+   unsigned phase;
+};
+
+struct save_foreign_edit
+{
+   struct save_record record;
+   struct save_record_declined *declined;
+   size_t num_declined;
+   struct save_foreign_facts facts;
+   struct save_find_foreign_offer *offer;
+   char *canonical;
+   char *canonical_record;
+   char *backup_dir;
+   char *chosen;
+   char *chosen_record;
+   char **legacy;
+   const char *error;
+   bool ok;
+};
+
+struct save_foreign_action
+{
+   struct save_foreign_edit *edits;
+   size_t num_edits;
+   size_t next;
+   char *core;
+   char *buf;
+   unsigned gen;
+   unsigned registrations;
+   int foreign_gen;
+};
+
 /* The last load's rows, moved here by its callback */
 static struct save_found_list save_find_list;
+static struct save_find_foreign_meta *save_find_foreign_meta;
+static retro_atomic_int_t save_find_foreign_gen
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
 /* The session files missing at that load */
 static struct string_list *save_find_lost;
 /* The last listing's, moved here by its callback */
@@ -130,6 +254,8 @@ struct save_find_use
 static struct save_find_use *save_find_use_due;
 /* A job pushed whose callback has not run */
 static bool save_find_use_out;
+/* A disk edit may have crossed its commit point when content closes. */
+static bool save_find_foreign_action_out;
 /* The relaunch's content: its load takes no entry state */
 static char *save_find_relaunch;
 
@@ -139,13 +265,6 @@ enum save_find_phase
    SAVE_FIND_FALLBACK,
    SAVE_FIND_SEARCH,
    SAVE_FIND_MATCH
-};
-
-/* A file's size (-1: none) and mtime */
-struct save_find_stat
-{
-   int64_t size;
-   int64_t mtime;
 };
 
 /* What the match needs of a row */
@@ -217,6 +336,88 @@ static void save_find_rows_free(struct save_found_list *l)
    }
    free(l->found);
    memset(l, 0, sizeof(*l));
+}
+
+static void save_find_foreign_strings_free(char **strings, size_t n)
+{
+   size_t i;
+   for (i = 0; strings && i < n; i++)
+      free(strings[i]);
+   free(strings);
+}
+
+static void save_find_foreign_offer_free(struct save_find_foreign_offer *offer)
+{
+   if (!offer || retro_atomic_fetch_sub_int(&offer->refs, 1) != 1)
+      return;
+   free(offer->item_id);
+   free(offer->foreign_rom);
+   save_find_foreign_strings_free(offer->legacy_exts, offer->num_legacy_exts);
+   free(offer);
+}
+
+static void save_find_row_drop(size_t i)
+{
+   struct save_found *row = &save_find_list.found[i];
+   if (save_find_foreign_meta)
+   {
+      if (     save_find_foreign_meta[i].offer && save_find_use_path
+            && save_files_path_equal(save_find_use_path, row->path))
+      {
+         free(save_find_use_path);
+         save_find_use_path = NULL;
+      }
+      save_find_foreign_offer_free(save_find_foreign_meta[i].offer);
+      free(save_find_foreign_meta[i].record_path);
+   }
+   free(row->path);
+   free(row->expected);
+   free(row->core);
+}
+
+static void save_find_row_keep(size_t to, size_t from)
+{
+   if (to == from)
+      return;
+   save_find_list.found[to] = save_find_list.found[from];
+   if (save_find_foreign_meta)
+      save_find_foreign_meta[to] = save_find_foreign_meta[from];
+}
+
+static bool save_find_rows_reserve(size_t add, bool foreign)
+{
+   size_t num = save_find_list.num;
+   size_t n   = num + add;
+   struct save_found *rows;
+   if (n < num || n > ((size_t)-1) / sizeof(*rows))
+      return false;
+   if (foreign || save_find_foreign_meta)
+   {
+      struct save_find_foreign_meta *meta =
+            (struct save_find_foreign_meta*)realloc(save_find_foreign_meta,
+                  n * sizeof(*meta));
+      if (!meta)
+         return false;
+      if (!save_find_foreign_meta)
+         num = 0;
+      save_find_foreign_meta = meta;
+      memset(meta + num, 0, (n - num) * sizeof(*meta));
+   }
+   if (!(rows = (struct save_found*)realloc(save_find_list.found,
+               n * sizeof(*rows))))
+      return false;
+   save_find_list.found = rows;
+   return true;
+}
+
+static void save_find_foreign_meta_trim(void)
+{
+   size_t i;
+   for (i = 0; save_find_foreign_meta && i < save_find_list.num; i++)
+      if (save_find_foreign_meta[i].offer)
+         return;
+   free(save_find_foreign_meta);
+   save_find_foreign_meta = NULL;
 }
 
 void save_find_set_platform(const struct save_find_platform *p)
@@ -363,6 +564,11 @@ static void save_find_recount(void)
       const struct save_found *row = &save_find_list.found[i];
       if (row->flags & SAVE_FOUND_COPIED)
          continue;
+      if (row->flags & SAVE_FOUND_FOREIGN)
+      {
+         n++;
+         continue;
+      }
       for (j = 0; j < save_find_listed_rows.num; j++)
          if (save_files_path_equal(row->path,
                   save_find_listed_rows.rows[j].path))
@@ -397,7 +603,16 @@ size_t save_find_count(void)
 
 void save_find_clear(void)
 {
+   size_t i;
    retro_atomic_fetch_add_int(&save_find_clears, 1);
+   save_find_foreign_cancel();
+   for (i = 0; save_find_foreign_meta && i < save_find_list.num; i++)
+   {
+      save_find_foreign_offer_free(save_find_foreign_meta[i].offer);
+      free(save_find_foreign_meta[i].record_path);
+   }
+   free(save_find_foreign_meta);
+   save_find_foreign_meta = NULL;
    save_find_rows_free(&save_find_list);
    save_find_listed_free(&save_find_listed_rows);
    string_list_free(save_find_lost);
@@ -406,6 +621,52 @@ void save_find_clear(void)
    save_find_listing_armed = false;
    free(save_find_use_path);
    save_find_use_path      = NULL;
+}
+
+void save_find_foreign_cancel(void)
+{
+   retro_atomic_fetch_add_int(&save_find_foreign_gen, 1);
+   runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN);
+}
+
+static unsigned save_find_foreign_item(const struct save_find_foreign_offer *offer,
+      const char *expected)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   for (i = 0; set && i < set->num_items; i++)
+   {
+      const save_item_t *it = &set->items[i];
+      if (     !it->left_out && it->foreign_ambiguous
+            && string_is_equal(it->item.id, offer->item_id)
+            && save_files_path_equal(it->foreign_canonical, expected)
+            && it->item.game_key
+            && string_is_equal(it->item.game_key + STRLEN_CONST("path:"),
+                  offer->foreign_rom))
+         return i;
+   }
+   return SAVE_ITEMS_NONE;
+}
+
+void save_find_foreign_prune(void)
+{
+   size_t i, n;
+   for (i = n = 0; save_find_foreign_meta && i < save_find_list.num; i++)
+   {
+      const struct save_find_foreign_offer *offer = save_find_foreign_meta[i].offer;
+      if (offer && save_find_foreign_item(offer, save_find_list.found[i].expected)
+            == SAVE_ITEMS_NONE)
+         save_find_row_drop(i);
+      else
+         save_find_row_keep(n++, i);
+   }
+   if (save_find_foreign_meta && n != save_find_list.num)
+   {
+      save_find_list.num = n;
+      save_find_foreign_meta_trim();
+      save_find_recount();
+      save_find_menu_refresh();
+   }
 }
 
 /* @mtime as local time into @s, "" when it has none */
@@ -1649,11 +1910,10 @@ static void save_find_append(struct save_find_state *st, unsigned gen)
    struct save_found_list *l = &save_find_list;
    if (     !st->done || st->in->gen != gen || !st->list.num
          || (l->num && l->gen != gen)
-         || !(found = (struct save_found*)realloc(l->found,
-               (l->num + st->list.num) * sizeof(*found))))
+         || !save_find_rows_reserve(st->list.num, false))
       return;
-   l->found = found;
-   l->gen   = gen;
+   found  = l->found;
+   l->gen = gen;
    for (i = 0; i < st->list.num; i++)
    {
       struct save_found *row = &st->list.found[i];
@@ -1678,7 +1938,7 @@ static void save_find_append(struct save_find_state *st, unsigned gen)
 static void save_find_callback(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   size_t i;
+   size_t i, kept;
    bool offered                = false;
    bool fallback               = false;
    bool told                   = false;
@@ -1694,7 +1954,12 @@ static void save_find_callback(retro_task_t *task, void *task_data,
    if (     in->gen != runloop_st->save_load_gen
          || !(runloop_st->save_load_hold & SAVE_LOAD_HOLD_PENDING))
       return;
-   save_find_rows_free(&save_find_list);
+   for (i = kept = 0; i < save_find_list.num; i++)
+      if (save_find_list.found[i].flags & SAVE_FOUND_FOREIGN)
+         save_find_row_keep(kept++, i);
+      else
+         save_find_row_drop(i);
+   save_find_list.num = kept;
    for (i = 0; i < in->num_gone; i++)
       save_backups_drop_notes(in->gone[i]);
    /* Before the release: the save load compares records with it */
@@ -1707,14 +1972,28 @@ static void save_find_callback(retro_task_t *task, void *task_data,
    }
    if (st->done)
    {
-      save_find_list     = st->list;
-      save_find_list.gen = st->in->gen;
-      memset(&st->list, 0, sizeof(st->list));
       save_find_lost_keep(st);
+      if (!kept)
+      {
+         free(save_find_list.found);
+         free(save_find_foreign_meta);
+         save_find_foreign_meta = NULL;
+         save_find_list = st->list;
+         save_find_list.gen = in->gen;
+         memset(&st->list, 0, sizeof(st->list));
+      }
+      else if (st->list.num && save_find_rows_reserve(st->list.num, false))
+      {
+         memcpy(save_find_list.found + kept, st->list.found,
+               st->list.num * sizeof(*st->list.found));
+         save_find_list.num += st->list.num;
+         save_find_list.gen  = in->gen;
+         st->list.num        = 0;
+      }
    }
    save_find_recount();
    save_find_menu_refresh();
-   for (i = 0; i < save_find_list.num; i++)
+   for (i = kept; i < save_find_list.num; i++)
    {
       const struct save_found *row = &save_find_list.found[i];
       RARCH_LOG("[SRAM] Found \"%s\" for \"%s\".\n", row->path,
@@ -1728,7 +2007,7 @@ static void save_find_callback(retro_task_t *task, void *task_data,
             offered = true;
       }
       /* Its .srm names a copy, not the .rtc that came with it */
-      else if (!told && !in->files[st->cands[i].file].rtc)
+      else if (!told && !in->files[st->cands[i - kept].file].rtc)
       {
          save_find_copied_notice(row->path);
          told = true;
@@ -2143,10 +2422,637 @@ bool save_find_listing_stale(void)
    return true;
 }
 
+static bool save_find_foreign_stale(int gen)
+{
+   return gen != retro_atomic_load_acquire_int(&save_find_foreign_gen);
+}
+
+static bool save_find_foreign_current(unsigned gen, unsigned registrations)
+{
+   return    gen == runloop_state_get_ptr()->save_load_gen
+          && registrations == save_items_state_get_ptr()->registrations;
+}
+
+static bool save_find_foreign_cancelled(retro_task_t *task, int gen)
+{
+   return    save_find_foreign_stale(gen)
+          || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED);
+}
+
+static bool save_find_foreign_regular(const char *path)
+{
+   struct retro_vfs_file_identity id;
+   int flags = path_stat(path);
+   return    (flags & RETRO_VFS_STAT_IS_VALID)
+          && !(flags & (RETRO_VFS_STAT_IS_DIRECTORY
+                      | RETRO_VFS_STAT_IS_CHARACTER_SPECIAL))
+          && (filestream_stat_identity(path, &id) != 1
+              || id.type == RETRO_VFS_IDENTITY_REGULAR);
+}
+
+/* Legacy names are derived from the binding itself, never searched
+ * across the candidate directories. */
+static bool save_find_foreign_legacy(char ***out, const char *path,
+      char *const *exts, size_t n, char *buf)
+{
+   size_t i, len;
+   if (!n)
+      return true;
+   if (!(*out = (char**)calloc(n, sizeof(**out))))
+      return false;
+   strlcpy(buf, path, PATH_MAX_LENGTH);
+   path_remove_extension(buf);
+   len = strlen(buf);
+   buf[len++] = '.';
+   for (i = 0; i < n; i++)
+      if (     strlcpy(buf + len, exts[i], PATH_MAX_LENGTH - len)
+                  < PATH_MAX_LENGTH - len
+            && !((*out)[i] = strdup(buf)))
+         return false;
+   return true;
+}
+
+static bool save_find_foreign_dir_add(struct string_list *dirs, char *dir)
+{
+   union string_list_elem_attr attr;
+   char resolved[PATH_MAX_LENGTH];
+   const char *key;
+   char *owned = NULL;
+   size_t i, len = strlen(dir);
+   while (len > 1 && PATH_CHAR_IS_SLASH(dir[len - 1])
+         && !(len == 3 && dir[1] == ':'))
+      dir[--len] = '\0';
+   /* Keep the search path's spelling for records, but probe aliases
+    * of a directory only once. */
+   strlcpy(resolved, dir, sizeof(resolved));
+   key = path_resolve_realpath_weak(resolved, sizeof(resolved));
+   if (!key)
+      key = dir;
+   for (i = 0; i < dirs->size; i++)
+   {
+      const struct string_list_elem *elem = &dirs->elems[i];
+      if (save_files_path_equal(elem->userdata ? (const char*)elem->userdata
+                  : elem->data, key))
+         return true;
+   }
+   if (!save_files_path_equal(dir, key) && !(owned = strdup(key)))
+      return false;
+   attr.i = 0;
+   if (!string_list_append(dirs, dir, attr))
+   {
+      free(owned);
+      return false;
+   }
+   dirs->elems[dirs->size - 1].userdata = owned;
+   return true;
+}
+
+static bool save_find_foreign_dir_name(const char *name)
+{
+   return name && *name && *name != '.' && !save_backups_name_reserved(name);
+}
+
+/* Read one entry (or open one of the two non-recursive walks). */
+static bool save_find_foreign_dirs(struct save_foreign_find *st,
+      const struct save_foreign_find_item *item)
+{
+   const char *root = st->in->save_root;
+   if (!st->listing)
+   {
+      if (st->scan == 0)
+         strlcpy(st->scratch, root, PATH_MAX_LENGTH);
+      else if (     st->scan != 1
+                 || !save_find_foreign_dir_name(item->foreign_content_dir_name)
+                 || fill_pathname_join(st->scratch, root,
+                    item->foreign_content_dir_name, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+      {
+         st->phase = SAVE_FOREIGN_PROBE;
+         if (item->foreign_dir)
+         {
+            strlcpy(st->path, item->foreign_dir, PATH_MAX_LENGTH);
+            return save_find_foreign_dir_add(st->dirs, st->path);
+         }
+         return true;
+      }
+      st->scan++;
+      if (!save_find_foreign_dir_add(st->dirs, st->scratch))
+         return false;
+      st->listing = retro_opendir(st->scratch);
+      if (!st->listing && path_is_directory(st->scratch))
+         return false;
+   }
+   else if (retro_readdir(st->listing))
+   {
+      const char *name = retro_dirent_get_name(st->listing);
+      if (     save_find_foreign_dir_name(name)
+            && retro_dirent_is_dir(st->listing, st->scratch)
+            && fill_pathname_join(st->path, st->scratch, name, PATH_MAX_LENGTH)
+                  < PATH_MAX_LENGTH)
+         return save_find_foreign_dir_add(st->dirs, st->path);
+   }
+   else
+   {
+      bool error = retro_dirent_error(st->listing);
+      retro_closedir(st->listing);
+      st->listing = NULL;
+      return !error;
+   }
+   return true;
+}
+
+static bool save_find_foreign_probe(struct save_foreign_find *st,
+      struct save_foreign_result *r, const struct save_foreign_find_item *item,
+      const char *dir)
+{
+   unsigned c;
+   size_t len = fill_pathname_join(st->path, dir, item->stem, PATH_MAX_LENGTH);
+   if (len >= PATH_MAX_LENGTH - 1)
+      return true;
+   st->path[len++] = '.';
+   if (strlcpy(st->path + len, item->ext, PATH_MAX_LENGTH - len)
+         >= PATH_MAX_LENGTH - len)
+      return true;
+   for (c = 0; c < SAVE_FIND_CASES; c++)
+   {
+      int64_t size, mtime = 0;
+      struct save_foreign_candidate *candidate;
+      if (c)
+      {
+         string_to_upper(st->path + len);
+         if (string_is_equal(st->path + len, item->ext))
+            break;
+      }
+      if (     !save_find_foreign_regular(st->path)
+            || (size = path_get_size(st->path)) <= 0)
+         continue;
+      path_get_mtime(st->path, &mtime);
+      if (save_find_declined(&r->canonical, st->path, size, mtime))
+         continue;
+      if (r->num_candidates == r->capacity)
+      {
+         size_t cap = r->capacity ? r->capacity * 2 : 4;
+         if (     cap <= r->capacity
+               || cap > ((size_t)-1) / sizeof(*candidate)
+               || !(candidate = (struct save_foreign_candidate*)realloc(
+                       r->candidates, cap * sizeof(*candidate))))
+            return false;
+         r->candidates = candidate;
+         r->capacity   = cap;
+      }
+      candidate = &r->candidates[r->num_candidates];
+      memset(candidate, 0, sizeof(*candidate));
+      if (!(candidate->path = strdup(st->path)))
+         return false;
+      r->num_candidates++;
+      candidate->stat.size  = size;
+      candidate->stat.mtime = mtime;
+      if (save_files_path_equal(st->path, item->canonical_path)
+            && item->canonical_record)
+         strlcpy(st->scratch, item->canonical_record, PATH_MAX_LENGTH);
+      else if (!save_backups_record_path_in(st->scratch, PATH_MAX_LENGTH,
+                  st->in->save_root, st->path))
+         save_backups_record_path_in(st->scratch, PATH_MAX_LENGTH,
+               item->foreign_dir, st->path);
+      if (*st->scratch)
+      {
+         if (!(candidate->record_path = strdup(st->scratch)))
+            return false;
+         candidate->has_record = save_backups_record_read(st->scratch,
+               &candidate->record);
+      }
+   }
+   return true;
+}
+
+/* One block per visit, independent of whether tasks have a worker. */
+static bool save_find_foreign_hash(struct save_foreign_find *st,
+      struct save_foreign_facts *facts)
+{
+   size_t n;
+   int64_t got;
+   if (!st->rom)
+   {
+#ifdef HAVE_COMPRESSION
+      if (path_contains_compressed_file(facts->content_path))
+      {
+         uint64_t size = 0;
+         facts->crc = file_archive_get_file_crc32_and_size(facts->content_path,
+               &size);
+         facts->has_crc = size > 0;
+         facts->content_size = size <= INT64_MAX ? (int64_t)size : -1;
+         return true;
+      }
+#endif
+      if (!save_find_foreign_regular(facts->content_path))
+         return true;
+      facts->content_size = path_get_size(facts->content_path);
+      if (     facts->content_size <= 0
+            || facts->content_size > SAVE_FOREIGN_ROM_LIMIT)
+         return true;
+      if (!st->hash_buf)
+         st->hash_buf = (uint8_t*)malloc(CONTENT_LEND_STEP);
+      if (     !st->hash_buf
+            || !(st->rom = filestream_open(facts->content_path,
+                    RETRO_VFS_FILE_ACCESS_READ,
+                    RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+         return true;
+      st->remaining = facts->content_size;
+   }
+   n   = (size_t)MIN(st->remaining, CONTENT_LEND_STEP);
+   got = filestream_read(st->rom, st->hash_buf, n);
+   if (got == (int64_t)n)
+   {
+      facts->crc = encoding_crc32(facts->crc, st->hash_buf, n);
+      if ((st->remaining -= got) > 0)
+         return false;
+      /* A growing or shrinking file cannot supply a stable CRC. */
+      facts->has_crc = filestream_get_size(st->rom) == facts->content_size;
+   }
+   filestream_close(st->rom);
+   st->rom = NULL;
+   return true;
+}
+
+/* -1: conflict, 0: unknown, 1: match. */
+static int save_find_foreign_match(const struct save_foreign_result *r,
+      const struct save_foreign_candidate *c)
+{
+   if (!r->facts.has_crc || !c->has_record || !c->record.has_crc)
+      return 0;
+   return r->facts.crc == c->record.crc ? 1 : -1;
+}
+
+static void save_find_foreign_decide(struct save_foreign_find *st,
+      struct save_foreign_result *r, const struct save_foreign_find_item *item)
+{
+   struct save_foreign_candidate *chosen = NULL;
+   size_t i, matches = 0, unknown = 0;
+   for (i = 0; i < r->num_candidates; i++)
+   {
+      struct save_foreign_candidate *c = &r->candidates[i];
+      int match = save_find_foreign_match(r, c);
+      if (match > 0)
+      {
+         chosen = c;
+         matches++;
+      }
+      else if (!match)
+      {
+         if (!matches)
+            chosen = c;
+         unknown++;
+      }
+   }
+   if (     r->num_candidates == 1 && r->canonical.foreign_target
+         && save_files_path_equal(r->canonical.foreign_target, r->candidates[0].path))
+   {
+      chosen = &r->candidates[0];
+      r->facts.preserve_content_record = true;
+   }
+   else if (!(    (matches == 1 && !unknown)
+               || (!matches && unknown == 1 && r->num_candidates == 1)))
+      chosen = NULL;
+   if (chosen)
+   {
+      r->bound                 = chosen->path;
+      r->decision              = SAVE_FOREIGN_BIND_IN_PLACE;
+      r->facts.nonempty_save   = true;
+      r->facts.previous_record = chosen->has_record ? &chosen->record : NULL;
+   }
+   else if (!r->num_candidates)
+   {
+      r->bound                 = item->canonical_path;
+      r->decision              = SAVE_FOREIGN_BIND_NEW;
+      r->facts.nonempty_save   = path_get_size(r->bound) > 0;
+      r->facts.previous_record = r->has_canonical ? &r->canonical : NULL;
+   }
+   else
+      r->decision = SAVE_FOREIGN_OFFER_AMBIGUOUS;
+   if (r->bound && !save_find_foreign_legacy(&r->legacy, r->bound,
+            item->legacy_exts, item->num_legacy_exts, st->path))
+      r->decision = SAVE_FOREIGN_UNRESOLVABLE;
+}
+
+/* One incremental step; false ends this item's search. */
+static bool save_find_foreign_step(struct save_foreign_find *st)
+{
+   struct save_foreign_result *r = &st->results[st->item];
+   const struct save_foreign_find_item *item = &st->in->items[st->item];
+   switch (st->phase)
+   {
+      case SAVE_FOREIGN_READ:
+         r->has_canonical = item->canonical_record
+            && save_backups_record_read(item->canonical_record, &r->canonical);
+         if (!st->in->save_root)
+         {
+            if (     !item->foreign_dir
+                  || !(st->listing = retro_opendir(item->foreign_dir)))
+               return false;
+            retro_closedir(st->listing);
+            st->listing = NULL;
+         }
+         if (!(st->dirs = string_list_new()))
+            return false;
+         if (!st->in->save_root)
+         {
+            strlcpy(st->path, item->foreign_dir, PATH_MAX_LENGTH);
+            if (!save_find_foreign_dir_add(st->dirs, st->path))
+               return false;
+         }
+         st->phase = st->in->save_root ? SAVE_FOREIGN_DIRS : SAVE_FOREIGN_PROBE;
+         r->facts.content_path = item->foreign_rom;
+         r->facts.content_size = -1;
+         return true;
+      case SAVE_FOREIGN_DIRS:
+         return save_find_foreign_dirs(st, item);
+      case SAVE_FOREIGN_PROBE:
+         if (st->dir < st->dirs->size)
+            return save_find_foreign_probe(st, r, item,
+                  st->dirs->elems[st->dir++].data);
+         st->phase = SAVE_FOREIGN_HASH;
+         return true;
+      case SAVE_FOREIGN_HASH:
+         if (save_find_foreign_hash(st, &r->facts))
+            st->phase = SAVE_FOREIGN_DECIDE;
+         return true;
+      case SAVE_FOREIGN_DECIDE:
+         save_find_foreign_decide(st, r, item);
+         return false;
+   }
+   return false;
+}
+
+static void save_find_foreign_handler(retro_task_t *task)
+{
+   struct save_foreign_find *st = (struct save_foreign_find*)task->state;
+   nbio_budget_t budget;
+   task_nbio_slice_open(&budget);
+   do
+   {
+      if (save_find_foreign_cancelled(task, st->foreign_gen))
+         break;
+      if (!save_find_foreign_step(st))
+      {
+         string_list_free(st->dirs);
+         st->dirs = NULL;
+         if (st->listing)
+         {
+            retro_closedir(st->listing);
+            st->listing = NULL;
+         }
+         st->dir   = 0;
+         st->scan  = 0;
+         st->phase = SAVE_FOREIGN_READ;
+         if (++st->item == st->in->num_items)
+            break;
+      }
+      /* Hash at most one block per tick. */
+      if (st->rom)
+      {
+         task_nbio_slice_close(&budget);
+         return;
+      }
+   } while (task_nbio_slice_within_budget(&budget, 0, 0));
+   task_nbio_slice_close(&budget);
+   if (     st->item == st->in->num_items
+         || save_find_foreign_cancelled(task, st->foreign_gen))
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
+      struct save_foreign_result *r, unsigned gen)
+{
+   size_t i, first = save_find_list.num;
+   bool viable = false;
+   struct save_find_foreign_offer *offer;
+   if (     !save_find_rows_reserve(r->num_candidates, true)
+         || !(offer = (struct save_find_foreign_offer*)calloc(1, sizeof(*offer))))
+      return false;
+   for (i = 0; i < r->num_candidates; i++)
+      if (save_find_foreign_match(r, &r->candidates[i]) >= 0)
+         viable = true;
+   retro_atomic_int_init(&offer->refs, 1);
+   for (i = 0; i < r->num_candidates; i++)
+   {
+      struct save_foreign_candidate *c = &r->candidates[i];
+      struct save_found *row = &save_find_list.found[save_find_list.num];
+      int match = save_find_foreign_match(r, c);
+      if (viable && match < 0)
+         continue;
+      memset(row, 0, sizeof(*row));
+      if (!(row->expected = strdup(item->canonical_path)))
+         break;
+      row->path = c->path;
+      c->path   = NULL;
+      row->core = c->record.core_name;
+      c->record.core_name = NULL;
+      row->flags = SAVE_FOUND_FOREIGN | (match > 0 ? SAVE_FOUND_LIKELY : 0);
+      row->size  = c->stat.size;
+      row->mtime = c->stat.mtime;
+      save_find_time(row->time, row->mtime);
+      save_find_foreign_meta[save_find_list.num].offer = offer;
+      save_find_foreign_meta[save_find_list.num].record_path = c->record_path;
+      c->record_path = NULL;
+      save_find_foreign_meta[save_find_list.num++].crc_conflict = match < 0;
+      retro_atomic_fetch_add_int(&offer->refs, 1);
+      offer->num_rows++;
+   }
+   if (i != r->num_candidates)
+      while (save_find_list.num > first)
+         save_find_row_drop(--save_find_list.num);
+   else
+   {
+      offer->item_id         = item->item_id;
+      offer->foreign_rom     = item->foreign_rom;
+      offer->legacy_exts     = item->legacy_exts;
+      offer->num_legacy_exts = item->num_legacy_exts;
+      offer->foreign_size    = r->facts.content_size;
+      offer->foreign_crc     = r->facts.crc;
+      offer->foreign_has_crc = r->facts.has_crc;
+      item->item_id          = NULL;
+      item->foreign_rom      = NULL;
+      item->legacy_exts      = NULL;
+      save_find_list.gen     = gen;
+   }
+   save_find_foreign_offer_free(offer);
+   return save_find_list.num > first;
+}
+
+static void save_find_foreign_callback(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   size_t i;
+   bool offered = false;
+   struct save_foreign_find *st = (struct save_foreign_find*)task->state;
+   struct save_foreign_find_input *in = st->in;
+   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   (void)task_data; (void)user_data; (void)error;
+   if (save_find_foreign_stale(st->foreign_gen))
+      return; /* The hold now belongs to another request (or no one). */
+   if (save_find_foreign_current(in->gen, in->registrations))
+      for (i = 0; set && i < in->num_items; i++)
+      {
+         struct save_foreign_find_item *item = &in->items[i];
+         struct save_foreign_result *r = &st->results[i];
+         unsigned idx = item->item_idx;
+         if (     idx >= set->num_items || !set->items[idx].foreign_pending
+               || !string_is_equal(item->item_id, set->items[idx].item.id))
+            continue;
+         if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+         {
+            switch (r->decision)
+            {
+               case SAVE_FOREIGN_BIND_NEW:
+               case SAVE_FOREIGN_BIND_IN_PLACE:
+                  if (save_items_bind_foreign(idx, r->bound,
+                           (const char *const*)r->legacy,
+                           (unsigned)item->num_legacy_exts))
+                     event_save_items_foreign_bound(idx, &r->facts);
+                  break;
+               case SAVE_FOREIGN_OFFER_AMBIGUOUS:
+                  if (save_find_foreign_offer_rows(item, r, in->gen))
+                  {
+                     save_items_mark_foreign_ambiguous(idx);
+                     offered = true;
+                  }
+                  break;
+               case SAVE_FOREIGN_UNRESOLVABLE:
+                  break;
+            }
+         }
+         save_items_clear_foreign_pending(idx);
+      }
+   save_find_foreign_meta_trim();
+   if (offered)
+   {
+      const char *msg = msg_hash_to_str(MSG_SAVES_FOUND_ELSEWHERE);
+      save_find_recount();
+      save_find_menu_refresh();
+      RARCH_LOG("[SRAM] %s\n", msg);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN);
+}
+
+void save_find_foreign_input_free(struct save_foreign_find_input *in)
+{
+   size_t i;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_items; i++)
+   {
+      struct save_foreign_find_item *item = &in->items[i];
+      free(item->item_id);
+      free(item->foreign_rom);
+      free(item->stem);
+      free(item->ext);
+      free(item->canonical_path);
+      free(item->canonical_record);
+      free(item->foreign_content_dir_name);
+      free(item->foreign_dir);
+      save_find_foreign_strings_free(item->legacy_exts, item->num_legacy_exts);
+   }
+   free(in->items);
+   free(in->save_root);
+   free(in);
+}
+
+static void save_find_foreign_free(struct save_foreign_find *st)
+{
+   size_t i, j;
+   for (i = 0; st->results && i < st->in->num_items; i++)
+   {
+      struct save_foreign_result *r = &st->results[i];
+      for (j = 0; j < r->num_candidates; j++)
+      {
+         free(r->candidates[j].path);
+         free(r->candidates[j].record_path);
+         save_backups_record_free(&r->candidates[j].record);
+      }
+      free(r->candidates);
+      save_backups_record_free(&r->canonical);
+      save_find_foreign_strings_free(r->legacy, st->in->items[i].num_legacy_exts);
+   }
+   if (st->rom)
+      filestream_close(st->rom);
+   if (st->listing)
+      retro_closedir(st->listing);
+   string_list_free(st->dirs);
+   free(st->results);
+   free(st->path);
+   free(st->scratch);
+   free(st->hash_buf);
+   save_find_foreign_input_free(st->in);
+   free(st);
+}
+
+static void save_find_foreign_cleanup(retro_task_t *task)
+{
+   save_find_foreign_free((struct save_foreign_find*)task->state);
+}
+
+bool task_push_save_foreign_find(struct save_foreign_find_input *in)
+{
+   retro_task_t *task;
+   struct save_foreign_find *st;
+   if (     !in || !in->num_items
+         || (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_FOREIGN)
+         || !(st = (struct save_foreign_find*)calloc(1, sizeof(*st))))
+   {
+      save_find_foreign_input_free(in);
+      return false;
+   }
+   st->in = in;
+   if (     !(st->results = (struct save_foreign_result*)calloc(in->num_items,
+               sizeof(*st->results)))
+         || !(st->path = (char*)malloc(PATH_MAX_LENGTH))
+         || !(st->scratch = (char*)malloc(PATH_MAX_LENGTH))
+         || !(task = task_init()))
+   {
+      save_find_foreign_free(st);
+      return false;
+   }
+   st->foreign_gen = retro_atomic_load_acquire_int(&save_find_foreign_gen);
+   task->handler   = save_find_foreign_handler;
+   task->callback  = save_find_foreign_callback;
+   task->cleanup   = save_find_foreign_cleanup;
+   task->state     = st;
+   task->flags    |= RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(task))
+   {
+      save_find_foreign_free(st);
+      free(task);
+      return false;
+   }
+   if (in->initial_load)
+      runloop_save_load_hold(SAVE_LOAD_HOLD_FOREIGN);
+   else
+      runloop_save_load_hold_only(SAVE_LOAD_HOLD_FOREIGN);
+   return true;
+}
+
+/* Foreign choices take precedence over a copy/listing of the same file. */
+static size_t save_find_foreign_row(const char *path)
+{
+   size_t i;
+   for (i = 0; save_find_foreign_meta && i < save_find_list.num; i++)
+      if (     save_find_foreign_meta[i].offer
+            && save_files_path_equal(save_find_list.found[i].path, path))
+         break;
+   return save_find_foreign_meta ? i : save_find_list.num;
+}
+
 bool save_find_row_of(const char *path, char *expected, size_t len,
       unsigned *flags)
 {
-   size_t i;
+   size_t i = save_find_foreign_row(path);
+   if (i < save_find_list.num)
+   {
+      strlcpy(expected, save_find_list.found[i].expected, len);
+      *flags = save_find_list.found[i].flags;
+      return true;
+   }
    for (i = 0; i < save_find_listed_rows.num; i++)
       if (save_files_path_equal(save_find_listed_rows.rows[i].path, path))
       {
@@ -2174,6 +3080,387 @@ void save_find_use_select(const char *path)
    save_find_use_path = path ? strdup(path) : NULL;
 }
 
+static void save_find_use_notice(const char *why, const char *chosen,
+      const char *expected, const char *moved);
+
+static bool save_find_foreign_merge(struct save_record *r,
+      struct save_foreign_edit *edit)
+{
+   size_t i, j, n = r->num_declined + edit->num_declined;
+   struct save_record_declined *all = NULL;
+   if (     n < r->num_declined || n > ((size_t)-1) / sizeof(*all)
+         || (   n && !(all = (struct save_record_declined*)realloc(
+                         r->declined, n * sizeof(*all)))))
+      return false;
+   if (n)
+      r->declined = all;
+   for (i = 0; i < edit->num_declined; i++)
+   {
+      struct save_record_declined *d = &edit->declined[i];
+      for (j = 0; j < r->num_declined; j++)
+         if (save_files_path_equal(r->declined[j].path, d->path))
+            break;
+      if (j < r->num_declined)
+         free(r->declined[j].path);
+      else
+         r->num_declined++;
+      r->declined[j] = *d;
+      d->path = NULL;
+   }
+   if (edit->chosen)
+   {
+      for (i = j = 0; i < r->num_declined; i++)
+         if (save_files_path_equal(r->declined[i].path, edit->chosen))
+            free(r->declined[i].path);
+         else
+            r->declined[j++] = r->declined[i];
+      r->num_declined = j;
+   }
+   free(r->foreign_target);
+   r->foreign_target = edit->chosen ? strdup(edit->chosen) : NULL;
+   return !edit->chosen || r->foreign_target;
+}
+
+static const char *save_find_foreign_edit_disk(retro_task_t *task,
+      struct save_foreign_action *action, struct save_foreign_edit *edit)
+{
+   struct save_record control;
+   const char *error = NULL;
+   bool canonical = !edit->chosen
+      || save_files_path_equal(edit->chosen, edit->canonical);
+   if (edit->chosen)
+   {
+      RFILE *file;
+      char byte;
+      bool readable;
+      if (     !save_find_foreign_regular(edit->chosen)
+            || !(file = filestream_open(edit->chosen, RETRO_VFS_FILE_ACCESS_READ,
+                        RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+         return "the chosen save could not be read";
+      edit->facts.nonempty_save = filestream_get_size(file) > 0;
+      readable = edit->facts.nonempty_save && filestream_read(file, &byte, 1) == 1;
+      if (filestream_close(file) || !readable)
+         return "the chosen save is empty or unreadable";
+      if (!save_find_foreign_legacy(&edit->legacy, edit->chosen,
+               edit->offer->legacy_exts, edit->offer->num_legacy_exts,
+               action->buf))
+         return "out of memory";
+      if (     !canonical && edit->chosen_record
+            && save_backups_record_read(edit->chosen_record, &edit->record))
+         edit->facts.previous_record = &edit->record;
+   }
+   if (!save_backups_record_read(edit->canonical_record, &control))
+   {
+      if (path_is_valid(edit->canonical_record))
+         return "the foreign save record could not be read";
+      control.content_size  = -1;
+      control.type_size     = -1;
+      control.type_cut_size = -1;
+   }
+   if (     (!control.save && !(control.save = strdup(edit->canonical)))
+         || !save_find_foreign_merge(&control, edit))
+      error = "out of memory";
+   else if (save_find_foreign_cancelled(task, action->foreign_gen))
+      error = "the save session changed";
+   else if (     !edit->chosen && path_is_valid(edit->canonical)
+              && (   !save_find_foreign_regular(edit->canonical)
+                  || save_backups_move_to(edit->backup_dir, edit->canonical,
+                         action->core, SAVE_BACKUP_REPLACED, NULL)
+                        != SAVE_BACKUP_MADE))
+      error = "the existing save could not be backed up";
+   /* Once the old image has moved, finish the record write even if the
+    * content closed. A following load waits for this disk edit. */
+   else if (!save_backups_record_write(edit->canonical_record, &control, NULL, true))
+      error = "the foreign save record could not be written";
+   else if (canonical)
+   {
+      edit->record = control;
+      edit->facts.previous_record = &edit->record;
+      memset(&control, 0, sizeof(control));
+   }
+   if (     !error && edit->chosen && edit->facts.has_crc
+         && edit->facts.previous_record && edit->record.has_crc
+         && edit->facts.crc != edit->record.crc)
+      edit->facts.preserve_content_record = true;
+   save_backups_record_free(&control);
+   return error;
+}
+
+static void save_find_foreign_action_handler(retro_task_t *task)
+{
+   struct save_foreign_action *action = (struct save_foreign_action*)task->state;
+   nbio_budget_t budget;
+   task_nbio_slice_open(&budget);
+   do
+   {
+      struct save_foreign_edit *edit;
+      if (save_find_foreign_cancelled(task, action->foreign_gen))
+         break;
+      edit = &action->edits[action->next++];
+      edit->error = save_find_foreign_edit_disk(task, action, edit);
+      edit->ok    = !edit->error;
+   } while (action->next < action->num_edits
+         && task_nbio_slice_within_budget(&budget, 0, 0));
+   task_nbio_slice_close(&budget);
+   if (     action->next == action->num_edits
+         || save_find_foreign_cancelled(task, action->foreign_gen))
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void save_find_foreign_action_callback(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   size_t i;
+   struct save_foreign_action *action = (struct save_foreign_action*)task->state;
+   (void)task_data; (void)user_data; (void)error;
+   save_find_foreign_action_out = false;
+   /* No host replacement can overlap this action. */
+   runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
+   if (save_find_foreign_stale(action->foreign_gen))
+      return;
+   runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN);
+   if (     !save_find_foreign_current(action->gen, action->registrations)
+         || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      return;
+   for (i = 0; i < action->num_edits; i++)
+   {
+      struct save_foreign_edit *edit = &action->edits[i];
+      unsigned idx = save_find_foreign_item(edit->offer, edit->canonical);
+      if (!edit->ok)
+         save_find_use_notice(edit->error, edit->chosen, edit->canonical, NULL);
+      else if (idx != SAVE_ITEMS_NONE)
+      {
+         const save_item_t *it = &save_items_state_get_ptr()->current->items[idx];
+         if (save_items_bind_foreign(idx,
+                  edit->chosen ? edit->chosen : edit->canonical,
+                  (const char *const*)edit->legacy,
+                  edit->chosen ? (unsigned)edit->offer->num_legacy_exts : 0))
+         {
+            event_save_items_foreign_bound(idx, &edit->facts);
+            if (edit->chosen && (it->item.flags & RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET))
+               runloop_save_foreign_reset_arm();
+            else if (!edit->chosen)
+            {
+               size_t row;
+               /* A shared canonical path has one writer. Use the
+                * binding check to report the losing items. */
+               for (row = 0; row < save_find_list.num; row++)
+               {
+                  const struct save_find_foreign_offer *offer =
+                        save_find_foreign_meta[row].offer;
+                  if (     offer && offer != edit->offer
+                        && save_files_path_equal(save_find_list.found[row].expected,
+                              edit->canonical))
+                  {
+                     unsigned other = save_find_foreign_item(offer, edit->canonical);
+                     if (other != SAVE_ITEMS_NONE)
+                        save_items_bind_foreign(other, edit->canonical, NULL, 0);
+                  }
+               }
+            }
+         }
+         else
+            save_find_use_notice("the foreign save could not be bound",
+                  edit->chosen, edit->canonical, NULL);
+      }
+   }
+   save_find_foreign_prune();
+}
+
+static void save_find_foreign_edit_free(struct save_foreign_edit *edit)
+{
+   size_t i;
+   for (i = 0; i < edit->num_declined; i++)
+      free(edit->declined[i].path);
+   free(edit->declined);
+   free(edit->canonical);
+   free(edit->canonical_record);
+   free(edit->backup_dir);
+   free(edit->chosen);
+   free(edit->chosen_record);
+   save_backups_record_free(&edit->record);
+   if (edit->offer)
+   {
+      save_find_foreign_strings_free(edit->legacy, edit->offer->num_legacy_exts);
+      save_find_foreign_offer_free(edit->offer);
+   }
+   memset(edit, 0, sizeof(*edit));
+}
+
+static void save_find_foreign_action_free(struct save_foreign_action *action)
+{
+   size_t i;
+   for (i = 0; i < action->num_edits; i++)
+      save_find_foreign_edit_free(&action->edits[i]);
+   free(action->edits);
+   free(action->core);
+   free(action->buf);
+   free(action);
+}
+
+static void save_find_foreign_action_cleanup(retro_task_t *task)
+{
+   save_find_foreign_action_free((struct save_foreign_action*)task->state);
+}
+
+static const char *save_find_foreign_edit_snapshot(struct save_foreign_action *action,
+      struct save_foreign_edit *edit, size_t row, bool fresh)
+{
+   size_t i;
+   const struct save_found *selected = &save_find_list.found[row];
+   const struct save_find_foreign_meta *meta = &save_find_foreign_meta[row];
+   struct save_find_foreign_offer *offer = meta->offer;
+   const char *canonical = selected->expected;
+   unsigned idx = save_find_foreign_item(offer, canonical);
+   size_t declines = 0;
+   if (     idx == SAVE_ITEMS_NONE
+         || content_savefile_is_live(canonical)
+         || !save_items_can_bind_foreign(idx, canonical)
+         || (   !fresh && !save_files_path_equal(canonical, selected->path)
+             && (   content_savefile_is_live(selected->path)
+                 || !save_items_can_bind_foreign(idx, selected->path))))
+      return "the path is already owned or no longer available";
+   if (!autosave_quiet(canonical))
+      return "a save writer is still active";
+   if (!save_backups_record_path(action->buf, PATH_MAX_LENGTH, canonical))
+      return "the foreign save record has no path";
+   for (i = 0; fresh && i < save_find_list.num; i++)
+      if (     save_find_foreign_meta[i].offer
+            && save_files_path_equal(save_find_list.found[i].expected, canonical))
+         declines++;
+   if (!fresh)
+      declines = offer->num_rows - 1;
+   if (     !(edit->canonical = strdup(canonical))
+         || !(edit->canonical_record = strdup(action->buf))
+         || (declines && !(edit->declined = (struct save_record_declined*)calloc(
+                  declines, sizeof(*edit->declined)))))
+      return "out of memory";
+   if (fresh)
+   {
+      if (!save_backups_dir(action->buf, PATH_MAX_LENGTH, canonical))
+         return "the existing save has no backup folder";
+      if (!(edit->backup_dir = strdup(action->buf)))
+         return "out of memory";
+   }
+   else if (     !(edit->chosen = strdup(selected->path))
+              || (meta->record_path && !(edit->chosen_record = strdup(meta->record_path))))
+      return "out of memory";
+   for (i = 0; i < save_find_list.num; i++)
+      if (     save_find_foreign_meta[i].offer
+            && (fresh ? save_files_path_equal(save_find_list.found[i].expected, canonical)
+                     : (save_find_foreign_meta[i].offer == offer && i != row)))
+      {
+         const struct save_found *other = &save_find_list.found[i];
+         struct save_record_declined *d = &edit->declined[edit->num_declined++];
+         if (!(d->path = strdup(other->path)))
+            return "out of memory";
+         d->size  = other->size;
+         d->mtime = other->mtime;
+      }
+   retro_atomic_fetch_add_int(&offer->refs, 1);
+   edit->offer = offer;
+   edit->facts.content_path = offer->foreign_rom;
+   edit->facts.content_size = offer->foreign_size;
+   edit->facts.crc          = offer->foreign_crc;
+   edit->facts.has_crc      = offer->foreign_has_crc;
+   edit->facts.preserve_content_record = !fresh && meta->crc_conflict;
+   return NULL;
+}
+
+static bool save_find_foreign_action_push(size_t row, bool fresh)
+{
+   size_t i, j;
+   retro_task_t *task;
+   const char *error = "out of memory";
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   struct save_foreign_action *action =
+         (struct save_foreign_action*)calloc(1, sizeof(*action));
+   if (!action)
+      goto failed;
+   if (     !(action->buf = (char*)malloc(PATH_MAX_LENGTH))
+         || !(action->core = strdup(runloop_st->system.info.library_name))
+         || !(action->edits = (struct save_foreign_edit*)calloc(
+                  fresh ? save_find_list.num : 1, sizeof(*action->edits))))
+      goto failed;
+   for (i = row; i < (fresh ? save_find_list.num : row + 1); i++)
+   {
+      const struct save_found *selected = &save_find_list.found[i];
+      const struct save_find_foreign_offer *offer = save_find_foreign_meta[i].offer;
+      struct save_foreign_edit *edit = &action->edits[action->num_edits];
+      if (!offer)
+         continue;
+      if (fresh)
+      {
+         for (j = row; j < i; j++)
+            if (save_find_foreign_meta[j].offer == offer)
+               break;
+         if (j != i)
+            continue;
+         for (j = 0; j < action->num_edits; j++)
+            if (save_files_path_equal(action->edits[j].canonical, selected->expected))
+               break;
+         if (j != action->num_edits)
+            continue;
+      }
+      error = save_find_foreign_edit_snapshot(action, edit, i, fresh);
+      if (!error)
+         action->num_edits++;
+      else
+      {
+         save_find_use_notice(error, fresh ? NULL : selected->path,
+               selected->expected, NULL);
+         save_find_foreign_edit_free(edit);
+      }
+   }
+   if (!action->num_edits)
+   {
+      save_find_foreign_action_free(action);
+      return false;
+   }
+   error = "could not queue the foreign save task";
+   if (!(task = task_init()))
+      goto failed;
+   action->gen           = runloop_st->save_load_gen;
+   action->registrations = save_items_state_get_ptr()->registrations;
+   action->foreign_gen   = retro_atomic_load_acquire_int(&save_find_foreign_gen);
+   task->handler         = save_find_foreign_action_handler;
+   task->callback        = save_find_foreign_action_callback;
+   task->cleanup         = save_find_foreign_action_cleanup;
+   task->state           = action;
+   task->flags          |= RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(task))
+   {
+      free(task);
+      goto failed;
+   }
+   save_find_foreign_action_out = true;
+   runloop_save_load_hold_only(SAVE_LOAD_HOLD_FOREIGN);
+   return true;
+
+failed:
+   if (action)
+      save_find_foreign_action_free(action);
+   save_find_use_notice(error, NULL, save_find_list.found[row].expected, NULL);
+   return false;
+}
+
+static bool save_find_use_busy(void)
+{
+   bool busy = false;
+#ifdef HAVE_NETWORKING
+   busy = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
+#endif
+#ifdef HAVE_BSV_MOVIE
+   busy = busy || (input_state_get_ptr()->bsv_movie_state.flags
+         & (  BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK
+            | BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK)) != 0;
+#endif
+#ifdef HAVE_CLOUDSYNC
+   busy = busy || task_cloud_sync_in_progress();
+#endif
+   return busy;
+}
+
 bool save_find_start_fresh(void)
 {
    size_t i, j, n;
@@ -2190,12 +3477,27 @@ bool save_find_start_fresh(void)
       free(d);
       return false;
    }
+   if (     save_find_foreign_meta && !runloop_state_get_ptr()->save_load_hold
+         && !save_find_use_due && !save_find_use_running()
+         && !save_find_use_busy() && !runloop_save_files_off()
+         && !(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED)
+         && !save_items_state_get_ptr()->read_only
+#ifdef HAVE_CHEEVOS
+         && !rcheevos_hardcore_active()
+#endif
+      )
+      for (i = 0; i < num; i++)
+         if (rows[i].flags & SAVE_FOUND_FOREIGN)
+         {
+            stored = save_find_foreign_action_push(i, true);
+            break;
+         }
    for (i = 0; i < num; i++)
    {
-      if (done[i] || (rows[i].flags & SAVE_FOUND_COPIED))
+      if (done[i] || (rows[i].flags & (SAVE_FOUND_COPIED | SAVE_FOUND_FOREIGN)))
          continue;
       for (n = 0, j = i; j < num; j++)
-         if (     !(rows[j].flags & SAVE_FOUND_COPIED)
+         if (     !(rows[j].flags & (SAVE_FOUND_COPIED | SAVE_FOUND_FOREIGN))
                && save_files_path_equal(rows[j].expected, rows[i].expected))
          {
             d[n].path  = rows[j].path;
@@ -2222,14 +3524,13 @@ bool save_find_start_fresh(void)
       {
          RARCH_LOG("[SRAM] Declined \"%s\" for \"%s\".\n", rows[i].path,
                rows[i].expected);
-         free(rows[i].path);
-         free(rows[i].expected);
-         free(rows[i].core);
+         save_find_row_drop(i);
       }
       else
-         rows[j++] = rows[i];
+         save_find_row_keep(j++, i);
    }
    save_find_list.num = j;
+   save_find_foreign_meta_trim();
    save_find_recount();
    free(d);
    free(done);
@@ -2320,7 +3621,6 @@ bool save_find_use(void)
 {
    unsigned flags              = 0;
    const char *why             = NULL;
-   bool busy                   = false;
    bool relaunch               = false;
    char *path                  = save_find_use_path;
    char *expected              = (char*)malloc(PATH_MAX_LENGTH);
@@ -2339,17 +3639,6 @@ bool save_find_use(void)
       return false;
    }
 #endif
-#ifdef HAVE_NETWORKING
-   busy = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL);
-#endif
-#ifdef HAVE_BSV_MOVIE
-   busy = busy || (input_state_get_ptr()->bsv_movie_state.flags
-         & (  BSV_FLAG_MOVIE_START_RECORDING | BSV_FLAG_MOVIE_START_PLAYBACK
-            | BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK)) != 0;
-#endif
-#ifdef HAVE_CLOUDSYNC
-   busy = busy || task_cloud_sync_in_progress();
-#endif
    relaunch = save_find_use_relaunches();
    if (expected)
       expected[0] = '\0';
@@ -2359,13 +3648,21 @@ bool save_find_use(void)
    else if (flags & SAVE_FOUND_STATE)
       why = "a state";
    else if (runloop_st->save_load_hold || save_find_use_due
-         || save_find_use_out)
+         || save_find_use_running())
       why = "its saves are held";
-   else if (busy)
+   else if (save_find_use_busy())
       why = "netplay, a replay or a cloud sync";
    else if (     runloop_save_files_off()
-              || (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
+              || (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED)
+              || ((flags & SAVE_FOUND_FOREIGN) && save_items_state_get_ptr()->read_only))
       why = "saves are off";
+   else if (flags & SAVE_FOUND_FOREIGN)
+   {
+      bool pushed = save_find_foreign_action_push(save_find_foreign_row(path), false);
+      free(expected);
+      free(path);
+      return pushed;
+   }
    else if (!relaunch)
       why = "no relaunch";
    else if (   !(u = (struct save_find_use*)calloc(1, sizeof(*u)))
@@ -2629,7 +3926,7 @@ void save_find_use_check(void)
 
 bool save_find_use_running(void)
 {
-   return save_find_use_out;
+   return save_find_use_out || save_find_foreign_action_out;
 }
 
 bool save_find_use_reload(void)

@@ -9875,7 +9875,8 @@ bool event_save_find_files(struct save_find_input *in)
       uint32_t crc;
       const save_item_t *it    = &set->items[i];
       struct save_find_file *f = &in->files[n];
-      if (     !it->path || !save_items_frontend_owned(it)
+      if (     it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+            || !it->path || !save_items_frontend_owned(it)
             || !save_files_find_set(f, it->path, name, rec))
          continue;
       n++;

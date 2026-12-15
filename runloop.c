@@ -484,6 +484,7 @@ static bool runloop_netplay_saves_off = false;
  * (runloop_path_set_redirect), and whether that turned saves off. */
 static enum runloop_save_root runloop_save_roots[2];
 static bool runloop_save_folder_off = false;
+static bool runloop_savefile_dir_exists;
 /* Seed the recovery CRC at the next frame */
 static bool runloop_save_folder_seed = false;
 /* The main config file's folder, as last loaded */
@@ -2393,6 +2394,20 @@ static const char *runloop_system_dir(settings_t *settings)
    return dir_get_ptr(RARCH_DIR_SYSTEM);
 }
 
+static bool runloop_save_find_off(runloop_state_t *runloop_st);
+static bool runloop_save_foreign_find_start(runloop_state_t *runloop_st);
+#ifdef HAVE_NETWORKING
+static bool runloop_netplay_client(void);
+#endif
+
+static const char *runloop_save_foreign_root(void)
+{
+   const char *root = dir_get_ptr(RARCH_DIR_SAVEFILE);
+   return    !config_get_ptr()->bools.savefiles_in_content_dir
+          && !string_is_empty(root)
+          && runloop_save_roots[0] != RUNLOOP_SAVE_ROOT_NONE ? root : NULL;
+}
+
 /* What a save item's root names, as the core was told it. */
 static void runloop_save_items_paths(runloop_state_t *runloop_st,
       struct save_items_paths *paths)
@@ -2412,8 +2427,20 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->replay              = runloop_st->name.replay;
    paths->disk_index          = runloop_st->system.disk_control.record_enabled
       ? runloop_st->system.disk_control.index_record.file_path : NULL;
-   paths->savefile_dir_is_dir = paths->subsystem
-      && path_is_directory(runloop_st->savefile_dir);
+   paths->savefile_dir_is_dir  = paths->subsystem && runloop_savefile_dir_exists;
+   paths->savefile_root        = runloop_save_foreign_root();
+#ifdef HAVE_NETWORKING
+   paths->foreign_netplay   = runloop_netplay_client();
+   paths->foreign_saves_off = runloop_netplay_saves_off;
+#endif
+   paths->foreign_saves_off |= runloop_save_folder_off;
+   paths->foreign_no_lookup  = !paths->foreign_netplay
+      && (runloop_save_find_off(runloop_st)
+#ifdef HAVE_BSV_MOVIE
+         || (input_state_get_ptr()->bsv_movie_state.flags
+               & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
+#endif
+         );
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;
@@ -2422,6 +2449,27 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
       mem.size              = 0;
       paths->legacy_live[i] = core_get_memory(&mem) && mem.data && mem.size;
    }
+}
+
+static void runloop_save_foreign_registered(runloop_state_t *runloop_st)
+{
+   if (runloop_st->save_load_hold & SAVE_LOAD_HOLD_FOREIGN)
+      save_find_foreign_cancel();
+   save_find_foreign_prune();
+   if (runloop_st->save_load_started && save_find_use_running())
+   {
+      /* An invalidated choice can be finishing its disk transaction.
+       * The new set must neither fill nor search those files yet. */
+      runloop_st->save_foreign_find_due = true;
+      runloop_save_load_hold_only(SAVE_LOAD_HOLD_FOREIGN);
+   }
+   else if (runloop_st->save_load_started)
+   {
+      runloop_st->save_foreign_find_due = false;
+      runloop_save_foreign_find_start(runloop_st);
+   }
+   else
+      runloop_st->save_foreign_find_due = save_items_has_foreign_pending();
 }
 
 /* A refused registration, or the left-out item @name; the log has
@@ -4330,7 +4378,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                runloop_save_items_notice(NULL);
             /* A refused set ended the one before. */
             if (save_items_state_get_ptr()->dropped)
+            {
                event_save_items_registered();
+               runloop_save_foreign_registered(runloop_st);
+            }
             save_items_drop_previous();
             return false;
          }
@@ -4339,6 +4390,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          event_save_items_registered();
          save_items_redirect_new(runloop_save_items_redirected, NULL);
          save_items_drop_previous();
+         runloop_save_foreign_registered(runloop_st);
          break;
       }
 
@@ -6099,6 +6151,8 @@ static bool core_unload_game(void)
    {
       bool use_sram = (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
       RARCH_LOG("[Core] Unloading game...\n");
+      save_find_foreign_cancel();
+      runloop_st->save_foreign_reset_due = false;
       save_items_transfer_abort();
       event_save_items_unloading(use_sram, runloop_save_folder_off);
 #ifdef HAVE_THREADS
@@ -6466,6 +6520,8 @@ void runloop_event_deinit_core(void)
    runloop_st->save_load_hold   = 0;
    runloop_st->save_load_rescan = false;
    runloop_st->save_find_due    = false;
+   runloop_st->save_foreign_find_due = false;
+   runloop_st->save_load_started = false;
    content_lend_return(runloop_st->save_find_lend);
    runloop_st->save_find_lend = NULL;
    save_find_clear();
@@ -6481,6 +6537,8 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
 
    if (!sys_info || subsystem_path_empty)
       return false;
+
+   runloop_savefile_dir_exists = path_is_directory(savefile_dir);
 
    /* For subsystems, we know exactly which RAM types are supported. */
    /* We'll handle this error gracefully later. */
@@ -6513,7 +6571,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
                   runloop_st->subsystem_fullpaths->elems[i].data, "",
                   sizeof(savename));
 
-            if (path_is_directory(savefile_dir))
+            if (runloop_savefile_dir_exists)
             {
                /* Use SRAM dir */
                /* Redirect content fullpath to save directory. */
@@ -6740,6 +6798,7 @@ static void runloop_content_saves_ready(runloop_state_t *runloop_st)
    if (rescan && !replay_picked)
       command_event_set_replay_auto_index(settings);
 
+   runloop_st->save_load_started = true;
    if (!event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED))
       RARCH_LOG("[SRAM] %s\n", msg_hash_to_str(MSG_SKIPPING_SRAM_LOAD));
 
@@ -6841,6 +6900,16 @@ void runloop_save_load_hold(uint8_t bit)
    /* A sync may download states or replays; discovery copies neither */
    if (bit & SAVE_LOAD_HOLD_CLOUD_SYNC)
       runloop_state.save_load_rescan = true;
+}
+
+void runloop_save_load_hold_only(uint8_t bit)
+{
+   runloop_state.save_load_hold |= bit;
+}
+
+void runloop_save_foreign_reset_arm(void)
+{
+   runloop_state.save_foreign_reset_due = true;
 }
 
 /* The slots shown while the saves are held, once the content load has
@@ -7258,6 +7327,93 @@ static bool runloop_save_find_off(runloop_state_t *runloop_st)
    return off;
 }
 
+static bool runloop_save_foreign_snapshot(
+      struct save_foreign_find_item *item, const save_item_t *it, char *buf)
+{
+   const char *const *legacy = it->item.legacy_paths;
+   const char *rom           = it->item.game_key + STRLEN_CONST("path:");
+   char *dir                 = buf + PATH_MAX_LENGTH;
+   const char *archive       = path_get_archive_delim(rom);
+   size_t n;
+   if (     !save_items_foreign_stem(it->item.game_key, buf,
+               PATH_MAX_LENGTH, dir, PATH_MAX_LENGTH)
+         || !(item->stem = strdup(buf))
+         || !(item->item_id = strdup(it->item.id))
+         || !(item->foreign_rom = strdup(rom))
+         || !(item->ext = strdup(it->item.path))
+         || !(item->canonical_path = strdup(it->foreign_canonical))
+         || (path_is_absolute(dir) && !(item->foreign_dir = strdup(dir))))
+      return false;
+   if (save_backups_record_path(buf, PATH_MAX_LENGTH, item->canonical_path)
+         && !(item->canonical_record = strdup(buf)))
+      return false;
+   n = archive ? (size_t)(archive - rom) : strlen(rom);
+   if (n >= PATH_MAX_LENGTH)
+      return false;
+   memcpy(buf, rom, n);
+   buf[n] = '\0';
+   fill_pathname_parent_dir_name(dir, buf, PATH_MAX_LENGTH);
+   if (*dir && !(item->foreign_content_dir_name = strdup(dir)))
+      return false;
+   for (n = 0; legacy && legacy[n]; n++)
+      ;
+   if (n && !(item->legacy_exts = (char**)calloc(n, sizeof(char*))))
+      return false;
+   for (; item->num_legacy_exts < n; item->num_legacy_exts++)
+      if (!(item->legacy_exts[item->num_legacy_exts] =
+            strdup(legacy[item->num_legacy_exts])))
+         return false;
+   return true;
+}
+
+static VIDEO_NOINLINE bool runloop_save_foreign_find_start(
+      runloop_state_t *runloop_st)
+{
+   unsigned i;
+   const save_items_state_t *items = save_items_state_get_ptr();
+   const save_items_set_t *set     = items->current;
+   const char *root                = runloop_save_foreign_root();
+   char *buf                      = NULL;
+   struct save_foreign_find_input *in = NULL;
+   if (!set || !save_items_has_foreign_pending())
+      return false;
+   if (     !(in = (struct save_foreign_find_input*)calloc(1, sizeof(*in)))
+         || !(in->items = (struct save_foreign_find_item*)calloc(
+                 set->num_items, sizeof(*in->items)))
+         || (root && !(in->save_root = strdup(root)))
+         || !(buf = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      goto failed;
+   in->gen           = runloop_st->save_load_gen;
+   in->registrations = items->registrations;
+   in->initial_load  = !runloop_st->save_load_started;
+   in->read_only     = items->read_only;
+   in->offer_only    = in->read_only
+      || (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
+   for (i = 0; i < set->num_items; i++)
+   {
+      struct save_foreign_find_item *item;
+      const save_item_t *it = &set->items[i];
+      if (it->left_out || !it->foreign_pending)
+         continue;
+      item = &in->items[in->num_items++];
+      item->item_idx = i;
+      if (!runloop_save_foreign_snapshot(item, it, buf))
+         goto failed;
+   }
+   free(buf);
+   if (task_push_save_foreign_find(in))
+      return true;
+   in  = NULL;
+   buf = NULL;
+failed:
+   free(buf);
+   save_find_foreign_input_free(in);
+   for (i = 0; i < set->num_items; i++)
+      save_items_clear_foreign_pending(i);
+   RARCH_WARN("[SRAM] Could not start foreign save lookup.\n");
+   return false;
+}
+
 /* N, the save file's name, without its player's tag into a new *@rest,
  * and that tag into a new *@tag; false, *@rest NULL, when out of memory */
 static bool runloop_save_find_stem(runloop_state_t *runloop_st,
@@ -7604,6 +7760,9 @@ static bool event_init_content(
    runloop_st->save_load_rescan                 = false;
    runloop_st->save_load_gen++;
    runloop_st->save_find_due                    = false;
+   runloop_st->save_foreign_find_due            = false;
+   runloop_st->save_foreign_reset_due           = false;
+   runloop_st->save_load_started                = false;
    content_lend_return(runloop_st->save_find_lend);
    runloop_st->save_find_lend                   = NULL;
    runloop_st->save_find_has_crc                = false;
@@ -7776,7 +7935,14 @@ static bool event_init_content(
          & (SAVE_LOAD_HOLD_CLOUD_SYNC | SAVE_LOAD_HOLD_USE_JOB))
       runloop_st->save_find_due = true;
    else
+   {
       runloop_save_find_start(runloop_st);
+      if (runloop_st->save_foreign_find_due)
+      {
+         runloop_st->save_foreign_find_due = false;
+         runloop_save_foreign_find_start(runloop_st);
+      }
+   }
 
    if (!runloop_st->save_load_hold)
       runloop_content_saves_ready(runloop_st);
@@ -9540,12 +9706,17 @@ void runloop_msg_queue_push(
 static void runloop_load_deferred_auto_state(void);
 
 /* Fills the save items registered since the last frame start */
-static void runloop_save_items_fill(runloop_state_t *runloop_st)
+static VIDEO_NOINLINE void runloop_save_items_fill(runloop_state_t *runloop_st)
 {
    bool sram_load_disabled =
       (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
    if (!event_save_items_fill(sram_load_disabled))
       return;
+   if (runloop_st->save_foreign_reset_due)
+   {
+      runloop_st->save_foreign_reset_due = false;
+      command_event(CMD_EVENT_RESET, NULL);
+   }
    /* A rollback to a state from before the fill would undo it */
 #ifdef HAVE_RUNAHEAD
    runahead_drop_history();
@@ -13457,13 +13628,25 @@ bool core_run(void)
     * frame nothing holds them, and the core runs from the next one. */
    if (runloop_st->save_load_hold)
    {
-      if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
+      if (     runloop_st->save_load_hold == SAVE_LOAD_HOLD_FOREIGN
+            && runloop_st->save_foreign_find_due && !save_find_use_running())
+      {
+         runloop_st->save_foreign_find_due = false;
+         runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN);
+         runloop_save_foreign_find_start(runloop_st);
+      }
+      else if (runloop_st->save_load_hold == SAVE_LOAD_HOLD_PENDING)
       {
          bool held = false;
          if (runloop_st->save_find_due)
          {
             runloop_st->save_find_due = false;
             held = runloop_save_find_start(runloop_st);
+         }
+         if (runloop_st->save_foreign_find_due)
+         {
+            runloop_st->save_foreign_find_due = false;
+            held |= runloop_save_foreign_find_start(runloop_st);
          }
          if (!held)
             runloop_content_saves_ready(runloop_st);
@@ -14332,10 +14515,12 @@ void runloop_path_set_redirect(settings_t *settings,
       save_items_redirect_session(NULL, false, NULL, NULL);
 #endif
 
+   runloop_savefile_dir_exists = false;
    if (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
    {
       bool savefile_is_dir  = path_is_directory(new_savefile_dir);
       bool savestate_is_dir = path_is_directory(new_savestate_dir);
+      runloop_savefile_dir_exists = savefile_is_dir;
       /* A root that can't be used keeps the names in it, so
        * nothing lands beside the content instead */
       if (runloop_save_roots[0] == RUNLOOP_SAVE_ROOT_NONE)

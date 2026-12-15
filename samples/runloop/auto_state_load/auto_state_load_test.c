@@ -481,6 +481,49 @@ void save_find_input_free(struct save_find_input *in)
 }
 bool task_push_save_find(struct save_find_input *in)
 { save_find_input_free(in); return false; }
+
+save_items_state_t *save_items_state_get_ptr(void)
+{
+   static save_items_state_t items;
+   return &items;
+}
+bool save_items_has_foreign_pending(void) { return false; }
+void save_items_clear_foreign_pending(unsigned idx) { (void)idx; }
+bool save_items_foreign_stem(const char *key, char *stem, size_t stem_len,
+      char *dir, size_t dir_len)
+{ (void)key; (void)stem; (void)stem_len; (void)dir; (void)dir_len; return false; }
+size_t save_backups_record_path(char *s, size_t len, const char *path)
+{ (void)s; (void)len; (void)path; return 0; }
+
+void save_find_foreign_input_free(struct save_foreign_find_input *in)
+{
+   size_t i, j;
+   if (!in)
+      return;
+   for (i = 0; i < in->num_items; i++)
+   {
+      struct save_foreign_find_item *item = &in->items[i];
+      free(item->item_id);
+      free(item->foreign_rom);
+      free(item->stem);
+      free(item->ext);
+      free(item->canonical_path);
+      free(item->canonical_record);
+      free(item->foreign_content_dir_name);
+      free(item->foreign_dir);
+      for (j = 0; j < item->num_legacy_exts; j++)
+         free(item->legacy_exts[j]);
+      free(item->legacy_exts);
+   }
+   free(in->items);
+   free(in->save_root);
+   free(in);
+}
+bool task_push_save_foreign_find(struct save_foreign_find_input *in)
+{ save_find_foreign_input_free(in); return false; }
+void save_find_foreign_cancel(void)
+{ runloop_save_load_release(SAVE_LOAD_HOLD_FOREIGN); }
+void save_find_foreign_prune(void) { }
 bool task_push_save_list(struct save_list_input *in)
 {
    size_t i;

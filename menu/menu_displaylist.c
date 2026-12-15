@@ -1844,7 +1844,7 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
       for (j = 0; j < num_listed; j++)
          if (save_files_path_equal(row->path, l->rows[j].path))
             break;
-      if (j < num_listed)
+      if (j < num_listed && !(row->flags & SAVE_FOUND_FOREIGN))
          continue;
       menu_displaylist_parse_save_found_header(list, &count);
       /* Its folder's name */
@@ -1855,7 +1855,9 @@ static unsigned menu_displaylist_parse_save_backups(file_list_t *list)
          name--;
       strlcpy(shown, name, MIN(sizeof(shown), (size_t)(end - name) + 1));
       if (menu_displaylist_parse_save_row(list, alt, len, shown, row->path,
-               (row->flags & SAVE_FOUND_STATE) ? 0 : use_type,
+               (row->flags & SAVE_FOUND_STATE) ? 0 :
+                  ((row->flags & SAVE_FOUND_FOREIGN)
+                     ? MENU_SETTING_ITEM_SAVE_BACKUP : use_type),
                row->size, row->time, row->core,
                (row->flags & SAVE_FOUND_LIKELY) != 0))
          count++;

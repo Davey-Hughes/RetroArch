@@ -67,6 +67,7 @@ typedef struct save_items_check
    bool refused;
    /* The list may not move: findings only take the room left. */
    bool fixed;
+   bool probe;
    /* A finding past the lines logged is not IGNORED. */
    bool more_err;
    /* The item being checked was left out. */
@@ -345,6 +346,8 @@ static void save_items_find(save_items_check_t *c, unsigned i,
    va_list ap;
    struct retro_save_issue *grown;
 
+   if (c->probe)
+      return;
    va_start(ap, fmt);
    vsnprintf(what, sizeof(what), fmt, ap);
    va_end(ap);
@@ -3311,10 +3314,12 @@ void save_items_mark_foreign_ambiguous(unsigned idx)
    }
 }
 
-bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
-      const char *const *resolved_legacy, unsigned num_legacy)
+static bool save_items_bind_foreign_path(unsigned idx,
+      const char *resolved_path, const char *const *resolved_legacy,
+      unsigned num_legacy, bool probe)
 {
    unsigned i, n;
+   unsigned unreported;
    char *buf;
    save_item_t *it;
    save_items_check_t c;
@@ -3326,6 +3331,7 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
    if (     it->left_out || it->path
          || !(it->foreign_pending || it->foreign_ambiguous))
       return false;
+   unreported   = it->legacy_unreported;
 
    memset(&c, 0, sizeof(c));
    c.core       = save_items_st.core;
@@ -3333,6 +3339,7 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
    c.num_issues = save_items_st.num_issues;
    c.room       = save_items_st.issues_room;
    c.fixed      = true;
+   c.probe      = probe;
    if (string_is_empty(resolved_path) || strlen(resolved_path) >= PATH_MAX_LENGTH)
    {
       save_items_find(&c, idx, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -3390,6 +3397,15 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
    }
    save_items_st.num_issues  = c.num_issues;
    save_items_st.issues_room = c.room;
+   if (probe)
+   {
+      bool ok = !it->left_out;
+      free(it->path);
+      it->path              = NULL;
+      it->legacy_unreported = unreported;
+      it->left_out          = false;
+      return ok;
+   }
    if (it->left_out)
    {
       save_items_discard_paths(it);
@@ -3398,6 +3414,18 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
    it->foreign_pending   = false;
    it->foreign_ambiguous = false;
    return true;
+}
+
+bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
+      const char *const *resolved_legacy, unsigned num_legacy)
+{
+   return save_items_bind_foreign_path(idx, resolved_path, resolved_legacy,
+         num_legacy, false);
+}
+
+bool save_items_can_bind_foreign(unsigned idx, const char *resolved_path)
+{
+   return save_items_bind_foreign_path(idx, resolved_path, NULL, 0, true);
 }
 
 bool save_items_check_reported(unsigned i, const bool *live)
