@@ -11,6 +11,11 @@
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
 #include <retro_timers.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 /* Mallocs of fail_malloc_size bytes, save.c's callocs and reallocs
  * and save_items.c's reallocs fail while these are set. */
@@ -796,6 +801,11 @@ static void relaunch(void)
    core_calls_in_set = 0;
    fail_malloc_size  = 0;
    fail_callocs      = false;
+   scope_copy_id     = NULL;
+   scope_copy_outcome = SAVE_ITEMS_SCOPE_NOT_COPIED;
+   scope_saves_off   = false;
+   runloop_st.flags &= ~(RUNLOOP_FLAG_USE_SRAM
+         | RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED | RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED);
    card_seg.data  = card;
    card_seg.size  = sizeof(card);
    segs[0].data   = wram;
@@ -3705,6 +3715,235 @@ static void test_orphans(void)
    CHECK(     !save_files()
          && !event_save_files_held() && !event_save_files_in_memory()
          && !exists(a_sav), "orphans: an unfilled item written");
+}
+
+static void register_scope_destination(const struct retro_save_item *items,
+      unsigned count)
+{
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   scope_copy_id = "card";
+   scope_copy_registration = save_items_state_get_ptr()->registrations + 1;
+   scope_copy_outcome = SAVE_ITEMS_SCOPE_NOT_COPIED;
+   register_items(items, count);
+}
+
+static void test_scope_copy(void)
+{
+   static const unsigned char seed[16] = {
+      3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9
+   };
+   unsigned char want[sizeof(seed)];
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   put(a_sav, seed, sizeof(seed));
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 4;
+   memcpy(want, seed, sizeof(want));
+   want[0] = 4;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(save_files() && !save_item_files.num_orphans,
+         "scope copy: old image did not drain during the hold");
+   CHECK(event_save_items_fill(false) && wram[0] == 4
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope copy: missing outgoing bytes in the empty destination");
+   CHECK(!exists(b_path) && holds(a_sav, want, sizeof(want)),
+         "scope copy: fill published a file or altered the old write");
+   CHECK(save_files() && holds(b_path, want, sizeof(want)),
+         "scope copy: manual save did not persist the filled bytes and tail");
+}
+
+static void test_scope_copy_arrival(void)
+{
+   enum { PRIMARY, EMPTY, LEGACY, UNREADABLE };
+   static const unsigned char existing[12] = { 0x53 };
+   static const unsigned char outgoing[12] = { 0x27 };
+   static const unsigned char bad[32] = {
+      '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0,
+      0, 0, 0, 0, 8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+   };
+   const char *legacy_names[2];
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = PRIMARY; n <= UNREADABLE; n++)
+   {
+      start();
+      item = buffer_item("card", a_sav);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      legacy_names[0] = size_path;
+      legacy_names[1] = NULL;
+      item.path = b_path;
+      item.legacy_paths = legacy_names;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      runloop_st.save_load_hold = SAVE_LOAD_HOLD_USE_JOB;
+      CHECK(!event_save_items_fill(false) && wram[0] == 0,
+            "scope arrival: filled during hold");
+      if (n == UNREADABLE)
+         put(b_path, bad, sizeof(bad));
+      else
+         put(n == LEGACY ? size_path : b_path, existing,
+               n == EMPTY ? 0 : sizeof(existing));
+      runloop_st.save_load_hold = 0;
+      event_save_items_fill(false);
+      CHECK(scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING
+            && wram[0] == (n == PRIMARY || n == LEGACY ? 0x53 : 0),
+            "scope arrival: destination did not win");
+      if (n == UNREADABLE)
+         CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+               "scope arrival: unreadable primary bypassed normal recovery");
+      CHECK(save_files() && holds(a_sav, outgoing, sizeof(outgoing)),
+            "scope arrival: outgoing image did not persist");
+   }
+}
+
+static void test_scope_copy_return(void)
+{
+   static const unsigned char a[12] = { 0x41 };
+   static const unsigned char b[12] = { 0x42 };
+   struct retro_save_item item;
+
+   start();
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = a[0];
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(event_save_items_fill(false) && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope return: empty B was not seeded");
+   wram[0] = b[0];
+   item.path = a_sav;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(!exists(a_sav) && !exists(b_path) && event_save_items_fill(false)
+         && wram[0] == a[0] && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+         "scope return: A's waiting writer lost to B");
+   event_save_items_unloading(true, false);
+   event_save_items_final(true, false, false);
+   CHECK(holds(a_sav, a, sizeof(a)) && holds(b_path, b, sizeof(b)),
+         "scope return: unload did not persist both cards");
+}
+
+static void test_scope_copy_alias(void)
+{
+   static const unsigned char primary[12] = { 0x45 };
+   struct retro_save_item item;
+   bool linked;
+
+   start();
+   put(a_sav, primary, sizeof(primary));
+#ifdef _WIN32
+   linked = CreateHardLinkA(b_path, a_sav, NULL) != 0;
+#else
+   linked = link(a_sav, b_path) == 0;
+#endif
+   CHECK(linked, "scope alias: could not plant destination hard link");
+   if (!linked)
+      return;
+   item = buffer_item("card", a_sav);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   wram[0] = 0x46;
+   item.path = b_path;
+   register_scope_destination(&item, 1);
+   memset(wram, 0, sizeof(wram));
+   CHECK(event_save_items_fill(false) && wram[0] == primary[0]
+         && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+         "scope alias: destination link was treated as a distinct card");
+}
+
+static void test_scope_copy_decline(void)
+{
+   enum
+   {
+      SCOPE_UNFILLED, SCOPE_TORN, SCOPE_GROW, SCOPE_FORMAT, SCOPE_VERSION,
+      SCOPE_SIZE, SCOPE_EXACT, SCOPE_NO_LOAD, SCOPE_NO_SAVE, SCOPE_FOLDER_OFF,
+      SCOPE_READ_ONLY, SCOPE_REPLACE, SCOPE_CANCEL, SCOPE_UNLOAD
+   };
+   static const unsigned char old[16] = { 1 };
+   static const char *const why[] = {
+      "scope decline: unfilled image copied",
+      "scope decline: torn image copied",
+      "scope decline: pending grow copied",
+      "scope decline: incompatible format copied",
+      "scope decline: incompatible version copied",
+      "scope decline: different size copied",
+      "scope decline: exact destination lost tail",
+      "scope decline: copied with loads disabled",
+      "scope decline: copied with saves disabled",
+      "scope decline: copied with folder off",
+      "scope decline: copied in read-only session",
+      "scope decline: copied during replacement",
+      "scope decline: copied after a later registration"
+   };
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = SCOPE_UNFILLED; n <= SCOPE_UNLOAD; n++)
+   {
+      start();
+      put(a_sav, old, sizeof(old));
+      use_can_snapshot = true;
+      item = buffer_item("card", a_sav);
+      /* Use the kept tail for the unfilled grow. */
+      if (n == SCOPE_GROW)
+         segs[0].size--;
+      register_items(&item, 1);
+      if (n != SCOPE_UNFILLED)
+         event_load_save_files(false);
+      wram[0] = 0x27;
+      if (n == SCOPE_GROW)
+      {
+         segs[0].size++;
+         register_items(&item, 1);
+         CHECK(save_item_files.files[0].grow_from,
+               "scope decline: fixture did not leave a grow pending");
+      }
+      item.path = b_path;
+      if (n == SCOPE_TORN)
+         snapshot_ready = false;
+      if (n == SCOPE_FORMAT)
+         item.format = "other:card";
+      if (n == SCOPE_VERSION)
+         item.format_version = 1;
+      if (n == SCOPE_SIZE)
+         segs[0].size--;
+      if (n == SCOPE_EXACT)
+         item.flags = RETRO_SAVE_FLAG_EXACT_SIZE;
+      if (n == SCOPE_REPLACE)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_REPLACED;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      runloop_st.save_load_hold = 0;
+      if (n == SCOPE_NO_SAVE)
+         runloop_st.flags |= RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED;
+      if (n == SCOPE_FOLDER_OFF)
+         scope_saves_off = true;
+      if (n == SCOPE_READ_ONLY)
+         save_items_state_get_ptr()->read_only = true;
+      if (n == SCOPE_CANCEL)
+         register_items(&item, 1);
+      if (n == SCOPE_UNLOAD)
+      {
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+         CHECK(!save_item_files.scope_image.data && !exists(b_path),
+               "scope decline: unload retained or published the pending image");
+         continue;
+      }
+      CHECK(!event_save_items_fill(n == SCOPE_NO_LOAD) && !wram[0]
+            && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
+            && !exists(b_path), why[n]);
+   }
 }
 
 /* A card whose folder a core folder item now selects: the card's last
@@ -8367,6 +8606,7 @@ static int remove_syncs;
 static unsigned removed;
 static unsigned removed_early;
 static struct retro_vfs_interface rename_iface;
+static bool scope_copy_vfs_facts;
 /* The renames onto a record (*.json) that landed; while record_refuse
  * is set, the next one is refused */
 static bool record_hooked;
@@ -8683,7 +8923,9 @@ static void rename_vfs(void)
    rename_iface.set_readonly = retro_vfs_set_readonly_impl;
    rename_iface.get_mtime    = retro_vfs_get_mtime_impl;
    rename_iface.set_mtime    = retro_vfs_set_mtime_impl;
-   info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
+   rename_iface.stat_identity = retro_vfs_stat_identity_impl;
+   info.required_interface_version = scope_copy_vfs_facts
+      ? 7 : METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
       || write_hooked || stat_hooked || failing_bytes || remove_watch
       || record_hooked || blob_order_hooked
@@ -8704,6 +8946,7 @@ static void unhook_vfs(void)
    stat_hooked     = false;
    record_hooked   = false;
    blob_order_hooked = false;
+   scope_copy_vfs_facts = false;
    failing_bytes   = NULL;
 #ifdef HAVE_THREADS
    refuse_recovery_sync = false;
@@ -13393,6 +13636,57 @@ static void retired_release(void)
    retro_atomic_store_release_int(&worker_rename_mode, 0);
    retired_gone();
    worker_rename(NULL, 0);
+}
+
+static void test_scope_copy_retired(void)
+{
+   static const unsigned char outgoing[12] = { 0x67 };
+   static const unsigned char changed[12] = { 0x54 };
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = 0; n < 2; n++)
+   {
+      start();
+      item = buffer_item("card", srm_path);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      scope_copy_vfs_facts = true;
+      worker_rename(srm_path, 2);
+      wram[0] = outgoing[0];
+      item.path = b_path;
+      register_scope_destination(&item, 1);
+      wait_rename_held();
+      memset(wram, 0, sizeof(wram));
+      if (!n)
+      {
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_FOREIGN;
+         CHECK(!event_save_items_fill(false) && !wram[0],
+               "scope retired: foreign sibling hold allowed fill");
+         retired_release();
+         CHECK(!save_file_writer(srm_path) && holds(srm_path, outgoing, 12),
+               "scope retired: fixture did not reap the old writer");
+         runloop_st.save_load_hold = 0;
+      }
+      CHECK(event_save_items_fill(false) && wram[0] == outgoing[0]
+            && scope_copy_outcome == SAVE_ITEMS_SCOPE_COPIED,
+            "scope retired: old writer's bytes did not reach B");
+      if (n)
+      {
+         wram[0] = changed[0];
+         item.path = srm_path;
+         register_scope_destination(&item, 1);
+         memset(wram, 0, sizeof(wram));
+         CHECK(!exists(srm_path) && event_save_items_fill(false)
+               && wram[0] == outgoing[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope retired: B won over A's stalled final writer");
+         retired_release();
+      }
+      autosave_deinit();
+   }
 }
 
 /* An item filled from its file's retired writer's last image: the
@@ -29991,6 +30285,11 @@ int main(void)
    test_loaded_reregister_moves();
    test_left_out_back();
    test_orphans();
+   test_scope_copy();
+   test_scope_copy_arrival();
+   test_scope_copy_return();
+   test_scope_copy_alias();
+   test_scope_copy_decline();
    test_orphan_core_folder();
 #if !defined(_WIN32) && !defined(__APPLE__)
    test_orphan_core_other_case();
@@ -30179,6 +30478,7 @@ int main(void)
    test_explicit_save_same_retired();
    test_explicit_save_orphan_retired();
    test_left_out_back_retired();
+   test_scope_copy_retired();
    test_retired_other_spelling();
    test_waiting_image();
    test_waiting_other_spelling();

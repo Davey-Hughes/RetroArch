@@ -104,6 +104,7 @@ enum card_option_value { CARD_GAME, CARD_SHARED, CARD_NONE, CARD_ODD };
 static enum card_option_value scope_seen, scope_applied;
 static unsigned scope_behavior;
 static unsigned scope_chain_step;
+static bool scope_report_frame;
 static char scope_chain_path[32];
 static const struct retro_variable scope_vars[] = {
    { "save_core_card", "Memory Card; game|shared|none|odd" },
@@ -907,11 +908,15 @@ static void register_items(unsigned n)
                "scope-chain-%u.card", scope_chain_step);
          items[2].path = scope_chain_path;
       }
+      if (scope_behavior == 7 && scope_applied == CARD_SHARED)
+         items[2].path = "scope-foreign.card";
       items[2].scope        = scope_applied == CARD_SHARED
          ? RETRO_SAVE_SCOPE_SHARED : RETRO_SAVE_SCOPE_CONTENT;
       items[2].flags        = RETRO_SAVE_FLAG_SCOPE_OPTION;
       items[2].scope_option = &scope_option;
       n                    = scope_applied != CARD_NONE ? 3 : 2;
+      if (scope_behavior == 7 && scope_applied == CARD_SHARED)
+         n = 4;
    }
    if (entries_mode())
    {
@@ -995,7 +1000,14 @@ static void apply_card_option(void)
    if (scope_behavior != 1)
       scope_applied = value;
    no_version = scope_behavior == 3;
+   if (scope_behavior == 6 || scope_behavior == 7)
+      card[0] = 0x63;
    register_items(3);
+   if (scope_behavior == 6 || scope_behavior == 7)
+   {
+      memset(card, 0, sizeof(card));
+      scope_report_frame = true;
+   }
    no_version = 0;
 }
 
@@ -1101,7 +1113,17 @@ void retro_run(void)
    if (!ran)
       log_line("run");
    if (scope_mode())
+   {
+      if (scope_report_frame)
+      {
+         char line[64];
+         snprintf(line, sizeof(line), "scope frame %u",
+               sum(card, CARD_SIZE, NULL, 0));
+         log_line(line);
+         scope_report_frame = false;
+      }
       apply_card_option();
+   }
    if (!ran && (!strcmp(mode, "foreign_late") || !strcmp(mode, "foreign_close")
             || !strcmp(mode, "foreign_stale")))
       save_core_foreign_late();
@@ -1327,6 +1349,7 @@ bool retro_load_game(const struct retro_game_info *game)
    {
       scope_applied = scope_seen = read_card_option();
       scope_behavior = 0;
+      scope_report_frame = false;
    }
    /* fresh: save RAM holds this before the load */
    if (!strcmp(mode, "fresh"))
@@ -1347,7 +1370,7 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD
       | RETRO_SAVE_FEATURE_REQUESTS;
-   if (!strncmp(mode, "foreign", 7))
+   if (!strncmp(mode, "foreign", 7) || scope_mode())
       fi.features |= RETRO_SAVE_FEATURE_FOREIGN;
    if (scope_mode())
       fi.item_flags |= RETRO_SAVE_FLAG_SCOPE_OPTION;

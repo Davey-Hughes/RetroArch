@@ -152,6 +152,9 @@ bool event_save_items_fill(bool is_sram_load_disabled)
 }
 bool content_load_state_holds_frames(void) { return scope_test_state_hold; }
 bool save_items_scope_busy(void) { return scope_test_pending; }
+bool save_items_scope_copy_selected(core_option_manager_t *opts)
+{ (void)opts; return false; }
+void event_save_items_scope_cancel(void) {}
 unsigned save_items_scope_removed(const save_items_scope_removed_t **list)
 { (void)list; return 0; }
 void save_items_scope_finish(core_option_manager_t *opts)

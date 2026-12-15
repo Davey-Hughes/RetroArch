@@ -4362,6 +4362,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!save_items_can_register())
          {
             save_items_scope_registered(runloop_st->core_options, false);
+            event_save_items_scope_cancel();
             return false;
          }
 #ifdef HAVE_THREADS
@@ -4379,6 +4380,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!save_items_register(
                   (const struct retro_save_interface*)data, &paths))
          {
+            save_items_scope_registered(runloop_st->core_options, false);
+            event_save_items_scope_cancel();
             if (save_items_take_refusal())
                runloop_save_items_notice(NULL);
             /* A refused set ended the one before. */
@@ -4387,15 +4390,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                event_save_items_registered();
                runloop_save_foreign_registered(runloop_st);
             }
-            save_items_scope_registered(runloop_st->core_options, false);
             save_items_drop_previous();
             return false;
          }
          while ((left_out = save_items_take_left_out()))
             runloop_save_items_notice(left_out);
+         save_items_scope_registered(runloop_st->core_options, true);
          event_save_items_registered();
          save_items_redirect_new(runloop_save_items_redirected, NULL);
-         save_items_scope_registered(runloop_st->core_options, true);
          save_items_drop_previous();
          runloop_save_foreign_registered(runloop_st);
          break;
@@ -6142,6 +6144,7 @@ static bool core_unload_game(void)
 {
    runloop_state_t *runloop_st    = &runloop_state;
 
+   event_save_items_scope_cancel();
    save_items_scope_clear();
 #ifdef HAVE_RUNAHEAD
    serialization_clear_history();
@@ -9708,7 +9711,7 @@ void runloop_msg_queue_push(
 
 static void runloop_load_deferred_auto_state(void);
 
-static bool runloop_save_scope_held(const runloop_state_t *runloop_st)
+bool runloop_save_scope_held(const runloop_state_t *runloop_st)
 {
    return runloop_st->save_load_hold || runloop_st->content_closing
       || runloop_st->content_switching || content_load_state_holds_frames()
@@ -9793,6 +9796,8 @@ static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
       (runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED) != 0;
    if (switching && runloop_save_scope_held(runloop_st))
       return true;
+   if (switching && !save_items_scope_copy_selected(runloop_st->core_options))
+      event_save_items_scope_cancel();
    filled = event_save_items_fill(sram_load_disabled);
    if (switching)
       filled_registration = save_items_state_get_ptr()->registrations;

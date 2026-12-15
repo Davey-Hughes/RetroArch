@@ -7539,8 +7539,10 @@ static void scope_callback(const char *id, const char *value, unsigned outcome)
    if (scope_reenter)
    {
       scope_reenter = false;
+      CHECK(outcome == SAVE_ITEMS_SCOPE_SWITCHED,
+            "scope: removal with copy returned %u", outcome);
       CHECK(runloop_save_items_scope_set(SAVE_ITEMS_SCOPE_REMOVED, "game",
-               false, scope_callback) == RETRO_SAVE_RESULT_PENDING,
+               true, scope_callback) == RETRO_SAVE_RESULT_PENDING,
             "scope: callback could not start switch-back");
       CHECK(!strcmp(id, "card") && !strcmp(value, "none"),
             "scope: callback strings invalidated by re-entry");
@@ -7617,12 +7619,14 @@ static void scope_netplay_menu_refused(void)
 
 static void lane_scope(void)
 {
-   static char bin[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH], original_card[PATH_MAX_LENGTH];
+   static const unsigned char copied[CARD_SIZE] = { 0x63 };
    save_items_state_t *state = save_items_state_get_ptr();
    runloop_state_t *rl = runloop_state_get_ptr();
    unsigned before = failures;
    unsigned card_item, frame, calls, mode_kind;
    unsigned num_others = 99;
+   unsigned interval = config_get_ptr()->uints.autosave_interval;
    const struct retro_save_entry *entries;
    unsigned count;
    size_t opt_idx;
@@ -7643,11 +7647,14 @@ static void lane_scope(void)
    unsigned ahead_frames = settings->uints.run_ahead_frames;
 #endif
 
+   config_get_ptr()->uints.autosave_interval = 0;
    mode_start("scope", bin);
    card_item = save_items_find_id("card");
    CHECK(card_item == 2, "scope: card not registered");
    if (card_item != 2)
       goto close;
+   strlcpy(original_card, state->current->items[card_item].path,
+         sizeof(original_card));
    CHECK(save_items_scope_targets(card_item, rl->core_options, targets, 4) == 4,
          "scope: targets missing");
    runloop_save_items_scope_label(&targets[0], label, sizeof(label));
@@ -7688,6 +7695,8 @@ static void lane_scope(void)
    save_items_transfer_abort();
 
    frame = core_runs();
+   log_mark = strlen(core_log());
+   core_scope_behavior(6);
 #ifdef HAVE_RUNAHEAD
    settings->bools.run_ahead_enabled = true;
    settings->uints.run_ahead_frames = 2;
@@ -7722,15 +7731,25 @@ static void lane_scope(void)
    runloop_save_load_release(SAVE_LOAD_HOLD_USE_JOB);
    iterate_once();
    CHECK(scope_calls == 1 && scope_callback_run == frame + 1
-         && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
-         "scope: copy stub at boundary: calls=%u run=%u outcome=%u",
+         && scope_outcome == SAVE_ITEMS_SCOPE_COPIED,
+         "scope: copy at boundary: calls=%u run=%u outcome=%u",
          scope_calls, scope_callback_run, scope_outcome);
+   CHECK(strstr(core_log() + log_mark, "loaded 2 99\n")
+         && strstr(core_log() + log_mark, "scope frame 99\n"),
+         "scope: copied bytes missing in loaded or first retained frame:\n%s",
+         core_log() + log_mark);
 #ifdef HAVE_RUNAHEAD
    settings->bools.run_ahead_enabled = ahead;
    settings->uints.run_ahead_frames = ahead_frames;
 #endif
    if (scope_calls != 1)
       goto close;
+   CHECK(!path_is_valid(state->current->items[card_item].path),
+         "scope: the fill published a save");
+   save_files_wait(state->current->items[card_item].path, copied, sizeof(copied));
+   CHECK(file_holds(original_card, copied, sizeof(copied))
+         && file_holds(state->current->items[card_item].path, copied, sizeof(copied)),
+         "scope: manual save with autosave off lost old or copied bytes");
 
    core_scope_behavior(4);
    scope_reenter = true;
@@ -7742,7 +7761,7 @@ static void lane_scope(void)
    command_event(CMD_EVENT_PAUSE, NULL);
 #endif
    frame = core_runs();
-   CHECK(runloop_save_items_scope_set(card_item, "none", false, scope_callback)
+   CHECK(runloop_save_items_scope_set(card_item, "none", true, scope_callback)
          == RETRO_SAVE_RESULT_PENDING && scope_calls == 1,
          "scope: synchronous SET called done");
    scope_tick(65);
@@ -7755,7 +7774,7 @@ static void lane_scope(void)
 #endif
    run_until(scope_switched_back);
    CHECK(scope_calls == 3 && !strcmp(scope_value, "game")
-         && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED
+         && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
          && core_runs() == frame + switch_back_frames
          && !save_items_scope_removed(NULL) && save_items_find_id("card") == card_item,
          "scope: removal/switch-back: calls=%u value=%s frames=%u",
@@ -7889,6 +7908,7 @@ close:
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
    filestream_delete(bin);
+   config_get_ptr()->uints.autosave_interval = interval;
    printf("[%s] scope\n", failures == before ? "ok" : "FAIL");
 }
 
@@ -7999,6 +8019,88 @@ static void foreign_first_frame(const char *bin)
 static bool foreign_second_frame(void)
 {
    return core_runs() >= 2;
+}
+
+static bool foreign_scope_finished(void)
+{
+   return !save_items_scope_busy();
+}
+
+static void foreign_scope_copy(bool unload)
+{
+   static char bin[PATH_MAX_LENGTH];
+   static char source[PATH_MAX_LENGTH], dest[PATH_MAX_LENGTH];
+   static const unsigned char expected[CARD_SIZE] = { 0x63 };
+   unsigned calls, frame, card;
+   const save_items_state_t *state = save_items_state_get_ptr();
+
+   lane_file(bin, unload ? "scope-lookup-close" : "scope-lookup", "bin");
+   filestream_write_file(bin, "mode:scope", 10);
+   switch_to(bin);
+   card = save_items_find_id("card");
+   if (card == SAVE_ITEMS_NONE
+         || state->current->items[card].item.scope != RETRO_SAVE_SCOPE_CONTENT)
+   {
+      CHECK(runloop_save_items_scope_set(card, "game", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope foreign: could not select game");
+      run_until_ms(foreign_scope_finished, 10000);
+      card = save_items_find_id("card");
+   }
+   CHECK(card != SAVE_ITEMS_NONE, "scope foreign: no outgoing card");
+   if (card == SAVE_ITEMS_NONE)
+      return;
+   strlcpy(source, state->current->items[card].path, sizeof(source));
+   frame = core_runs();
+   calls = scope_calls;
+   log_mark = strlen(core_log());
+   core_scope_behavior(7);
+   CHECK(runloop_save_items_scope_set(card, "shared", true, scope_callback)
+         == RETRO_SAVE_RESULT_PENDING, "scope foreign: copy not admitted");
+   runloop_iterate();
+   CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1,
+         "scope foreign: sibling lookup did not hold the copy");
+   runloop_iterate();
+   CHECK(!core_card()[0] && !strstr(core_log() + log_mark, "loaded 2 ")
+         && scope_calls == calls, "scope foreign: copy filled during lookup");
+   card = save_items_find_id("card");
+   if (card != SAVE_ITEMS_NONE)
+      strlcpy(dest, state->current->items[card].path, sizeof(dest));
+   if (unload)
+   {
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+      run_until_ms(closed, 10000);
+      queue_drain();
+      CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
+            && !save_items_scope_busy() && !strstr(core_log() + log_mark, "loaded 2 "),
+            "scope foreign: unload did not cancel the held copy");
+      CHECK(file_holds(source, expected, sizeof(expected)) && !path_is_valid(dest),
+            "scope foreign: unload lost the old card or published the held copy");
+      filestream_delete(source);
+      filestream_delete(bin);
+      return;
+   }
+   run_until_ms(foreign_scope_finished, 10000);
+   card = save_items_find_id("card");
+   CHECK(card != SAVE_ITEMS_NONE && scope_calls == calls + 1
+         && scope_outcome == SAVE_ITEMS_SCOPE_COPIED
+         && scope_callback_run == frame + 1
+         && strstr(core_log() + log_mark, "loaded 2 99\n")
+         && strstr(core_log() + log_mark, "loaded 3 "),
+         "scope foreign: fill did not follow sibling lookup");
+   if (card != SAVE_ITEMS_NONE)
+   {
+      core_scope_behavior(0);
+      CHECK(runloop_save_items_scope_set(card, "game", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope foreign: could not restore game");
+      run_until_ms(foreign_scope_finished, 10000);
+   }
+   switch_to(idle_bin);
+   CHECK(file_holds(source, expected, sizeof(expected))
+         && file_holds(dest, expected, sizeof(expected)),
+         "scope foreign: unload with autosave off lost one of the cards");
+   filestream_delete(source);
+   filestream_delete(dest);
+   filestream_delete(bin);
 }
 
 static void lane_foreign(void)
@@ -8173,6 +8275,9 @@ static void lane_foreign(void)
          && ((const uint8_t*)host_bytes)[1] == 0x64,
          "foreign: closing mid-lookup did not flush loaded host RAM");
    free(host_bytes);
+   foreign_scope_copy(true);
+   foreign_scope_copy(false);
+   scope_calls = 0;
    core_foreign("", "");
    for (i = 0; i < ARRAY_SIZE(reserved); i++)
    {

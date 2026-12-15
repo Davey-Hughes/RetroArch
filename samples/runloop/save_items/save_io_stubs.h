@@ -19,6 +19,31 @@ bool filestream_write_file_atomic_synced(const char *path, const void *data,
 
 static runloop_state_t runloop_st;
 static video_driver_state_t video_st;
+static const char *scope_copy_id;
+static unsigned scope_copy_registration;
+static unsigned scope_copy_outcome;
+static bool scope_saves_off;
+
+bool save_items_scope_copy_requested(const char *id)
+{
+   return scope_copy_id && string_is_equal(scope_copy_id, id)
+      && scope_copy_registration == save_items_state_get_ptr()->registrations;
+}
+
+void save_items_scope_copy_result(unsigned outcome)
+{
+   scope_copy_outcome = outcome;
+}
+
+bool runloop_save_files_off(void)
+{
+   return scope_saves_off;
+}
+
+bool runloop_save_scope_held(const runloop_state_t *runloop_st)
+{
+   return runloop_st->save_load_hold != 0;
+}
 
 static void save_io_log(char level, const char *fmt, va_list args);
 

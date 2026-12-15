@@ -32,6 +32,7 @@
 #include <retro_atomic.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
+#include <vfs/vfs_implementation.h>
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -48,6 +49,7 @@
 #include "save_backups.h"
 #include "save_find.h"
 #include "save_items.h"
+#include "save_items_scope.h"
 #include "verbosity.h"
 #include "gfx/video_driver.h"
 #ifdef HAVE_CHEATS
@@ -4721,12 +4723,24 @@ struct save_item_orphan
 #endif
 };
 
+struct save_scope_image
+{
+   void *data;
+   size_t len;
+   size_t head;
+   char *id;
+   char *from;
+   char *path;
+   unsigned registration;
+};
+
 static struct save_item_files
 {
    struct save_item_file *files;
    struct save_item_orphan *orphans;
    /* The blob whose own blob_load() runs: not saved if it leaves. */
    struct save_item_file *filling;
+   struct save_scope_image scope_image;
    /* The bytes the item being filled may load, 0 for all */
    size_t fill_kept;
    unsigned num;
@@ -4889,6 +4903,18 @@ static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
          r->aside_place, false, true);
 }
 
+void event_save_items_scope_cancel(void)
+{
+   struct save_scope_image *image = &save_item_files.scope_image;
+   if (!image->id)
+      return;
+   free(image->data);
+   free(image->id);
+   free(image->from);
+   free(image->path);
+   memset(image, 0, sizeof(*image));
+}
+
 void event_save_items_deinit(void)
 {
    unsigned i;
@@ -4907,6 +4933,7 @@ void event_save_items_deinit(void)
    }
    free(save_item_files.files);
    save_item_orphans_free();
+   event_save_items_scope_cancel();
    memset(&save_item_files, 0, sizeof(save_item_files));
 }
 
@@ -5381,6 +5408,168 @@ static bool content_load_item_legacy(const save_items_set_t *set,
    return true;
 }
 
+static bool save_item_scope_enabled(void)
+{
+   unsigned flags = runloop_state_get_ptr()->flags;
+   return   (flags & RUNLOOP_FLAG_USE_SRAM)
+         && !(flags & (RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED
+               | RUNLOOP_FLAG_IS_SRAM_SAVE_DISABLED))
+         && !save_items_state_get_ptr()->read_only
+         && !runloop_save_files_off();
+}
+
+static bool save_item_scope_target(const save_item_t *it)
+{
+   const struct save_scope_image *image = &save_item_files.scope_image;
+   return   image->data
+         && image->registration == save_items_state_get_ptr()->registrations
+         && string_is_equal(image->id, it->item.id)
+         && string_is_equal(image->path, it->path)
+         && save_items_scope_copy_requested(it->item.id);
+}
+
+static bool save_item_scope_buffer(const save_item_t *it)
+{
+   return   it->path && !it->left_out && !it->foreign_pending
+         && !it->foreign_ambiguous
+         && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         && it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT
+         && !(it->item.flags & (RETRO_SAVE_FLAG_LIVE_ELSEWHERE
+                  | RETRO_SAVE_FLAG_CONTAINS_CONTENT
+                  | RETRO_SAVE_FLAG_DIFF_OF_CONTENT));
+}
+
+static void save_item_scope_done(unsigned outcome)
+{
+   event_save_items_scope_cancel();
+   save_items_scope_copy_result(outcome);
+}
+
+/* Metadata only, at the existing load boundary. Unknown absence must
+ * never turn a failed lookup into permission to seed the destination. */
+static int save_item_scope_presence(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   int present = filestream_stat_identity(path, id);
+   if (!present && retro_vfs_path_is_link_impl(path))
+      return -1;
+   return present;
+}
+
+static bool save_item_scope_alias(const char *path, const char *canonical,
+      char *scratch)
+{
+   return   strlcpy(scratch, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
+         || !path_resolve_realpath_weak(scratch, PATH_MAX_LENGTH)
+         || string_is_equal_noncase(scratch, canonical);
+}
+
+static bool save_item_scope_writable(char *path)
+{
+   struct retro_vfs_file_identity id;
+   int present;
+   size_t len = path_basedir(path);
+   if (!len)
+      return false;
+   do
+   {
+      /* A trailing slash would make a dangling parent link look absent. */
+      char slash = path[len - 1];
+      bool root = len <= 1 || path[len - 2] == ':';
+      if (!root)
+         path[len - 1] = '\0';
+      present = save_item_scope_presence(path, &id);
+      if (!root)
+         path[len - 1] = slash;
+   } while (!present && (len = path_parent_dir(path, len)));
+   return   present == 1 && id.type == RETRO_VFS_IDENTITY_DIRECTORY
+         && !path_is_readonly(path);
+}
+
+static const char *save_item_foreign_conflict(const save_items_set_t *set,
+      const char *path, unsigned i, char *buf);
+
+static bool save_item_scope_safe(const save_items_set_t *set, unsigned i,
+      int primary, const struct retro_vfs_file_identity *dest)
+{
+   const struct save_scope_image *image = &save_item_files.scope_image;
+   struct retro_vfs_file_identity source;
+   const char *path = set->items[i].path;
+   size_t j;
+   char *buf, *scratch;
+   bool safe = false;
+   int src = save_item_scope_presence(image->from, &source);
+   if (     src < 0 || primary < 0
+         || (src && source.type != RETRO_VFS_IDENTITY_REGULAR)
+         || (src && primary && source.dev == dest->dev
+               && !memcmp(source.id, dest->id, sizeof(source.id))))
+      return false;
+   if (!(buf = (char*)malloc(4 * PATH_MAX_LENGTH)))
+      return false;
+   scratch = buf + PATH_MAX_LENGTH;
+   if (     strlcpy(buf, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
+         || !path_resolve_realpath_weak(buf, PATH_MAX_LENGTH)
+         || save_item_scope_alias(image->from, buf, scratch))
+      goto done;
+   /* The primary loader keeps an existing file, even when unreadable. */
+   if (primary)
+   {
+      safe = true;
+      goto done;
+   }
+   if (     save_items_core_written_file(buf)
+         || save_item_foreign_conflict(set, buf, SAVE_ITEMS_NONE, scratch))
+      goto done;
+   for (j = 0; j < set->num_items; j++)
+      if (j != i && set->items[j].path
+            && save_item_scope_alias(set->items[j].path, buf, scratch))
+         goto done;
+   for (j = 0; task_save_files && j < task_save_files->size; j++)
+      if (save_item_scope_alias(task_save_files->elems[j].data, buf, scratch))
+         goto done;
+   for (j = 0; j < save_item_files.num_orphans; j++)
+      if (     !save_item_files.orphans[j].recovery_only
+            && save_item_scope_alias(save_item_files.orphans[j].path, buf, scratch))
+         goto done;
+#ifdef HAVE_THREADS
+   for (j = 0; j < autosave_state.num_retired; j++)
+      if (save_item_scope_alias(autosave_state.retired[j]->path, buf, scratch))
+         goto done;
+#endif
+   /* Check the registered spelling too: weak resolution alone can't
+    * prove that the unresolved parts contain no dangling parent links. */
+   strlcpy(scratch, path, PATH_MAX_LENGTH);
+   safe = save_item_scope_writable(scratch);
+done:
+   free(buf);
+   return safe;
+}
+
+/* Use the same buffer scatter as a disk fill. Lend the owned remainder
+ * to the registry as its tail, so preserving it cannot fail after fill. */
+static bool save_item_scope_fill(const save_items_set_t *set, unsigned i,
+      struct save_item_file *r)
+{
+   struct save_scope_image *image = &save_item_files.scope_image;
+   save_item_t *it = &save_items_state_get_ptr()->current->items[i];
+   bool ok = save_items_copy_in(set, i, image->data, image->head);
+   if (ok)
+   {
+      if (image->len > image->head)
+      {
+         size_t tail = image->len - image->head;
+         memmove(image->data, (const unsigned char*)image->data + image->head, tail);
+         it->tail = image->data;
+         it->tail_size = tail;
+         image->data = NULL;
+      }
+      r->initial = false;
+      r->took_image = true;
+   }
+   save_item_scope_done(ok ? SAVE_ITEMS_SCOPE_COPIED : SAVE_ITEMS_SCOPE_NOT_COPIED);
+   return ok;
+}
+
 /* The file where the frontend saved the memory item @i replaces, not
  * among its earlier names, is named in the log. */
 static void save_item_check_old_file(const save_items_set_t *set,
@@ -5413,25 +5602,44 @@ static void save_item_check_old_file(const save_items_set_t *set,
  * the first write makes its own file; the earlier names are never
  * written. */
 static bool content_load_item_legacy_names(const save_items_set_t *set,
-      unsigned i, struct save_item_file *r)
+      unsigned i, struct save_item_file *r, bool scope_copy, bool can_seed)
 {
    unsigned n;
    int64_t rc;
    char *refused         = NULL;
    bool ok               = false;
+   bool absence_known    = true;
    unsigned regs         = save_item_files.registrations;
    const save_item_t *it = &set->items[i];
 
-   save_item_take_up(set, i, r);
+   if (!scope_copy)
+      save_item_take_up(set, i, r);
    for (n = 0; !ok && it->legacy && it->legacy[n]; n++)
    {
       char *name;
+      bool exists;
       void *buf = NULL;
+      if (scope_copy)
+      {
+         struct retro_vfs_file_identity id;
+         int present = save_item_scope_presence(it->legacy[n], &id);
+         exists = present == 1 || (present < 0 && path_is_valid(it->legacy[n]));
+         if (exists)
+         {
+            save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+            save_item_take_up(set, i, r);
+            scope_copy = false;
+         }
+         else if (present < 0)
+            absence_known = false;
+      }
+      else
+         exists = path_is_valid(it->legacy[n]);
 #if defined(HAVE_COMPRESSION)
-      if (     !path_is_valid(it->legacy[n])
+      if (     !exists
             || !rzipstream_read_file(it->legacy[n], &buf, &rc)
 #else
-      if (     !path_is_valid(it->legacy[n])
+      if (     !exists
             || !filestream_read_file(it->legacy[n], &buf, &rc)
 #endif
             || rc <= 0)
@@ -5449,6 +5657,17 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       /* Registered again: the record was carried as it stands. */
       if (regs != save_item_files.registrations)
          break;
+   }
+   if (scope_copy)
+   {
+      if (can_seed && absence_known)
+      {
+         if (save_item_scope_fill(set, i, r))
+            return true;
+      }
+      else
+         save_item_scope_done(SAVE_ITEMS_SCOPE_NOT_COPIED);
+      save_item_take_up(set, i, r);
    }
    if (!ok && refused)
       save_file_notice(MSG_SAVE_ITEM_LEGACY_REFUSED, refused, true);
@@ -5553,11 +5772,14 @@ static bool content_load_item_final(const save_items_set_t *set,
  * blob_load() may register again: nothing of @set or @r is used after
  * it. */
 static bool content_load_item_file(const save_items_set_t *set,
-      unsigned i, struct save_item_file *r, bool picked_for_reset)
+      unsigned i, struct save_item_file *r, bool picked_for_reset,
+      size_t given_up)
 {
    int64_t rc;
    void *buf               = NULL;
    bool ok                 = false;
+   bool scope_copy;
+   bool primary;
    const save_item_t *it   = &set->items[i];
    struct save_file *file  = r->file;
    const char *path        = it->path;
@@ -5569,20 +5791,53 @@ static bool content_load_item_file(const save_items_set_t *set,
    const void *last        = w ? autosave_final_newest(w, &last_len) : NULL;
 #endif
 
+   scope_copy = save_item_scope_target(it);
+   if (scope_copy && (picked_for_reset || !save_item_scope_enabled()))
+   {
+      save_item_scope_done(SAVE_ITEMS_SCOPE_NOT_COPIED);
+      scope_copy = false;
+   }
+   if (scope_copy && (o
+#ifdef HAVE_THREADS
+         || w || save_item_worker_at(path)
+#endif
+         ))
+   {
+      save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+      scope_copy = false;
+   }
    if (o)
       return content_load_item_waiting(set, i, o);
 #ifdef HAVE_THREADS
    if (last)
       return content_load_item_final(set, i, w, last, last_len);
 #endif
-   if (!path_is_valid(path))
+   if (scope_copy)
    {
+      struct retro_vfs_file_identity id;
+      int present = save_item_scope_presence(path, &id);
+      bool safe = save_item_scope_safe(set, i, present, &id);
+      primary = present == 1 || (present < 0 && path_is_valid(path));
+      if (!safe || primary)
+      {
+         save_item_scope_done(primary && safe
+               ? SAVE_ITEMS_SCOPE_KEPT_EXISTING : SAVE_ITEMS_SCOPE_NOT_COPIED);
+         scope_copy = false;
+      }
+   }
+   else
+      primary = path_is_valid(path);
+   if (!primary)
+   {
+      bool can_seed = !given_up && !r->tail_given_up && !it->tail_size
+         && !save_item_files.fill_kept
+         && !(file && (file->type_owed || file->type_newest_other));
       if (picked_for_reset)
       {
          save_item_take_up(set, i, r);
          return false;
       }
-      return content_load_item_legacy_names(set, i, r);
+      return content_load_item_legacy_names(set, i, r, scope_copy, can_seed);
    }
    save_item_check_forks(it);
 #if defined(HAVE_COMPRESSION)
@@ -5934,6 +6189,18 @@ static bool content_fill_items(bool is_sram_load_disabled)
       if (     !save_items_frontend_owned(it)
             || !save_item_check_foreign_path(set, i, true))
          continue;
+      if (save_item_scope_target(it))
+      {
+         if (runloop_save_scope_held(runloop_state_get_ptr()))
+         {
+            save_item_files.fill_pending = true;
+            break;
+         }
+         if (is_sram_load_disabled || !save_item_scope_enabled())
+            save_item_scope_done(SAVE_ITEMS_SCOPE_NOT_COPIED);
+         else if (r->taken_up && !r->grow_from && !r->reset_on_load)
+            save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+      }
       if (r->grow_from)
       {
          if (save_item_fill_grow(i))
@@ -5980,7 +6247,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
             given_up = 0;
          }
          save_item_files.fill_kept = kept;
-         loaded = content_load_item_file(set, i, r, reset);
+         loaded = content_load_item_file(set, i, r, reset, given_up);
          filled = regs == save_item_files.registrations ? r
             : save_item_files.filling;
          if (reset && filled && filled->reset_on_load)
@@ -6026,7 +6293,9 @@ static bool content_fill_items_all(bool is_sram_load_disabled)
 {
    unsigned n;
    bool ret = content_fill_items(is_sram_load_disabled);
-   for (n = 0; n < 3 && save_item_files.fill_pending; n++)
+   for (n = 0; n < 3 && save_item_files.fill_pending
+         && !(save_item_files.scope_image.data
+            && runloop_save_scope_held(runloop_state_get_ptr())); n++)
       if (content_fill_items(is_sram_load_disabled))
          ret = true;
    return ret;
@@ -6059,6 +6328,9 @@ bool event_save_items_fill(bool is_sram_load_disabled)
       return false;
    if (save_item_files.fill_pending)
       ret = content_fill_items_all(is_sram_load_disabled);
+   if (save_item_files.scope_image.data
+         && !runloop_save_scope_held(runloop_state_get_ptr()))
+      event_save_items_scope_cancel();
    if (ret)
       for (i = 0; i < save_item_files.num; i++)
          if (save_item_files.files[i].reset_loaded)
@@ -8392,6 +8664,52 @@ static void save_item_file_give_up(const save_items_set_t *old,
  * holds (logged). A buffer of @set at the same file that took its tail
  * without its record (save_items_register()) gives that tail back to
  * the image. */
+static void save_item_scope_capture(const save_items_set_t *old, unsigned i,
+      const save_items_set_t *set, const void *data, size_t len)
+{
+   unsigned j;
+   size_t head;
+   struct save_scope_image image;
+   const save_item_t *to;
+   const save_item_t *from = &old->items[i];
+   if (     !set || !save_items_scope_copy_requested(from->item.id)
+         || !save_item_scope_enabled()
+         || !save_item_scope_buffer(from)
+         || (j = save_items_find_id(from->item.id)) == SAVE_ITEMS_NONE)
+      return;
+   to   = &set->items[j];
+   head = save_items_size(old, i) - from->tail_size;
+   if (     !save_item_scope_buffer(to)
+         || string_is_equal_noncase(from->path, to->path)
+         || head != save_items_size(set, j) - to->tail_size
+         || !string_is_equal(from->item.format, to->item.format)
+         || from->item.format_version != to->item.format_version
+         || to->tail_size || len < head
+         || (len > head && (to->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)))
+      return;
+   /* The old file's writer can reap its final slot or drain its orphan
+    * during a hold. Keep one independent copy of that exact image. */
+   image.data = malloc(len);
+   image.id   = strdup(from->item.id);
+   image.from = strdup(from->path);
+   image.path = strdup(to->path);
+   if (image.data && image.id && image.from && image.path)
+   {
+      memcpy(image.data, data, len);
+      image.head = head;
+      image.len  = len;
+      image.registration = save_items_state_get_ptr()->registrations;
+      save_item_files.scope_image = image;
+   }
+   else
+   {
+      free(image.data);
+      free(image.id);
+      free(image.from);
+      free(image.path);
+   }
+}
+
 static void save_item_file_close(const save_items_set_t *old,
       unsigned i, const save_items_set_t *set, bool sources_changed)
 {
@@ -8545,6 +8863,9 @@ static void save_item_file_close(const save_items_set_t *old,
       if (r->stopped)
          save_item_stopped_recover(r, it->path);
    }
+   if (settled && !held && !r->grow_from && !r->tell
+         && !r->reset_on_load && !drop && !took)
+      save_item_scope_capture(old, i, set, image, len);
    /* A shorter write after it, as by the legacy memory it gives back,
     * owes a copy of it ("cut"). */
    if (     r->file
@@ -8702,6 +9023,7 @@ void event_save_items_registered(void)
    struct save_item_file *files = NULL;
    bool sources_changed        = save_item_sources_changed(old, set);
 
+   event_save_items_scope_cancel();
    save_item_files.registrations++;
    if (     set
          && set->num_items
@@ -9468,6 +9790,7 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
+   event_save_items_scope_cancel();
    save_items_unloading();
    if (     !task_save_files || !(is_sram_used || saves_off)
          || (runloop_state_get_ptr()->save_load_hold & ~SAVE_LOAD_HOLD_FOREIGN))
