@@ -7849,7 +7849,7 @@ static int action_ok_netplay_connect_room(const char *path, const char *label,
    net_driver_state_t *net_st = networking_state_get_ptr();
    unsigned room_index        = type - MENU_SETTINGS_NETPLAY_ROOMS_START;
 
-   if (room_index >= (unsigned)net_st->room_count)
+   if (save_items_scope_busy() || room_index >= (unsigned)net_st->room_count)
       return -1;
 
    room = &net_st->room_list[room_index];
@@ -7862,9 +7862,9 @@ static int action_ok_netplay_connect_room(const char *path, const char *label,
 
    if (netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
    {
-      if (command_state_held())
+      if (     command_state_held()
+            || !netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL))
          return -1;
-      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
       command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, (void*)hostname);
       menu_input_dialog_end();
       retroarch_menu_running_finished(false);
@@ -9670,16 +9670,16 @@ static int action_ok_netplay_enable_host(const char *path,
 static void action_ok_netplay_enable_client_hostname_cb(void *userdata,
       const char *line)
 {
-   if (line && *line)
+   if (line && *line && !save_items_scope_busy())
    {
       if (netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
       {
-         if (command_state_held())
+         if (     command_state_held()
+               || !netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL))
          {
             menu_input_dialog_end();
             return;
          }
-         netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
          command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, (void*)line);
          menu_input_dialog_end();
          retroarch_menu_running_finished(false);
@@ -9689,10 +9689,10 @@ static void action_ok_netplay_enable_client_hostname_cb(void *userdata,
 #ifdef HAVE_DYNAMIC
          const char *_msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_START_WHEN_LOADED);
          command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-         netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
-         command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED, (void*)line);
-         runloop_msg_queue_push(_msg, strlen(_msg), 1, 480, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         if (netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL)
+               && command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED, (void*)line))
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, 480, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 #else
          const char *_msg = msg_hash_to_str(MSG_NETPLAY_NEED_CONTENT_LOADED);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 480, true, NULL,
@@ -9715,6 +9715,9 @@ static int action_ok_netplay_enable_client(const char *path,
 {
    settings_t *settings       = config_get_ptr();
    const char *netplay_server = settings->paths.netplay_server;
+
+   if (save_items_scope_busy())
+      return -1;
 
    if (netplay_server && *netplay_server)
    {

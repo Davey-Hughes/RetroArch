@@ -6122,6 +6122,9 @@ bool command_event(enum event_command cmd, void *data)
             char *netplay_session = NULL;
             unsigned netplay_port = 0;
 
+            if (save_items_scope_busy())
+               return false;
+
             /* Hosting through a relay whose address is still being
              * asked for: set up once the answer is in, from the frame
              * loop, rather than waiting for it here. */
@@ -6197,6 +6200,9 @@ bool command_event(enum event_command cmd, void *data)
             char netplay_session[256];
             unsigned netplay_port = 0;
 
+            if (save_items_scope_busy())
+               return false;
+
             command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 
             netplay_server[0]  = '\0';
@@ -6234,6 +6240,10 @@ bool command_event(enum event_command cmd, void *data)
             char netplay_session[256];
             unsigned netplay_port = 0;
 
+            if (save_items_scope_busy()
+                  || !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+               return false;
+
             command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 
             netplay_server[0]  = '\0';
@@ -6250,6 +6260,7 @@ bool command_event(enum event_command cmd, void *data)
             if (!init_netplay_deferred(netplay_server, netplay_port, netplay_session))
             {
                command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+               netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
                return false;
             }
 
@@ -6288,7 +6299,8 @@ bool command_event(enum event_command cmd, void *data)
             if (     netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL)
                   || netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_LOCKSTEP, NULL))
             {
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+               if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL))
+                  return false;
                command_event(CMD_EVENT_NETPLAY_INIT, NULL);
             }
             else if (!task_push_netplay_content_reload(NULL))
@@ -6296,7 +6308,8 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_DYNAMIC
                const char *_msg = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_START_WHEN_LOADED);
                command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-               netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+               if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL))
+                  return false;
 
                runloop_msg_queue_push(_msg, strlen(_msg), 1, 480, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);

@@ -9626,6 +9626,8 @@ bool init_netplay_deferred(const char *server, unsigned port, const char *mitm_s
       net_st->flags &= ~NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED;
       return false;
    }
+   if (!(net_st->flags & NET_DRIVER_ST_FLAG_NETPLAY_ENABLED))
+      return false;
 
    strlcpy(net_st->server_address_deferred, server,
       sizeof(net_st->server_address_deferred));

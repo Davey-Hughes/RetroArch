@@ -114,6 +114,10 @@
 #include "../../../tasks/task_content.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../verbosity.h"
+#ifdef HAVE_MENU
+#include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_driver.h"
+#endif
 #ifdef HAVE_NETWORKING
 #include "../../../network/netplay/netplay.h"
 #endif
@@ -7554,6 +7558,63 @@ static bool scope_switched_back(void)
    return scope_calls >= 3;
 }
 
+#ifdef HAVE_NETWORKING
+static bool scope_netplay_lookup_dispatched(void)
+{
+   runloop_state_t *rl = runloop_state_get_ptr();
+   return rl->content_switching || rl->content_closing || queue_empty();
+}
+#endif
+
+#if defined(HAVE_NETWORKING) && defined(HAVE_MENU)
+static int scope_netplay_menu_action(enum msg_hash_enums label, unsigned type)
+{
+   menu_file_list_cbs_t cbs;
+   memset(&cbs, 0, sizeof(cbs));
+   cbs.enum_idx = label;
+   if (menu_cbs_init_bind_ok(&cbs, "", "", 0, type, 0, "", 0) != 0
+         || !cbs.action_ok)
+   {
+      CHECK(false, "scope: netplay menu action %u did not bind", (unsigned)label);
+      return 0;
+   }
+   return cbs.action_ok("", "", type, 0, 0);
+}
+
+static void scope_netplay_menu_refused(void)
+{
+   static struct retro_netpacket_callback packets;
+   static struct netplay_room room;
+   settings_t *settings = config_get_ptr();
+   net_driver_state_t *net = networking_state_get_ptr();
+   struct retro_netpacket_callback *old_packets = net->core_netpacket_interface;
+   struct netplay_room *old_rooms = net->room_list;
+   int old_room_count = net->room_count;
+   char server[sizeof(settings->paths.netplay_server)];
+   strlcpy(server, settings->paths.netplay_server, sizeof(server));
+   strlcpy(settings->paths.netplay_server, "127.0.0.1|9", sizeof(server));
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, 0) < 0,
+         "scope: menu client admitted a reload");
+   strlcpy(room.address, "127.0.0.1", sizeof(room.address));
+   room.port = 9;
+   net->room_list = &room;
+   net->room_count = 1;
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM,
+         MENU_SETTINGS_NETPLAY_ROOMS_START) < 0,
+         "scope: lobby admitted content lookup");
+   net->core_netpacket_interface = &packets;
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, 0) < 0,
+         "scope: menu client admitted an in-place join");
+   CHECK(scope_netplay_menu_action(MENU_ENUM_LABEL_CONNECT_NETPLAY_ROOM,
+         MENU_SETTINGS_NETPLAY_ROOMS_START) < 0,
+         "scope: lobby admitted an in-place join");
+   net->room_list = old_rooms;
+   net->room_count = old_room_count;
+   net->core_netpacket_interface = old_packets;
+   strlcpy(settings->paths.netplay_server, server, sizeof(server));
+}
+#endif
+
 static void lane_scope(void)
 {
    static char bin[PATH_MAX_LENGTH];
@@ -7788,9 +7849,37 @@ static void lane_scope(void)
       filestream_delete(final_card);
 
       calls = scope_calls;
+#ifdef HAVE_NETWORKING
+      CHECK(task_push_netplay_content_reload("127.0.0.1|9"),
+            "scope: netplay lookup did not queue before switch");
+#endif
       core_scope_behavior(2);
       CHECK(runloop_save_items_scope_set(card_item, "game", false, scope_callback)
             == RETRO_SAVE_RESULT_PENDING, "scope: unload admission");
+#ifdef HAVE_NETWORKING
+      CHECK(!init_netplay_deferred("127.0.0.1", 9, ""),
+            "scope: deferred endpoint accepted with netplay disabled");
+      init_netplay_deferred(NULL, 0, NULL);
+      CHECK(!command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
+               (void*)"127.0.0.1|9")
+            && !(networking_state_get_ptr()->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED),
+            "scope: deferred startup changed client state during switch");
+      init_netplay_deferred(NULL, 0, NULL);
+#ifdef HAVE_MENU
+      scope_netplay_menu_refused();
+      init_netplay_deferred(NULL, 0, NULL);
+#endif
+      command_event(CMD_EVENT_PAUSE, NULL);
+      run_until_ms(scope_netplay_lookup_dispatched, 2000);
+      CHECK(queue_empty() && !rl->content_switching && !rl->content_closing
+            && save_items_scope_busy() && scope_calls == calls
+            && !(networking_state_get_ptr()->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "scope: delayed netplay lookup did not retire cleanly");
+      CHECK(!task_push_netplay_content_reload("127.0.0.1|9"),
+            "scope: admitted netplay reload during switch");
+      command_event(CMD_EVENT_UNPAUSE, NULL);
+#endif
       command_event(CMD_EVENT_UNLOAD_CORE, NULL);
       run_until(closed);
       CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_APPLIED
