@@ -4508,7 +4508,7 @@ int retro_vfs_file_restore_noreplace_impl(const char *old_path,
       free(dst);
       return ret;
    }
-#elif defined(VFS_HAVE_POSIX_METADATA)
+#elif defined(VFS_HAVE_POSIX_METADATA) && !defined(ORBIS)
    /* link() won't replace a name, even if it appeared during rollback.
     * Across volumes or on a filesystem without hard links, keep the backup. */
    if (link(old_path, new_path) == 0)
