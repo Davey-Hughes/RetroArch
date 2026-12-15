@@ -981,6 +981,21 @@ int retro_vfs_stat_identity_impl(const char *path,
    return -1;
 }
 
+int retro_vfs_get_presence_impl(const char *path)
+{
+   (void)path;
+   return PATH_PRESENCE_UNKNOWN;
+}
+
+int retro_vfs_save_directory_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   (void)path;
+   if (id)
+      memset(id, 0, sizeof(*id));
+   return -1;
+}
+
 bool retro_vfs_file_volume_impl(libretro_vfs_implementation_file *stream,
       unsigned want, struct retro_vfs_volume *vol)
 {

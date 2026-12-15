@@ -214,12 +214,11 @@ bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
  * both. */
 int retro_vfs_stat_identity_impl(const char *path,
       struct retro_vfs_file_identity *id);
-#ifndef __WINRT__
 int retro_vfs_get_presence_impl(const char *path);
-#endif
-#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#if defined(_WIN32) && !defined(_XBOX)
 /* Directory metadata from a handle granted permission to add and
- * traverse files. Does not create anything. */
+ * traverse files. Does not create anything. Returns as
+ * retro_vfs_stat_identity_impl(). */
 int retro_vfs_save_directory_identity_impl(const char *path,
       struct retro_vfs_file_identity *id);
 #endif
