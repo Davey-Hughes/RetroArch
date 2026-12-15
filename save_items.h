@@ -177,8 +177,8 @@ typedef struct save_items_set
    struct retro_save_entry_interface entries;
    save_item_t *items;
    unsigned num_items;
-   /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, while an item
-    * has legacy_unreported bits; NULL otherwise. */
+   /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, for late
+    * binding or an item with legacy_unreported bits. */
    char *legacy_names;
    /* The content paths at the call, NULL-terminated, which no item
     * bound later may write. */
@@ -186,6 +186,7 @@ typedef struct save_items_set
    char *savestate;
    char *replay;
    char *disk_index;
+   bool legacy_live[2];
    bool foreign_netplay;
 } save_items_set_t;
 

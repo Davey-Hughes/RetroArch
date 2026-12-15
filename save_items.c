@@ -1121,15 +1121,11 @@ static bool save_items_safe_char(char c)
       || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
 }
 
-/* A part of relative @path, other than "." and "..", ends in '.' or
- * ' ', which Windows drops. An absolute path's folders may be the
- * user's, so it has none. */
-static bool save_items_part_end_dropped(const char *path)
+/* Windows drops terminal dots and spaces from path components. */
+static bool save_items_windows_drops_suffix(const char *path)
 {
    const char *s;
    const char *part;
-   if (!path || path_is_absolute(path))
-      return false;
    for (s = part = path; ; s++)
    {
       if (*s && *s != '/' && *s != '\\')
@@ -1143,6 +1139,12 @@ static bool save_items_part_end_dropped(const char *path)
          return false;
       part = s + 1;
    }
+}
+
+/* An absolute path's folders may be the user's own. */
+static bool save_items_part_end_dropped(const char *path)
+{
+   return path && !path_is_absolute(path) && save_items_windows_drops_suffix(path);
 }
 
 /* Safe characters only, so no separator, and not "." or "..": joined
@@ -1196,7 +1198,7 @@ bool save_items_foreign_stem(const char *game_key, char *stem,
    archive = save_items_foreign_archive(path);
    base    = archive ? archive + 1 : path;
    for (s = base; *s; s++)
-      if (*s == '/' || *s == '\\')
+      if (PATH_CHAR_IS_SLASH(*s))
          base = s + 1;
    end = strrchr(base, '.');
    if (!end)
@@ -1215,7 +1217,7 @@ bool save_items_foreign_stem(const char *game_key, char *stem,
    if (dir && dir_len)
    {
       s = archive ? archive : base;
-      while (s > path && s[-1] != '/' && s[-1] != '\\')
+      while (s > path && !PATH_CHAR_IS_SLASH(s[-1]))
          s--;
       len = (size_t)(s - path);
       if (len > 1 && !(len == 3 && path[1] == ':'))
@@ -1864,42 +1866,46 @@ static void save_items_leave_legacy(save_items_check_t *c,
    it->left_out = true;
 }
 
+static void save_items_check_legacy_file(save_items_check_t *c,
+      save_items_set_t *set, unsigned i, const char *names, const bool *live)
+{
+   unsigned mem;
+   save_item_t *it = &set->items[i];
+   for (mem = 0; names && mem < 2 && !it->left_out && it->path; mem++)
+   {
+      const char *name = names + mem * PATH_MAX_LENGTH;
+      if (!save_items_path_equal(it->path, name))
+         continue;
+      /* Late checks have one issue slot, reserved for leaving the item out. */
+      if (!c->fixed && it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
+         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+               RETRO_SAVE_VERDICT_IGNORED,
+               "SET_SAVE_INTERFACE, \"Cross-core compatibility\"",
+               "\"%s\": the frontend writes %s raw there, and a core "
+               "never moves an existing raw file to a blob", name,
+               mem ? "RETRO_MEMORY_RTC" : "RETRO_MEMORY_SAVE_RAM");
+      if (save_items_memory_retired(set, mem))
+         continue;
+      /* Without that memory the frontend writes no file there. */
+      if (!live[mem])
+         it->legacy_unreported |= 1 << mem;
+      else
+         save_items_leave_legacy(c, set, i, mem, name);
+   }
+}
+
 /* The legacy memories the kept items retire: known ones, one item
  * each, and each written by its item. */
 static void save_items_check_legacy(save_items_check_t *c,
       save_items_set_t *set, const struct save_items_paths *paths)
 {
    unsigned i, j;
-   char *names = save_items_legacy_names(paths);
+   char *owned_names = NULL;
+   const char *names = set->legacy_names;
+   if (!names)
+      names = owned_names = save_items_legacy_names(paths);
    for (i = 0; names && i < set->num_items; i++)
-   {
-      unsigned t;
-      save_item_t *it = &set->items[i];
-      if (it->left_out || !it->path)
-         continue;
-      for (t = 0; t < 2; t++)
-      {
-         unsigned mem     = t ? RETRO_MEMORY_RTC : RETRO_MEMORY_SAVE_RAM;
-         const char *name = names + t * PATH_MAX_LENGTH;
-         if (!string_is_equal_noncase(it->path, name))
-            continue;
-         if (it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
-            save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-                  RETRO_SAVE_VERDICT_IGNORED,
-                  "SET_SAVE_INTERFACE, \"Cross-core compatibility\"",
-                  "\"%s\": the frontend writes %s raw there, and a core "
-                  "never moves an existing raw file to a blob", name,
-                  t ? "RETRO_MEMORY_RTC" : "RETRO_MEMORY_SAVE_RAM");
-         if (     it->item.legacy_memory == mem
-               || save_items_memory_retired(set, mem))
-            continue;
-         /* Without that memory the frontend writes no file there. */
-         if (!paths->legacy_live[mem])
-            it->legacy_unreported |= 1 << mem;
-         else
-            save_items_leave_legacy(c, set, i, mem, name);
-      }
-   }
+      save_items_check_legacy_file(c, set, i, names, paths->legacy_live);
    for (i = 0; i < set->num_items; i++)
    {
       const save_item_t *it = &set->items[i];
@@ -1958,7 +1964,7 @@ static void save_items_check_legacy(save_items_check_t *c,
                "saved%s", mem, mem == RETRO_MEMORY_SAVE_RAM
                ? "; 0 is RETRO_MEMORY_SAVE_RAM" : "");
    }
-   free(names);
+   free(owned_names);
 }
 
 /* Whether folder item @f holds legacy file @name or its write temp:
@@ -3030,6 +3036,13 @@ static bool save_items_keep_foreign_paths(save_items_set_t *set,
    set->savestate  = save_items_strdup(paths->savestate, &ok);
    set->replay     = save_items_strdup(paths->replay, &ok);
    set->disk_index = save_items_strdup(paths->disk_index, &ok);
+   if (!paths->subsystem && !string_is_empty(paths->savefile))
+   {
+      if (!(set->legacy_names = save_items_legacy_names(paths)))
+         return false;
+      for (i = 0; i < ARRAY_SIZE(set->legacy_live); i++)
+         set->legacy_live[i] = paths->legacy_live[i];
+   }
    n = paths->subsystem ? paths->subsystem->size : (size_t)(paths->content != NULL);
    if (!n)
       return ok;
@@ -3154,7 +3167,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_check_legacy(&c, set, paths);
    save_items_check_frontend_files(&c, set, paths);
    save_items_check_given_back(&c, set, paths);
-   for (i = 0; i < set->num_items; i++)
+   for (i = 0; !set->legacy_names && i < set->num_items; i++)
       if (!set->items[i].left_out && set->items[i].legacy_unreported)
       {
          set->legacy_names = save_items_legacy_names(paths);
@@ -3327,6 +3340,16 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
             "the resolved foreign path is empty or too long");
       it->left_out = true;
    }
+#ifdef _WIN32
+   else if (save_items_windows_drops_suffix(resolved_path))
+   {
+      save_items_find(&c, idx, &it->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+            "\"%s\": Windows drops trailing dots or spaces from its components",
+            resolved_path);
+      it->left_out = true;
+   }
+#endif
    else
    {
       buf = (char*)malloc(3 * PATH_MAX_LENGTH);
@@ -3361,6 +3384,8 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
       }
       for (i = 0; !it->left_out && i < set->num_items; i++)
          save_items_check_file_pair(&c, set, idx, i, NULL, buf, true);
+      save_items_check_legacy_file(&c, set, idx, set->legacy_names,
+            set->legacy_live);
       free(buf);
    }
    save_items_st.num_issues  = c.num_issues;

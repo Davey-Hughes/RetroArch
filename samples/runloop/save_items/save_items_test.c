@@ -6002,6 +6002,68 @@ static void register_pending(const struct retro_save_item *items,
    save_items_drop_previous();
 }
 
+static void test_foreign_host_legacy(void)
+{
+   static const char *const names[] = {
+      "/saves/Game.v1.2.srm", "/saves/Game.v1.2.rtc"
+   };
+   struct retro_save_item item = foreign_item("tpak1", "path:/roms/Poke.gb");
+   struct save_items_paths p   = plain_paths();
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+   {
+      register_pending(&item, 1, &p);
+      assert(!save_items_bind_foreign(0, names[i], NULL, 0));
+      assert(cur()->items[0].left_out && !cur()->items[0].path);
+      assert(has_finding(0, RETRO_SAVE_FIELD_LEGACY_MEMORY,
+            RETRO_SAVE_VERDICT_LEFT_OUT));
+   }
+
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+   register_pending(&item, 1, &p);
+   assert(save_items_bind_foreign(0, names[0], NULL, 0));
+   p.legacy_live[RETRO_MEMORY_SAVE_RAM] = true;
+   assert(save_items_check_reported(0, p.legacy_live));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+}
+
+#ifdef _WIN32
+static void test_foreign_windows_dropped_suffix(void)
+{
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   items[0] = foreign_item("tpak1", "path:/roms/Poke.gb");
+   items[1] = foreign_item("tpak2", "path:/roms/Poke.gb");
+   items[1].port = 2;
+
+   register_pending(items, 2, &p);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm.", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[1].path);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+   assert(has_finding(1, RETRO_SAVE_FIELD_PATH, RETRO_SAVE_VERDICT_LEFT_OUT));
+
+   register_pending(items, 1, &p);
+   assert(!save_items_bind_foreign(0, "/saves/backups /Poke.srm", NULL, 0));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+}
+#else
+static void test_foreign_posix_backslash(void)
+{
+   struct retro_save_item item = foreign_item("tpak1", "path:/roms/Poke\\mon.gb");
+   struct save_items_paths p   = plain_paths();
+   char stem[NAME_MAX_LENGTH];
+   char dir[DIR_MAX_LENGTH];
+
+   register_pending(&item, 1, &p);
+   assert(!strcmp(cur()->items[0].foreign_canonical, "/roms/Poke_mon.srm"));
+   assert(save_items_foreign_stem("path:/roms/pack\\name.zip#sub/Poke\\mon.gb",
+         stem, sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Poke_mon") && !strcmp(dir, "/roms"));
+}
+#endif
+
 static void test_foreign(void)
 {
    static const char *const reserved[] = {
@@ -6365,6 +6427,14 @@ int main(void)
    test_compare();
    test_entries();
    test_foreign();
+#ifdef _WIN32
+   test_foreign_windows_dropped_suffix();
+#endif
+   test_foreign_host_legacy();
+#ifndef _WIN32
+   test_foreign_posix_backslash();
+#endif
+   save_items_clear();
    printf("save_items_test: OK\n");
    return 0;
 }
