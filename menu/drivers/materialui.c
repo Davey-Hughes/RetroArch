@@ -12836,7 +12836,8 @@ static void materialui_list_insert(void *userdata,
             }
             else if (   string_is_equal(label, MENU_ENUM_LABEL_CORE_LIST_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_CORE_INFORMATION_STR)
-                     || string_is_equal(label, MENU_ENUM_LABEL_CONTENT_INFO_CORE_NAME_STR))
+                     || string_is_equal(label, MENU_ENUM_LABEL_CONTENT_INFO_CORE_NAME_STR)
+                     || string_is_equal(label, MENU_ENUM_LABEL_SESSION_CORE_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_CORES;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
@@ -12890,6 +12891,8 @@ static void materialui_list_insert(void *userdata,
                      string_is_equal(label, MENU_ENUM_LABEL_START_CORE_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_RUN_MUSIC_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SUBSYSTEM_LOAD_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SESSION_START_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_START_CORE;
@@ -12980,6 +12983,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SESSION_CLEAR_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_UNDO_SAVE_STATE;
@@ -13012,6 +13016,8 @@ static void materialui_list_insert(void *userdata,
                      string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SUBSYSTEM_ADD_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SESSION_SETUP_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SESSION_ADD_ROM_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_LOAD_CONTENT;
