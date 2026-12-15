@@ -179,10 +179,35 @@ static int io_test_fetch_add(retro_atomic_int_t *p, int v)
    io_test_cas((p), (expected), (desired))
 #endif
 #include <streams/file_stream.h>
+#include <compat/strl.h>
+#include <file/file_path.h>
+#include <string/stdstring.h>
 
 static bool scope_count_facts;
 static bool scope_foreign_parent;
 static unsigned scope_fact_calls;
+static const char *scope_spelling_input;
+static const char *scope_spelling_resolved;
+
+static char *test_scope_resolve_path(char *path, size_t len)
+{
+   if (!scope_spelling_input)
+      return path_resolve_realpath_weak(path, len);
+   if (string_is_equal(path, scope_spelling_input)
+         && strlcpy(path, scope_spelling_resolved, len) >= len)
+      return NULL;
+   return path;
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+/* Exercise discovery with case-folding file equality on Linux too. */
+static bool test_save_path_equal(const char *a, const char *b)
+{
+   return scope_spelling_input ? string_is_equal_noncase(a, b)
+      : string_is_equal(a, b);
+}
+#define SAVE_PATH_EQUAL(a, b) test_save_path_equal(a, b)
+#endif
 
 static int test_scope_stat_identity(const char *path,
       struct retro_vfs_file_identity *id)
@@ -201,7 +226,9 @@ static int test_scope_stat_identity(const char *path,
 }
 
 #define filestream_stat_identity test_scope_stat_identity
+#define path_resolve_realpath_weak test_scope_resolve_path
 #include "save_io_stubs.h"
+#undef path_resolve_realpath_weak
 #undef filestream_stat_identity
 #undef filestream_write_file_atomic
 bool filestream_write_file_atomic(const char *path, const void *data,
@@ -3762,6 +3789,60 @@ static bool fill_scope_destination(bool disabled)
    if (!runloop_st.save_load_hold)
       CHECK(event_save_items_scope_probe(), "scope copy: fixture left facts pending");
    return event_save_items_fill(disabled);
+}
+
+static void test_scope_projection_spelling(void)
+{
+   static const struct
+   {
+      const char *input;
+      const char *resolved;
+      unsigned facts;
+      const char *failure;
+   } cases[] = {
+      { "s/scope-dest.sav", "s/scope-dest.sav", SAVE_SCOPE_DISTINCT,
+         "scope projection: identical spellings should allow a copy" },
+      { "s/scope-dest.sav", "s/Scope-dest.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: destination case change should prevent a copy" },
+      { "s/scope-source.sav", "s/Scope-source.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: source case change should prevent a copy" },
+      { "s/scope-owner.sav", "s/Scope-owner.sav", SAVE_SCOPE_UNCERTAIN,
+         "scope projection: owner case change should prevent a copy" },
+#ifdef _WIN32
+      { "s/scope-dest.sav", "s\\scope-dest.sav", SAVE_SCOPE_DISTINCT,
+         "scope projection: Windows separator change should allow a copy" },
+#endif
+   };
+   unsigned i;
+   char dest[] = "s/scope-dest.sav";
+   char source[] = "s/scope-source.sav";
+   static char resolved[PATH_MAX_LENGTH];
+   struct string_list *paths = string_list_new();
+   union string_list_elem_attr attr;
+   attr.i = SAVE_FOREIGN_OWNER_SOURCE;
+   if (!paths || !string_list_append(paths, "s/scope-owner.sav", attr))
+   {
+      CHECK(false, "scope projection: could not make the owner list");
+      string_list_free(paths);
+      return;
+   }
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      struct save_scope_probe probe = {0};
+      probe.paths    = paths;
+      probe.from     = source;
+      probe.path     = dest;
+      probe.resolved = resolved;
+      probe.facts    = SAVE_SCOPE_CHECKING;
+      scope_spelling_input    = cases[i].input;
+      scope_spelling_resolved = cases[i].resolved;
+      while (save_scope_probe_step(&probe))
+         ;
+      CHECK(probe.facts == cases[i].facts, cases[i].failure);
+   }
+   scope_spelling_input = NULL;
+   string_list_free(paths);
 }
 
 static void test_scope_copy(void)
@@ -30510,6 +30591,8 @@ int main(void)
    fill_pathname_join(blk_srm, dir_s, "blk", sizeof(blk_srm));
    fill_pathname_join(blk_flash, blk_srm, "game.flash", sizeof(blk_flash));
    fill_pathname_join(blk_srm, blk_srm, "game.srm", sizeof(blk_srm));
+
+   test_scope_projection_spelling();
 
 #ifndef HAVE_COMPRESSION
    puts("save items io: raw scope legacy reads");

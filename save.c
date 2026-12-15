@@ -287,7 +287,7 @@ static bool save_path_equal(const char *a, const char *b)
 #define SAVE_PATH_EQUAL(a, b) save_path_equal(a, b)
 #elif defined(__APPLE__) && !TARGET_OS_IPHONE
 #define SAVE_PATH_EQUAL(a, b) string_is_equal_noncase(a, b)
-#else
+#elif !defined(SAVE_PATH_EQUAL)
 #define SAVE_PATH_EQUAL(a, b) string_is_equal(a, b)
 #endif
 
@@ -5470,6 +5470,18 @@ static bool save_item_scope_project(char *result, const char *path)
          && path_resolve_realpath_weak(result, PATH_MAX_LENGTH);
 }
 
+static bool save_scope_same_spelling(const char *a, const char *b)
+{
+#ifdef _WIN32
+   for (; *a && *b; a++, b++)
+      if (*a != *b && !(PATH_CHAR_IS_SLASH(*a) && PATH_CHAR_IS_SLASH(*b)))
+         return false;
+   return *a == *b;
+#else
+   return string_is_equal(a, b);
+#endif
+}
+
 static bool save_item_scope_parent(char *scratch, const char *path)
 {
    struct retro_vfs_file_identity id;
@@ -5524,8 +5536,8 @@ bool save_scope_probe_step(struct save_scope_probe *probe)
       if (has_dest)
          return false;
       /* A missing leaf cannot detect a redirected ancestor at fill. */
-      probe->redirected = !SAVE_PATH_EQUAL(probe->path, probe->resolved)
-         || !SAVE_PATH_EQUAL(probe->from, scratch);
+      probe->redirected = !save_scope_same_spelling(probe->path, probe->resolved)
+         || !save_scope_same_spelling(probe->from, scratch);
       if (!save_item_scope_parent(scratch, probe->path))
          return false;
       probe->facts = SAVE_SCOPE_DISTINCT;
@@ -5551,7 +5563,7 @@ bool save_scope_probe_step(struct save_scope_probe *probe)
             probe->facts = SAVE_SCOPE_ALIAS;
          else
          {
-            probe->redirected |= !SAVE_PATH_EQUAL(owner->data, scratch);
+            probe->redirected |= !save_scope_same_spelling(owner->data, scratch);
             if (owner->attr.i == SAVE_FOREIGN_OWNER_FOLDER)
             {
                const size_t len = strlen(scratch);
