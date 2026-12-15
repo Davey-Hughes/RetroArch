@@ -3584,6 +3584,40 @@ static void lane_foreign_sibling_modified_reprompts(void)
          failures == before ? "ok" : "FAIL");
 }
 
+static void lane_foreign_no_candidates(void)
+{
+   unsigned before = failures;
+   foreign_setup("EmptyCart");
+   check(filestream_delete(foreign.gearboy) == 0
+         && !path_is_valid(foreign.canonical) && !path_is_valid(foreign.mgba),
+         __LINE__, "foreign: empty lookup fixture has an existing save");
+   foreign_session(false);
+   foreign_bound(0, foreign.canonical, "cart 0 0");
+   check(!save_find_found(), __LINE__, "foreign: empty lookup prompted");
+   foreign_end();
+   printf("[%s] foreign_no_candidates\n", failures == before ? "ok" : "FAIL");
+}
+
+static void lane_foreign_sole_unrecorded(void)
+{
+   unsigned before = failures;
+   foreign_setup("UnrecordedCart");
+   check(file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE)
+         && !path_is_valid(foreign.canonical) && !path_is_valid(foreign.mgba)
+         && save_backups_record_path(foreign.record, sizeof(foreign.record),
+               foreign.gearboy) && !path_is_valid(foreign.record), __LINE__,
+         "foreign: fixture does not have exactly one unrecorded save");
+   foreign_session(false);
+   foreign_bound(0, foreign.gearboy, "cart 0 1400");
+   check(!save_find_found(), __LINE__, "foreign: sole unrecorded save prompted");
+   session_close();
+   check(!path_is_valid(foreign.canonical)
+         && file_is(foreign.gearboy, pattern, FOREIGN_SAVE_SIZE), __LINE__,
+         "foreign: sole unrecorded save was moved or replaced");
+   foreign_end();
+   printf("[%s] foreign_sole_unrecorded\n", failures == before ? "ok" : "FAIL");
+}
+
 static bool foreign_record(const char *save, const char *rom, uint32_t crc,
       int64_t size, const char *root)
 {
@@ -3656,11 +3690,23 @@ static void lane_foreign_start_fresh_existing_canonical(void)
 {
    unsigned holding, before = failures;
    static const unsigned char blank[FOREIGN_SAVE_SIZE];
+   struct save_record control;
    foreign_setup("Poke");
    check(filestream_write_file(foreign.canonical, changed, FOREIGN_SAVE_SIZE),
          __LINE__, "foreign: could not plant canonical save");
+   memset(&control, 0, sizeof(control));
+   control.save           = foreign.canonical;
+   control.foreign_target = foreign.gearboy;
+   control.content_size   = -1;
+   control.type_size      = -1;
+   control.type_cut_size  = -1;
+   check(save_backups_record_path(foreign.record, sizeof(foreign.record),
+            foreign.canonical)
+         && save_backups_record_write(foreign.record, &control, NULL, true),
+         __LINE__, "foreign: could not seed the old target for Start Fresh");
    foreign_session(false);
    foreign_offers(foreign.gearboy, foreign.canonical);
+   foreign_control(foreign.gearboy, NULL, NULL);
    row_ok("foreign_start_fresh_existing_canonical", START_FRESH_LABEL);
    foreign_finish_choice();
    foreign_bound(0, foreign.canonical, "cart 0 0");
@@ -3799,6 +3845,7 @@ static void lane_foreign_pick_identity(void)
    if (at >= 0)
       token = list->list[at].entry_idx;
    file_list_free(list);
+   check(token != 0, __LINE__, "foreign: no initial offer token to retire");
    /* Close invalidates the offer even when the same path returns. */
    session_close();
    foreign_session(false);
@@ -4170,6 +4217,8 @@ static const struct
    LANE(search_twice),
    LANE(foreign_ambiguous_use),
    LANE(foreign_sibling_modified_reprompts),
+   LANE(foreign_no_candidates),
+   LANE(foreign_sole_unrecorded),
    LANE(foreign_crc_conflict_pick),
    LANE(foreign_start_fresh_existing_canonical),
    LANE(foreign_start_fresh_rollback),

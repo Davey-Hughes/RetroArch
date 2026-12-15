@@ -3206,17 +3206,22 @@ static bool queue_empty(void)
    return !task_queue_find(&find);
 }
 
-/* The task queue empty, 10 s at most: its worker runs when it is
- * scheduled, not within a count of passes */
-static void queue_wait(void)
+/* Harvest the completed tasks without advancing the runloop. */
+static void queue_drain(void)
 {
    unsigned i;
-   run_until(queue_empty);
    for (i = 0; i < 10000 && !queue_empty(); i++)
    {
       retro_sleep(1);
       task_queue_check();
    }
+}
+
+/* The worker runs when it is scheduled, not within a count of passes. */
+static void queue_wait(void)
+{
+   run_until(queue_empty);
+   queue_drain();
 }
 
 /* The task queue threaded or not from here, through the setting each
@@ -7559,7 +7564,7 @@ static void lane_foreign(void)
    int64_t host_size = 0;
    void *host_bytes = NULL;
    unsigned i, before = failures;
-   const char *loaded;
+   const char *loaded, *second_frame;
    const save_items_set_t *set;
    struct save_record rec;
 
@@ -7664,13 +7669,20 @@ static void lane_foreign(void)
    lane_file(path, "OldCart", "srm");
    CHECK(filestream_write_file(path, original, sizeof(original)),
          "foreign: could not plant the superseded save");
-   mode_start("foreign_stale", bin);
-   run_until_ms(foreign_ready, 10000);
+   lane_file(bin, "foreign_stale", "bin");
+   CHECK(filestream_write_file(bin, "mode:foreign_stale", 18),
+         "foreign: could not plant the replacement host");
+   foreign_first_frame(bin);
+   CHECK(core_runs() == 1 && !foreign_ready() && !queue_empty(),
+         "foreign: replacement lookup did not hold the first frame");
    run_until_ms(foreign_second_frame, 10000);
+   queue_drain();
    loaded = strstr(core_log() + lane_mark, "loaded 3 ");
-   CHECK(loaded && !strncmp(loaded, "loaded 3 217\n", 13)
+   second_frame = strstr(core_log() + lane_mark, "tpak_bytes 217\n");
+   CHECK(queue_empty() && foreign_ready() && loaded && second_frame
+         && loaded < second_frame && !strncmp(loaded, "loaded 3 217\n", 13)
          && !strstr(loaded + 1, "loaded 3 "),
-         "foreign: superseded callback filled the replacement registration");
+         "foreign: replacement did not fill exactly once before frame two");
    switch_to(idle_bin);
    CHECK(file_holds(path, original, sizeof(original)),
          "foreign: superseded registration wrote the old cartridge");
@@ -7682,12 +7694,13 @@ static void lane_foreign(void)
          && filestream_write_file(bin, "mode:foreign_close", 18),
          "foreign: could not plant legacy host RAM");
    foreign_first_frame(bin);
-   CHECK(!foreign_ready() && core_wram()[1] == pattern[1],
+   CHECK(!foreign_ready() && !queue_empty() && core_wram()[1] == pattern[1],
          "foreign: close fixture did not load the host and start lookup");
    core_wram()[1] = 0x64;
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
-   run_until(closed);
-   CHECK(closed() && foreign_ready()
+   run_until_ms(closed, 10000);
+   queue_drain();
+   CHECK(closed() && queue_empty() && foreign_ready()
          && !strstr(core_log() + lane_mark, "loaded 3 "),
          "foreign: close delivered stale data or leaked the hold");
    CHECK(filestream_read_file(host, &host_bytes, &host_size) && host_size > 1
