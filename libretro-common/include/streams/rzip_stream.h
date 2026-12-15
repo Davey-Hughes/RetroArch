@@ -131,6 +131,11 @@ char* rzipstream_gets(rzipstream_t *stream, char *s, size_t len);
  * Returns false in the event of an error */
 bool rzipstream_read_file(const char *path, void **buf, int64_t *len);
 
+/* Also report whether the reader's existence check found the target,
+ * even if it could not open or decode the file. */
+bool rzipstream_read_file_with_presence(const char *path, void **buf,
+      int64_t *len, bool *present);
+
 /* The uncompressed size of each chunk a written stream is cut into.
  *
  * Exposed for writers: a write of whole chunks is compressed straight

@@ -558,7 +558,8 @@ static int rzipstream_free_stream(rzipstream_t *stream)
  *   or uncompressed data
  * Returns NULL if arguments are invalid, file
  * is invalid or an IO error occurs */
-rzipstream_t* rzipstream_open(const char *path, unsigned mode)
+static rzipstream_t* rzipstream_open_checked(const char *path, unsigned mode,
+      bool *present)
 {
    rzipstream_t *stream = NULL;
 
@@ -571,9 +572,13 @@ rzipstream_t* rzipstream_open(const char *path, unsigned mode)
       return NULL;
 
    /* If opening in read mode, ensure file exists */
-   if (   (mode == RETRO_VFS_FILE_ACCESS_READ)
-       && !path_is_valid(path))
-      return NULL;
+   if (mode == RETRO_VFS_FILE_ACCESS_READ)
+   {
+      if (!path_is_valid(path))
+         return NULL;
+      if (present)
+         *present = true;
+   }
 
    /* Allocate stream object */
    if (!(stream = (rzipstream_t*)malloc(sizeof(*stream))))
@@ -614,6 +619,11 @@ rzipstream_t* rzipstream_open(const char *path, unsigned mode)
    }
 
    return stream;
+}
+
+rzipstream_t* rzipstream_open(const char *path, unsigned mode)
+{
+   return rzipstream_open_checked(path, mode, NULL);
 }
 
 /* File Read */
@@ -956,18 +966,22 @@ done:
  * - 'buf' will be allocated and must be free()'d manually.
  * - Allocated 'buf' size is equal to 'len'.
  * Returns false in the event of an error */
-bool rzipstream_read_file(const char *path, void **s, int64_t *len)
+bool rzipstream_read_file_with_presence(const char *path, void **s,
+      int64_t *len, bool *present)
 {
    int64_t bytes_read       = 0;
    void *content_buf        = NULL;
    int64_t content_buf_size = 0;
    rzipstream_t *stream     = NULL;
 
+   if (present)
+      *present = false;
    if (!s)
       return false;
 
    /* Attempt to open file */
-   if (!(stream = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ)))
+   if (!(stream = rzipstream_open_checked(path,
+            RETRO_VFS_FILE_ACCESS_READ, present)))
    {
       *s = NULL;
       return false;
@@ -1021,6 +1035,11 @@ error:
    *s = NULL;
 
    return false;
+}
+
+bool rzipstream_read_file(const char *path, void **s, int64_t *len)
+{
+   return rzipstream_read_file_with_presence(path, s, len, NULL);
 }
 
 /* File Write */

@@ -3955,17 +3955,22 @@ static void test_scope_copy_late_symlink(void)
 {
 #if defined(__unix__) || defined(__APPLE__)
    enum { PRIMARY_DANGLING, LEGACY_DANGLING, PRIMARY_LINK, LEGACY_LINK,
-      PRIMARY_FALLBACK, LEGACY_FALLBACK };
+      PRIMARY_FALLBACK, LEGACY_FALLBACK, LEGACY_UNREADABLE,
+      LEGACY_UNREADABLE_FALLBACK };
    static const unsigned char existing[12] = { 0x53 };
+   static const unsigned char bad[32] = {
+      '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0,
+      0, 0, 0, 0, 8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+   };
    const char *legacy_names[3];
    struct retro_save_item item;
    unsigned n;
 
-   for (n = PRIMARY_DANGLING; n <= LEGACY_FALLBACK; n++)
+   for (n = PRIMARY_DANGLING; n <= LEGACY_UNREADABLE_FALLBACK; n++)
    {
       bool primary = n == PRIMARY_DANGLING || n == PRIMARY_LINK
          || n == PRIMARY_FALLBACK;
-      bool loads = n >= PRIMARY_LINK;
+      bool loads = n >= PRIMARY_LINK && n != LEGACY_UNREADABLE;
       bool linked;
       start();
       item = buffer_item("card", a_sav);
@@ -3973,7 +3978,8 @@ static void test_scope_copy_late_symlink(void)
       event_load_save_files(false);
       wram[0] = 0x27;
       legacy_names[0] = size_path;
-      legacy_names[1] = n == LEGACY_FALLBACK ? flash_path : NULL;
+      legacy_names[1] = n == LEGACY_FALLBACK || n == LEGACY_UNREADABLE_FALLBACK
+         ? flash_path : NULL;
       legacy_names[2] = NULL;
       item.path = b_path;
       item.legacy_paths = legacy_names;
@@ -3987,6 +3993,12 @@ static void test_scope_copy_late_symlink(void)
       else if (n == PRIMARY_FALLBACK || n == LEGACY_FALLBACK)
          put(n == PRIMARY_FALLBACK ? size_path : flash_path,
                existing, sizeof(existing));
+      else if (n == LEGACY_UNREADABLE || n == LEGACY_UNREADABLE_FALLBACK)
+      {
+         put(cart_path, bad, sizeof(bad));
+         if (n == LEGACY_UNREADABLE_FALLBACK)
+            put(flash_path, existing, sizeof(existing));
+      }
       linked = symlink(cart_path, primary ? b_path : size_path) == 0;
       CHECK(linked, "scope link: could not plant the late symlink");
       if (!linked)
@@ -3995,6 +4007,10 @@ static void test_scope_copy_late_symlink(void)
          CHECK(event_save_items_fill(false) && wram[0] == existing[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
                "scope link: working link or fallback did not load");
+      else if (n == LEGACY_UNREADABLE)
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope link: unreadable legacy target was not kept");
       else if (primary)
          CHECK(!event_save_items_fill(false) && !wram[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,

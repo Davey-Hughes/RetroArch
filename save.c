@@ -5727,6 +5727,8 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       int presence = scope_copy ? path_get_presence(it->legacy[n])
          : path_is_valid(it->legacy[n]);
       void *buf = NULL;
+      bool loaded;
+      bool target_present;
       if (scope_copy && presence == PATH_PRESENCE_PRESENT)
       {
          save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
@@ -5735,26 +5737,23 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       }
       else if (scope_copy && presence != PATH_PRESENCE_ABSENT)
          can_seed = false;
-      /* A link rules out seeding. Follow it with the regular legacy
-       * read, which also handles a dangling target by moving on. */
-#if defined(HAVE_COMPRESSION)
-      if (     presence <= 0
-            || !rzipstream_read_file(it->legacy[n], &buf, &rc))
-#else
-      if (     presence <= 0
-            || !filestream_read_file(it->legacy[n], &buf, &rc))
-#endif
-      {
-         free(buf);
+      if (presence <= 0)
          continue;
-      }
-      if (scope_copy && presence == PATH_PRESENCE_LINK)
+      /* Reuse the reader's existence check so an unreadable target
+       * still wins over the outgoing image. */
+#if defined(HAVE_COMPRESSION)
+      loaded = rzipstream_read_file_with_presence(it->legacy[n], &buf, &rc,
+            &target_present);
+#else
+      target_present = loaded = filestream_read_file(it->legacy[n], &buf, &rc);
+#endif
+      if (scope_copy && presence == PATH_PRESENCE_LINK && target_present)
       {
          save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
          save_item_take_up(set, i, r);
          scope_copy = false;
       }
-      if (rc <= 0)
+      if (!loaded || rc <= 0)
       {
          free(buf);
          continue;
