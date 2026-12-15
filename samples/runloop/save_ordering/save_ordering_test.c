@@ -757,7 +757,9 @@ static void lane_late(void)
    /* The switch may have left the Quick Menu up; the second content's
     * first frames run before the lane starts. */
    log_mark = strlen(core_log());
+#ifdef HAVE_MENU
    retroarch_menu_running_finished(false);
+#endif
    run_until(b_ran);
 
    late_register("new item", 0, 0);
@@ -8083,7 +8085,7 @@ static void scope_sibling_copy(void)
    filestream_delete(bin);
 }
 
-static void foreign_scope_copy(bool unload)
+static void foreign_scope_copy(bool unload, bool after_fill)
 {
    static char bin[PATH_MAX_LENGTH];
    static char source[PATH_MAX_LENGTH], dest[PATH_MAX_LENGTH];
@@ -8091,7 +8093,8 @@ static void foreign_scope_copy(bool unload)
    unsigned calls, frame, card;
    const save_items_state_t *state = save_items_state_get_ptr();
 
-   lane_file(bin, unload ? "scope-lookup-close" : "scope-lookup", "bin");
+   lane_file(bin, after_fill ? "scope-filled-close"
+         : unload ? "scope-lookup-close" : "scope-lookup", "bin");
    filestream_write_file(bin, "mode:scope", 10);
    switch_to(bin);
    card = save_items_find_id("card");
@@ -8110,15 +8113,33 @@ static void foreign_scope_copy(bool unload)
    frame = core_runs();
    calls = scope_calls;
    log_mark = strlen(core_log());
-   core_scope_behavior(7);
+   core_scope_behavior(after_fill ? 10 : 7);
    CHECK(runloop_save_items_scope_set(card, "shared", true, scope_callback)
          == RETRO_SAVE_RESULT_PENDING, "scope foreign: copy not admitted");
    runloop_iterate();
-   CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1,
-         "scope foreign: sibling lookup did not hold the copy");
-   runloop_iterate();
-   CHECK(!core_card()[0] && !strstr(core_log() + log_mark, "loaded 2 ")
-         && scope_calls == calls, "scope foreign: copy filled during lookup");
+   if (after_fill)
+   {
+      unsigned tick;
+      for (tick = 0; tick < 2000 && foreign_ready() && save_items_scope_busy(); tick++)
+      {
+         task_queue_check();
+         runloop_iterate();
+         if (foreign_ready())
+            retro_sleep(1);
+      }
+      CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1
+            && core_card()[0] == expected[0]
+            && strstr(core_log() + log_mark, "loaded 2 99\n"),
+            "scope foreign: loaded() did not carry the copied card into a hold");
+   }
+   else
+   {
+      CHECK(!foreign_ready() && scope_calls == calls && core_runs() == frame + 1,
+            "scope foreign: sibling lookup did not hold the copy");
+      runloop_iterate();
+      CHECK(!core_card()[0] && !strstr(core_log() + log_mark, "loaded 2 ")
+            && scope_calls == calls, "scope foreign: copy filled during lookup");
+   }
    card = save_items_find_id("card");
    if (card != SAVE_ITEMS_NONE)
       strlcpy(dest, state->current->items[card].path, sizeof(dest));
@@ -8127,12 +8148,17 @@ static void foreign_scope_copy(bool unload)
       command_event(CMD_EVENT_UNLOAD_CORE, NULL);
       run_until_ms(closed, 10000);
       queue_drain();
-      CHECK(scope_calls == calls + 1 && scope_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED
-            && !save_items_scope_busy() && !strstr(core_log() + log_mark, "loaded 2 "),
-            "scope foreign: unload did not cancel the held copy");
-      CHECK(file_holds(source, expected, sizeof(expected)) && !path_is_valid(dest),
-            "scope foreign: unload lost the old card or published the held copy");
+      CHECK(scope_calls == calls + 1 && !save_items_scope_busy()
+            && scope_outcome == (after_fill ? SAVE_ITEMS_SCOPE_COPIED
+                  : SAVE_ITEMS_SCOPE_NOT_COPIED),
+            "scope foreign: unload while held reported outcome %u (filled=%u)",
+            scope_outcome, (unsigned)after_fill);
+      CHECK(file_holds(source, expected, sizeof(expected))
+            && (after_fill ? file_holds(dest, expected, sizeof(expected))
+                  : !path_is_valid(dest)),
+            "scope foreign: held unload persisted the wrong card bytes");
       filestream_delete(source);
+      filestream_delete(dest);
       filestream_delete(bin);
       return;
    }
@@ -8332,8 +8358,9 @@ static void lane_foreign(void)
          && ((const uint8_t*)host_bytes)[1] == 0x64,
          "foreign: closing mid-lookup did not flush loaded host RAM");
    free(host_bytes);
-   foreign_scope_copy(true);
-   foreign_scope_copy(false);
+   foreign_scope_copy(true, false);
+   foreign_scope_copy(true, true);
+   foreign_scope_copy(false, false);
    scope_sibling_copy();
    scope_calls = 0;
    core_foreign("", "");

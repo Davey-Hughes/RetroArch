@@ -38,6 +38,7 @@ static save_items_set_t set;
 static unsigned calls;
 static unsigned outcome;
 static const char *expected_value;
+static bool clearing;
 
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
@@ -47,7 +48,7 @@ const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
 
 static void scope_done(const char *id, const char *value, unsigned result)
 {
-   assert(!save_items_scope_busy());
+   assert(save_items_scope_busy() == clearing);
    assert(!strcmp(id, "a1") && !strcmp(value, expected_value));
    calls++;
    outcome = result;
@@ -127,7 +128,7 @@ static void test_scope_switch(void)
    assert(calls == 2 && outcome == SAVE_ITEMS_SCOPE_NOT_COPIED);
 }
 
-static void test_scope_copy_carried(void)
+static void test_scope_copy_carried(bool unload, bool filled, bool carried)
 {
    save_items_set_t previous = set;
    save_item_t saved = cards[0];
@@ -152,13 +153,25 @@ static void test_scope_copy_carried(void)
    cards[0].item.scope = RETRO_SAVE_SCOPE_SHARED;
    save_items_scope_registered(opts, true);
    assert(save_items_scope_copy_requested("a1"));
-   save_items_scope_copy_result(SAVE_ITEMS_SCOPE_COPIED);
+   if (filled)
+      save_items_scope_copy_result(SAVE_ITEMS_SCOPE_COPIED);
    outgoing = cards[0];
    state->registrations++;
    save_items_scope_registered(opts, true);
-   save_items_scope_copy_carried("a1");
-   save_items_scope_finish(opts);
-   assert(calls == before + 1 && outcome == SAVE_ITEMS_SCOPE_COPIED);
+   if (carried)
+      save_items_scope_copy_carried("a1");
+   if (unload)
+   {
+      clearing = true;
+      save_items_scope_clear();
+      clearing = false;
+   }
+   else
+      save_items_scope_finish(opts);
+   assert(calls == before + 1 && outcome == (filled && carried
+         ? SAVE_ITEMS_SCOPE_COPIED : SAVE_ITEMS_SCOPE_NOT_COPIED));
+   save_items_scope_clear();
+   assert(calls == before + 1);
 
    state->previous = NULL;
    cards[0] = saved;
@@ -303,7 +316,10 @@ int main(void)
    test_scope_removed();
    test_scope_discard_removal();
    test_scope_foreign_binding();
-   test_scope_copy_carried();
+   test_scope_copy_carried(false, true, true);
+   test_scope_copy_carried(true, false, true);
+   test_scope_copy_carried(true, true, false);
+   test_scope_copy_carried(true, true, true);
    save_items_scope_clear();
    state->current = NULL;
    core_option_manager_free(opts);

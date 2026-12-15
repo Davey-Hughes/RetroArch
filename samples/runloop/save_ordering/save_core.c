@@ -743,7 +743,8 @@ static void RETRO_CALLCONV item_loaded(unsigned item)
       scope_chain_step++;
       register_items(3);
    }
-   if (item == 2 && scope_mode() && scope_behavior == 8 && !scope_chain_step)
+   if (item == 2 && scope_mode() && (scope_behavior == 8 || scope_behavior == 10)
+         && !scope_chain_step)
    {
       scope_chain_step = 1;
       register_items(3);
@@ -945,7 +946,7 @@ static void register_items(unsigned n)
                "scope-chain-%u.card", scope_chain_step);
          items[2].path = scope_chain_path;
       }
-      if (scope_behavior == 7 && scope_applied == CARD_SHARED)
+      if ((scope_behavior == 7 || scope_behavior == 10) && scope_applied == CARD_SHARED)
          items[2].path = "scope-foreign.card";
       if (scope_behavior == 9 && scope_applied == CARD_SHARED)
       {
@@ -964,7 +965,8 @@ static void register_items(unsigned n)
       items[2].flags        = RETRO_SAVE_FLAG_SCOPE_OPTION;
       items[2].scope_option = &scope_option;
       n                    = scope_applied != CARD_NONE ? 3 : 2;
-      if (scope_behavior == 7 && scope_applied == CARD_SHARED)
+      if (scope_applied == CARD_SHARED && (scope_behavior == 7
+               || (scope_behavior == 10 && scope_chain_step)))
          n = 4;
    }
    if (entries_mode())
@@ -1055,10 +1057,10 @@ static void apply_card_option(void)
    if (scope_behavior != 1)
       scope_applied = value;
    no_version = scope_behavior == 3;
-   if (scope_behavior >= 6 && scope_behavior <= 9)
+   if (scope_behavior >= 6 && scope_behavior <= 10)
       card[0] = 0x63;
    register_items(3);
-   if (scope_behavior >= 6 && scope_behavior <= 9)
+   if (scope_behavior >= 6 && scope_behavior <= 10)
    {
       memset(card, 0, sizeof(card));
       scope_report_frame = true;

@@ -451,6 +451,13 @@ void save_items_scope_ran(void)
       scope_request.frames++;
 }
 
+static unsigned save_scope_copy_outcome(const save_items_state_t *state)
+{
+   return scope_request.copy_confirmed
+      && scope_request.copy_result_registration == state->registrations
+      ? scope_request.copy_outcome : SAVE_ITEMS_SCOPE_NOT_COPIED;
+}
+
 void save_items_scope_finish(core_option_manager_t *opts)
 {
    const save_items_state_t *state = save_items_state_get_ptr();
@@ -476,9 +483,7 @@ void save_items_scope_finish(core_option_manager_t *opts)
             memset(&scope_request.removed, 0, sizeof(scope_request.removed));
          }
          if (scope_request.copy && it)
-            outcome = scope_request.copy_confirmed
-               && scope_request.copy_result_registration == state->registrations
-               ? scope_request.copy_outcome : SAVE_ITEMS_SCOPE_NOT_COPIED;
+            outcome = save_scope_copy_outcome(state);
          save_scope_end(outcome);
          return;
       }
@@ -500,10 +505,12 @@ void save_items_scope_clear(void)
    if (scope_request.id)
    {
       const save_items_state_t *state = save_items_state_get_ptr();
-      save_scope_end(scope_request.copy_confirmed
-            || (scope_request.copy && save_scope_observed(state)
-               && save_scope_matches(save_scope_find(state->current, scope_request.id)))
-            ? SAVE_ITEMS_SCOPE_NOT_COPIED : SAVE_ITEMS_SCOPE_NOT_APPLIED);
+      bool matching = scope_request.copy && !scope_request.refused
+         && save_scope_observed(state)
+         && save_scope_matches(save_scope_find(state->current, scope_request.id));
+      save_scope_end(matching ? save_scope_copy_outcome(state)
+            : scope_request.copy_confirmed ? SAVE_ITEMS_SCOPE_NOT_COPIED
+            : SAVE_ITEMS_SCOPE_NOT_APPLIED);
    }
    scope_clearing = false;
 }
