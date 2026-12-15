@@ -584,10 +584,14 @@ static void save_file_keep(struct save_file *f, int stat, bool written)
 
 /* At load and after each own write: read back, not taken from the
  * clock, so coarse mtimes (FAT: 2 s) never look like a change. */
-static void save_file_keep_stat(struct save_file *f, const char *path)
+static int save_file_keep_stat(struct save_file *f, const char *path)
 {
-   if (f)
-      save_file_keep(f, save_file_stat(path), true);
+   int stat;
+   if (!f)
+      return 0;
+   stat = save_file_stat(path);
+   save_file_keep(f, stat, true);
+   return stat;
 }
 
 /* Another program wrote @path since it was loaded or last written
@@ -5723,22 +5727,34 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       int presence = scope_copy ? path_get_presence(it->legacy[n])
          : path_is_valid(it->legacy[n]);
       void *buf = NULL;
-      if (scope_copy && presence > 0)
+      if (scope_copy && presence == PATH_PRESENCE_PRESENT)
       {
          save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
          save_item_take_up(set, i, r);
          scope_copy = false;
       }
-      else if (presence < 0)
+      else if (scope_copy && presence != PATH_PRESENCE_ABSENT)
          can_seed = false;
+      /* A link rules out seeding. Follow it with the regular legacy
+       * read, which also handles a dangling target by moving on. */
 #if defined(HAVE_COMPRESSION)
       if (     presence <= 0
-            || !rzipstream_read_file(it->legacy[n], &buf, &rc)
+            || !rzipstream_read_file(it->legacy[n], &buf, &rc))
 #else
       if (     presence <= 0
-            || !filestream_read_file(it->legacy[n], &buf, &rc)
+            || !filestream_read_file(it->legacy[n], &buf, &rc))
 #endif
-            || rc <= 0)
+      {
+         free(buf);
+         continue;
+      }
+      if (scope_copy && presence == PATH_PRESENCE_LINK)
+      {
+         save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
+         save_item_take_up(set, i, r);
+         scope_copy = false;
+      }
+      if (rc <= 0)
       {
          free(buf);
          continue;
@@ -5869,7 +5885,7 @@ static bool content_load_item_final(const save_items_set_t *set,
  * it. */
 static bool content_load_item_file(const save_items_set_t *set,
       unsigned i, struct save_item_file *r, bool picked_for_reset,
-      size_t given_up)
+      size_t given_up, bool primary_target_present)
 {
    int64_t rc;
    void *buf               = NULL;
@@ -5888,7 +5904,7 @@ static bool content_load_item_file(const save_items_set_t *set,
 #endif
 
    scope_copy = save_item_scope_target(it);
-   if (scope_copy && (picked_for_reset || !save_item_scope_enabled()))
+   if (scope_copy && (!file || picked_for_reset || !save_item_scope_enabled()))
    {
       save_item_scope_done(SAVE_ITEMS_SCOPE_NOT_COPIED);
       scope_copy = false;
@@ -5909,6 +5925,11 @@ static bool content_load_item_file(const save_items_set_t *set,
       return content_load_item_final(set, i, w, last, last_len);
 #endif
    primary = scope_copy ? path_get_presence(path) : path_is_valid(path);
+   /* The file record's normal stat already followed a primary link.
+    * If it found no target, the link still rules out seeding. */
+   if (primary == PATH_PRESENCE_LINK)
+      primary = primary_target_present
+         ? PATH_PRESENCE_PRESENT : PATH_PRESENCE_UNKNOWN;
    if (scope_copy && (primary > 0 || save_item_files.scope_image.facts == SAVE_SCOPE_ALIAS))
    {
       save_item_scope_done(save_item_files.scope_image.facts == SAVE_SCOPE_ALIAS
@@ -5917,7 +5938,8 @@ static bool content_load_item_file(const save_items_set_t *set,
    }
    if (primary <= 0)
    {
-      bool can_seed = !primary && save_item_files.scope_image.facts == SAVE_SCOPE_DISTINCT
+      bool can_seed = primary == PATH_PRESENCE_ABSENT
+         && save_item_files.scope_image.facts == SAVE_SCOPE_DISTINCT
          && !given_up && !r->tail_given_up && !it->tail_size
          && !save_item_files.fill_kept
          && !(file && (file->type_owed || file->type_newest_other));
@@ -6273,6 +6295,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       size_t own               = save_items_size(set, i) - it->tail_size;
       size_t kept;
       size_t given_up;
+      bool primary_target_present;
       bool appends;
       bool reset;
       if (     !save_items_frontend_owned(it)
@@ -6307,7 +6330,7 @@ static bool content_fill_items(bool is_sram_load_disabled)
       /* Another program's save there is finished */
       if (save_file_differs(r->file, it->path))
          save_file_set_torn(r->file, false);
-      save_file_keep_stat(r->file, it->path);
+      primary_target_present = save_file_keep_stat(r->file, it->path) > 1;
       kept = r->file ? save_items_held_kept(&r->file->type_held, it) : 0;
       save_file_claim(r->file, it);
       given_up = save_file_take_given_up(r->file, it, &appends);
@@ -6336,7 +6359,8 @@ static bool content_fill_items(bool is_sram_load_disabled)
             given_up = 0;
          }
          save_item_files.fill_kept = kept;
-         loaded = content_load_item_file(set, i, r, reset, given_up);
+         loaded = content_load_item_file(set, i, r, reset, given_up,
+               primary_target_present);
          filled = regs == save_item_files.registrations ? r
             : save_item_files.filling;
          if (reset && filled && filled->reset_on_load)

@@ -6112,11 +6112,7 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime,
 
       if (stat(path, &stat_buf) < 0)
 #endif
-      {
-         if (missing)
-            *missing = errno == ENOENT;
          return 0;
-      }
 
       if (size)
          *size = (int64_t)stat_buf.st_size;
@@ -6141,10 +6137,47 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 
 int retro_vfs_get_presence_impl(const char *path)
 {
+#if defined(VFS_HAVE_POSIX_METADATA) && !defined(_WIN32)
+   /* A following stat cannot prove that the directory entry is absent:
+    * ENOENT also describes a symlink whose target is missing. */
+   if (!path || !*path)
+      return PATH_PRESENCE_UNKNOWN;
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT) \
+      || (defined(ANDROID) && defined(HAVE_SAF))
+   if (
+#ifdef HAVE_SMBCLIENT
+         path_is_smb(path) ||
+#endif
+#ifdef HAVE_NFSCLIENT
+         path_is_nfs(path) ||
+#endif
+#if defined(ANDROID) && defined(HAVE_SAF)
+         path_is_saf(path) ||
+#endif
+         false)
+      return retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID
+         ? PATH_PRESENCE_PRESENT : PATH_PRESENCE_UNKNOWN;
+#endif
+   {
+#if defined(_LARGEFILE64_SOURCE) \
+      && (defined(__GLIBC__) || defined(__UCLIBC__) \
+         || (defined(__ANDROID__) && defined(__ANDROID_API__) \
+            && __ANDROID_API__ >= 21))
+      struct stat64 st;
+      if (lstat64(path, &st) == 0)
+#else
+      struct stat st;
+      if (lstat(path, &st) == 0)
+#endif
+         return S_ISLNK(st.st_mode) ? PATH_PRESENCE_LINK : PATH_PRESENCE_PRESENT;
+      return errno == ENOENT ? PATH_PRESENCE_ABSENT : PATH_PRESENCE_UNKNOWN;
+   }
+#else
    bool missing = false;
    if (retro_vfs_stat_full(path, NULL, NULL, &missing) & RETRO_VFS_STAT_IS_VALID)
-      return 1;
-   return missing ? 0 : -1;
+      return PATH_PRESENCE_PRESENT;
+   return missing ? PATH_PRESENCE_ABSENT : PATH_PRESENCE_UNKNOWN;
+#endif
 }
 
 int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)

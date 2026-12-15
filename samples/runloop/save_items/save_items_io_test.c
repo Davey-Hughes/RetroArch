@@ -3951,6 +3951,62 @@ static void test_scope_copy_arrival(void)
    }
 }
 
+static void test_scope_copy_late_symlink(void)
+{
+#if defined(__unix__) || defined(__APPLE__)
+   enum { PRIMARY_DANGLING, LEGACY_DANGLING, PRIMARY_LINK, LEGACY_LINK,
+      PRIMARY_FALLBACK, LEGACY_FALLBACK };
+   static const unsigned char existing[12] = { 0x53 };
+   const char *legacy_names[3];
+   struct retro_save_item item;
+   unsigned n;
+
+   for (n = PRIMARY_DANGLING; n <= LEGACY_FALLBACK; n++)
+   {
+      bool primary = n == PRIMARY_DANGLING || n == PRIMARY_LINK
+         || n == PRIMARY_FALLBACK;
+      bool loads = n >= PRIMARY_LINK;
+      bool linked;
+      start();
+      item = buffer_item("card", a_sav);
+      register_items(&item, 1);
+      event_load_save_files(false);
+      wram[0] = 0x27;
+      legacy_names[0] = size_path;
+      legacy_names[1] = n == LEGACY_FALLBACK ? flash_path : NULL;
+      legacy_names[2] = NULL;
+      item.path = b_path;
+      item.legacy_paths = legacy_names;
+      register_scope_destination(&item, 1);
+      memset(wram, 0, sizeof(wram));
+      CHECK(event_save_items_scope_probe()
+            && save_item_files.scope_image.facts == SAVE_SCOPE_DISTINCT,
+            "scope link: fixture did not check the empty destination");
+      if (n == PRIMARY_LINK || n == LEGACY_LINK)
+         put(cart_path, existing, sizeof(existing));
+      else if (n == PRIMARY_FALLBACK || n == LEGACY_FALLBACK)
+         put(n == PRIMARY_FALLBACK ? size_path : flash_path,
+               existing, sizeof(existing));
+      linked = symlink(cart_path, primary ? b_path : size_path) == 0;
+      CHECK(linked, "scope link: could not plant the late symlink");
+      if (!linked)
+         continue;
+      if (loads)
+         CHECK(event_save_items_fill(false) && wram[0] == existing[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
+               "scope link: working link or fallback did not load");
+      else if (primary)
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+               "scope link: seeded after a late dangling primary link");
+      else
+         CHECK(!event_save_items_fill(false) && !wram[0]
+               && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
+               "scope link: seeded after a late dangling legacy link");
+   }
+#endif
+}
+
 static void test_scope_copy_return(void)
 {
    static const unsigned char a[12] = { 0x41 };
@@ -30439,6 +30495,7 @@ int main(void)
    test_scope_copy_stale_probe();
    test_scope_copy_unknown_lookup();
    test_scope_copy_arrival();
+   test_scope_copy_late_symlink();
    test_scope_copy_return();
    test_scope_copy_alias();
    test_scope_copy_decline();

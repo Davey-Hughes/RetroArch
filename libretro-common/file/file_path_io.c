@@ -225,7 +225,7 @@ int path_get_presence(const char *path)
          || (!path_stat64_cb && path_stat32_cb == retro_vfs_stat_impl))
       return retro_vfs_get_presence_impl(path);
 #endif
-   return path_is_valid(path) ? 1 : -1;
+   return path_is_valid(path) ? PATH_PRESENCE_PRESENT : PATH_PRESENCE_UNKNOWN;
 }
 
 bool path_set_private(const char *path)
