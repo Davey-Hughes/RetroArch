@@ -1368,6 +1368,10 @@ static void config_keychain_set(config_file_t *conf,
 struct defaults g_defaults;
 
 static settings_t *config_st = NULL;
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_NETWORKING)
+static unsigned config_netplay_base_port;
+static bool config_netplay_base_has_port;
+#endif
 
 settings_t *config_get_ptr(void)
 {
@@ -8618,6 +8622,16 @@ static bool config_load_file(const char *path, settings_t *settings,
       char *extra_path = NULL;
 #ifdef HAVE_OVERLAY
       char old_overlay_path[PATH_MAX_LENGTH], new_overlay_path[PATH_MAX_LENGTH];
+#endif
+#ifdef HAVE_NETWORKING
+      if (settings == config_st)
+      {
+         int port = 0;
+         config_netplay_base_has_port = config_get_int(conf, "netplay_ip_port", &port);
+         config_netplay_base_port = (unsigned)port;
+      }
+#endif
+#ifdef HAVE_OVERLAY
       config_get_path(conf, "input_overlay", old_overlay_path, sizeof(old_overlay_path));
 #endif
       strlcpy(tmp_append_path, path_get(RARCH_PATH_CONFIG_OVERRIDE),
@@ -9786,11 +9800,24 @@ bool config_load_override_file(const char *config_path)
    return true;
 }
 
+#ifdef HAVE_NETWORKING
+unsigned config_netplay_port_after_override(void)
+{
+   if (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+   {
+      if (config_netplay_base_has_port)
+         return config_netplay_base_port;
+      if (config_st->bools.config_save_minimal)
+         return RARCH_DEFAULT_PORT;
+   }
+   return config_st->uints.netplay_port;
+}
+#endif
+
 /**
  * config_unload_override:
  *
  * Unloads configuration overrides if overrides are active.
- *
  *
  * Returns: false if there was an error.
  */

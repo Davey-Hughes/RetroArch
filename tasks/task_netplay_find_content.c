@@ -600,8 +600,16 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
       return;
 
 #ifdef HAVE_DYNAMIC
-   if (client && !command_netplay_resolve_deferred(data->hostname, &endpoint))
-      return;
+   if (client)
+   {
+      unsigned fallback_port = config_get_ptr()->uints.netplay_port;
+#ifdef HAVE_CONFIGFILE
+      if (data->current.core_loaded)
+         fallback_port = config_netplay_port_after_override();
+#endif
+      if (!command_netplay_resolve_deferred(data->hostname, fallback_port, &endpoint))
+         return;
+   }
 #endif
 
    switch (state->state & STATE_MASK)

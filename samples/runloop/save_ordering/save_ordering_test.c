@@ -7961,44 +7961,94 @@ static void lane_netplay_bad_endpoint(const char *hostname, unsigned port)
 }
 
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
-static void lane_netplay_override_port(const char *hostname, unsigned port)
+static void lane_netplay_override_port(const char *hostname, int global_port,
+      unsigned override_port, unsigned port)
 {
    static char bin[PATH_MAX_LENGTH];
    static char override[PATH_MAX_LENGTH];
-   static const char config[] = "netplay_ip_port = \"55436\"\n";
+   static char base[PATH_MAX_LENGTH], saved_path[PATH_MAX_LENGTH];
+   char config[64];
+   config_file_t *conf;
    settings_t *settings = config_get_ptr();
    net_driver_state_t *net = networking_state_get_ptr();
    runloop_state_t *rl = runloop_state_get_ptr();
+   bool saved_minimal = settings->bools.config_save_minimal;
+   unsigned restored_port = global_port < 0 ? 55435 : (unsigned)global_port;
+   unsigned direct_port = strchr(hostname, '|') ? port : override_port;
    unsigned before = failures;
 
    mode_start("override_port", bin);
+   strlcpy(saved_path, path_get(RARCH_PATH_CONFIG), sizeof(saved_path));
+   lane_file(base, "netplay_base", "cfg");
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf, "netplay endpoint: could not read the base config");
+   if (!conf)
+      return;
+   config_unset(conf, "netplay_ip_port");
+   if (global_port < 0)
+      config_set_string(conf, "config_save_minimal", "true");
+   else
+      config_set_uint(conf, "netplay_ip_port", (unsigned)global_port);
+   CHECK(config_file_write(conf, base, true) && path_is_valid(base),
+         "netplay endpoint: could not write the test base config");
+   config_file_free(conf);
+   path_set(RARCH_PATH_CONFIG, base);
    lane_file(override, "netplay_port", "cfg");
-   CHECK(filestream_write_file(override, config, sizeof(config) - 1)
+   snprintf(config, sizeof(config), "netplay_ip_port = \"%u\"\n", override_port);
+   CHECK(filestream_write_file(override, config, strlen(config))
          && config_load_override_file(override)
          && (rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
-         && settings->uints.netplay_port == 55436,
+         && settings->uints.netplay_port == override_port,
          "netplay endpoint: outgoing override was not applied");
+
+   CHECK(netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL)
+         && command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED, (void*)hostname)
+            == (direct_port != 0),
+         "netplay endpoint: direct join did not use the live override");
+   CHECK((rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE) && content_running()
+         && (direct_port ? (net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+                              && net->server_port_deferred == direct_port
+                         : !(net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)),
+         "netplay endpoint: direct join staged the wrong fallback");
+   init_netplay_deferred(NULL, 0, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+
+   log_mark = strlen(core_log());
    CHECK(task_push_netplay_content_reload(hostname),
          "netplay endpoint: could not queue reload for '%s'", hostname);
    /* Observe the staged endpoint before the runloop attempts a connection. */
    queue_drain();
-   CHECK(!(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
-         && settings->uints.netplay_port == 55435,
-         "netplay endpoint: reload did not restore the global port");
-   CHECK((net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
-         && net->server_port_deferred == port,
-         "netplay endpoint: '%s' expected port %u, got %u",
-         hostname, port, net->server_port_deferred);
+   if (port)
+   {
+      CHECK(!(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+            && settings->uints.netplay_port == restored_port,
+            "netplay endpoint: reload did not restore the global port");
+      CHECK((net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED)
+            && net->server_port_deferred == port,
+            "netplay endpoint: '%s' expected deferred port %u, got %u (flags %u)",
+            hostname, port, net->server_port_deferred, (unsigned)net->flags);
+   }
+   else
+      CHECK((rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE) && content_running()
+            && string_is_equal(path_get(RARCH_PATH_CONTENT), bin)
+            && !strstr(core_log() + log_mark, "unload\n")
+            && !(net->flags & NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED),
+            "netplay endpoint: reload unloaded content with a zero global port");
 
    init_netplay_deferred(NULL, 0, NULL);
    netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
-   run_until(content_running);
+   if (port && !(rl->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE))
+      run_until(content_running);
+   path_set(RARCH_PATH_CONFIG, saved_path);
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    run_until(closed);
+   settings->bools.config_save_minimal = saved_minimal;
+   settings->uints.netplay_port = 55435;
+   filestream_delete(base);
    filestream_delete(override);
    filestream_delete(bin);
-   printf("[%s] netplay override port: '%s'\n",
-         failures == before ? "ok" : "FAIL", hostname);
+   printf("[%s] netplay override port: '%s' (global %d, override %u)\n",
+         failures == before ? "ok" : "FAIL", hostname, global_port, override_port);
 }
 #endif
 #endif
@@ -8676,9 +8726,13 @@ int main(int argc, char *argv[])
 #ifdef HAVE_NETWORKING
    lane_netplay_bad_endpoint("|", 55435);
    lane_netplay_bad_endpoint("127.0.0.1", 0);
+   lane_netplay_bad_endpoint("127.0.0.1", 65536);
 #if defined(HAVE_CONFIGFILE) && defined(HAVE_DYNAMIC)
-   lane_netplay_override_port("127.0.0.1", 55435);
-   lane_netplay_override_port("127.0.0.1|55437", 55437);
+   lane_netplay_override_port("127.0.0.1", 55435, 55436, 55435);
+   lane_netplay_override_port("127.0.0.1", 55435, 0, 55435);
+   lane_netplay_override_port("127.0.0.1", 0, 55436, 0);
+   lane_netplay_override_port("127.0.0.1", -1, 0, 55435);
+   lane_netplay_override_port("127.0.0.1|55437", 0, 0, 55437);
 #endif
 #endif
    /* Last: it quits. */

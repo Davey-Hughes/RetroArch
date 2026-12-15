@@ -447,8 +447,8 @@ struct netplay_deferred_endpoint
    unsigned port;
 };
 
-/* Preflight before unload; a missing port uses the settings at activation. */
-bool command_netplay_resolve_deferred(const char *hostname,
+/* Pin the fallback before an admitted join can unload content. */
+bool command_netplay_resolve_deferred(const char *hostname, unsigned fallback_port,
       struct netplay_deferred_endpoint *endpoint);
 bool command_event_netplay_init_deferred(
       const struct netplay_deferred_endpoint *endpoint);

@@ -4026,34 +4026,32 @@ static void command_event_record_replay_done(retro_task_t *task,
 #endif
 
 #ifdef HAVE_NETWORKING
-bool command_netplay_resolve_deferred(const char *hostname,
+bool command_netplay_resolve_deferred(const char *hostname, unsigned fallback_port,
       struct netplay_deferred_endpoint *endpoint)
 {
    endpoint->server[0]  = '\0';
    endpoint->session[0] = '\0';
    endpoint->port       = 0;
-   return netplay_decode_hostname(hostname, endpoint->server,
-            &endpoint->port, endpoint->session, sizeof(endpoint->server))
-      && endpoint->server[0]
-      && (endpoint->port || config_get_ptr()->uints.netplay_port);
+   if (!netplay_decode_hostname(hostname, endpoint->server,
+            &endpoint->port, endpoint->session, sizeof(endpoint->server)))
+      return false;
+   if (!endpoint->port && fallback_port <= 65535)
+      endpoint->port = fallback_port;
+   return endpoint->server[0] && endpoint->port;
 }
 
 bool command_event_netplay_init_deferred(
       const struct netplay_deferred_endpoint *endpoint)
 {
-   unsigned port = endpoint->port;
-
    if (save_items_scope_busy()
          || !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
       return false;
 
    command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-   if (!port)
-      port = config_get_ptr()->uints.netplay_port;
    RARCH_LOG("[Netplay] Connecting to %s|%u (deferred).\n",
-         endpoint->server, port);
+         endpoint->server, endpoint->port);
 
-   if (!init_netplay_deferred(endpoint->server, port, endpoint->session))
+   if (!init_netplay_deferred(endpoint->server, endpoint->port, endpoint->session))
    {
       command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
       netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
@@ -6288,7 +6286,8 @@ bool command_event(enum event_command cmd, void *data)
          {
             struct netplay_deferred_endpoint endpoint;
             /* Starting also disarms an enabled client on invalid input. */
-            command_netplay_resolve_deferred((const char*)data, &endpoint);
+            command_netplay_resolve_deferred((const char*)data,
+                  settings->uints.netplay_port, &endpoint);
             return command_event_netplay_init_deferred(&endpoint);
          }
       case CMD_EVENT_NETPLAY_ENABLE_HOST:
