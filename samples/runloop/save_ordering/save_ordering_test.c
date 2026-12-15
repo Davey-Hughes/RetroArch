@@ -7571,6 +7571,10 @@ static void lane_scope(void)
 #ifdef HAVE_MENU
    bool menu_pause = config_get_ptr()->bools.menu_pause_libretro;
    unsigned menu_rate = config_get_ptr()->uints.menu_frame_rate;
+   const unsigned switch_back_frames = 1;
+#else
+   /* Without the option display callback, each value is read in retro_run. */
+   const unsigned switch_back_frames = 3;
 #endif
 #ifdef HAVE_RUNAHEAD
    settings_t *settings = config_get_ptr();
@@ -7631,6 +7635,20 @@ static void lane_scope(void)
          NULL, true, NULL, 0, &num_others, scope_callback)
          == RETRO_SAVE_RESULT_PENDING && !num_others && !scope_calls,
          "scope: shared switch admission");
+#ifdef HAVE_NETWORKING
+   {
+      bool host = netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      bool client = netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
+      CHECK(!host && !client
+            && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
+            "scope: netplay enabled during switch (host=%d client=%d)", host, client);
+      if (host || client)
+         netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      else
+         CHECK(!command_event(CMD_EVENT_NETPLAY_ENABLE_HOST, NULL),
+               "scope: host command admitted during switch");
+   }
+#endif
    CHECK(save_items_export(0, 0, "box", NULL) == RETRO_SAVE_RESULT_REFUSED
          && save_items_import(0, "box", "Name", &file, 1, NULL)
          == RETRO_SAVE_RESULT_REFUSED, "scope: transfers overlapped switch");
@@ -7677,9 +7695,9 @@ static void lane_scope(void)
    run_until(scope_switched_back);
    CHECK(scope_calls == 3 && !strcmp(scope_value, "game")
          && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED
-         && core_runs() == frame + 1
+         && core_runs() == frame + switch_back_frames
          && !save_items_scope_removed(NULL) && save_items_find_id("card") == card_item,
-         "scope: synchronous removal/switch-back: calls=%u value=%s frames=%u",
+         "scope: removal/switch-back: calls=%u value=%s frames=%u",
          scope_calls, scope_value, core_runs() - frame);
    scope_reenter = false;
 #ifdef HAVE_MENU
@@ -7744,9 +7762,34 @@ static void lane_scope(void)
    CHECK(card_item != SAVE_ITEMS_NONE, "scope: card absent after removing override");
    if (card_item != SAVE_ITEMS_NONE)
    {
+      static char final_card[PATH_MAX_LENGTH];
+      unsigned char image[CARD_SIZE];
+      calls = scope_calls;
+      frame = core_runs();
+      memset(image, 0x65, sizeof(image));
+      lane_file(final_card, "scope-chain-5", "card");
+      save_plant(final_card, image, sizeof(image));
+      core_scope_behavior(5);
+      CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+            == RETRO_SAVE_RESULT_PENDING, "scope: fill chain admission");
+      iterate_once();
+      CHECK(!event_save_items_fill_pending() || scope_calls == calls,
+            "scope: completed before processing the fill chain");
+      iterate_once();
+      CHECK(event_save_items_fill_pending() && scope_calls == calls
+            && core_runs() == frame + 1,
+            "scope: resumed before bounded fill chain settled (calls=%u runs=%u)",
+            scope_calls - calls, core_runs() - frame);
+      iterate_once();
+      CHECK(!event_save_items_fill_pending() && scope_calls == calls + 1
+            && scope_outcome == SAVE_ITEMS_SCOPE_SWITCHED && core_runs() == frame + 2
+            && !memcmp(core_card(), image, sizeof(image)),
+            "scope: final registration did not fill before resuming");
+      filestream_delete(final_card);
+
       calls = scope_calls;
       core_scope_behavior(2);
-      CHECK(runloop_save_items_scope_set(card_item, "shared", false, scope_callback)
+      CHECK(runloop_save_items_scope_set(card_item, "game", false, scope_callback)
             == RETRO_SAVE_RESULT_PENDING, "scope: unload admission");
       command_event(CMD_EVENT_UNLOAD_CORE, NULL);
       run_until(closed);

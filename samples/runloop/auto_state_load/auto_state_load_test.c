@@ -122,8 +122,14 @@ bool verbosity_is_enabled(void) { return false; }
 /* core_run() loads held saves (runloop_content_saves_ready) */
 bool event_load_save_files(bool is_sram_load_disabled)
 { (void)is_sram_load_disabled; return true; }
+static bool scope_test_register_on_reset;
 bool command_event(enum event_command cmd, void *data)
-{ (void)cmd; (void)data; return true; }
+{
+   (void)data;
+   if (cmd == CMD_EVENT_RESET && scope_test_register_on_reset)
+      save_items_state_get_ptr()->registrations++;
+   return true;
+}
 
 /* save.c's: an item registered inside a frame waits for the next
  * frame start's fill */
@@ -1654,6 +1660,20 @@ static void test_scope_fill_holds(void)
    assert(scope_test_fills == 2 && scope_test_finishes == 1);
 }
 
+static void test_scope_reset_registers(void)
+{
+   scope_test_pending = scope_test_register_on_reset = fill_wrote = true;
+   runloop_state.save_foreign_reset_due = true;
+   assert(!runloop_save_items_fill(&runloop_state));
+   assert(scope_test_pending && scope_test_fills == 3
+         && scope_test_finishes == 1);
+
+   scope_test_register_on_reset = fill_wrote = false;
+   assert(runloop_save_items_fill(&runloop_state));
+   assert(!scope_test_pending && scope_test_fills == 4
+         && scope_test_finishes == 2);
+}
+
 #ifdef HAVE_NETWORKING
 /* A fill that wrote into the core goes to netplay as a state load, so
  * a rollback keeps it and the clients get it: from the host only */
@@ -2142,6 +2162,7 @@ int main(void)
    test_suspend_slot();
    test_slots_after_hold();
    test_scope_fill_holds();
+   test_scope_reset_registers();
 #ifdef HAVE_NETWORKING
    test_fill_netplay();
 #endif

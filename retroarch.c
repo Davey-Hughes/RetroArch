@@ -6266,7 +6266,7 @@ bool command_event(enum event_command cmd, void *data)
          break;
       case CMD_EVENT_NETPLAY_ENABLE_HOST:
          {
-            if (command_state_held())
+            if (save_items_scope_busy() || command_state_held())
                return false;
 
             /* Ask the lobby server for the tunnel address now.

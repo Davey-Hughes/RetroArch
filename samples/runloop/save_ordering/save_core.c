@@ -103,6 +103,8 @@ static const char *const legacy_names[] = { "old", "older", NULL };
 enum card_option_value { CARD_GAME, CARD_SHARED, CARD_NONE, CARD_ODD };
 static enum card_option_value scope_seen, scope_applied;
 static unsigned scope_behavior;
+static unsigned scope_chain_step;
+static char scope_chain_path[32];
 static const struct retro_variable scope_vars[] = {
    { "save_core_card", "Memory Card; game|shared|none|odd" },
    { NULL, NULL }
@@ -703,6 +705,11 @@ static void RETRO_CALLCONV item_loaded(unsigned item)
          : item == 2 ? sum(card, CARD_SIZE, NULL, 0)
          : sum(tpak[item - 3], TPAK_SIZE, NULL, 0));
    log_line(line);
+   if (item == 2 && scope_mode() && scope_behavior == 5 && scope_chain_step < 5)
+   {
+      scope_chain_step++;
+      register_items(3);
+   }
    if (rereg_loaded)
    {
       rereg_loaded = 0;
@@ -894,6 +901,12 @@ static void register_items(unsigned n)
          ? RETRO_SAVE_ROOT_SAVE_DIR : RETRO_SAVE_ROOT_FRONTEND;
       items[2].path         = scope_applied == CARD_SHARED ? "scope-shared.card"
          : scope_applied == CARD_ODD ? "oddcard" : "card";
+      if (scope_behavior == 5)
+      {
+         snprintf(scope_chain_path, sizeof(scope_chain_path),
+               "scope-chain-%u.card", scope_chain_step);
+         items[2].path = scope_chain_path;
+      }
       items[2].scope        = scope_applied == CARD_SHARED
          ? RETRO_SAVE_SCOPE_SHARED : RETRO_SAVE_SCOPE_CONTENT;
       items[2].flags        = RETRO_SAVE_FLAG_SCOPE_OPTION;
@@ -996,6 +1009,7 @@ static bool RETRO_CALLCONV scope_display_update(void)
 void save_core_scope_behavior(unsigned behavior)
 {
    scope_behavior = behavior;
+   scope_chain_step = 0;
 }
 
 #define PAIR_SAV 0x101

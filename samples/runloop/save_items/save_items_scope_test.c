@@ -141,10 +141,11 @@ static void test_scope_removed(void)
    state->current = NULL;
    state->previous = &set;
    save_items_scope_registered(opts, true);
-   assert(save_items_scope_removed(&gone) == 1);
-   assert(!strcmp(gone[0].id, "a1") && !strcmp(gone[0].label, "VMU A1"));
+   assert(!save_items_scope_removed(NULL));
    save_items_scope_finish(opts);
    assert(calls == 3 && outcome == SAVE_ITEMS_SCOPE_SWITCHED);
+   assert(save_items_scope_removed(&gone) == 1);
+   assert(!strcmp(gone[0].id, "a1") && !strcmp(gone[0].label, "VMU A1"));
    expected_value = "game";
    assert(!strcmp(save_items_scope_pick(SAVE_ITEMS_SCOPE_REMOVED,
          RETRO_SAVE_SCOPE_GAME, "serial", opts), "game"));
@@ -170,6 +171,77 @@ static void test_scope_removed(void)
    state->previous = NULL;
 }
 
+static void test_scope_discard_removal(void)
+{
+   unsigned variant;
+   unsigned before = calls;
+   for (variant = 0; variant < 3; variant++)
+   {
+      size_t game;
+      unsigned i;
+      assert(core_option_manager_get_val_idx(opts, 0, "game", &game));
+      core_option_manager_set_val(opts, 0, game, true);
+      expected_value = "none";
+      state->current = &set;
+      assert(save_items_scope_start(0, "none", false, opts, NULL, 0, NULL,
+            scope_done) == RETRO_SAVE_RESULT_PENDING);
+      state->previous = &set;
+      state->current = NULL;
+      state->registrations++;
+      save_items_scope_registered(opts, true);
+      state->previous = NULL;
+      switch (variant)
+      {
+         case 0:
+            state->registrations++;
+            save_items_scope_registered(opts, false);
+            break;
+         case 1:
+            state->current = &set;
+            state->registrations++;
+            cards[0].left_out = true;
+            save_items_scope_registered(opts, true);
+            break;
+         default:
+            core_option_manager_set_val(opts, 0, game, true);
+            break;
+      }
+      for (i = 0; i < SAVE_ITEMS_SCOPE_FRAMES; i++)
+         save_items_scope_ran();
+      save_items_scope_finish(opts);
+      assert(calls == before + variant + 1);
+      assert(outcome == (variant == 0 ? SAVE_ITEMS_SCOPE_REFUSED
+                                     : SAVE_ITEMS_SCOPE_NOT_APPLIED));
+      assert(!save_items_scope_removed(NULL));
+      cards[0].left_out = false;
+   }
+}
+
+static void test_scope_foreign_binding(void)
+{
+   size_t game;
+   unsigned before = calls;
+   assert(core_option_manager_get_val_idx(opts, 0, "game", &game));
+   core_option_manager_set_val(opts, 0, game, true);
+   state->current = &set;
+   expected_value = "odd";
+   assert(save_items_scope_start(0, "odd", false, opts, NULL, 0, NULL,
+         scope_done) == RETRO_SAVE_RESULT_PENDING);
+   cards[0].item.scope = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   cards[0].foreign_canonical = "/saves/foreign.srm";
+   cards[0].foreign_pending = true;
+   cards[0].path = NULL;
+   state->registrations++;
+   save_items_scope_registered(opts, true);
+   save_items_scope_finish(opts);
+   assert(calls == before && save_items_scope_busy());
+   /* Discovery binds the accepted row without another SET. */
+   cards[0].foreign_pending = false;
+   cards[0].path = "/saves/foreign.srm";
+   save_items_scope_finish(opts);
+   assert(calls == before + 1 && outcome == SAVE_ITEMS_SCOPE_SWITCHED);
+}
+
 int main(void)
 {
    opts = core_option_manager_new_vars("scope-test.opt", NULL, vars);
@@ -192,6 +264,8 @@ int main(void)
    test_scope_fewest();
    test_scope_switch();
    test_scope_removed();
+   test_scope_discard_removal();
+   test_scope_foreign_binding();
    save_items_scope_clear();
    state->current = NULL;
    core_option_manager_free(opts);

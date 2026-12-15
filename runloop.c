@@ -9786,6 +9786,7 @@ unsigned runloop_save_items_scope_change(unsigned item, unsigned scope,
 /* Fills the save items registered since the last frame start */
 static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
 {
+   unsigned filled_registration = 0;
    bool filled;
    bool switching = save_items_scope_busy();
    bool sram_load_disabled =
@@ -9793,6 +9794,8 @@ static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
    if (switching && runloop_save_scope_held(runloop_st))
       return true;
    filled = event_save_items_fill(sram_load_disabled);
+   if (switching)
+      filled_registration = save_items_state_get_ptr()->registrations;
    if (filled && runloop_st->save_foreign_reset_due)
    {
       runloop_st->save_foreign_reset_due = false;
@@ -9812,6 +9815,11 @@ static VIDEO_NOINLINE bool runloop_save_items_fill(runloop_state_t *runloop_st)
          && !runloop_save_scope_held(runloop_st))
    {
       unsigned registrations = save_items_state_get_ptr()->registrations;
+      /* loaded() can exhaust the fill passes; reset can register
+       * another set after them. Neither set is ready to run. */
+      if (switching && (event_save_items_fill_pending()
+            || filled_registration != registrations))
+         return false;
       save_items_scope_finish(runloop_st->core_options);
       /* A completion may synchronously register the next card. */
       return registrations == save_items_state_get_ptr()->registrations;
@@ -9914,7 +9922,8 @@ static bool display_menu_libretro(
       if (ready && core_run())
          runloop_save_items_retained(runloop_st);
       runloop_st->in_core_frame = false;
-      runloop_load_deferred_auto_state();
+      if (ready)
+         runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
       input_st->flags                     &= ~INP_FLAG_BLOCK_LIBRETRO_INPUT;

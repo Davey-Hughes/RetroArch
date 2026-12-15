@@ -23,10 +23,11 @@ typedef struct save_items_scope_request
    unsigned old_scope;
    unsigned scope;
    unsigned frames;
+   unsigned registration;
    bool copy;
    bool was_live;
    bool unchanged;
-   bool applied;
+   bool observed;
    bool removed_item;
    bool refused;
 } save_items_scope_request_t;
@@ -344,6 +345,12 @@ static bool save_scope_matches(const save_item_t *it)
             || scope_request.scope == it->item.scope);
 }
 
+static bool save_scope_observed(const save_items_state_t *state)
+{
+   return scope_request.observed
+      && scope_request.registration == state->registrations;
+}
+
 static void save_scope_forget_live(const save_items_set_t *set)
 {
    unsigned i;
@@ -368,28 +375,24 @@ void save_items_scope_registered(core_option_manager_t *opts, bool accepted)
    if (!accepted)
    {
       scope_request.refused = true;
-      scope_request.applied = false;
+      scope_request.observed = false;
       return;
    }
+   scope_request.observed = save_scope_selected(opts);
+   if (!scope_request.observed)
+   {
+      scope_request.removed_item = false;
+      return;
+   }
+   scope_request.registration = state->registrations;
    it = save_scope_find(state->current, scope_request.id);
    if (it)
       scope_request.removed_item = false;
-   scope_request.applied = false;
-   if (!save_scope_selected(opts))
-      return;
    if (     !it && scope_request.was_live
          && (scope_request.scope == RETRO_SAVE_SCOPE_NONE
                || scope_request.scope == SAVE_ITEMS_SCOPE_UNMAPPED)
          && save_scope_live(save_scope_find(state->previous, scope_request.id)))
-   {
-      if (scope_request.removed.id)
-      {
-         scope_removed_items[scope_removed_count++] = scope_request.removed;
-         memset(&scope_request.removed, 0, sizeof(scope_request.removed));
-      }
       scope_request.removed_item = true;
-   }
-   scope_request.applied = scope_request.removed_item || save_scope_matches(it);
    scope_request.unchanged |= save_scope_live(it) && !save_scope_changed(it);
 }
 
@@ -402,8 +405,8 @@ void save_items_scope_ran(void)
 
 void save_items_scope_finish(core_option_manager_t *opts)
 {
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   const save_item_t *it;
+   const save_items_state_t *state = save_items_state_get_ptr();
+   const save_items_set_t *set = state->current;
    save_scope_forget_live(set);
    if (!scope_request.id || scope_setting_option)
       return;
@@ -412,15 +415,23 @@ void save_items_scope_finish(core_option_manager_t *opts)
       save_scope_end(SAVE_ITEMS_SCOPE_REFUSED);
       return;
    }
-   it = save_scope_find(set, scope_request.id);
-   if (scope_request.applied && save_scope_selected(opts)
-         && (scope_request.removed_item ? !it : save_scope_matches(it)))
+   if (save_scope_observed(state) && save_scope_selected(opts))
    {
-      save_scope_end(scope_request.copy && it
-            ? SAVE_ITEMS_SCOPE_NOT_COPIED : SAVE_ITEMS_SCOPE_SWITCHED);
-      return;
+      const save_item_t *it = save_scope_find(set, scope_request.id);
+      /* Discovery can bind this registration in place after SET. */
+      if (scope_request.removed_item ? !it : save_scope_matches(it))
+      {
+         if (scope_request.removed_item && scope_request.removed.id)
+         {
+            scope_removed_items[scope_removed_count++] = scope_request.removed;
+            memset(&scope_request.removed, 0, sizeof(scope_request.removed));
+         }
+         save_scope_end(scope_request.copy && it
+               ? SAVE_ITEMS_SCOPE_NOT_COPIED : SAVE_ITEMS_SCOPE_SWITCHED);
+         return;
+      }
+      scope_request.unchanged |= save_scope_live(it) && !save_scope_changed(it);
    }
-   scope_request.applied = false;
    if (scope_request.frames >= SAVE_ITEMS_SCOPE_FRAMES)
       save_scope_end(scope_request.unchanged
             ? SAVE_ITEMS_SCOPE_REFUSED : SAVE_ITEMS_SCOPE_NOT_APPLIED);
@@ -434,8 +445,11 @@ void save_items_scope_clear(void)
    free(scope_removed_items);
    scope_removed_items = NULL;
    if (scope_request.id)
-      save_scope_end(scope_request.applied && scope_request.copy
-            && !scope_request.removed_item
+   {
+      const save_items_state_t *state = save_items_state_get_ptr();
+      save_scope_end(scope_request.copy && save_scope_observed(state)
+            && save_scope_matches(save_scope_find(state->current, scope_request.id))
             ? SAVE_ITEMS_SCOPE_NOT_COPIED : SAVE_ITEMS_SCOPE_NOT_APPLIED);
+   }
    scope_clearing = false;
 }
