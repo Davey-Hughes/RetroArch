@@ -24,6 +24,8 @@
  * SAVE_E2E_BLOB_FAIL=1: blob_save() returns false.
  * SAVE_E2E_CART, SAVE_E2E_CART_2: game keys of foreign cartridge saves
  *    (16-byte buffers, or a blob with SAVE_E2E_BLOB).
+ * SAVE_E2E_CART_EXTENSION, SAVE_E2E_CART_LEGACY: primary and legacy extensions.
+ * SAVE_E2E_CART_HOST_SLOT=1: the subsystem declares host SRAM.
  * SAVE_E2E_CART_RESET, SAVE_E2E_CART_REREG, SAVE_E2E_CART_TOUCH:
  *    require reset, re-register from blob_load(), or edit after fill. */
 #include <stdio.h>
@@ -47,7 +49,10 @@ static struct retro_save_segment cart_segs[2];
 static struct retro_save_item cart_items[2];
 static struct retro_save_interface cart_interface;
 static bool cart_filled;
-static const struct retro_subsystem_rom_info cart_rom[] = {
+static const struct retro_subsystem_memory_info cart_memory[] = {
+   { "srm", RETRO_MEMORY_SAVE_RAM }
+};
+static struct retro_subsystem_rom_info cart_rom[] = {
    { "Host", "bin", true, false, true, NULL, 0 }
 };
 static const struct retro_subsystem_info cart_subsystems[] = {
@@ -106,7 +111,12 @@ RETRO_API void retro_set_environment(retro_environment_t cb)
    env_cb       = cb;
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
    if (cart && *cart)
+   {
+      bool slot = env_long("SAVE_E2E_CART_HOST_SLOT", 0) != 0;
+      cart_rom[0].memory = slot ? cart_memory : NULL;
+      cart_rom[0].num_memory = slot ? 1 : 0;
       cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)cart_subsystems);
+   }
 }
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
 RETRO_API void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
@@ -198,6 +208,8 @@ static void RETRO_CALLCONV cart_loaded(unsigned item)
 
 static bool cart_register(const char *key)
 {
+   static const char *legacy[2];
+   const char *extension = getenv("SAVE_E2E_CART_EXTENSION");
    struct retro_save_frontend_interface front;
    unsigned i;
    memset(&front, 0, sizeof(front));
@@ -235,12 +247,15 @@ static bool cart_register(const char *key)
       item->storage        = blob ? RETRO_SAVE_STORAGE_FRONTEND_BLOB
          : RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
       item->root           = RETRO_SAVE_ROOT_FRONTEND;
-      item->path           = "srm";
+      item->path           = extension && *extension ? extension : "srm";
       item->scope          = RETRO_SAVE_SCOPE_OTHER_CONTENT;
       item->port           = i + 1;
       item->legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
       item->segments       = blob ? NULL : &cart_segs[i];
       item->num_segments   = blob ? 0 : 1;
+      legacy[0] = getenv("SAVE_E2E_CART_LEGACY");
+      if (legacy[0] && *legacy[0])
+         item->legacy_paths = legacy;
       if (env_long("SAVE_E2E_CART_RESET", 0))
          item->flags = RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET;
       cart_interface.num_items++;

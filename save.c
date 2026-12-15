@@ -4603,6 +4603,7 @@ struct save_item_file
    bool size_told;
    /* The legacy memories it names were checked at its first fill. */
    bool checked;
+   bool foreign_path_checked;
    /* Its autosave worker, or NULL */
    autosave_t *autosave;
    /* With get_generation, the CRC32 and size of its worker's last
@@ -5766,6 +5767,71 @@ static void save_file_record_init_for(struct save_file *f,
       bool looked_up);
 static void save_item_init_record(struct save_file *f, const save_item_t *it);
 
+static bool save_item_foreign_alias(const char *path, const char *owner,
+      char *buf)
+{
+   struct retro_vfs_file_identity a, b;
+   int found;
+   if (SAVE_PATH_EQUAL(path, owner))
+      return true;
+   if (!(found = filestream_stat_identity(path, &a)))
+      return false;
+   if (found == 1 && filestream_stat_identity(owner, &b) == 1)
+      return a.type == RETRO_VFS_IDENTITY_REGULAR && a.type == b.type
+         && a.dev == b.dev && !memcmp(a.id, b.id, sizeof(a.id));
+   strlcpy(buf, path, PATH_MAX_LENGTH);
+   strlcpy(buf + PATH_MAX_LENGTH, owner, PATH_MAX_LENGTH);
+   path_resolve_realpath_weak(buf, PATH_MAX_LENGTH);
+   path_resolve_realpath_weak(buf + PATH_MAX_LENGTH, PATH_MAX_LENGTH);
+   return SAVE_PATH_EQUAL(buf, buf + PATH_MAX_LENGTH);
+}
+
+/* Direct bindings have no lookup task. Check for on-disk aliases at
+ * the first save I/O, before records, recovery and legacy loads. */
+static bool save_item_check_foreign_path(const save_items_set_t *set, unsigned i)
+{
+   const save_item_t *it = &set->items[i];
+   struct save_item_file *r = &save_item_files.files[i];
+   const struct string_list *slots = runloop_state_get_ptr()->subsystem_current_count
+      ? task_save_files : NULL;
+   const char *owner = "unverified content";
+   unsigned source_count;
+   char *buf;
+   size_t j, k;
+   if (r->foreign_path_checked || it->item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT)
+      return true;
+   source_count = string_starts_with(it->item.game_key, "path:") ? 1 : 0;
+   if (!source_count && !slots)
+      return true;
+   if (     !(buf = (char*)malloc(3 * PATH_MAX_LENGTH))
+         || (source_count && !save_items_foreign_source(it->item.game_key,
+                  buf, PATH_MAX_LENGTH)))
+      goto unsafe;
+   r->foreign_path_checked = true;
+   for (j = 0; j < (slots ? slots->size : 0) + source_count; j++)
+   {
+      owner = j < source_count ? buf : slots->elems[j - source_count].data;
+      if (save_item_foreign_alias(it->path, owner, buf + PATH_MAX_LENGTH))
+         goto unsafe;
+      for (k = 0; it->legacy && it->legacy[k];)
+         if (save_item_foreign_alias(it->legacy[k], owner, buf + PATH_MAX_LENGTH))
+            save_items_reject_foreign_path(i, it->legacy[k], owner);
+         else
+            k++;
+   }
+   free(buf);
+   return true;
+
+unsafe:
+#ifdef HAVE_THREADS
+   autosave_item_retire(i);
+#endif
+   r->tell = false;
+   save_items_reject_foreign_path(i, it->path, owner);
+   free(buf);
+   return false;
+}
+
 static bool save_item_record_current(const struct save_file *f,
       const save_item_t *it)
 {
@@ -5786,7 +5852,8 @@ static void save_item_refresh_records(void)
    {
       struct save_item_file *r = &save_item_files.files[i];
       if (     r->taken_up && r->file && r->file->record_refresh
-            && save_items_frontend_owned(&set->items[i]))
+            && save_items_frontend_owned(&set->items[i])
+            && save_item_check_foreign_path(set, i))
          save_item_init_record(r->file, &set->items[i]);
    }
 }
@@ -5816,13 +5883,16 @@ static bool content_fill_items(bool is_sram_load_disabled)
       size_t given_up;
       bool appends;
       bool reset;
+      if (     !save_items_frontend_owned(it)
+            || !save_item_check_foreign_path(set, i))
+         continue;
       if (r->grow_from)
       {
          if (save_item_fill_grow(i))
             ret = true;
          continue;
       }
-      if (r->taken_up || !save_items_frontend_owned(it))
+      if (r->taken_up)
          continue;
       reset            = r->reset_on_load;
       r->tell     = true;
@@ -8514,7 +8584,10 @@ void event_save_items_registered(void)
          {
             files[next].reset_on_load = false;
             files[next].reset_loaded  = false;
+            files[next].foreign_path_checked = false;
          }
+         else if (old->items[i].item.scope != set->items[next].item.scope)
+            files[next].foreign_path_checked = false;
 #ifdef HAVE_THREADS
          if (files[next].autosave)
             files[next].autosave->item = next;
@@ -8624,6 +8697,7 @@ void event_save_items_foreign_bound(unsigned idx,
       /* Never fall back to unknown ROM facts at a later fill. */
       f->foreign_record = true;
    }
+   save_item_files.files[idx].foreign_path_checked = true;
    if (save_item_files.loaded && !save_item_files.files[idx].taken_up)
       save_item_files.fill_pending = true;
 }
@@ -9970,7 +10044,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    {
       const save_items_set_t *set = save_items_state_get_ptr()->current;
       for (i = 0; set && i < set->num_items; i++)
-         if (save_items_frontend_owned(&set->items[i]))
+         if (     save_items_frontend_owned(&set->items[i])
+               && (   set->items[i].item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT
+                   || (i < save_item_files.num && save_item_check_foreign_path(set, i))))
             save_item_init_record(save_file_at(set->items[i].path),
                   &set->items[i]);
       for (i = 0; i < task_save_files->size; i++)
@@ -9984,7 +10060,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
          if (!save_items_core_written_live(task_save_files->elems[i].data))
             save_file_sweep(task_save_files->elems[i].data);
       for (i = 0; set && i < set->num_items; i++)
-         if (save_items_frontend_owned(&set->items[i]))
+         if (     save_items_frontend_owned(&set->items[i])
+               && (   set->items[i].item.scope != RETRO_SAVE_SCOPE_OTHER_CONTENT
+                   || i < save_item_files.num))
             save_file_sweep(set->items[i].path);
    }
 
@@ -10122,10 +10200,12 @@ bool event_save_find_owner_paths(struct string_list *owners)
 {
    size_t i;
    union string_list_elem_attr attr;
-   attr.i = 0;
+   attr.i = runloop_state_get_ptr()->subsystem_current_count
+      ? SAVE_FOREIGN_OWNER_PROTECTED : SAVE_FOREIGN_OWNER_LEGACY;
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (!string_list_append(owners, task_save_files->elems[i].data, attr))
          return false;
+   attr.i = SAVE_FOREIGN_OWNER_LEGACY;
    for (i = 0; i < save_item_files.num_orphans; i++)
       if (!string_list_append(owners, save_item_files.orphans[i].path, attr))
          return false;

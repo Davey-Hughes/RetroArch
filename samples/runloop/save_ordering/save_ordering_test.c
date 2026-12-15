@@ -7610,16 +7610,25 @@ static void lane_foreign(void)
    lane_file(late, "foreign_late", "bin");
    CHECK(filestream_write_file(late, "mode:foreign_late", 17),
          "foreign: could not plant late host");
+   config_get_ptr()->bools.run_ahead_enabled = true;
+   config_get_ptr()->uints.run_ahead_frames = 1;
+   config_get_ptr()->bools.run_ahead_secondary_instance = false;
    foreign_first_frame(late);
    CHECK(runloop_state_get_ptr()->save_load_hold == SAVE_LOAD_HOLD_FOREIGN,
          "foreign: frame-one registration did not hold the host");
+   CHECK(core_runs() == 1 && !strstr(core_log() + lane_mark, "tpak_bytes "),
+         "foreign: run-ahead ran a second frame before loaded()");
    runloop_iterate();
    CHECK(core_runs() == 1, "foreign: core ran while lookup was held");
+   i = core_unserializes();
    run_until_ms(foreign_ready, 10000);
    run_until_ms(foreign_second_frame, 10000);
    loaded = strstr(core_log() + lane_mark, "loaded 3 112\n");
-   CHECK(loaded && strstr(loaded, "tpak_bytes 112\n"),
+   second_frame = strstr(core_log() + lane_mark, "tpak_bytes 112\n");
+   CHECK(loaded && second_frame && loaded < second_frame
+         && core_unserializes() > i,
          "foreign: cartridge wasn't filled before the next frame");
+   config_get_ptr()->bools.run_ahead_enabled = false;
    switch_to(idle_bin);
    edited[0] = 0x33;
    CHECK(file_holds(save, edited, sizeof(edited)) && !path_is_valid(canonical),

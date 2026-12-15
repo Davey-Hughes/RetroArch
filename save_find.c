@@ -125,6 +125,7 @@ struct save_foreign_candidate
    char *record_path;
    struct save_find_stat stat;
    bool has_record;
+   bool declined_before;
 };
 
 enum save_foreign_decision
@@ -148,6 +149,7 @@ struct save_foreign_result
    enum save_foreign_decision decision;
    bool has_canonical;
    bool canonical_safe;
+   bool reoffer_changed;
 };
 
 enum save_foreign_find_phase
@@ -166,6 +168,12 @@ struct save_foreign_paths
    const char *beside;
    char *const *projected;
    char *projection;
+};
+
+struct save_foreign_owner
+{
+   struct retro_vfs_file_identity id;
+   const char *path;
 };
 
 struct save_foreign_find
@@ -1172,15 +1180,21 @@ static bool save_find_own(struct save_find_state *st, size_t dir)
 }
 
 static bool save_find_declined(const struct save_record *r,
-      const char *path, int64_t size, int64_t mtime)
+      const char *path, int64_t size, int64_t mtime, bool *seen)
 {
    size_t i;
    for (i = 0; i < r->num_declined; i++)
-      if (     r->declined[i].size  == size
-            && r->declined[i].mtime == mtime
-            && r->declined[i].path
-            && save_files_path_equal(r->declined[i].path, path))
-         return true;
+   {
+      const struct save_record_declined *d = &r->declined[i];
+      bool same_stat = d->size == size && d->mtime == mtime;
+      if ((seen || same_stat) && save_files_path_equal(d->path, path))
+      {
+         if (seen)
+            *seen = true;
+         if (same_stat)
+            return true;
+      }
+   }
    return false;
 }
 
@@ -1215,7 +1229,7 @@ static void save_find_add(struct save_find_state *st, size_t file,
    memset(row, 0, sizeof(*row));
    memset(cand, 0, sizeof(*cand));
    if (save_find_declined(&st->records[file], st->path, at->size,
-            at->mtime))
+            at->mtime, NULL))
       return;
    row->path     = strdup(st->path);
    row->expected = strdup(in->files[file].path);
@@ -2595,10 +2609,10 @@ static bool save_find_foreign_plain_path(const struct save_foreign_paths *paths,
 }
 
 static bool save_find_foreign_owner_add(struct string_list *owners,
-      const char *path, bool folder)
+      const char *path, enum save_find_foreign_owner kind)
 {
    union string_list_elem_attr attr;
-   attr.i = folder ? 2 : 1;
+   attr.i = kind;
    return string_is_empty(path) || string_list_append(owners, path, attr);
 }
 
@@ -2606,6 +2620,7 @@ static bool save_find_foreign_owner_add(struct string_list *owners,
 static struct string_list *save_find_foreign_owners(void)
 {
    unsigned i;
+   char source[PATH_MAX_LENGTH];
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    struct string_list *owners = string_list_new();
    if (!owners)
@@ -2615,16 +2630,25 @@ static struct string_list *save_find_foreign_owners(void)
    for (i = 0; set && i < set->num_items; i++)
    {
       const save_item_t *it = &set->items[i];
-      if (!it->left_out && !save_find_foreign_owner_add(owners, it->path,
-               it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER))
+      if (it->left_out)
+         continue;
+      if (!save_find_foreign_owner_add(owners, it->path,
+               it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+               ? SAVE_FOREIGN_OWNER_FOLDER : SAVE_FOREIGN_OWNER_FILE))
+         goto fail;
+      if (     it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+            && it->item.game_key && string_starts_with(it->item.game_key, "path:")
+            && (   !save_items_foreign_source(it->item.game_key, source, sizeof(source))
+                || !save_find_foreign_owner_add(owners, source,
+                        SAVE_FOREIGN_OWNER_PROTECTED)))
          goto fail;
    }
    for (i = 0; set && set->contents && set->contents[i]; i++)
-      if (!save_find_foreign_owner_add(owners, set->contents[i], false))
+      if (!save_find_foreign_owner_add(owners, set->contents[i], SAVE_FOREIGN_OWNER_FILE))
          goto fail;
-   if (set && (   !save_find_foreign_owner_add(owners, set->savestate, false)
-              || !save_find_foreign_owner_add(owners, set->replay, false)
-              || !save_find_foreign_owner_add(owners, set->disk_index, false)))
+   if (set && (   !save_find_foreign_owner_add(owners, set->savestate, SAVE_FOREIGN_OWNER_FILE)
+              || !save_find_foreign_owner_add(owners, set->replay, SAVE_FOREIGN_OWNER_FILE)
+              || !save_find_foreign_owner_add(owners, set->disk_index, SAVE_FOREIGN_OWNER_FILE)))
       goto fail;
    return owners;
 fail:
@@ -2635,13 +2659,31 @@ fail:
 static bool save_find_foreign_owner_resolve(const struct save_foreign_paths *paths,
       struct string_list_elem *elem, char *buf)
 {
+   struct retro_vfs_file_identity id;
+   struct save_foreign_owner *owner;
+   bool physical;
+   size_t len;
+   memset(&id, 0, sizeof(id));
    strlcpy(buf, elem->data, PATH_MAX_LENGTH);
    if (!path_resolve_realpath_weak(buf, PATH_MAX_LENGTH))
-      return save_find_foreign_plain_path(paths, elem->data, buf);
-   if (save_files_path_equal(buf, elem->data))
-      return !retro_vfs_path_is_link_impl(elem->data);
-   else if (!(elem->userdata = strdup(buf)))
+   {
+      if (!save_find_foreign_plain_path(paths, elem->data, buf))
+         return false;
+   }
+   else if (     save_files_path_equal(buf, elem->data)
+              && retro_vfs_path_is_link_impl(elem->data))
       return false;
+   if (elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED)
+      filestream_stat_identity(buf, &id);
+   physical = !save_files_path_equal(buf, elem->data);
+   if (!physical && !id.type)
+      return true;
+   len = physical ? strlen(buf) : 0;
+   if (!(owner = (struct save_foreign_owner*)malloc(sizeof(*owner) + len + 1)))
+      return false;
+   owner->id   = id;
+   owner->path = physical ? (char*)memcpy(owner + 1, buf, len + 1) : NULL;
+   elem->userdata = owner;
    return true;
 }
 
@@ -2698,7 +2740,8 @@ static bool save_find_foreign_unaliased(const struct save_foreign_paths *paths,
       const char *path, char *buf)
 {
    size_t i;
-   bool projected;
+   bool projected, identified = false;
+   struct retro_vfs_file_identity id;
    if (!save_find_foreign_plain_path(paths, path, buf)
          || save_find_foreign_reserved(paths, buf))
       return false;
@@ -2706,12 +2749,34 @@ static bool save_find_foreign_unaliased(const struct save_foreign_paths *paths,
    for (i = 0; i < paths->owners->size; i++)
    {
       const struct string_list_elem *elem = &paths->owners->elems[i];
-      const char *name = elem->userdata
-         ? (const char*)elem->userdata : elem->data;
-      if ((!projected && !elem->userdata) || save_files_path_equal(path, elem->data))
+      const struct save_foreign_owner *owner =
+         (const struct save_foreign_owner*)elem->userdata;
+      bool owner_projected = owner && owner->path;
+      const char *name     = owner_projected ? owner->path : elem->data;
+      if (elem->attr.i == SAVE_FOREIGN_OWNER_PROTECTED)
+      {
+         if (     save_files_path_equal(path, elem->data)
+               || save_files_path_equal(buf, name))
+            return false;
+         if (owner && owner->id.type == RETRO_VFS_IDENTITY_REGULAR)
+         {
+            if (!identified)
+            {
+               filestream_stat_identity(buf, &id);
+               identified = true;
+            }
+            if (     id.type == RETRO_VFS_IDENTITY_REGULAR
+                  && id.dev == owner->id.dev
+                  && !memcmp(id.id, owner->id.id, sizeof(id.id)))
+               return false;
+         }
+         continue;
+      }
+      if ((!projected && !owner_projected) || save_files_path_equal(path, elem->data))
          continue;
       if (save_files_path_equal(buf, name)
-            || (elem->attr.i == 2 && save_find_foreign_below(buf, name)))
+            || (elem->attr.i == SAVE_FOREIGN_OWNER_FOLDER
+                && save_find_foreign_below(buf, name)))
          return false;
    }
    return true;
@@ -2836,6 +2901,7 @@ static bool save_find_foreign_probe(struct save_foreign_find *st,
    for (c = 0; c < SAVE_FIND_CASES; c++)
    {
       int64_t size, mtime = 0;
+      bool declined_before = false;
       struct save_foreign_candidate *candidate;
       if (c)
       {
@@ -2848,7 +2914,7 @@ static bool save_find_foreign_probe(struct save_foreign_find *st,
             || (size = path_get_size(st->path)) <= 0)
          continue;
       path_get_mtime(st->path, &mtime);
-      if (save_find_declined(&r->canonical, st->path, size, mtime))
+      if (save_find_declined(&r->canonical, st->path, size, mtime, &declined_before))
          continue;
       if (r->num_candidates == r->capacity)
       {
@@ -2868,6 +2934,7 @@ static bool save_find_foreign_probe(struct save_foreign_find *st,
       r->num_candidates++;
       candidate->stat.size  = size;
       candidate->stat.mtime = mtime;
+      candidate->declined_before = declined_before;
       save_backups_record_path_snapshot(st->scratch, PATH_MAX_LENGTH,
             st->path, &st->roots);
       if (*st->scratch)
@@ -2948,12 +3015,17 @@ static int save_find_foreign_match(const struct save_foreign_result *r,
 static void save_find_foreign_decide(struct save_foreign_find *st,
       struct save_foreign_result *r, const struct save_foreign_find_item *item)
 {
-   struct save_foreign_candidate *chosen = NULL;
+   struct save_foreign_candidate *chosen = NULL, *persisted = NULL;
    size_t i, matches = 0, unknown = 0;
+   bool changed = false;
    for (i = 0; i < r->num_candidates; i++)
    {
       struct save_foreign_candidate *c = &r->candidates[i];
       int match = save_find_foreign_match(r, c);
+      if (save_files_path_equal(r->canonical.foreign_target, c->path))
+         persisted = c;
+      else if (c->declined_before)
+         changed = true;
       if (match > 0)
       {
          chosen = c;
@@ -2966,10 +3038,15 @@ static void save_find_foreign_decide(struct save_foreign_find *st,
          unknown++;
       }
    }
-   if (     r->num_candidates == 1 && r->canonical.foreign_target
-         && save_files_path_equal(r->canonical.foreign_target, r->candidates[0].path))
+   if (persisted && changed)
    {
-      chosen = &r->candidates[0];
+      r->reoffer_changed = true;
+      r->decision = SAVE_FOREIGN_OFFER_AMBIGUOUS;
+      return;
+   }
+   if (persisted && r->num_candidates == 1)
+   {
+      chosen = persisted;
       r->facts.preserve_content_record = true;
    }
    else if (!(    (matches == 1 && !unknown)
@@ -3164,7 +3241,9 @@ static bool save_find_foreign_offer_rows(struct save_foreign_find_item *item,
       struct save_foreign_candidate *c = &r->candidates[i];
       struct save_found *row = &save_find_list.found[save_find_list.num];
       int match = save_find_foreign_match(r, c);
-      if (viable && match < 0)
+      if (     viable && match < 0
+            && !(r->reoffer_changed && (c->declined_before
+                 || save_files_path_equal(r->canonical.foreign_target, c->path))))
          continue;
       memset(row, 0, sizeof(*row));
       if (!(row->expected = strdup(item->canonical_path)))

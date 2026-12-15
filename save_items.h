@@ -273,6 +273,8 @@ struct save_items_paths
    const char *core;
    /* Content paths of a subsystem session; NULL outside one. */
    const struct string_list *subsystem;
+   /* Borrowed live frontend slots of that subsystem during registration. */
+   const struct string_list *subsystem_saves;
    /* Content 0's .srm outside a subsystem session. */
    const char *savefile;
    /* GET_SAVE_DIRECTORY. */
@@ -355,6 +357,13 @@ void save_items_clear_foreign_pending(unsigned idx);
  * does not fit. */
 bool save_items_foreign_stem(const char *game_key, char *stem,
       size_t stem_len, char *dir, size_t dir_len);
+
+/* A path: key's ROM or containing archive, in its original spelling. */
+bool save_items_foreign_source(const char *game_key, char *buf, size_t len);
+
+/* Drop an unsafe path borrowed from item @idx, primary or legacy. */
+void save_items_reject_foreign_path(unsigned idx, const char *path,
+      const char *owner);
 
 void save_items_drop_previous(void);
 

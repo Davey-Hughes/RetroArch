@@ -6028,6 +6028,39 @@ static void test_foreign_host_legacy(void)
    assert(cur()->items[0].left_out && !cur()->items[0].path);
 }
 
+static void test_foreign_source_protection(void)
+{
+   static const char *const archive[] = { "/roms/.netplay/Poke.zip", NULL };
+   static const char *const extensions[] = { "zip", NULL };
+   struct retro_save_item item =
+         foreign_item("tpak1", "path:/roms/.netplay/./Poke.zip#Poke.gb");
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct save_items_paths p = plain_paths();
+
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   p.foreign_netplay = true;
+   p.savefile_dir    = "/roms/.netplay";
+   item.path         = "zip";
+   expect_foreign_left(&item, RETRO_SAVE_FIELD_PATH, &p);
+   item.path         = "srm";
+   item.legacy_paths = extensions;
+   iface_of(&iface, &item, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path,
+         "/roms/.netplay/Poke.srm"));
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+
+   p.foreign_netplay = false;
+   p.savefile_root   = "/saves";
+   register_pending(&item, 1, &p);
+   assert(save_items_bind_foreign(0, "/roms/.netplay/Poke.srm", archive, 1));
+   assert(!cur()->items[0].legacy || !cur()->items[0].legacy[0]);
+}
+
 #ifdef _WIN32
 static void test_foreign_windows_dropped_suffix(void)
 {
@@ -6427,6 +6460,7 @@ int main(void)
    test_compare();
    test_entries();
    test_foreign();
+   test_foreign_source_protection();
 #ifdef _WIN32
    test_foreign_windows_dropped_suffix();
 #endif

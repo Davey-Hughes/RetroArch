@@ -299,6 +299,16 @@ bool task_push_save_find(struct save_find_input *in);
 /* Returns a lend it still holds */
 void save_find_input_free(struct save_find_input *in);
 
+/* Files and folders use the registry's ordinary exact-name checks.
+ * Protected owners also bar exact names during worker validation. */
+enum save_find_foreign_owner
+{
+   SAVE_FOREIGN_OWNER_LEGACY = 0,
+   SAVE_FOREIGN_OWNER_FILE,
+   SAVE_FOREIGN_OWNER_FOLDER,
+   SAVE_FOREIGN_OWNER_PROTECTED
+};
+
 /* Main-thread snapshot. The task owns every string. */
 struct save_foreign_find_item
 {

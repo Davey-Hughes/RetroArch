@@ -487,7 +487,10 @@ static void save_items_issues_reserve(const save_items_set_t *set)
    struct retro_save_issue *grown;
    for (i = 0; i < set->num_items; i++)
        if (     !set->items[i].left_out
-             && (set->items[i].legacy_unreported || set->items[i].foreign_pending))
+             && (   set->items[i].legacy_unreported
+                 || set->items[i].foreign_pending
+                 || (   save_items_frontend_owned(&set->items[i])
+                     && set->items[i].item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)))
          room++;
    if (     room
          && (grown = (struct retro_save_issue*)realloc(save_items_st.issues,
@@ -1185,6 +1188,23 @@ static const char *save_items_foreign_archive(const char *path)
    return NULL;
 }
 
+bool save_items_foreign_source(const char *game_key, char *buf, size_t len)
+{
+   const char *path;
+   const char *archive;
+   size_t n;
+   if (!game_key || !string_starts_with(game_key, "path:"))
+      return false;
+   path    = game_key + STRLEN_CONST("path:");
+   archive = save_items_foreign_archive(path);
+   n       = archive ? (size_t)(archive - path) : strlen(path);
+   if (!n || n >= len)
+      return false;
+   memcpy(buf, path, n);
+   buf[n] = '\0';
+   return true;
+}
+
 bool save_items_foreign_stem(const char *game_key, char *stem,
       size_t stem_len, char *dir, size_t dir_len)
 {
@@ -1688,6 +1708,33 @@ static void save_items_check_content_file(save_items_check_t *c,
    it->left_out = true;
 }
 
+static void save_items_filter_legacy_path(save_item_t *it, const char *path)
+{
+   unsigned i, n;
+   for (i = n = 0; it->legacy && it->legacy[i]; i++)
+      if (save_items_path_equal(it->legacy[i], path))
+         free(it->legacy[i]);
+      else
+         it->legacy[n++] = it->legacy[i];
+   if (it->legacy)
+      it->legacy[n] = NULL;
+}
+
+static void save_items_check_foreign_source(save_items_check_t *c,
+      save_items_set_t *set, unsigned i, char *buf)
+{
+   save_item_t *it = &set->items[i];
+   if (     buf
+         && it->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+         && save_items_foreign_source(it->item.game_key, buf, PATH_MAX_LENGTH))
+   {
+      save_items_tidy_path(buf);
+      save_items_check_content_file(c, set, i, buf);
+      if (!it->left_out)
+         save_items_filter_legacy_path(it, buf);
+   }
+}
+
 static void save_items_check_file_pair(save_items_check_t *c,
       save_items_set_t *set, unsigned i, unsigned j,
       const save_items_set_t *cur, char *buf, bool late)
@@ -1796,6 +1843,25 @@ static void save_items_check_files(save_items_check_t *c,
       }
       else
          save_items_check_content_file(c, set, i, paths->content);
+      if (!a->left_out && a->item.scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
+      {
+         save_items_check_foreign_source(c, set, i, buf);
+         for (k = 0; !a->left_out && paths->subsystem_saves
+               && k < paths->subsystem_saves->size; k++)
+         {
+            const char *owner = save_items_tidied(buf,
+                  paths->subsystem_saves->elems[k].data);
+            if (save_items_path_equal(a->path, owner))
+            {
+               save_items_find(c, i, &a->item, RETRO_SAVE_FIELD_PATH,
+                     RETRO_SAVE_VERDICT_LEFT_OUT, "SET_SAVE_INTERFACE, \"Ownership\"",
+                     "\"%s\": the subsystem owns this save", a->path);
+               a->left_out = true;
+            }
+            else
+               save_items_filter_legacy_path(a, owner);
+         }
+      }
    }
    for (i = 0; i < set->num_items; i++)
    {
@@ -3389,6 +3455,8 @@ static bool save_items_bind_foreign_path(unsigned idx,
                   && (it->legacy[n] = strdup(resolved_legacy[i])))
                save_items_tidy_path(it->legacy[n++]);
       }
+      if (!it->left_out)
+         save_items_check_foreign_source(&c, set, idx, buf);
       for (i = 0; !it->left_out && i < set->num_items; i++)
          save_items_check_file_pair(&c, set, idx, i, NULL, buf, true);
       save_items_check_legacy_file(&c, set, idx, set->legacy_names,
@@ -3426,6 +3494,37 @@ bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
 bool save_items_can_bind_foreign(unsigned idx, const char *resolved_path)
 {
    return save_items_bind_foreign_path(idx, resolved_path, NULL, 0, true);
+}
+
+void save_items_reject_foreign_path(unsigned idx, const char *path,
+      const char *owner)
+{
+   save_items_check_t c;
+   save_item_t *it = &save_items_st.current->items[idx];
+   if (path != it->path)
+   {
+      char **legacy = it->legacy;
+      while (*legacy != path)
+         legacy++;
+      free(*legacy);
+      for (; legacy[1]; legacy++)
+         *legacy = legacy[1];
+      *legacy = NULL;
+      return;
+   }
+   memset(&c, 0, sizeof(c));
+   c.core       = save_items_st.core;
+   c.issues     = save_items_st.issues;
+   c.num_issues = save_items_st.num_issues;
+   c.room       = save_items_st.issues_room;
+   c.fixed      = true;
+   save_items_find(&c, idx, &it->item, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, "SET_SAVE_INTERFACE, \"Ownership\"",
+         "\"%s\": it aliases the protected file \"%s\"", it->path, owner);
+   save_items_st.num_issues  = c.num_issues;
+   save_items_st.issues_room = c.room;
+   it->left_out = true;
+   save_items_discard_paths(it);
 }
 
 bool save_items_check_reported(unsigned i, const bool *live)

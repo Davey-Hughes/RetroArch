@@ -2417,6 +2417,8 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->core                = runloop_st->system.info.library_name;
    paths->subsystem           = path_is_empty(RARCH_PATH_SUBSYSTEM)
       ? NULL : runloop_st->subsystem_fullpaths;
+   paths->subsystem_saves     = paths->subsystem
+      ? (const struct string_list*)savefile_ptr_get() : NULL;
    paths->savefile            = runloop_st->name.savefile;
    paths->savefile_dir        = runloop_st->savefile_dir;
    paths->save_root           = dir_get_ptr(RARCH_DIR_SAVEFILE);

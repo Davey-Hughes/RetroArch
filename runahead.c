@@ -2141,6 +2141,10 @@ static bool runahead_run_impl(void *data,
 
          if (frame_number == 0)
          {
+            /* The retained frame can register a cartridge whose save
+             * must be filled before the core runs again. */
+            if (runloop_st->save_load_hold)
+               return true;
             if (!runahead_save_state(runloop_st))
             {
                const char *_msg =
@@ -2182,6 +2186,11 @@ static bool runahead_run_impl(void *data,
 
       if (!advanced)
          return false;
+      if (runloop_st->save_load_hold)
+      {
+         runloop_st->flags |= RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY;
+         return true;
+      }
 
       if (     (runloop_st->flags & RUNLOOP_FLAG_INPUT_IS_DIRTY)
             || (runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_FORCE_INPUT_DIRTY))
