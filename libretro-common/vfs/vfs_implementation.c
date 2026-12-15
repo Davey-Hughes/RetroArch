@@ -2095,8 +2095,12 @@ static libretro_vfs_implementation_file *vfs_file_open(
    return stream;
 
 error:
-   retro_vfs_file_close_impl(stream);
-   return NULL;
+   {
+      int open_error = errno;
+      retro_vfs_file_close_impl(stream);
+      errno = open_error;
+      return NULL;
+   }
 }
 
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(

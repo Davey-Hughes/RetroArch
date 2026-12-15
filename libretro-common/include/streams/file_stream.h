@@ -251,6 +251,11 @@ int filestream_close(RFILE *stream);
  */
 int64_t filestream_read_file(const char *path, void **buf, int64_t *len);
 
+/* A successful open or a native access denial keeps a probed name occupied,
+ * even if a whole-file read cannot return its bytes. */
+int64_t filestream_read_file_with_presence(const char *path, void **buf,
+      int64_t *len, bool *occupied);
+
 /**
  * Reads a line of text from the given file,
  * up to a given length.

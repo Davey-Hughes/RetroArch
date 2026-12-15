@@ -935,6 +935,8 @@ jobs:
           make -C samples/runloop/save_items clean
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
             make -C samples/runloop/save_items SANITIZER=address,undefined check
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+            make -C samples/runloop/save_items SANITIZER=address,undefined check-no-compression
           make -C samples/runloop/save_items clean
 
       - name: Build and run save_backups_menu_test

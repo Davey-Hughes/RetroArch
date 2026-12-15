@@ -14,6 +14,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -3956,22 +3957,27 @@ static void test_scope_copy_late_symlink(void)
 #if defined(__unix__) || defined(__APPLE__)
    enum { PRIMARY_DANGLING, LEGACY_DANGLING, PRIMARY_LINK, LEGACY_LINK,
       PRIMARY_FALLBACK, LEGACY_FALLBACK, LEGACY_UNREADABLE,
-      LEGACY_UNREADABLE_FALLBACK };
+      LEGACY_UNREADABLE_FALLBACK, LEGACY_ACCESS_DENIED };
    static const unsigned char existing[12] = { 0x53 };
+#ifdef HAVE_COMPRESSION
    static const unsigned char bad[32] = {
       '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0,
       0, 0, 0, 0, 8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
    };
+#endif
    const char *legacy_names[3];
    struct retro_save_item item;
    unsigned n;
 
-   for (n = PRIMARY_DANGLING; n <= LEGACY_UNREADABLE_FALLBACK; n++)
+   for (n = PRIMARY_DANGLING; n <= LEGACY_ACCESS_DENIED; n++)
    {
       bool primary = n == PRIMARY_DANGLING || n == PRIMARY_LINK
          || n == PRIMARY_FALLBACK;
-      bool loads = n >= PRIMARY_LINK && n != LEGACY_UNREADABLE;
+      bool unreadable = n == LEGACY_UNREADABLE || n == LEGACY_ACCESS_DENIED;
+      bool loads = n >= PRIMARY_LINK && !unreadable;
       bool linked;
+      if (n == LEGACY_ACCESS_DENIED && geteuid() == 0)
+         continue;
       start();
       item = buffer_item("card", a_sav);
       register_items(&item, 1);
@@ -3995,9 +4001,18 @@ static void test_scope_copy_late_symlink(void)
                existing, sizeof(existing));
       else if (n == LEGACY_UNREADABLE || n == LEGACY_UNREADABLE_FALLBACK)
       {
+#ifdef HAVE_COMPRESSION
          put(cart_path, bad, sizeof(bad));
+#else
+         CHECK(path_mkdir(cart_path), "scope link: could not create unreadable target");
+#endif
          if (n == LEGACY_UNREADABLE_FALLBACK)
             put(flash_path, existing, sizeof(existing));
+      }
+      else if (n == LEGACY_ACCESS_DENIED)
+      {
+         put(cart_path, existing, sizeof(existing));
+         CHECK(chmod(cart_path, 0) == 0, "scope link: could not deny read access");
       }
       linked = symlink(cart_path, primary ? b_path : size_path) == 0;
       CHECK(linked, "scope link: could not plant the late symlink");
@@ -4007,7 +4022,7 @@ static void test_scope_copy_late_symlink(void)
          CHECK(event_save_items_fill(false) && wram[0] == existing[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
                "scope link: working link or fallback did not load");
-      else if (n == LEGACY_UNREADABLE)
+      else if (unreadable)
          CHECK(!event_save_items_fill(false) && !wram[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_KEPT_EXISTING,
                "scope link: unreadable legacy target was not kept");
@@ -4019,6 +4034,10 @@ static void test_scope_copy_late_symlink(void)
          CHECK(!event_save_items_fill(false) && !wram[0]
                && scope_copy_outcome == SAVE_ITEMS_SCOPE_NOT_COPIED,
                "scope link: seeded after a late dangling legacy link");
+#ifndef HAVE_COMPRESSION
+      if (n == LEGACY_UNREADABLE || n == LEGACY_UNREADABLE_FALLBACK)
+         path_rmdir(cart_path);
+#endif
    }
 #endif
 }
@@ -30492,6 +30511,12 @@ int main(void)
    fill_pathname_join(blk_flash, blk_srm, "game.flash", sizeof(blk_flash));
    fill_pathname_join(blk_srm, blk_srm, "game.srm", sizeof(blk_srm));
 
+#ifndef HAVE_COMPRESSION
+   puts("save items io: raw scope legacy reads");
+   test_scope_copy_late_symlink();
+   goto cleanup;
+#endif
+
    test_write_on_difference();
    test_untouched_buffer_no_file();
    test_raw_by_default();
@@ -31031,6 +31056,9 @@ int main(void)
    test_notify_contents_changed();
 #endif
 
+#ifndef HAVE_COMPRESSION
+cleanup:
+#endif
    save_items_clear();
    event_save_items_deinit();
    path_deinit_savefile();

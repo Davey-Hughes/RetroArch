@@ -18,6 +18,8 @@ SOURCES := save_items_test.c $(ROOT)/save_items.c \
 include save_io_sources.mk
 IO_TARGET := save_items_io_test
 IO_NT_TARGET := save_items_io_test_nothreads
+IO_RAW_TARGET := save_items_io_test_raw
+IO_RAW_NT_TARGET := save_items_io_test_raw_nothreads
 IO_SOURCES := save_items_io_test.c $(SAVE_IO_SOURCES)
 CFLAGS += -std=gnu89 -Wall -g -O1 \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
@@ -56,16 +58,18 @@ $(TARGET)$(EXE): $(SOURCES) save_items_header.o $(ROOT)/save_items.h \
                  $(ROOT)/libretro-common/include/libretro.h
 	$(CC) $(CFLAGS) $(SOURCES) save_items_header.o $(LDFLAGS) -o $@
 
-$(IO_TARGET)$(EXE): $(IO_SOURCES) $(IO_THREAD_SOURCES) save_io_stubs.h \
+$(IO_RAW_TARGET)$(EXE) $(IO_RAW_NT_TARGET)$(EXE): IO_CFLAGS += -UHAVE_COMPRESSION
+
+$(IO_TARGET)$(EXE) $(IO_RAW_TARGET)$(EXE): $(IO_SOURCES) $(IO_THREAD_SOURCES) save_io_stubs.h \
                     save_io_sources.mk $(ROOT)/save.c \
-                    $(ROOT)/save_items.c $(ROOT)/save_items.h \
+                    $(ROOT)/save_items.c $(ROOT)/save_items.h $(ROOT)/save_find.h \
                     $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(IO_CFLAGS) -DHAVE_THREADS $(IO_SOURCES) \
 	      $(IO_THREAD_SOURCES) $(LDFLAGS) $(IO_LDFLAGS) -lpthread -o $@
 
-$(IO_NT_TARGET)$(EXE): $(IO_SOURCES) save_io_stubs.h save_io_sources.mk \
+$(IO_NT_TARGET)$(EXE) $(IO_RAW_NT_TARGET)$(EXE): $(IO_SOURCES) save_io_stubs.h save_io_sources.mk \
                        $(ROOT)/save.c $(ROOT)/save_items.c \
-                       $(ROOT)/save_items.h $(ROOT)/autosave.h
+                       $(ROOT)/save_items.h $(ROOT)/save_find.h $(ROOT)/autosave.h
 	$(CC) $(CFLAGS) $(IO_CFLAGS) $(IO_SOURCES) $(LDFLAGS) $(IO_LDFLAGS) \
 	      -o $@
 
@@ -75,10 +79,15 @@ check: all
 	./$(IO_NT_TARGET)$(EXE)
 	./$(SCOPE_TARGET)$(EXE)
 
+check-no-compression: $(IO_RAW_TARGET)$(EXE) $(IO_RAW_NT_TARGET)$(EXE)
+	./$(IO_RAW_TARGET)$(EXE)
+	./$(IO_RAW_NT_TARGET)$(EXE)
+
 clean:
 	rm -f $(TARGET) $(TARGET).exe $(TARGET).pdb save_items_header.o
 	rm -f $(IO_TARGET) $(IO_TARGET).exe $(IO_NT_TARGET) $(IO_NT_TARGET).exe
+	rm -f $(IO_RAW_TARGET)$(EXE) $(IO_RAW_NT_TARGET)$(EXE)
 	rm -f $(SCOPE_TARGET) $(SCOPE_TARGET).exe
 	rm -rf s cfg
 
-.PHONY: all check clean
+.PHONY: all check check-no-compression clean

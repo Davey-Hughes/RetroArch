@@ -5741,7 +5741,7 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
          : path_is_valid(it->legacy[n]);
       void *buf = NULL;
       bool loaded;
-      bool target_present;
+      bool target_occupied;
       if (scope_copy && presence == PATH_PRESENCE_PRESENT)
       {
          save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
@@ -5755,12 +5755,17 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       /* Reuse the reader's existence check so an unreadable target
        * still wins over the outgoing image. */
 #if defined(HAVE_COMPRESSION)
-      loaded = rzipstream_read_file_with_presence(it->legacy[n], &buf, &rc,
-            &target_present);
+       loaded = rzipstream_read_file_with_presence(it->legacy[n], &buf, &rc,
+             &target_occupied);
 #else
-      target_present = loaded = filestream_read_file(it->legacy[n], &buf, &rc);
+       target_occupied = false;
+       if (scope_copy && presence == PATH_PRESENCE_LINK)
+          loaded = filestream_read_file_with_presence(it->legacy[n], &buf, &rc,
+                &target_occupied);
+       else
+          loaded = filestream_read_file(it->legacy[n], &buf, &rc);
 #endif
-      if (scope_copy && presence == PATH_PRESENCE_LINK && target_present)
+       if (scope_copy && presence == PATH_PRESENCE_LINK && target_occupied)
       {
          save_item_scope_done(SAVE_ITEMS_SCOPE_KEPT_EXISTING);
          save_item_take_up(set, i, r);
