@@ -8292,6 +8292,8 @@ struct retro_save_scope_option
  * One save item. \c retro_save_interface::item_size is the stride only:
  * a member appended after version 1 is read only when
  * \c interface_version says it exists. Members are appended only.
+ * The optional v1 \c scope_option requires \c RETRO_SAVE_FLAG_SCOPE_OPTION
+ * and an \c item_size that covers the complete member.
  */
 struct retro_save_item
 {
