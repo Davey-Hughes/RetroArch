@@ -198,7 +198,7 @@ static void test_negotiate(void)
    assert(fi.features == SAVE_ITEMS_FEATURES);
    assert(fi.features == (RETRO_SAVE_FEATURE_LEGACY_LOAD
          | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
-         | RETRO_SAVE_FEATURE_ENTRIES));
+         | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
    assert(fi.get_path && fi.notify);
 
    /* The frontend only clears bits. */
@@ -725,7 +725,7 @@ static void test_legacy_load_feature(void)
    assert(save_items_state_get_ptr()->features
          == (RETRO_SAVE_FEATURE_LEGACY_LOAD
              | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
-             | RETRO_SAVE_FEATURE_ENTRIES));
+             | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
    header_fill_frontend(&fi);
    fi.features = 0;
    assert(save_items_get_frontend_interface(&fi,
@@ -733,7 +733,7 @@ static void test_legacy_load_feature(void)
    assert(save_items_state_get_ptr()->features
          == (RETRO_SAVE_FEATURE_LEGACY_LOAD
              | RETRO_SAVE_FEATURE_REQUESTS | RETRO_SAVE_FEATURE_EVENTS
-             | RETRO_SAVE_FEATURE_ENTRIES));
+             | RETRO_SAVE_FEATURE_FOREIGN | RETRO_SAVE_FEATURE_ENTRIES));
 
    /* Called only with the bit negotiated and the callback set. */
    items[0] = item_named("srm");
@@ -5933,6 +5933,378 @@ static void test_entries(void)
    save_items_clear();
 }
 
+/* A finding of @verdict on @field of item @item in the current list. */
+static bool has_finding(unsigned item, unsigned field, unsigned verdict)
+{
+   unsigned k;
+   const save_items_state_t *st = save_items_state_get_ptr();
+   for (k = 0; k < st->num_issues; k++)
+      if (     st->issues[k].item == item
+            && st->issues[k].field == field
+            && st->issues[k].verdict == verdict)
+         return true;
+   return false;
+}
+
+/* A line containing @part was logged since logs_clear(). */
+static bool logged_part(const char *part)
+{
+   unsigned i;
+   for (i = 0; i < num_logs; i++)
+      if (strstr(logs[i], part))
+         return true;
+   return false;
+}
+
+static struct retro_save_item foreign_item(const char *id,
+      const char *game_key)
+{
+   struct retro_save_item it = clean_item(id);
+   it.scope         = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   it.game_key      = game_key;
+   it.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   it.port          = 1;
+   return it;
+}
+
+/* @item registered alone: left out with a finding on @field. */
+static void expect_foreign_left(const struct retro_save_item *item,
+      unsigned field, const struct save_items_paths *p)
+{
+   struct retro_save_interface iface;
+   iface_of(&iface, item, 1);
+   assert(save_items_register(&iface, p));
+   assert(cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(has_finding(0, field, RETRO_SAVE_VERDICT_LEFT_OUT));
+   save_items_drop_previous();
+}
+
+/* Start an independent registration, with foreign items awaiting lookup. */
+static void register_pending(const struct retro_save_item *items,
+      unsigned n, const struct save_items_paths *p)
+{
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   unsigned i;
+   save_items_clear();
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   iface_of(&iface, items, n);
+   assert(save_items_register(&iface, p));
+   for (i = 0; i < n; i++)
+      if (items[i].scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
+         assert(     !cur()->items[i].left_out
+               && cur()->items[i].foreign_pending
+               && !cur()->items[i].path);
+   save_items_drop_previous();
+}
+
+static void test_foreign(void)
+{
+   static const char *const reserved[] = {
+      "/saves/backups/Pokemon Red (USA).srm",
+      "/saves/records/Pokemon Red (USA).srm",
+      "/saves/system/Pokemon Red (USA).srm",
+      "/saves/cloud-sync/Pokemon Red (USA).srm"
+   };
+   static const char *const bad_keys[] = {
+      "", "path:", ":foo", "nocolon"
+   };
+   static const char *const bad_stems[] = {
+      "path:/roms/..", "path:/roms/foo. .gb", "path:/roms/.gb"
+   };
+   static const char *const legacy_sav[] = { "sav", NULL };
+   static const char *const bound_sav[]  = {
+      "/saves/Gearboy/Pokemon Red (USA).sav"
+   };
+   static const char *const poke_sav[] = { "/saves/Gearboy/Poke.sav" };
+   const char *red = "path:/roms/Pokemon Red (USA).gb";
+   struct retro_save_frontend_interface fi;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = plain_paths();
+   struct save_items_paths fp;
+   unsigned char tail_buf[200];
+   char stem[NAME_MAX_LENGTH];
+   char dir[PATH_MAX_LENGTH];
+   unsigned k;
+
+   /* Not negotiated: left out on its scope, as before. */
+   header_fill_frontend(&fi);
+   fi.features &= ~(uint64_t)RETRO_SAVE_FEATURE_FOREIGN;
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(!(save_items_state_get_ptr()->features
+         & RETRO_SAVE_FEATURE_FOREIGN));
+   items[0] = foreign_item("tpak1", red);
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_SCOPE, &p);
+
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(&fi,
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_state_get_ptr()->features & RETRO_SAVE_FEATURE_FOREIGN);
+
+   /* Every OTHER_CONTENT item names its game. */
+   items[0] = foreign_item("tpak1", NULL);
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   for (k = 0; k < ARRAY_SIZE(bad_keys); k++)
+   {
+      items[0] = foreign_item("tpak1", bad_keys[k]);
+      expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   }
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_IN_CONTENT;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", red);
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].segments = NULL;
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_STORAGE, &p);
+   items[0] = foreign_item("tpak1", "serial:SLUS-00594");
+   expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   for (k = 0; k < ARRAY_SIZE(bad_stems); k++)
+   {
+      items[0] = foreign_item("tpak1", bad_stems[k]);
+      expect_foreign_left(&items[0], RETRO_SAVE_FIELD_GAME_KEY, &p);
+   }
+
+   /* Named by game_key, not content_index. */
+   fp = p;
+   fp.content = NULL;
+   items[0] = foreign_item("tpak1", red);
+   items[0].content_index = 5;
+   register_pending(items, 1, &fp);
+   assert(!has_finding(0, RETRO_SAVE_FIELD_CONTENT_INDEX,
+         RETRO_SAVE_VERDICT_LEFT_OUT));
+
+   /* Other roots resolve at the call. */
+   items[0] = foreign_item("tpak1", "serial:DMG-APEE");
+   items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].segments = NULL;
+   items[0].root     = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path     = "Gearboy/Poke.sav";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].left_out && !cur()->items[0].foreign_pending);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.sav"));
+   assert(!cur()->items[0].foreign_canonical);
+   save_items_drop_previous();
+
+   /* An archive member is named beside the archive, never inside it. */
+   assert(save_items_foreign_stem(
+         "path:/roms/pack.zip#sub/Pokemon Red (USA).gb",
+         stem, sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Pokemon Red (USA)") && !strcmp(dir, "/roms"));
+   assert(save_items_foreign_stem("path:/roms/PACK.7Z#x.gb", stem,
+         sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "x") && !strcmp(dir, "/roms"));
+   assert(save_items_foreign_stem("path:/roms/gb/Hack #2.gb", stem,
+         sizeof(stem), dir, sizeof(dir)));
+   assert(!strcmp(stem, "Hack #2") && !strcmp(dir, "/roms/gb"));
+   assert(save_items_foreign_stem("path:/roms/Poke<mon>?.gb", stem,
+         sizeof(stem), NULL, 0));
+   assert(!strcmp(stem, "Poke_mon__"));
+   assert(save_items_foreign_stem("path:/Tetris.gb", stem, sizeof(stem),
+         dir, sizeof(dir)));
+   assert(!strcmp(stem, "Tetris") && !strcmp(dir, "/"));
+   assert(!save_items_foreign_stem("serial:x", stem, sizeof(stem), NULL, 0));
+   assert(!save_items_foreign_stem("path:/roms/x.zip#", stem, sizeof(stem),
+         NULL, 0));
+   assert(!save_items_foreign_stem(red, stem, 4, NULL, 0));
+   items[0] = foreign_item("tpak1",
+         "path:/roms/pack.zip#sub/Pokemon Red (USA).gb");
+   register_pending(items, 1, &p);
+   assert(!strcmp(cur()->items[0].foreign_canonical,
+         "/roms/Pokemon Red (USA).srm"));
+
+   /* A relative ROM has no directory to save beside. */
+   assert(save_items_foreign_stem("path:Pokemon Red.gb", stem, sizeof(stem),
+         dir, sizeof(dir)));
+   assert(!strcmp(stem, "Pokemon Red") && !*dir);
+   items[0] = foreign_item("tpak1", "path:Pokemon Red.gb");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &p));
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!save_items_has_foreign_pending());
+   save_items_drop_previous();
+
+   /* A save root: waits for the lookup, unnamed and unowned. */
+   fp = p;
+   fp.savefile_root = "/saves";
+   items[0] = foreign_item("tpak1", red);
+   logs_clear();
+   register_pending(items, 1, &fp);
+   assert(!strcmp(cur()->items[0].foreign_canonical,
+         "/saves/Pokemon Red (USA).srm"));
+   assert(save_items_has_foreign_pending());
+   assert(fi.get_path(0, NULL, 0) == 0);
+   assert(!save_items_frontend_owned(&cur()->items[0]));
+   assert(!logged_part("has no file"));
+
+   /* A netplay client binds in its own folder at the call. */
+   fp.foreign_netplay = true;
+   fp.savefile_dir    = "/saves/.netplay";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path,
+         "/saves/.netplay/Pokemon Red (USA).srm"));
+   assert(!save_items_has_foreign_pending());
+   save_items_drop_previous();
+
+   /* Saves off: no file at all. */
+   fp = p;
+   fp.savefile_root     = "/saves";
+   fp.foreign_saves_off = true;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].left_out && !cur()->items[0].path);
+   assert(!cur()->items[0].foreign_canonical);
+   assert(!cur()->items[0].foreign_pending);
+   save_items_drop_previous();
+
+   /* No lookup: the canonical file, and earlier names beside it. */
+   fp.foreign_saves_off = false;
+   fp.foreign_no_lookup = true;
+   items[0].legacy_paths = legacy_sav;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending && !cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Pokemon Red (USA).srm"));
+   assert(cur()->items[0].legacy && !strcmp(cur()->items[0].legacy[0],
+         "/saves/Pokemon Red (USA).sav") && !cur()->items[0].legacy[1]);
+   save_items_drop_previous();
+
+   /* Bound where the lookup found it, with its earlier names there. */
+   fp.foreign_no_lookup = false;
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(1, "/saves/x.srm", NULL, 0));
+   assert(save_items_bind_foreign(0,
+         "/saves/Gearboy/./Pokemon Red (USA).srm", bound_sav, 1));
+   assert(!strcmp(cur()->items[0].path,
+         "/saves/Gearboy/Pokemon Red (USA).srm"));
+   assert(!strcmp(cur()->items[0].legacy[0], bound_sav[0]));
+   assert(!cur()->items[0].foreign_pending);
+   assert(save_items_frontend_owned(&cur()->items[0]));
+   assert(!save_items_has_foreign_pending());
+   assert(fi.get_path(0, NULL, 0) == strlen(cur()->items[0].path));
+   /* Bound once only. */
+   assert(!save_items_bind_foreign(0, "/saves/y.srm", NULL, 0));
+   items[0].legacy_paths = NULL;
+
+   /* Never in a folder the frontend keeps. */
+   for (k = 0; k < ARRAY_SIZE(reserved); k++)
+   {
+      register_pending(items, 1, &fp);
+      assert(!save_items_bind_foreign(0, reserved[k], NULL, 0));
+      assert(cur()->items[0].left_out && !cur()->items[0].path);
+      assert(!cur()->items[0].foreign_pending);
+      assert(has_finding(0, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT));
+   }
+
+   /* One writer per file: the second cart at one file is left out. */
+   items[0] = foreign_item("tpak1", red);
+   items[1] = foreign_item("tpak2", red);
+   items[1].port = 2;
+   register_pending(items, 2, &fp);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(1, "/saves/GEARBOY/Poke.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[1].path);
+   assert(has_finding(1, RETRO_SAVE_FIELD_PATH, RETRO_SAVE_VERDICT_LEFT_OUT));
+   assert(!cur()->items[0].left_out);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+#ifdef _WIN32
+   register_pending(items, 2, &fp);
+   assert(save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!save_items_bind_foreign(0, "/saves\\Gearboy\\Poke.srm", NULL, 0));
+   assert(cur()->items[0].left_out && !cur()->items[1].left_out);
+#endif
+
+   /* Nor the content, nor another item's file; an earlier name at
+    * another item's file is dropped. */
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(0, "/roms/nes/Game.v1.2.nes", NULL, 0));
+   assert(cur()->items[0].left_out);
+   register_pending(items, 1, &fp);
+   assert(!save_items_bind_foreign(0, "/states/Game.v1.2.state.auto", NULL, 0));
+   assert(cur()->items[0].left_out);
+   items[0].storage = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   items[0].segments = NULL;
+   items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
+   items[0].path = "Gearboy";
+   items[0].scope = RETRO_SAVE_SCOPE_CONTENT;
+   register_pending(items, 2, &fp);
+   assert(!save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[0].left_out);
+   items[0] = clean_item("wram");
+   items[1] = foreign_item("tpak1", red);
+   register_pending(items, 2, &fp);
+   assert(!strcmp(cur()->items[0].path, "/saves/Game.v1.2.srm"));
+   assert(!save_items_bind_foreign(1, "/saves/Game.v1.2.srm", NULL, 0));
+   assert(cur()->items[1].left_out && !cur()->items[0].left_out);
+   register_pending(items, 2, &fp);
+   {
+      static const char *const host_srm[] = { "/saves/Game.v1.2.srm" };
+      assert(save_items_bind_foreign(1, "/saves/Gearboy/Poke.srm",
+            host_srm, 1));
+      assert(!cur()->items[1].left_out);
+      assert(!cur()->items[1].legacy || !cur()->items[1].legacy[0]);
+   }
+
+   /* Ambiguous: unbound until the user picks; or given up on. */
+   items[0] = foreign_item("tpak1", red);
+   register_pending(items, 1, &fp);
+   save_items_mark_foreign_ambiguous(0);
+   assert(!cur()->items[0].foreign_pending);
+   assert(cur()->items[0].foreign_ambiguous && !cur()->items[0].path);
+   assert(!save_items_has_foreign_pending());
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", NULL, 0));
+   assert(!cur()->items[0].foreign_ambiguous);
+   register_pending(items, 1, &fp);
+   save_items_clear_foreign_pending(0);
+   assert(!cur()->items[0].foreign_pending);
+   assert(!cur()->items[0].foreign_ambiguous && !cur()->items[0].path);
+   assert(!cur()->items[0].left_out);
+
+   /* A cart moving port keeps its bound file and tail; another game
+    * waits for the lookup again. */
+   items[0] = foreign_item("tpak1", "path:/roms/Poke.gb");
+   register_pending(items, 1, &fp);
+   assert(save_items_bind_foreign(0, "/saves/Gearboy/Poke.srm", poke_sav, 1));
+   memset(tail_buf, 0x5a, sizeof(tail_buf));
+   save_items_keep_tail(0, tail_buf, sizeof(tail_buf));
+   assert(cur()->items[0].tail_size == 8);
+   items[0] = foreign_item("tpak2", "path:/roms/Poke.gb");
+   items[0].port = 2;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(!cur()->items[0].foreign_pending);
+   assert(!strcmp(cur()->items[0].path, "/saves/Gearboy/Poke.srm"));
+   assert(!strcmp(cur()->items[0].legacy[0], poke_sav[0]));
+   assert(cur()->items[0].prev == 0 && prev()->items[0].next == 0);
+   assert(cur()->items[0].tail_size == 8 && !prev()->items[0].tail);
+   save_items_drop_previous();
+   items[0].game_key = "path:/roms/Gold.gbc";
+   iface_of(&iface, items, 1);
+   assert(save_items_register(&iface, &fp));
+   assert(cur()->items[0].foreign_pending && !cur()->items[0].path);
+   assert(!strcmp(cur()->items[0].foreign_canonical, "/saves/Gold.srm"));
+   save_items_drop_previous();
+
+   save_items_clear();
+   assert(!save_items_has_foreign_pending());
+}
+
 int main(void)
 {
    segs[0].data = wram;
@@ -5992,6 +6364,7 @@ int main(void)
    test_redirect_basename_collision();
    test_compare();
    test_entries();
+   test_foreign();
    printf("save_items_test: OK\n");
    return 0;
 }

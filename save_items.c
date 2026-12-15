@@ -230,10 +230,15 @@ static void save_items_set_free(save_items_set_t *set)
       free(set->items[i].path);
       free(set->items[i].redirect);
       save_items_strv_free((const char *const *)set->items[i].legacy);
+      free(set->items[i].foreign_canonical);
       free(set->items[i].tail);
    }
    free(set->items);
    free(set->legacy_names);
+   save_items_strv_free((const char *const *)set->contents);
+   free(set->savestate);
+   free(set->replay);
+   free(set->disk_index);
    free(set);
 }
 
@@ -345,6 +350,9 @@ static void save_items_find(save_items_check_t *c, unsigned i,
    va_end(ap);
    if (i == RETRO_SAVE_ISSUE_NO_ITEM)
       strlcpy(who, "save registration", sizeof(who));
+   else if (c->fixed && item->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT && item->id)
+      snprintf(who, sizeof(who), "save item %u \"%s\" (port %u)", i,
+            item->id, item->port);
    else if (item->id && item->label)
       snprintf(who, sizeof(who), "save item %u \"%s\" (\"%s\")", i,
             item->id, item->label);
@@ -475,7 +483,8 @@ static void save_items_issues_reserve(const save_items_set_t *set)
    unsigned room = 0;
    struct retro_save_issue *grown;
    for (i = 0; i < set->num_items; i++)
-      if (!set->items[i].left_out && set->items[i].legacy_unreported)
+       if (     !set->items[i].left_out
+             && (set->items[i].legacy_unreported || set->items[i].foreign_pending))
          room++;
    if (     room
          && (grown = (struct retro_save_issue*)realloc(save_items_st.issues,
@@ -706,6 +715,45 @@ static void save_items_check_id(save_items_check_t *c,
    }
 }
 
+static void save_items_check_foreign(save_items_check_t *c, unsigned i,
+      const struct retro_save_item *src, bool frontend_owned)
+{
+   const char *colon = src->game_key ? strchr(src->game_key, ':') : NULL;
+   if (!(save_items_st.features & RETRO_SAVE_FEATURE_FOREIGN))
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE,
+            RETRO_SAVE_VERDICT_LEFT_OUT, "RETRO_SAVE_FEATURE_FOREIGN",
+            "%u: OTHER_CONTENT needs RETRO_SAVE_FEATURE_FOREIGN negotiated",
+            src->scope);
+   else if (src->storage == RETRO_SAVE_STORAGE_IN_CONTENT)
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_STORAGE,
+            RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+            "OTHER_CONTENT cannot use IN_CONTENT");
+   else if (!colon || colon == src->game_key || !colon[1])
+      save_items_find(c, i, src, RETRO_SAVE_FIELD_GAME_KEY,
+            RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+            "\"%s\": OTHER_CONTENT needs a non-empty scheme and value",
+            src->game_key ? src->game_key : "");
+   else if (src->root == RETRO_SAVE_ROOT_FRONTEND)
+   {
+      char *stem;
+      if (!frontend_owned)
+      {
+         save_items_find(c, i, src, RETRO_SAVE_FIELD_STORAGE,
+               RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+               "OTHER_CONTENT with ROOT_FRONTEND needs frontend-owned storage");
+         return;
+      }
+      stem = (char*)malloc(PATH_MAX_LENGTH);
+      if (!save_items_foreign_stem(src->game_key, stem, PATH_MAX_LENGTH,
+            NULL, 0))
+         save_items_find(c, i, src, RETRO_SAVE_FIELD_GAME_KEY,
+               RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+               "\"%s\": OTHER_CONTENT with ROOT_FRONTEND needs a path: key "
+               "with a usable file stem", src->game_key);
+      free(stem);
+   }
+}
+
 /* Checks item @i as the core gave it in @src; the frontend's copy,
  * in @set, reads unknown descriptive values as UNKNOWN. */
 static void save_items_check_item(save_items_check_t *c,
@@ -827,8 +875,8 @@ static void save_items_check_item(save_items_check_t *c,
       }
       else switch (src->root)
       {
-         case RETRO_SAVE_ROOT_FRONTEND:
-            indexed = true;
+          case RETRO_SAVE_ROOT_FRONTEND:
+             indexed = src->scope != RETRO_SAVE_SCOPE_OTHER_CONTENT;
             if (!save_items_safe_name(src->path))
                save_items_find(c, i, src, RETRO_SAVE_FIELD_PATH,
                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
@@ -910,19 +958,31 @@ static void save_items_check_item(save_items_check_t *c,
                "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
                "\"%s\": the save directory's \"%s\" folder is kept for "
                "the frontend's own files", src->path, reserved);
-      if (     src->storage != RETRO_SAVE_STORAGE_IN_CONTENT
-            && src->root < RETRO_SAVE_ROOT_CONTENT_FILE
-            && src->legacy_paths)
-         for (k = 0; src->legacy_paths[k]; k++)
-            if (save_items_part_end_dropped(
-                  save_items_tidied(buf, src->legacy_paths[k])))
-            {
+       if (     src->storage != RETRO_SAVE_STORAGE_IN_CONTENT
+             && src->root < RETRO_SAVE_ROOT_CONTENT_FILE
+             && src->legacy_paths)
+          for (k = 0; src->legacy_paths[k]; k++)
+          {
+             const char *legacy = src->legacy_paths[k];
+             if (save_items_part_end_dropped(save_items_tidied(buf, legacy)))
+             {
                save_items_find(c, i, src, RETRO_SAVE_FIELD_LEGACY_PATHS,
                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
                      "\"%s\": no part of it ends in '.' or ' ', which "
-                     "Windows drops", src->legacy_paths[k]);
+                      "Windows drops", legacy);
                break;
             }
+             if (     src->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+                   && src->root == RETRO_SAVE_ROOT_FRONTEND
+                   && (!save_items_safe_name(legacy) || legacy[0] == '.'))
+             {
+                save_items_find(c, i, src, RETRO_SAVE_FIELD_LEGACY_PATHS,
+                      RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+                      "\"%s\": under ROOT_FRONTEND it is an extension "
+                      "without a leading dot", legacy);
+                break;
+             }
+          }
       free(buf);
    }
 
@@ -934,13 +994,8 @@ static void save_items_check_item(save_items_check_t *c,
             src->scope);
       it->scope = RETRO_SAVE_SCOPE_UNKNOWN;
    }
-   /* Its file would be named as this content's own */
-   else if (   src->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
-            && !(save_items_st.features & RETRO_SAVE_FEATURE_FOREIGN))
-      save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE,
-            RETRO_SAVE_VERDICT_LEFT_OUT, "RETRO_SAVE_FEATURE_FOREIGN",
-            "%u: OTHER_CONTENT needs RETRO_SAVE_FEATURE_FOREIGN negotiated",
-            src->scope);
+   else if (src->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT)
+      save_items_check_foreign(c, i, src, buffer || blob);
    if (src->role > RETRO_SAVE_ROLE_CACHE)
    {
       save_items_find(c, i, src, RETRO_SAVE_FIELD_ROLE,
@@ -1105,6 +1160,74 @@ static bool save_items_safe_name(const char *s)
    return true;
 }
 
+/* Like path_get_archive_delim(), including '#' in an ordinary name. */
+static const char *save_items_foreign_archive(const char *path)
+{
+   static const char *const suffixes[] = { ".7z#", ".zip#", ".zst#",
+      ".apk#", ".rar#", ".bz2#" };
+   const char *hash;
+   for (hash = strchr(path, '#'); hash; hash = strchr(hash + 1, '#'))
+   {
+      unsigned i;
+      for (i = 0; i < ARRAY_SIZE(suffixes); i++)
+      {
+         size_t len = strlen(suffixes[i]) - 1;
+         if (     (size_t)(hash - path) > len
+               && string_starts_with_case_insensitive(hash - len, suffixes[i]))
+            return hash;
+      }
+   }
+   return NULL;
+}
+
+bool save_items_foreign_stem(const char *game_key, char *stem,
+      size_t stem_len, char *dir, size_t dir_len)
+{
+   const char *path;
+   const char *archive;
+   const char *base;
+   const char *end;
+   const char *s;
+   size_t len;
+   if (     !stem || !stem_len || !game_key
+         || strncmp(game_key, "path:", STRLEN_CONST("path:")))
+      return false;
+   path    = game_key + STRLEN_CONST("path:");
+   archive = save_items_foreign_archive(path);
+   base    = archive ? archive + 1 : path;
+   for (s = base; *s; s++)
+      if (*s == '/' || *s == '\\')
+         base = s + 1;
+   end = strrchr(base, '.');
+   if (!end)
+      end = s;
+   len = (size_t)(end - base);
+   if (     !len || len >= stem_len
+         || (len == 1 && base[0] == '.')
+         || (len == 2 && base[0] == '.' && base[1] == '.'))
+      return false;
+   for (s = base; s < end; s++)
+      *stem++ = (unsigned char)*s < 0x20 || strchr("<>:\"/\\|?*", *s)
+         ? '_' : *s;
+   *stem = '\0';
+   if (save_items_part_end_dropped(stem - len))
+      return false;
+   if (dir && dir_len)
+   {
+      s = archive ? archive : base;
+      while (s > path && s[-1] != '/' && s[-1] != '\\')
+         s--;
+      len = (size_t)(s - path);
+      if (len > 1 && !(len == 3 && path[1] == ':'))
+         len--;
+      if (len >= dir_len)
+         return false;
+      memcpy(dir, path, len);
+      dir[len] = '\0';
+   }
+   return true;
+}
+
 /* The name the frontend gives an extension, as save RAM gets its own:
  * beside content 0's .srm, or per content in a subsystem session.
  * @s holds two PATH_MAX_LENGTH halves; the second is scratch. */
@@ -1145,6 +1268,12 @@ static size_t save_items_join(char *s, const char *dir, const char *path)
    return fill_pathname_join(s, dir, path, PATH_MAX_LENGTH);
 }
 
+static bool save_items_foreign_frontend(const struct retro_save_item *item)
+{
+   return   item->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
+         && item->root == RETRO_SAVE_ROOT_FRONTEND;
+}
+
 /* @s as for save_items_name_frontend(). Returns 0 when there is
  * no path. */
 static size_t save_items_name(char *s, const struct retro_save_item *item,
@@ -1155,6 +1284,8 @@ static size_t save_items_name(char *s, const struct retro_save_item *item,
    switch (item->root)
    {
       case RETRO_SAVE_ROOT_FRONTEND:
+         if (save_items_foreign_frontend(item))
+            return 0;
          /* No name rather than one outside the save dir. */
          if (!save_items_safe_name(item->path))
             return 0;
@@ -1243,12 +1374,31 @@ static bool save_items_held(const save_items_set_t *set, unsigned i,
    return false;
 }
 
+/* Both separator spellings name the same file on Windows. */
+static bool save_items_path_prefix(const char *path, const char *prefix)
+{
+#ifdef _WIN32
+   for (; *prefix; path++, prefix++)
+      if (     !(PATH_CHAR_IS_SLASH(*path) && PATH_CHAR_IS_SLASH(*prefix))
+            && tolower((unsigned char)*path) != tolower((unsigned char)*prefix))
+         return false;
+   return true;
+#else
+   return string_starts_with_case_insensitive(path, prefix);
+#endif
+}
+
+static bool save_items_path_equal(const char *a, const char *b)
+{
+   return a && b && save_items_path_prefix(a, b) && !a[strlen(b)];
+}
+
 /* @path is inside folder @dir. */
 static bool save_items_inside(const char *path, const char *dir)
 {
    size_t len = strlen(dir);
    return   len
-         && string_starts_with_case_insensitive(path, dir)
+         && save_items_path_prefix(path, dir)
          && (path[len] == '/' || path[len] == '\\');
 }
 
@@ -1360,7 +1510,7 @@ static bool save_items_within(const char *path, size_t len,
 {
    size_t n = dir ? strlen(dir) : 0;
    return   n && n <= len
-         && string_starts_with_case_insensitive(path, dir)
+         && save_items_path_prefix(path, dir)
          && (n == len || path[n] == '/' || path[n] == '\\');
 }
 
@@ -1369,7 +1519,7 @@ static bool save_items_within(const char *path, size_t len,
 static const char *save_items_rest(const char *path, const char *dir)
 {
    size_t len = strlen(dir);
-   if (!len || !string_starts_with_case_insensitive(path, dir))
+   if (!len || !save_items_path_prefix(path, dir))
       return NULL;
    if (dir[len - 1] == '/' || dir[len - 1] == '\\')
       return path + len;
@@ -1491,7 +1641,7 @@ static bool save_items_has_file(const save_item_t *f, const char *path,
 {
    if (f->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER)
       return save_items_holds(f, path, buf);
-   return string_is_equal_noncase(f->path, path);
+   return save_items_path_equal(f->path, path);
 }
 
 /* Whether item @f has @name, of @len characters, with one of @ends
@@ -1520,6 +1670,103 @@ static void save_items_leave_file(save_items_check_t *c,
    set->items[i].left_out = true;
 }
 
+static void save_items_check_content_file(save_items_check_t *c,
+      save_items_set_t *set, unsigned i, const char *content)
+{
+   save_item_t *it = &set->items[i];
+   if (!save_items_path_equal(it->path, content))
+      return;
+   save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+         RETRO_SAVE_VERDICT_LEFT_OUT, "SET_SAVE_INTERFACE, \"In content\"",
+         "\"%s\": it is the content file, which a frontend never writes",
+         it->path);
+   it->left_out = true;
+}
+
+static void save_items_check_file_pair(save_items_check_t *c,
+      save_items_set_t *set, unsigned i, unsigned j,
+      const save_items_set_t *cur, char *buf, bool late)
+{
+   save_item_t *a = &set->items[i];
+   save_item_t *b = &set->items[j];
+   char *temp     = buf ? buf + 2 * PATH_MAX_LENGTH : NULL;
+   bool fa        = save_items_frontend_owned(a);
+   bool fb        = save_items_frontend_owned(b);
+   const char *why;
+   unsigned k;
+   if (j == i || b->left_out || !b->path)
+      return;
+   if ((fa || fb) && save_items_path_equal(a->path, b->path))
+   {
+      bool a_loses;
+      if (late)
+         a_loses = true;
+      else if (fa != fb)
+         a_loses = fa;
+      else if (save_items_held(set, i, cur) != save_items_held(set, j, cur))
+         a_loses = save_items_held(set, j, cur);
+      else
+         a_loses = i > j;
+      if (a_loses)
+         save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
+               a->path, "the file of");
+      else
+         save_items_leave_file(c, set, j, i, RETRO_SAVE_FIELD_PATH,
+               b->path, "the file of");
+      return;
+   }
+   if (     fa && b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         && save_items_holds(b, a->path, buf))
+   {
+      save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
+            a->path, b->item.include || b->item.exclude
+            ? "inside the folder and patterns of" : "inside the folder of");
+      return;
+   }
+   if (     fa && temp
+         && save_items_holds_ends(b, temp,
+            strlcpy(temp, a->path, PATH_MAX_LENGTH), save_items_temps, buf))
+   {
+      why = b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         ? "inside the folder and patterns of" : "the file of";
+      save_items_find(c, i, &a->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT, "SET_SAVE_INTERFACE, \"Ownership\"",
+            "\"%s\": the frontend writes it through \"%s\", %s "
+            "item %u \"%s\", and a file has one writer", a->path,
+            temp, why, j, save_items_id(&b->item));
+      a->left_out = true;
+      return;
+   }
+   if (     late && fb && temp
+         && save_items_holds_ends(a, temp,
+            strlcpy(temp, b->path, PATH_MAX_LENGTH), save_items_temps, buf))
+   {
+      save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
+            a->path, "a write temporary of");
+      return;
+   }
+   for (k = 0; a->legacy && a->legacy[k];)
+   {
+      if (!save_items_path_equal(a->legacy[k], b->path))
+         k++;
+      else if (late)
+      {
+         unsigned n = k;
+         free(a->legacy[k]);
+         do
+         {
+            a->legacy[n] = a->legacy[n + 1];
+         } while (a->legacy[n++]);
+      }
+      else
+      {
+         save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_LEGACY_PATHS,
+               a->legacy[k], "an earlier name is the file of");
+         break;
+      }
+   }
+}
+
 /* Checks the resolved files: a frontend-owned item's is not the
  * content, nor another item's or inside its folder, and no item lists
  * another item's file among its earlier names. Of two items at one
@@ -1531,94 +1778,25 @@ static void save_items_check_files(save_items_check_t *c,
 {
    unsigned i, j, k;
    char *buf  = (char*)malloc(3 * PATH_MAX_LENGTH);
-   char *temp = buf ? buf + 2 * PATH_MAX_LENGTH : NULL;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *a = &set->items[i];
-      bool content   = false;
       if (a->left_out || !save_items_frontend_owned(a))
          continue;
       if (paths->subsystem)
       {
-         for (k = 0; k < paths->subsystem->size; k++)
-            if (string_is_equal_noncase(paths->subsystem->elems[k].data,
-                  a->path))
-               content = true;
+         for (k = 0; !a->left_out && k < paths->subsystem->size; k++)
+            save_items_check_content_file(c, set, i,
+                  paths->subsystem->elems[k].data);
       }
-      else if (paths->content)
-         content = string_is_equal_noncase(paths->content, a->path);
-      if (content)
-      {
-         save_items_find(c, i, &a->item, RETRO_SAVE_FIELD_PATH,
-               RETRO_SAVE_VERDICT_LEFT_OUT, "SET_SAVE_INTERFACE, \"In content\"",
-               "\"%s\": it is the content file, which a frontend never "
-               "writes", a->path);
-         a->left_out = true;
-      }
+      else
+         save_items_check_content_file(c, set, i, paths->content);
    }
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *a = &set->items[i];
       for (j = 0; !a->left_out && a->path && j < set->num_items; j++)
-      {
-         save_item_t *b = &set->items[j];
-         bool fa        = save_items_frontend_owned(a);
-         bool fb        = save_items_frontend_owned(b);
-         if (j == i || b->left_out || !b->path)
-            continue;
-         if ((fa || fb) && string_is_equal_noncase(a->path, b->path))
-         {
-            bool a_loses;
-            if (fa != fb)
-               a_loses = fa;
-            else if (save_items_held(set, i, cur)
-                  != save_items_held(set, j, cur))
-               a_loses = save_items_held(set, j, cur);
-            else
-               a_loses = i > j;
-            if (a_loses)
-               save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
-                     a->path, "the file of");
-            else
-               save_items_leave_file(c, set, j, i, RETRO_SAVE_FIELD_PATH,
-                     b->path, "the file of");
-            continue;
-         }
-         if (     fa
-               && b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-               && save_items_holds(b, a->path, buf))
-         {
-            save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
-                  a->path, b->item.include || b->item.exclude
-                  ? "inside the folder and patterns of"
-                  : "inside the folder of");
-            continue;
-         }
-         if (     fa && temp
-               && save_items_holds_ends(b, temp,
-                  strlcpy(temp, a->path, PATH_MAX_LENGTH),
-                  save_items_temps, buf))
-         {
-            save_items_find(c, i, &a->item, RETRO_SAVE_FIELD_PATH,
-                  RETRO_SAVE_VERDICT_LEFT_OUT,
-                  "SET_SAVE_INTERFACE, \"Ownership\"",
-                  "\"%s\": the frontend writes it through \"%s\", %s "
-                  "item %u \"%s\", and a file has one writer", a->path,
-                  temp, b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-                  ? "inside the folder and patterns of" : "the file of", j,
-                  save_items_id(&b->item));
-            a->left_out = true;
-            continue;
-         }
-         for (k = 0; a->legacy && a->legacy[k]; k++)
-            if (string_is_equal_noncase(a->legacy[k], b->path))
-            {
-               save_items_leave_file(c, set, i, j,
-                     RETRO_SAVE_FIELD_LEGACY_PATHS, a->legacy[k],
-                     "an earlier name is the file of");
-               break;
-            }
-      }
+         save_items_check_file_pair(c, set, i, j, cur, buf, false);
    }
    free(buf);
 }
@@ -1809,7 +1987,7 @@ static bool save_items_holds_slot(const save_item_t *f, const char *base,
    if (     len + 16 >= PATH_MAX_LENGTH
          || !(f->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
             ? save_items_inside(buf, f->path)
-            : string_starts_with_case_insensitive(f->path, buf)))
+             : save_items_path_prefix(f->path, buf)))
       return false;
    for (; *forms; forms++)
       if (save_items_holds_ends(f, buf,
@@ -1855,6 +2033,29 @@ static const char *save_items_holds_own(const save_item_t *f,
    return NULL;
 }
 
+static void save_items_check_own_file(save_items_check_t *c,
+      save_item_t *it, unsigned i, const struct save_items_paths *paths,
+      char *buf)
+{
+   const char *what = save_items_holds_own(it, paths, buf);
+   if (!what)
+      return;
+   if (it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER)
+      save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT,
+            "SET_SAVE_INTERFACE, \"Ownership\"",
+            "\"%s\": the folder holds \"%s\", which the frontend %s, "
+            "and a file has one writer; exclude it", it->item.path, buf,
+            what);
+   else
+      save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT,
+            "SET_SAVE_INTERFACE, \"Ownership\"",
+            "\"%s\": \"%s\" is a file the frontend %s, and a file has "
+            "one writer", it->item.path, buf, what);
+   it->left_out = true;
+}
+
 /* Leaves out an item at a file the frontend writes itself, or a folder
  * holding one, as that writer is not an item: this content's
  * savestates, thumbnails, entry states, replays and disk index, the
@@ -1868,7 +2069,6 @@ static void save_items_check_frontend_files(save_items_check_t *c,
    char *buf   = (char*)malloc(3 * PATH_MAX_LENGTH);
    for (i = 0; buf && i < set->num_items; i++)
    {
-      const char *what;
       save_item_t *it = &set->items[i];
       bool folder     = it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
       if (     it->left_out || !it->path
@@ -1890,22 +2090,8 @@ static void save_items_check_frontend_files(save_items_check_t *c,
             break;
          }
       }
-      if (it->left_out || !(what = save_items_holds_own(it, paths, buf)))
-         continue;
-      if (folder)
-         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-               RETRO_SAVE_VERDICT_LEFT_OUT,
-               "SET_SAVE_INTERFACE, \"Ownership\"",
-               "\"%s\": the folder holds \"%s\", which the frontend %s, "
-               "and a file has one writer; exclude it", it->item.path, buf,
-               what);
-      else
-         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-               RETRO_SAVE_VERDICT_LEFT_OUT,
-               "SET_SAVE_INTERFACE, \"Ownership\"",
-               "\"%s\": \"%s\" is a file the frontend %s, and a file has "
-               "one writer", it->item.path, buf, what);
-      it->left_out = true;
+      if (!it->left_out)
+         save_items_check_own_file(c, it, i, paths, buf);
    }
    free(names);
    free(buf);
@@ -1964,7 +2150,8 @@ static void save_items_check_unnamed(save_items_check_t *c,
    {
       size_t len;
       save_item_t *it = &set->items[i];
-      if (     it->left_out || it->path
+       if (     it->left_out || it->path || it->foreign_pending
+             || (paths->foreign_saves_off && save_items_foreign_frontend(&it->item))
             || (   it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
                 && it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BLOB))
          continue;
@@ -2057,8 +2244,101 @@ static void save_items_tidy_path(char *s)
    *out = '\0';
 }
 
+static const save_item_t *save_items_foreign_match(const save_item_t *it,
+      const save_items_set_t *cur)
+{
+   unsigned j;
+   const save_item_t *match = NULL;
+   for (j = 0; cur && j < cur->num_items; j++)
+   {
+      const save_item_t *old = &cur->items[j];
+      if (     old->left_out || old->foreign_pending || !old->path
+            || !save_items_foreign_frontend(&old->item)
+            || !string_is_equal(it->item.game_key, old->item.game_key)
+            || !string_is_equal(it->item.path, old->item.path))
+         continue;
+      if (string_is_equal(it->item.id, old->item.id))
+         return old;
+      if (!match)
+         match = old;
+   }
+   return match;
+}
+
+static void save_items_resolve_foreign(save_item_t *it,
+      const struct save_items_paths *paths, const save_items_set_t *cur,
+      char *buf)
+{
+   const char *dir  = paths->foreign_netplay
+      ? paths->savefile_dir : paths->savefile_root;
+   char *filename  = buf + PATH_MAX_LENGTH;
+   size_t len, ext, n, k;
+   const save_item_t *old;
+   bool ok = true;
+   if (paths->foreign_saves_off)
+      return;
+   if (string_is_empty(dir) && !paths->foreign_netplay)
+   {
+      if (     !save_items_foreign_stem(it->item.game_key, filename,
+                   PATH_MAX_LENGTH, buf, PATH_MAX_LENGTH)
+            || !path_is_absolute(buf))
+         return;
+      dir = buf;
+   }
+   else if (     string_is_empty(dir)
+              || !save_items_foreign_stem(it->item.game_key, filename,
+                   PATH_MAX_LENGTH, NULL, 0))
+      return;
+   len = strlen(filename);
+   if (     len + 1 >= PATH_MAX_LENGTH
+         || strlen(dir) >= PATH_MAX_LENGTH)
+      return;
+   filename[len++] = '.';
+   if (     strlcpy(filename + len, it->item.path, PATH_MAX_LENGTH - len)
+               >= PATH_MAX_LENGTH - len
+         || fill_pathname_join(buf, dir, filename, PATH_MAX_LENGTH)
+               >= PATH_MAX_LENGTH)
+      return;
+   save_items_tidy_path(buf);
+   if (!(it->foreign_canonical = strdup(buf)))
+      return;
+
+   old = cur && cur->foreign_netplay == paths->foreign_netplay
+      ? save_items_foreign_match(it, cur) : NULL;
+   if (old && (!paths->foreign_netplay || string_is_equal(old->path, buf)))
+   {
+      it->path   = save_items_strdup(old->path, &ok);
+      it->legacy = (char**)save_items_strv_dup(
+            (const char *const *)old->legacy, &ok);
+      if (!ok)
+      {
+         free(it->path);
+         save_items_strv_free((const char *const *)it->legacy);
+         it->path   = NULL;
+         it->legacy = NULL;
+      }
+      return;
+   }
+   if (!paths->foreign_netplay && !paths->foreign_no_lookup)
+   {
+      it->foreign_pending = true;
+      return;
+   }
+   if (!(it->path = strdup(buf)) || !it->item.legacy_paths)
+      return;
+   ext = strlen(buf) - strlen(it->item.path);
+   for (n = 0; it->item.legacy_paths[n]; n++) { }
+   if (!n || !(it->legacy = (char**)calloc(n + 1, sizeof(*it->legacy))))
+      return;
+   for (n = k = 0; it->item.legacy_paths[n]; n++)
+      if (     strlcpy(buf + ext, it->item.legacy_paths[n],
+                  PATH_MAX_LENGTH - ext) < PATH_MAX_LENGTH - ext
+            && (it->legacy[k] = strdup(buf)))
+         k++;
+}
+
 static void save_items_resolve_set(save_items_set_t *set,
-      const struct save_items_paths *paths)
+      const struct save_items_paths *paths, const save_items_set_t *cur)
 {
    unsigned i;
    char *buf = (char*)malloc(2 * PATH_MAX_LENGTH);
@@ -2072,6 +2352,12 @@ static void save_items_resolve_set(save_items_set_t *set,
       it->path        = NULL;
       if (it->left_out)
          continue;
+      if (save_items_foreign_frontend(&it->item))
+      {
+         if (buf)
+            save_items_resolve_foreign(it, paths, cur, buf);
+         continue;
+      }
       /* A cut name is another file. */
       if (     buf
             && (len = save_items_name(buf, &it->item, paths)) > 0
@@ -2690,42 +2976,86 @@ static void save_items_set_dirs(const struct save_items_paths *paths)
  * the save root, or in the save directory, whatever its root. A folder
  * at one of those two that is not the directory of its own root, as ""
  * is, is checked as one there. */
+static void save_items_check_kept_item(save_items_check_t *c,
+      save_item_t *it, unsigned i, char *buf)
+{
+   bool foreign = save_items_foreign_frontend(&it->item);
+   const char *dir = save_items_st.savefile_dir;
+   const char *reserved;
+   if (it->left_out || !it->path)
+      return;
+   if (foreign)
+      reserved = save_items_kept_folder(it->path);
+   else if (!(reserved = save_items_reserved_in(it->path,
+             save_items_st.save_dir)))
+      reserved = save_items_reserved_in(it->path, dir);
+   if (reserved)
+   {
+      save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT,
+            "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
+            "\"%s\": the save directory's \"%s\" folder is kept for "
+            "the frontend's own files", foreign ? it->path : it->item.path,
+            reserved);
+      it->left_out = true;
+   }
+   else if (buf
+         && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         && (   string_is_equal_noncase(it->path, save_items_st.save_dir)
+             || string_is_equal_noncase(it->path, dir))
+         && !save_items_names_own_root(&it->item, buf))
+   {
+      c->left = false;
+      save_items_check_root_folder(c, i, &it->item);
+      it->left_out = c->left;
+   }
+}
+
 static void save_items_check_kept(save_items_check_t *c,
       save_items_set_t *set)
 {
    unsigned i;
-   char *buf       = (char*)malloc(PATH_MAX_LENGTH);
-   const char *dir = save_items_st.savefile_dir;
+   char *buf = (char*)malloc(PATH_MAX_LENGTH);
    for (i = 0; i < set->num_items; i++)
-   {
-      save_item_t *it      = &set->items[i];
-      const char *reserved = NULL;
-      if (it->left_out || !it->path)
-         continue;
-      if (!(reserved = save_items_reserved_in(it->path,
-               save_items_st.save_dir)))
-         reserved = save_items_reserved_in(it->path, dir);
-      if (reserved)
-      {
-         save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
-               RETRO_SAVE_VERDICT_LEFT_OUT,
-               "SET_SAVE_INTERFACE, \"Frontend-owned files\"",
-               "\"%s\": the save directory's \"%s\" folder is kept for "
-               "the frontend's own files", it->item.path, reserved);
-         it->left_out = true;
-      }
-      else if (buf
-            && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-            && (   string_is_equal_noncase(it->path, save_items_st.save_dir)
-                || string_is_equal_noncase(it->path, dir))
-            && !save_items_names_own_root(&it->item, buf))
-      {
-         c->left = false;
-         save_items_check_root_folder(c, i, &it->item);
-         it->left_out = c->left;
-      }
-   }
+      save_items_check_kept_item(c, &set->items[i], i, buf);
    free(buf);
+}
+
+/* The resolver can return after registration's borrowed paths expire. */
+static bool save_items_keep_foreign_paths(save_items_set_t *set,
+      const struct save_items_paths *paths)
+{
+   bool ok = true;
+   size_t n, i, k;
+   set->savestate  = save_items_strdup(paths->savestate, &ok);
+   set->replay     = save_items_strdup(paths->replay, &ok);
+   set->disk_index = save_items_strdup(paths->disk_index, &ok);
+   n = paths->subsystem ? paths->subsystem->size : (size_t)(paths->content != NULL);
+   if (!n)
+      return ok;
+   if (!(set->contents = (char**)calloc(n + 1, sizeof(*set->contents))))
+      return false;
+   for (i = k = 0; ok && i < n; i++)
+   {
+      const char *content = paths->subsystem
+         ? paths->subsystem->elems[i].data : paths->content;
+      if ((set->contents[k] = save_items_strdup(content, &ok)))
+         save_items_tidy_path(set->contents[k++]);
+   }
+   return ok;
+}
+
+static void save_items_discard_paths(save_item_t *it)
+{
+   free(it->path);
+   free(it->foreign_canonical);
+   save_items_strv_free((const char *const *)it->legacy);
+   it->path               = NULL;
+   it->foreign_canonical  = NULL;
+   it->legacy             = NULL;
+   it->foreign_pending    = false;
+   it->foreign_ambiguous  = false;
+   it->item.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
 }
 
 static bool save_items_redirectable(const save_item_t *it, bool saves_off)
@@ -2787,6 +3117,7 @@ bool save_items_register(const struct retro_save_interface *iface,
       return save_items_refuse(NULL);
    }
    set->num_items = iface->num_items;
+   set->foreign_netplay = paths->foreign_netplay;
 
    for (i = 0; i < set->num_items; i++)
    {
@@ -2805,7 +3136,18 @@ bool save_items_register(const struct retro_save_interface *iface,
    }
 
    save_items_set_dirs(paths);
-   save_items_resolve_set(set, paths);
+   save_items_resolve_set(set, paths, cur);
+   for (i = 0; i < set->num_items; i++)
+      if (set->items[i].foreign_pending)
+      {
+         if (!save_items_keep_foreign_paths(set, paths))
+         {
+            RARCH_ERR("[SRAM] No memory to keep paths for foreign save items.\n");
+            save_items_check_end(&c);
+            return save_items_refuse(set);
+         }
+         break;
+      }
    save_items_check_kept(&c, set);
    save_items_check_unnamed(&c, set, paths);
    save_items_check_files(&c, set, cur, paths);
@@ -2827,14 +3169,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    /* Described only: no file, and it retires nothing. */
    for (i = 0; i < set->num_items; i++)
       if (set->items[i].left_out)
-      {
-         save_item_t *it = &set->items[i];
-         free(it->path);
-         it->path               = NULL;
-         save_items_strv_free((const char *const *)it->legacy);
-         it->legacy             = NULL;
-         it->item.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
-      }
+         save_items_discard_paths(&set->items[i]);
 
    if (cur)
       for (i = 0; i < set->num_items; i++)
@@ -2936,6 +3271,110 @@ bool save_items_register(const struct retro_save_interface *iface,
    return true;
 }
 
+bool save_items_has_foreign_pending(void)
+{
+   unsigned i;
+   const save_items_set_t *set = save_items_st.current;
+   for (i = 0; set && i < set->num_items; i++)
+      if (!set->items[i].left_out && set->items[i].foreign_pending)
+         return true;
+   return false;
+}
+
+void save_items_clear_foreign_pending(unsigned idx)
+{
+   save_items_set_t *set = save_items_st.current;
+   if (set && idx < set->num_items)
+      set->items[idx].foreign_pending = false;
+}
+
+void save_items_mark_foreign_ambiguous(unsigned idx)
+{
+   save_items_set_t *set = save_items_st.current;
+   if (set && idx < set->num_items && set->items[idx].foreign_pending)
+   {
+      set->items[idx].foreign_pending   = false;
+      set->items[idx].foreign_ambiguous = true;
+   }
+}
+
+bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
+      const char *const *resolved_legacy, unsigned num_legacy)
+{
+   unsigned i, n;
+   char *buf;
+   save_item_t *it;
+   save_items_check_t c;
+   struct save_items_paths paths;
+   save_items_set_t *set = save_items_st.current;
+   if (!set || idx >= set->num_items || (num_legacy && !resolved_legacy))
+      return false;
+   it = &set->items[idx];
+   if (     it->left_out || it->path
+         || !(it->foreign_pending || it->foreign_ambiguous))
+      return false;
+
+   memset(&c, 0, sizeof(c));
+   c.core       = save_items_st.core;
+   c.issues     = save_items_st.issues;
+   c.num_issues = save_items_st.num_issues;
+   c.room       = save_items_st.issues_room;
+   c.fixed      = true;
+   if (string_is_empty(resolved_path) || strlen(resolved_path) >= PATH_MAX_LENGTH)
+   {
+      save_items_find(&c, idx, &it->item, RETRO_SAVE_FIELD_PATH,
+            RETRO_SAVE_VERDICT_LEFT_OUT, NULL,
+            "the resolved foreign path is empty or too long");
+      it->left_out = true;
+   }
+   else
+   {
+      buf = (char*)malloc(3 * PATH_MAX_LENGTH);
+      if (!buf)
+         return false;
+      it->path = strdup(resolved_path);
+      if (!it->path)
+      {
+         free(buf);
+         return false;
+      }
+      save_items_tidy_path(it->path);
+      save_items_check_kept_item(&c, it, idx, buf);
+      for (i = 0; !it->left_out && set->contents && set->contents[i]; i++)
+         save_items_check_content_file(&c, set, idx, set->contents[i]);
+      if (!it->left_out)
+      {
+         memset(&paths, 0, sizeof(paths));
+         paths.savestate   = set->savestate;
+         paths.replay      = set->replay;
+         paths.disk_index  = set->disk_index;
+         save_items_check_own_file(&c, it, idx, &paths, buf);
+      }
+      if (!it->left_out && num_legacy && (size_t)num_legacy + 1 != 0)
+      {
+         it->legacy = (char**)calloc((size_t)num_legacy + 1, sizeof(*it->legacy));
+         for (i = n = 0; it->legacy && i < num_legacy; i++)
+            if (     !string_is_empty(resolved_legacy[i])
+                  && strlen(resolved_legacy[i]) < PATH_MAX_LENGTH
+                  && (it->legacy[n] = strdup(resolved_legacy[i])))
+               save_items_tidy_path(it->legacy[n++]);
+      }
+      for (i = 0; !it->left_out && i < set->num_items; i++)
+         save_items_check_file_pair(&c, set, idx, i, NULL, buf, true);
+      free(buf);
+   }
+   save_items_st.num_issues  = c.num_issues;
+   save_items_st.issues_room = c.room;
+   if (it->left_out)
+   {
+      save_items_discard_paths(it);
+      return false;
+   }
+   it->foreign_pending   = false;
+   it->foreign_ambiguous = false;
+   return true;
+}
+
 bool save_items_check_reported(unsigned i, const bool *live)
 {
    unsigned mem;
@@ -2976,11 +3415,7 @@ bool save_items_check_reported(unsigned i, const bool *live)
    save_items_st.issues_room = c.room;
    if (!it->left_out)
       return false;
-   free(it->path);
-   it->path               = NULL;
-   save_items_strv_free((const char *const *)it->legacy);
-   it->legacy             = NULL;
-   it->item.legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   save_items_discard_paths(it);
    return true;
 }
 

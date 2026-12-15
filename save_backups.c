@@ -2425,6 +2425,7 @@ enum save_record_key
    SAVE_RECORD_CUT_FORMAT,
    SAVE_RECORD_CUT_SIZE,
    SAVE_RECORD_STORAGE,
+   SAVE_RECORD_FOREIGN_TARGET,
    SAVE_RECORD_KEY_LAST
 };
 
@@ -2432,7 +2433,7 @@ static const char *const save_record_keys[SAVE_RECORD_KEY_LAST] =
 {
    "version", "save", "content", "core", "first_written", "last_written",
    "declined", "type", "crc32", "path", "size", "mtime", "name", "system",
-   "id", "format", "cut_format", "cut_size", "storage"
+   "id", "format", "cut_format", "cut_size", "storage", "foreign_target"
 };
 
 /* A whole number of up to 18 digits, else -1 */
@@ -2497,6 +2498,12 @@ static bool save_record_take(struct save_record *r, int in, int key,
       case SAVE_RECORD_KEY_LAST:
          if (key == SAVE_RECORD_SAVE)
             to = &r->save;
+         else if (key == SAVE_RECORD_FOREIGN_TARGET && t == RJSON_STRING)
+         {
+            /* The last pick stands */
+            free(r->foreign_target);
+            return (r->foreign_target = strdup(str)) != NULL;
+         }
          else if ((key == SAVE_RECORD_FIRST_WRITTEN
                   || key == SAVE_RECORD_LAST_WRITTEN)
                && t == RJSON_STRING && strlen(str) < sizeof(r->last_written))
@@ -2552,6 +2559,14 @@ static bool save_record_take(struct save_record *r, int in, int key,
    if (storage >= 0)
       r->type_storage = (unsigned)storage;
    return true;
+}
+
+bool save_backups_name_reserved(const char *name)
+{
+   return   string_is_equal_noncase(name, SAVE_BACKUPS_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_RECORDS_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_SYSTEM_DIR)
+         || string_is_equal_noncase(name, SAVE_BACKUPS_CORE_CLOUD_SYNC);
 }
 
 bool save_backups_record_read(const char *file, struct save_record *r)
@@ -2726,6 +2741,9 @@ bool save_backups_record_write(const char *file,
          r->first_written[0] ? r->first_written : *now ? now : NULL);
    save_record_put_str(w, sep, &first, SAVE_RECORD_LAST_WRITTEN,
          *now ? now : NULL);
+   if (r->foreign_target && *r->foreign_target)
+      save_record_put_str(w, sep, &first, SAVE_RECORD_FOREIGN_TARGET,
+            r->foreign_target);
 
    if (r->num_declined)
    {
@@ -2793,6 +2811,7 @@ bool save_backups_record_copy(struct save_record *to,
    ok = save_record_dup(&to->type_id, from->type_id) && ok;
    ok = save_record_dup(&to->type_format, from->type_format) && ok;
    ok = save_record_dup(&to->type_cut_format, from->type_cut_format) && ok;
+   ok = save_record_dup(&to->foreign_target, from->foreign_target) && ok;
    if (from->num_declined)
    {
       if ((to->declined = (struct save_record_declined*)calloc(
@@ -2828,6 +2847,7 @@ void save_backups_record_free(struct save_record *r)
    free(r->type_id);
    free(r->type_format);
    free(r->type_cut_format);
+   free(r->foreign_target);
    memset(r, 0, sizeof(*r));
 }
 

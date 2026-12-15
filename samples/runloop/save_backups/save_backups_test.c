@@ -3858,6 +3858,7 @@ static bool rec_equal(const struct save_record *a,
          || !rec_str_equal(a->type_id, b->type_id)
          || !rec_str_equal(a->type_format, b->type_format)
          || !rec_str_equal(a->type_cut_format, b->type_cut_format)
+         || !rec_str_equal(a->foreign_target, b->foreign_target)
          || a->num_declined  != b->num_declined
          || a->content_size  != b->content_size
          || a->type_size     != b->type_size
@@ -3910,6 +3911,7 @@ static void rec_fill(struct save_record *w)
    w->type_id         = (char*)"eeprom";
    w->type_format     = (char*)"eep4k";
    w->type_cut_format = (char*)"eep512";
+   w->foreign_target  = (char*)"/saves/Gearboy/Poke.srm";
    w->declined        = rec_declined;
    w->num_declined    = 2;
    w->content_size    = 1048576;
@@ -3936,10 +3938,14 @@ static void record_round_trip(void)
    CHECK(r.has_crc && r.crc == 0x1a2b3c4d && r.num_declined == 2 && r.declined[1].mtime == 1761900000);
    CHECK(!strcmp(r.first_written, "2026-11-03T12:00:00") && !strcmp(r.last_written, "2026-11-03T13:10:00"));
    CHECK(file_has(rec, "\"1a2b3c4d\""));
+   CHECK(r.foreign_target && !strcmp(r.foreign_target, "/saves/Gearboy/Poke.srm"));
+   CHECK(file_has(rec, "\"foreign_target\": \"/saves/Gearboy/Poke.srm\""));
    CHECK(save_backups_record_copy(&c, &r) && rec_equal(&c, &w) && c.save != r.save);
+   CHECK(c.foreign_target && c.foreign_target != r.foreign_target
+         && !strcmp(c.foreign_target, "/saves/Gearboy/Poke.srm"));
    save_backups_record_free(&c);
    save_backups_record_free(&r);
-   CHECK(!r.save && !r.declined && !r.num_declined);
+   CHECK(!r.save && !r.declined && !r.num_declined && !r.foreign_target);
 
    w.first_written[0] = '\0';
    CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
@@ -3958,10 +3964,32 @@ static void record_round_trip(void)
    w.content_size = w.type_size = w.type_cut_size = -1;
    CHECK(save_backups_record_write(rec, &w, "2026-11-03T13:10:00", false));
    CHECK(!file_has(rec, "\"type\"") && !file_has(rec, "\"declined\"") && !file_has(rec, "\"crc32\""));
+   CHECK(!file_has(rec, "\"foreign_target\""));
    CHECK(save_backups_record_read(rec, &r) && !r.save && !r.has_crc && !r.num_declined);
    CHECK(r.content_size == -1 && r.type_size == -1 && r.type_cut_size == -1);
+   CHECK(!r.foreign_target);
+   save_backups_record_free(&r);
+
+   /* a later foreign_target replaces an earlier one; a number is skipped */
+   put(rec, "{\"version\": 1, \"foreign_target\": \"/a.srm\","
+         " \"foreign_target\": \"/b.srm\", \"foreign_target\": 5}\n");
+   CHECK(save_backups_record_read(rec, &r) && r.foreign_target
+         && !strcmp(r.foreign_target, "/b.srm"));
    save_backups_record_free(&r);
    roots();
+}
+
+/* The folders the frontend keeps under the save root, any case */
+static void record_name_reserved(void)
+{
+   CHECK(save_backups_name_reserved("backups"));
+   CHECK(save_backups_name_reserved("RECORDS"));
+   CHECK(save_backups_name_reserved("System"));
+   CHECK(save_backups_name_reserved("cloud-sync"));
+   CHECK(!save_backups_name_reserved("Gearboy"));
+   CHECK(!save_backups_name_reserved(".netplay"));
+   CHECK(!save_backups_name_reserved(""));
+   CHECK(!save_backups_name_reserved(NULL));
 }
 
 /* A later version's record, with keys this one does not know, nested
@@ -4301,6 +4329,7 @@ int main(void)
    note_dropped_when_gone();
    record_path_layout();
    record_round_trip();
+   record_name_reserved();
    record_unknown_keys();
    record_unreadable();
    record_path_too_long();

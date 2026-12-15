@@ -43,6 +43,10 @@ RETRO_BEGIN_DECLS
 /* Held names a not-loaded automatic state has beside itself. */
 #define SAVE_BACKUPS_HELD_MAX        9
 
+/* Whether @name is the backups, records, system or cloud-sync folder
+ * the frontend keeps under the save root, any case */
+bool save_backups_name_reserved(const char *name);
+
 enum save_backup_result
 {
    SAVE_BACKUP_MADE = 0,
@@ -434,6 +438,8 @@ struct save_record
    char *type_id;          /* a frontend-owned item's held type */
    char *type_format;
    char *type_cut_format;
+   /* An OTHER_CONTENT save's file the user chose over this one */
+   char *foreign_target;
    struct save_record_declined *declined;
    size_t num_declined;
    int64_t content_size;

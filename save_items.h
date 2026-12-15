@@ -56,6 +56,7 @@ RETRO_BEGIN_DECLS
       RETRO_SAVE_FEATURE_LEGACY_LOAD \
     | RETRO_SAVE_FEATURE_REQUESTS \
     | RETRO_SAVE_FEATURE_EVENTS \
+    | RETRO_SAVE_FEATURE_FOREIGN \
     | RETRO_SAVE_FEATURE_ENTRIES)
 
 /* The smallest retro_save_interface::item_size accepted: version 1's
@@ -122,6 +123,9 @@ typedef struct save_item
    char *redirect;
    /* Resolved legacy_paths, NULL-terminated; NULL when none. */
    char **legacy;
+   /* An OTHER_CONTENT item under ROOT_FRONTEND: the file its game_key
+    * names in the save root or beside that game; NULL otherwise. */
+   char *foreign_canonical;
    /* What a longer file held past a buffer item's segments, written
     * back after them. */
    void *tail;
@@ -148,6 +152,11 @@ typedef struct save_item
    bool redirect_warned;
    /* entries is the core's current list: no ENTRIES_CHANGED since. */
    bool entries_valid;
+   /* Unbound, path NULL, until the foreign lookup binds it. */
+   bool foreign_pending;
+   /* The lookup found no one file to bind: path stays NULL until the
+    * user picks one. */
+   bool foreign_ambiguous;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
@@ -171,6 +180,13 @@ typedef struct save_items_set
    /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, while an item
     * has legacy_unreported bits; NULL otherwise. */
    char *legacy_names;
+   /* The content paths at the call, NULL-terminated, which no item
+    * bound later may write. */
+   char **contents;
+   char *savestate;
+   char *replay;
+   char *disk_index;
+   bool foreign_netplay;
 } save_items_set_t;
 
 typedef struct save_items_state
@@ -280,6 +296,15 @@ struct save_items_paths
    /* By memory type: the core reports RETRO_MEMORY_SAVE_RAM or
     * RETRO_MEMORY_RTC, so the frontend writes its file unless retired. */
    bool legacy_live[2];
+   /* The configured save root, unsorted; NULL when saves go beside the
+    * content. OTHER_CONTENT items are named in it. */
+   const char *savefile_root;
+   /* A netplay client: OTHER_CONTENT items bind in savefile_dir. */
+   bool foreign_netplay;
+   /* Saves are off: OTHER_CONTENT items get no file. */
+   bool foreign_saves_off;
+   /* No lookup runs: OTHER_CONTENT items bind their canonical file. */
+   bool foreign_no_lookup;
 };
 
 save_items_state_t *save_items_state_get_ptr(void);
@@ -301,6 +326,32 @@ bool save_items_register(const struct retro_save_interface *iface,
  * with the legacy memories the core reports now (@live, by memory
  * type), and left out as at the call. True when it was. */
 bool save_items_check_reported(unsigned i, const bool *live);
+
+/* Whether an item of the current set waits for the foreign lookup. */
+bool save_items_has_foreign_pending(void);
+
+/* Binds waiting or ambiguous OTHER_CONTENT item @idx of the current set
+ * to @resolved_path, with @num_legacy earlier names. Left out, with a
+ * finding, and false when the file is one the frontend keeps, the
+ * content, or another item's; an earlier name at another item's file
+ * is dropped. */
+bool save_items_bind_foreign(unsigned idx, const char *resolved_path,
+      const char *const *resolved_legacy, unsigned num_legacy);
+
+/* Waiting item @idx stays unbound until the user picks its file. */
+void save_items_mark_foreign_ambiguous(unsigned idx);
+
+/* Waiting item @idx has no file to bind: it stays without one. */
+void save_items_clear_foreign_pending(unsigned idx);
+
+/* The file stem "path:<rom>" @game_key names: the ROM's, or an archive
+ * member's, name without directories or extension, with characters
+ * Windows refuses as '_'. With @dir and @dir_len, the directory of the
+ * ROM or its archive, "" when it has none. False when @game_key is no
+ * such key, or the stem is empty, ".", "..", ends in '.' or ' ', or
+ * does not fit. */
+bool save_items_foreign_stem(const char *game_key, char *stem,
+      size_t stem_len, char *dir, size_t dir_len);
 
 void save_items_drop_previous(void);
 

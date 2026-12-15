@@ -2398,6 +2398,7 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
       struct save_items_paths *paths)
 {
    unsigned i;
+   memset(paths, 0, sizeof(*paths));
    paths->core                = runloop_st->system.info.library_name;
    paths->subsystem           = path_is_empty(RARCH_PATH_SUBSYSTEM)
       ? NULL : runloop_st->subsystem_fullpaths;
