@@ -151,6 +151,7 @@ typedef void (*core_late_t)(unsigned frames, const char *path,
       int after_rollback);
 typedef unsigned (*core_count_t)(void);
 typedef void (*core_again_t)(void);
+typedef void (*core_foreign_t)(const char *key, const char *stale_key);
 typedef void (*core_busy_t)(int on);
 typedef void (*core_fps_t)(double rate);
 typedef void (*core_version_t)(const char *version);
@@ -178,6 +179,7 @@ static core_count_t     core_cfile_flushes;
 static core_count_t     core_cfile_reloads;
 static core_count_t     core_cfile_runs;
 static core_count_t     core_runs;
+static core_foreign_t   core_foreign;
 static core_cfile_cfg_t core_cfile_cfg;
 static size_t log_mark;
 /* The late lane's files: first card, moved card, run-ahead. */
@@ -251,7 +253,8 @@ static void iterate_once(void)
 static bool saves_pending(void)
 {
    uint8_t hold = runloop_state_get_ptr()->save_load_hold;
-   return (hold & SAVE_LOAD_HOLD_DISCOVERY) || hold == SAVE_LOAD_HOLD_PENDING;
+   return (hold & (SAVE_LOAD_HOLD_DISCOVERY | SAVE_LOAD_HOLD_FOREIGN))
+      || hold == SAVE_LOAD_HOLD_PENDING;
 }
 
 /* Passes of the frontend's main loop, until @done or 600 of them; and
@@ -561,9 +564,7 @@ static void lane_file(char *s, const char *name, const char *ext)
    fill_pathname_join(s, dir, base, PATH_MAX_LENGTH);
 }
 
-/* Switches to content @bin, whose own save files are now read, and
- * runs it once. */
-static void switch_to(const char *bin)
+static void switch_begin(const char *bin)
 {
    content_ctx_info_t info;
    memset(&info, 0, sizeof(info));
@@ -572,6 +573,13 @@ static void switch_to(const char *bin)
    path_set(RARCH_PATH_CORE, core_path);
    CHECK(task_push_load_content_with_core(bin, &info, CORE_TYPE_PLAIN,
             NULL, NULL), "%s did not start", bin);
+}
+
+/* Switches to content @bin, whose own save files are now read, and
+ * runs it once. */
+static void switch_to(const char *bin)
+{
+   switch_begin(bin);
    run_until(mode_ran);
 }
 
@@ -7506,6 +7514,209 @@ static void lane_entries(void)
    printf("[%s] entries\n", failures == before ? "ok" : "FAIL");
 }
 
+static bool foreign_ready(void)
+{
+   return !(runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_FOREIGN);
+}
+
+static void foreign_first_frame(const char *bin)
+{
+   retro_time_t end = cpu_features_get_time_usec() + 10000000;
+   switch_begin(bin);
+   lane_mark = log_mark;
+   /* Don't harvest the registration's task on the frame it was queued. */
+   while (!mode_ran() && cpu_features_get_time_usec() < end)
+   {
+      runloop_iterate();
+      if (!mode_ran())
+         task_queue_check();
+   }
+   CHECK(mode_ran(), "foreign host did not run");
+}
+
+static bool foreign_second_frame(void)
+{
+   return core_runs() >= 2;
+}
+
+static void lane_foreign(void)
+{
+   static const char *const reserved[] = {
+      "backups", "records", "system", "cloud-sync"
+   };
+   static const char *const modes[] = {
+      "foreign_late", "foreign_swap", "foreign_dupe", "foreign_stale",
+      "foreign_close"
+   };
+   static char gb[PATH_MAX_LENGTH], old[PATH_MAX_LENGTH];
+   static char key[PATH_MAX_LENGTH + 5], stale_key[PATH_MAX_LENGTH + 5];
+   static char gearboy[PATH_MAX_LENGTH], save[PATH_MAX_LENGTH];
+   static char canonical[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+   static char rec_path[PATH_MAX_LENGTH], late[PATH_MAX_LENGTH];
+   static char bin[PATH_MAX_LENGTH], host[PATH_MAX_LENGTH];
+   static const uint8_t rom[512] = { 0x31, 0xfe, 0xff, 0xc3, 0x50, 1 };
+   uint8_t original[32], edited[32];
+   int64_t host_size = 0;
+   void *host_bytes = NULL;
+   unsigned i, before = failures;
+   const char *loaded;
+   const save_items_set_t *set;
+   struct save_record rec;
+
+   lane_file(gb, "Poke", "gb");
+   lane_file(canonical, "Poke", "srm");
+   lane_file(old, "OldCart", "gb");
+   snprintf(key, sizeof(key), "path:%s", gb);
+   snprintf(stale_key, sizeof(stale_key), "path:%s", old);
+   core_foreign(key, stale_key);
+   fill_pathname_join(gearboy, dir, "Gearboy", sizeof(gearboy));
+   path_mkdir(gearboy);
+   fill_pathname_join(save, gearboy, "Poke.srm", sizeof(save));
+   memset(original, 7, 16);
+   for (i = 16; i < sizeof(original); i++)
+      original[i] = (uint8_t)(0x80 + i);
+   memcpy(edited, original, sizeof(edited));
+   CHECK(filestream_write_file(gb, rom, sizeof(rom))
+         && filestream_write_file(save, original, sizeof(original)),
+         "foreign: could not plant cartridge and save");
+   for (i = 0; i < ARRAY_SIZE(reserved); i++)
+   {
+      fill_pathname_join(path, dir, reserved[i], sizeof(path));
+      path_mkdir(path);
+      fill_pathname_join(path, path, "Poke.srm", sizeof(path));
+      CHECK(filestream_write_file(path, "decoy", 5),
+            "foreign: could not plant %s", path);
+   }
+   memset(&rec, 0, sizeof(rec));
+   rec.save         = save;
+   rec.system       = (char*)"Game Boy";
+   rec.content_path = gb;
+   rec.core_name    = (char*)"Gearboy";
+   rec.core_version = (char*)"1";
+   rec.content_size = sizeof(rom);
+   rec.type_size    = -1;
+   rec.type_cut_size = -1;
+   rec.has_crc      = true;
+   rec.crc          = encoding_crc32(0, rom, sizeof(rom));
+   CHECK(save_backups_record_path(rec_path, sizeof(rec_path), save)
+         && save_backups_record_write(rec_path, &rec, NULL, true),
+         "foreign: could not plant Gearboy record");
+
+   lane_file(late, "foreign_late", "bin");
+   CHECK(filestream_write_file(late, "mode:foreign_late", 17),
+         "foreign: could not plant late host");
+   foreign_first_frame(late);
+   CHECK(runloop_state_get_ptr()->save_load_hold == SAVE_LOAD_HOLD_FOREIGN,
+         "foreign: frame-one registration did not hold the host");
+   runloop_iterate();
+   CHECK(core_runs() == 1, "foreign: core ran while lookup was held");
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(foreign_second_frame, 10000);
+   loaded = strstr(core_log() + lane_mark, "loaded 3 112\n");
+   CHECK(loaded && strstr(loaded, "tpak_bytes 112\n"),
+         "foreign: cartridge wasn't filled before the next frame");
+   switch_to(idle_bin);
+   edited[0] = 0x33;
+   CHECK(file_holds(save, edited, sizeof(edited)) && !path_is_valid(canonical),
+         "foreign: close did not edit Gearboy's save in place with its tail");
+   CHECK(save_backups_dir(path, sizeof(path), save)
+         && copies_holding(path, save, SAVE_BACKUP_CORE_CHANGED,
+               original, sizeof(original)) == 1
+         && copies_in(path, save, SAVE_BACKUP_OTHER_CONTENT) == 0,
+         "foreign: close did not keep the original as CORE_CHANGED only");
+   if (save_backups_record_read(rec_path, &rec))
+   {
+      CHECK(rec.system && !strcmp(rec.system, "Game Boy")
+            && rec.has_crc && rec.crc == encoding_crc32(0, rom, sizeof(rom)),
+            "foreign: host write lost the Game Boy identity");
+      save_backups_record_free(&rec);
+   }
+   else
+      CHECK(false, "foreign: Gearboy record missing after close");
+
+   mode_start("foreign_swap", bin);
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(foreign_second_frame, 10000);
+   set = save_items_state_get_ptr()->current;
+   loaded = strstr(core_log() + lane_mark, "loaded 3 156\n");
+   CHECK(loaded && !strstr(loaded + 1, "loaded 3 ")
+         && strstr(loaded, "tpak_bytes 217\n") && set && set->num_items == 4
+         && string_is_equal(set->items[3].item.id, "tpak2")
+         && set->items[3].item.port == 2
+         && save_files_path_equal(set->items[3].path, save),
+         "foreign: port move did not carry the same live save without reloading");
+   switch_to(idle_bin);
+   edited[1] = 0x44;
+   CHECK(file_holds(save, edited, sizeof(edited)),
+         "foreign: port move lost edits or the tail");
+
+   mode_start("foreign_dupe", bin);
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(mode_ran, 10000);
+   CHECK(strstr(core_log() + lane_mark, "loaded 3 217\n")
+         && strstr(core_log() + lane_mark, "tpak2 no path\n")
+         && !strstr(core_log() + lane_mark, "loaded 4 "),
+         "foreign: duplicate did not leave the second writer out");
+   switch_to(idle_bin);
+
+   CHECK(filestream_write_file(old, "old cartridge", 13),
+         "foreign: could not plant the superseded cartridge");
+   lane_file(path, "OldCart", "srm");
+   CHECK(filestream_write_file(path, original, sizeof(original)),
+         "foreign: could not plant the superseded save");
+   mode_start("foreign_stale", bin);
+   run_until_ms(foreign_ready, 10000);
+   run_until_ms(foreign_second_frame, 10000);
+   loaded = strstr(core_log() + lane_mark, "loaded 3 ");
+   CHECK(loaded && !strncmp(loaded, "loaded 3 217\n", 13)
+         && !strstr(loaded + 1, "loaded 3 "),
+         "foreign: superseded callback filled the replacement registration");
+   switch_to(idle_bin);
+   CHECK(file_holds(path, original, sizeof(original)),
+         "foreign: superseded registration wrote the old cartridge");
+   filestream_delete(path);
+
+   lane_file(host, "foreign_close", "srm");
+   lane_file(bin, "foreign_close", "bin");
+   CHECK(filestream_write_file(host, pattern, sizeof(pattern))
+         && filestream_write_file(bin, "mode:foreign_close", 18),
+         "foreign: could not plant legacy host RAM");
+   foreign_first_frame(bin);
+   CHECK(!foreign_ready() && core_wram()[1] == pattern[1],
+         "foreign: close fixture did not load the host and start lookup");
+   core_wram()[1] = 0x64;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   run_until(closed);
+   CHECK(closed() && foreign_ready()
+         && !strstr(core_log() + lane_mark, "loaded 3 "),
+         "foreign: close delivered stale data or leaked the hold");
+   CHECK(filestream_read_file(host, &host_bytes, &host_size) && host_size > 1
+         && ((const uint8_t*)host_bytes)[1] == 0x64,
+         "foreign: closing mid-lookup did not flush loaded host RAM");
+   free(host_bytes);
+   core_foreign("", "");
+   for (i = 0; i < ARRAY_SIZE(reserved); i++)
+   {
+      fill_pathname_join(path, dir, reserved[i], sizeof(path));
+      fill_pathname_join(path, path, "Poke.srm", sizeof(path));
+      filestream_delete(path);
+      path_basedir(path);
+      path_rmdir(path);
+   }
+   tree_clear(gearboy);
+   filestream_delete(gb);
+   filestream_delete(old);
+   filestream_delete(canonical);
+   for (i = 0; i < ARRAY_SIZE(modes); i++)
+   {
+      lane_file(path, modes[i], "bin");
+      filestream_delete(path);
+      lane_file(path, modes[i], "srm");
+      filestream_delete(path);
+   }
+   printf("[%s] foreign\n", failures == before ? "ok" : "FAIL");
+}
+
 /* What the lanes leave in the run dir besides their own files. */
 static void lanes_cleanup(void)
 {
@@ -7596,6 +7807,8 @@ int main(int argc, char *argv[])
                "save_core_cfile_runs"))
          || !(core_runs = (core_count_t)dylib_proc(lib,
                "save_core_runs"))
+         || !(core_foreign = (core_foreign_t)dylib_proc(lib,
+               "save_core_foreign"))
          || !(core_cfile_cfg = (core_cfile_cfg_t)dylib_proc(lib,
                "save_core_cfile_cfg")))
    {
@@ -7786,6 +7999,7 @@ int main(int argc, char *argv[])
    lane_core_file_r9_and_refusal();
    lane_core_file_replay();
    lane_entries();
+   lane_foreign();
    /* Last: it quits. */
    lane_quit();
    lanes_cleanup();

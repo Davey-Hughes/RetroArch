@@ -22,6 +22,7 @@
 #define IRAM_SIZE 16
 #define EEP_SIZE  8
 #define CARD_SIZE 16
+#define TPAK_SIZE 16
 
 static uint8_t wram[WRAM_SIZE];
 /* free: the srm item's first segment, freed by retro_unload_game(). */
@@ -29,6 +30,10 @@ static uint8_t *freed;
 static uint8_t iram[IRAM_SIZE];
 static uint8_t eep[EEP_SIZE];
 static uint8_t card[CARD_SIZE];
+static uint8_t tpak[2][TPAK_SIZE];
+static char tpak_key[4096];
+static char tpak_stale_key[4096];
+static struct retro_save_segment tpak_segs[2];
 /* rtc: an RTC memory */
 static uint8_t rtc[8];
 static uint8_t state[16];
@@ -45,7 +50,7 @@ static char init_path[512];
 static struct retro_save_segment srm_segs[2];
 static struct retro_save_segment eep_seg;
 static struct retro_save_segment card_seg;
-static struct retro_save_item items[3];
+static struct retro_save_item items[5];
 static retro_video_refresh_t video_cb;
 static retro_environment_t   environ_cb;
 /* retro_unserialize() calls, refused ones too */
@@ -567,6 +572,45 @@ static const struct retro_save_entry_interface entries_iface = {
 
 static void register_items(unsigned n);
 
+void save_core_foreign(const char *key, const char *stale_key)
+{
+   snprintf(tpak_key, sizeof(tpak_key), "%s", key);
+   snprintf(tpak_stale_key, sizeof(tpak_stale_key), "%s", stale_key);
+}
+
+void save_core_foreign_swap(void)
+{
+   moved = 1;
+   register_items(4);
+}
+
+void save_core_foreign_late(void)
+{
+   if (!strcmp(mode, "foreign_stale"))
+   {
+      register_items(4);
+      moved = 1;
+   }
+   register_items(4);
+}
+
+static void save_core_tpak(unsigned slot, const char *id, unsigned port)
+{
+   struct retro_save_item *item = &items[3 + slot];
+   tpak_segs[slot].data = tpak[slot];
+   tpak_segs[slot].size = TPAK_SIZE;
+   *item               = items[1];
+   item->id            = id;
+   item->label         = "Transfer Pak";
+   item->scope         = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+   item->path          = "srm";
+   item->segments      = &tpak_segs[slot];
+   item->game_key      = !strcmp(mode, "foreign_stale") && !moved
+      ? tpak_stale_key : tpak_key;
+   item->port          = port;
+   item->flags         = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+}
+
 const char *save_core_log(void) { return log_buf; }
 uint8_t *save_core_wram(void) { return freed ? freed : wram; }
 uint8_t *save_core_card(void) { return card; }
@@ -629,7 +673,8 @@ static void RETRO_CALLCONV item_loaded(unsigned item)
    snprintf(line, sizeof(line), "loaded %u %u", item, item == 0
          ? sum(wram, WRAM_SIZE, iram, IRAM_SIZE)
          : item == 1 ? sum(eep, EEP_SIZE, NULL, 0)
-         : sum(card, CARD_SIZE, NULL, 0));
+         : item == 2 ? sum(card, CARD_SIZE, NULL, 0)
+         : sum(tpak[item - 3], TPAK_SIZE, NULL, 0));
    log_line(line);
    if (rereg_loaded)
    {
@@ -716,7 +761,7 @@ static void register_items(unsigned n)
    items[0].storage       = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
    items[0].root          = RETRO_SAVE_ROOT_FRONTEND;
    items[0].segments      = srm_segs;
-   items[0].num_segments  = 2;
+   items[0].num_segments  = !strncmp(mode, "foreign", 7) ? 1 : 2;
    items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
    items[0].flags         = freed ? 0 : RETRO_SAVE_FLAG_UNLOAD_WRITES;
    if (!strcmp(mode, "frozen"))
@@ -827,6 +872,12 @@ static void register_items(unsigned n)
       items[0].legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
       items[0].flags          = 0;
       n                       = 1;
+   }
+   if (n >= 4)
+   {
+      save_core_tpak(0, moved ? "tpak2" : "tpak1", moved ? 2 : 1);
+      if (n == 5)
+         save_core_tpak(1, "tpak2", 2);
    }
    memset(&iface, 0, sizeof(iface));
    iface.interface_version = no_version ? 0 : 1;
@@ -950,6 +1001,28 @@ void retro_run(void)
 {
    if (!ran)
       log_line("run");
+   if (!ran && (!strcmp(mode, "foreign_late") || !strcmp(mode, "foreign_close")
+            || !strcmp(mode, "foreign_stale")))
+      save_core_foreign_late();
+   if (!strncmp(mode, "foreign", 7) && runs == 1)
+   {
+      char line[64];
+      snprintf(line, sizeof(line), "tpak_bytes %u",
+            sum(tpak[0], TPAK_SIZE, NULL, 0));
+      log_line(line);
+   }
+   if (!ran && !strcmp(mode, "foreign_swap"))
+   {
+      tpak[0][1] = 0x44;
+      save_core_foreign_swap();
+   }
+   if (!ran && !strcmp(mode, "foreign_dupe") && front.get_path)
+   {
+      char path[512];
+      if (front.get_path(3, path, sizeof(path))
+            && !front.get_path(4, path, sizeof(path)))
+         log_line("tpak2 no path");
+   }
    if (!ran && !strcmp(mode, "conflict"))
    {
       conflicting = 1;
@@ -1131,6 +1204,7 @@ bool retro_load_game(const struct retro_game_info *game)
    memset(iram, 0, sizeof(iram));
    memset(eep, 0, sizeof(eep));
    memset(card, 0, sizeof(card));
+   memset(tpak, 0, sizeof(tpak));
    memset(rtc, 0, sizeof(rtc));
    memset(cfile_mem, 0, sizeof(cfile_mem));
    cfile_path[0]        = '\0';
@@ -1167,6 +1241,8 @@ bool retro_load_game(const struct retro_game_info *game)
       | RETRO_SAVE_FLAG_UNLOAD_WRITES;
    fi.features          = RETRO_SAVE_FEATURE_LEGACY_LOAD
       | RETRO_SAVE_FEATURE_REQUESTS;
+   if (!strncmp(mode, "foreign", 7))
+      fi.features |= RETRO_SAVE_FEATURE_FOREIGN;
    if (entries_mode())
    {
       fi.features |= RETRO_SAVE_FEATURE_EVENTS | RETRO_SAVE_FEATURE_ENTRIES;
@@ -1191,7 +1267,12 @@ bool retro_load_game(const struct retro_game_info *game)
          moved = 1;
       if (!strcmp(mode, "typeboot"))
          moved = boot_type;
-      register_items(2);
+      if (!strcmp(mode, "foreign_dupe"))
+         register_items(5);
+      else if (!strcmp(mode, "foreign_swap"))
+         register_items(4);
+      else if (strcmp(mode, "foreign_late") && strcmp(mode, "foreign_stale"))
+         register_items(2);
       if (cfile_mode() && front.get_path)
       {
          front.get_path(1, cfile_path, sizeof(cfile_path));
@@ -1224,6 +1305,8 @@ void retro_unload_game(void)
    if (!strcmp(mode, "snapflag") || !strcmp(mode, "frozen"))
       register_items(2);
    wram[0] = 0x5a;
+   if (!strcmp(mode, "foreign_late"))
+      tpak[0][0] = 0x33;
    if (!strcmp(mode, "snapleave") || !strcmp(mode, "frozen"))
    {
       srm_left = 1;

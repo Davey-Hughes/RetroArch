@@ -21,7 +21,11 @@
  * SAVE_E2E_BLOB=n: registers a single frontend-owned BLOB item
  *    ("game.blob" in SAVE_DIR, claiming RETRO_MEMORY_SAVE_RAM) of n bytes;
  *    touches fill it instead of save RAM when SAVE_E2E_SRAM=0.
- * SAVE_E2E_BLOB_FAIL=1: blob_save() returns false. */
+ * SAVE_E2E_BLOB_FAIL=1: blob_save() returns false.
+ * SAVE_E2E_CART, SAVE_E2E_CART_2: game keys of foreign cartridge saves
+ *    (16-byte buffers, or a blob with SAVE_E2E_BLOB).
+ * SAVE_E2E_CART_RESET, SAVE_E2E_CART_REREG, SAVE_E2E_CART_TOUCH:
+ *    require reset, re-register from blob_load(), or edit after fill. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +41,19 @@ static size_t sram_size, rtc_size, blob_len;
 static long frame, touch_frame = -1, late_frame, ignore_load, touch_every;
 static long blob_fail;
 static struct retro_save_item blob_item;
+#define CART_SIZE 16
+static unsigned char carts[2][CART_SIZE];
+static struct retro_save_segment cart_segs[2];
+static struct retro_save_item cart_items[2];
+static struct retro_save_interface cart_interface;
+static bool cart_filled;
+static const struct retro_subsystem_rom_info cart_rom[] = {
+   { "Host", "bin", true, false, true, NULL, 0 }
+};
+static const struct retro_subsystem_info cart_subsystems[] = {
+   { "Cartridge Host", "cart_host", cart_rom, 1, 1 },
+   { NULL, NULL, NULL, 0, 0 }
+};
 static unsigned frame_ms, seed;
 static unsigned fb[16 * 16];
 /* SAVE_E2E_TOUCHES: "frame:seed,..."; each makes <mark>-<seed> */
@@ -85,8 +102,11 @@ static void fill(unsigned char *p, size_t len, unsigned s)
 RETRO_API void retro_set_environment(retro_environment_t cb)
 {
    bool no_game = false;
+   const char *cart = getenv("SAVE_E2E_CART");
    env_cb       = cb;
    cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &no_game);
+   if (cart && *cart)
+      cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)cart_subsystems);
 }
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
 RETRO_API void retro_set_audio_sample(retro_audio_sample_t cb) { (void)cb; }
@@ -146,7 +166,7 @@ static bool RETRO_CALLCONV e2e_blob_load(unsigned item,
 {
    unsigned char *next;
    (void)item;
-   if (len == 0)
+   if (len == 0 || (cart_interface.num_items && blob_fail))
       return false;
    next = (unsigned char*)malloc(len);
    if (!next)
@@ -155,7 +175,77 @@ static bool RETRO_CALLCONV e2e_blob_load(unsigned item,
    free(blob);
    blob     = next;
    blob_len = len;
+   if (cart_interface.num_items && env_long("SAVE_E2E_CART_REREG", 0))
+   {
+      calls_add("blob_rereg");
+      return env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &cart_interface);
+   }
    return true;
+}
+
+static void RETRO_CALLCONV cart_loaded(unsigned item)
+{
+   const unsigned char *data = blob ? blob : carts[item];
+   size_t i, len             = blob ? blob_len : CART_SIZE;
+   unsigned sum              = 0;
+   char line[64];
+   for (i = 0; i < len; i++)
+      sum += data[i];
+   snprintf(line, sizeof(line), "cart %u %u", item, sum);
+   calls_add(line);
+   cart_filled = true;
+}
+
+static bool cart_register(const char *key)
+{
+   struct retro_save_frontend_interface front;
+   unsigned i;
+   memset(&front, 0, sizeof(front));
+   front.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   front.storage_kinds     =
+        RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      | RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_FRONTEND_BLOB);
+   front.features          = RETRO_SAVE_FEATURE_FOREIGN;
+   front.item_flags        = RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET;
+   if (!env_cb(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &front)
+         || !(front.features & RETRO_SAVE_FEATURE_FOREIGN))
+      return false;
+   memset(carts, 0, sizeof(carts));
+   memset(cart_items, 0, sizeof(cart_items));
+   memset(&cart_interface, 0, sizeof(cart_interface));
+   cart_items[0].game_key = key;
+   cart_items[1].game_key = getenv("SAVE_E2E_CART_2");
+   cart_interface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   cart_interface.item_size         = sizeof(cart_items[0]);
+   cart_interface.items             = cart_items;
+   cart_interface.loaded            = cart_loaded;
+   if (blob)
+   {
+      cart_interface.blob_size = e2e_blob_size;
+      cart_interface.blob_save = e2e_blob_save;
+      cart_interface.blob_load = e2e_blob_load;
+   }
+   for (i = 0; i < 2 && cart_items[i].game_key && *cart_items[i].game_key; i++)
+   {
+      struct retro_save_item *item = &cart_items[i];
+      cart_segs[i].data     = carts[i];
+      cart_segs[i].size     = CART_SIZE;
+      item->id             = i == 0 ? "cart1" : "cart2";
+      item->label          = i == 0 ? "Cartridge 1" : "Cartridge 2";
+      item->storage        = blob ? RETRO_SAVE_STORAGE_FRONTEND_BLOB
+         : RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+      item->root           = RETRO_SAVE_ROOT_FRONTEND;
+      item->path           = "srm";
+      item->scope          = RETRO_SAVE_SCOPE_OTHER_CONTENT;
+      item->port           = i + 1;
+      item->legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
+      item->segments       = blob ? NULL : &cart_segs[i];
+      item->num_segments   = blob ? 0 : 1;
+      if (env_long("SAVE_E2E_CART_RESET", 0))
+         item->flags = RETRO_SAVE_FLAG_RELOAD_NEEDS_RESET;
+      cart_interface.num_items++;
+   }
+   return env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &cart_interface);
 }
 
 static void fill_target(unsigned s)
@@ -204,6 +294,8 @@ static void first_run(void)
 
 RETRO_API void retro_run(void)
 {
+   if (cart_filled && env_long("SAVE_E2E_CART_TOUCH", 0))
+      carts[0][0] = 0x44;
    if (!frame)
       first_run();
    touch_list();
@@ -256,6 +348,9 @@ RETRO_API void retro_cheat_set(unsigned i, bool on, const char *code)
 RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+   const char *cart = getenv("SAVE_E2E_CART");
+   if (cart && !*cart)
+      cart = NULL;
    (void)game;
    calls_add("load");
    if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
@@ -270,6 +365,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    rtc_size    = (size_t)env_long("SAVE_E2E_RTC", 0);
    blob_len    = (size_t)env_long("SAVE_E2E_BLOB", 0);
    blob_fail   = env_long("SAVE_E2E_BLOB_FAIL", 0);
+   cart_filled = false;
+   cart_interface.num_items = 0;
    if (rtc_size)
    {
       if (!(rtc = (unsigned char*)malloc(rtc_size)))
@@ -296,9 +393,11 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
       iface.blob_size         = e2e_blob_size;
       iface.blob_save         = e2e_blob_save;
       iface.blob_load         = e2e_blob_load;
-      if (!env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface))
+      if (!cart && !env_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface))
          goto fail;
    }
+   if (cart && !cart_register(cart))
+      goto fail;
    {
       const char *t = getenv("SAVE_E2E_TOUCHES");
       char *end;
@@ -336,10 +435,11 @@ fail:
 RETRO_API bool retro_load_game_special(unsigned type,
       const struct retro_game_info *info, size_t num)
 {
-   (void)type;
-   (void)info;
-   (void)num;
-   return false;
+   const char *cart = getenv("SAVE_E2E_CART");
+   if (type != cart_subsystems[0].id || num != 1 || !cart || !*cart)
+      return false;
+   calls_add("subsystem");
+   return retro_load_game(info);
 }
 
 RETRO_API void retro_unload_game(void)
@@ -352,6 +452,8 @@ RETRO_API void retro_unload_game(void)
    rtc      = NULL;
    blob     = NULL;
    blob_len = 0;
+   cart_interface.num_items = 0;
+   cart_filled = false;
 }
 
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
