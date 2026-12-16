@@ -1183,6 +1183,13 @@ static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
 
    if (menu_list)
    {
+      bool leaving_session_picker =
+            filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION
+         && menu_list->size > 1
+         && string_is_equal(menu_list->list[menu_list->size - 1].label,
+               MENU_ENUM_LABEL_SESSION_ADD_ROM_STR)
+         && string_is_equal(menu_list->list[menu_list->size - 2].label,
+               MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP_STR);
       if (menu_list->size != 0)
       {
          menu_ctx_list_t list_info;
@@ -1195,6 +1202,8 @@ static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
       }
 
       file_list_pop(menu_list, directory_ptr);
+      if (leaving_session_picker)
+         filebrowser_clear_type();
       if (  menu_driver_ctx &&
             menu_driver_ctx->list_set_selection)
          menu_driver_ctx->list_set_selection(menu_userdata,
@@ -9214,8 +9223,9 @@ int generic_menu_entry_action(
    file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
    size_t entries_size            = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
-   menu_file_list_cbs_t *cbs      = selection_buf && selection_buf->size ?
-      (menu_file_list_cbs_t*)selection_buf->list[i].actiondata : NULL;
+   const struct item_file *row    = i < selection_buf_size
+      ? &selection_buf->list[i] : NULL;
+   menu_file_list_cbs_t *cbs       = row ? (menu_file_list_cbs_t*)row->actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY
    bool accessibility_enable      = settings->bools.accessibility_enable;
    unsigned accessibility_narrator_speech_speed = settings->uints.accessibility_narrator_speech_speed;
@@ -9466,7 +9476,7 @@ int generic_menu_entry_action(
          break;
       case MENU_ACTION_OK:
          if (cbs && cbs->action_ok)
-            ret = cbs->action_ok(entry->path,
+            ret = cbs->action_ok(cbs->action_ok_full_path ? row->path : entry->path,
                   entry->label, entry->type, i, entry->entry_idx);
          break;
       case MENU_ACTION_START:

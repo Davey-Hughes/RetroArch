@@ -229,6 +229,8 @@ GENERIC_DEFERRED_PUSH(deferred_push_wifi_settings_list,             DISPLAYLIST_
 GENERIC_DEFERRED_PUSH(deferred_push_wifi_networks_list,             DISPLAYLIST_WIFI_NETWORKS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_network_settings_list,          DISPLAYLIST_NETWORK_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_subsystem_settings_list,        DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_session_setup,                  DISPLAYLIST_SESSION_SETUP)
+GENERIC_DEFERRED_PUSH(deferred_push_session_core_list,              DISPLAYLIST_SESSION_CORE_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_network_hosting_settings_list,  DISPLAYLIST_NETWORK_HOSTING_SETTINGS_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_kick_list,              DISPLAYLIST_NETPLAY_KICK_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_netplay_ban_list,               DISPLAYLIST_NETPLAY_BAN_LIST)
@@ -351,6 +353,10 @@ static int general_push(menu_displaylist_info_t *info,
    core_info_list_t *core_list                = NULL;
    settings_t                  *settings      = config_get_ptr();
    menu_handle_t                  *menu       = menu_state_get_ptr()->driver_data;
+   bool is_session_browser                    =
+      (filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION);
+   const char *session_exts                   = is_session_browser
+      ? menu_session_setup_supported_exts() : NULL;
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER)
    bool multimedia_builtin_mediaplayer_enable = settings->bools.multimedia_builtin_mediaplayer_enable;
 #endif
@@ -361,6 +367,8 @@ static int general_push(menu_displaylist_info_t *info,
       return -1;
 
    core_info_get_list(&core_list);
+   if (session_exts)
+      ext_size += strlen(session_exts);
    if (cur_sysinfo->valid_extensions)
       ext_size += strlen(cur_sysinfo->valid_extensions);
    if (info->exts)
@@ -443,7 +451,9 @@ static int general_push(menu_displaylist_info_t *info,
          {
             const char *valid_extensions     = NULL;
 
-            if (menu_setting_get_browser_selection_type(info->setting) != ST_DIR)
+            if (is_session_browser)
+               valid_extensions = session_exts;
+            else if (menu_setting_get_browser_selection_type(info->setting) != ST_DIR)
             {
                struct retro_system_info *sysinfo = &runloop_state_get_ptr()->system.info;
                if (    sysinfo 
@@ -452,14 +462,15 @@ static int general_push(menu_displaylist_info_t *info,
                   valid_extensions = sysinfo->valid_extensions;
             }
 
-            if (!valid_extensions)
+            if (!valid_extensions && !is_session_browser)
                valid_extensions = info->exts;
 
             if (valid_extensions && *valid_extensions)
             {
                string_ext_list_merge_dedup(ext_filter, &_len, ext_size, valid_extensions);
 #ifdef HAVE_RMODTRACKER
-               string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "s3m|mod|xm");
+               if (!is_session_browser)
+                  string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "s3m|mod|xm");
 #endif
             }
          }
@@ -529,7 +540,8 @@ static int general_push(menu_displaylist_info_t *info,
    /* Do not invent a media-only filter for Browse Archive — see
     * PUSH_ARCHIVE_OPEN above. */
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
-   if (multimedia_builtin_mediaplayer_enable && id != PUSH_ARCHIVE_OPEN)
+   if (multimedia_builtin_mediaplayer_enable
+         && id != PUSH_ARCHIVE_OPEN && !is_session_browser)
    {
       struct retro_system_info sysinfo = {0};
 #if defined(HAVE_FFMPEG)
@@ -546,7 +558,7 @@ static int general_push(menu_displaylist_info_t *info,
 
    /* Movies the menu previews with the in-tree demuxers */
 #if defined(HAVE_RWEBM) || defined(HAVE_RMP4)
-   if (id != PUSH_ARCHIVE_OPEN)
+   if (id != PUSH_ARCHIVE_OPEN && !is_session_browser)
    {
 #ifdef HAVE_RWEBM
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "webm|mkv");
@@ -558,7 +570,8 @@ static int general_push(menu_displaylist_info_t *info,
 #endif
 
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-   if (multimedia_builtin_imageviewer_enable && id != PUSH_ARCHIVE_OPEN)
+   if (multimedia_builtin_imageviewer_enable
+         && id != PUSH_ARCHIVE_OPEN && !is_session_browser)
    {
 #ifdef HAVE_RPNG
       string_ext_list_merge_dedup(ext_filter, &_len, ext_size, "png");
@@ -767,6 +780,8 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
       {MENU_ENUM_LABEL_DEFERRED_UPDATER_SETTINGS_LIST, deferred_push_updater_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST, deferred_push_network_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_SUBSYSTEM_SETTINGS_LIST, deferred_push_subsystem_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, deferred_push_session_setup},
+      {MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST, deferred_push_session_core_list},
       {MENU_ENUM_LABEL_DEFERRED_NETWORK_HOSTING_SETTINGS_LIST, deferred_push_network_hosting_settings_list},
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY_KICK_LIST, deferred_push_netplay_kick_list},
       {MENU_ENUM_LABEL_DEFERRED_NETPLAY_BAN_LIST, deferred_push_netplay_ban_list},
@@ -1105,6 +1120,8 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
          { MENU_ENUM_LABEL_SIDELOAD_CORE_LIST, deferred_push_file_browser_select_sideload_core },
          { MENU_ENUM_LABEL_DEFERRED_ADD_TO_PLAYLIST_LIST, deferred_push_add_to_playlist_list },
          { MENU_ENUM_LABEL_DEFERRED_ADD_TO_PLAYLIST_QUICKMENU, deferred_push_add_to_playlist_quickmenu },
+         { MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, deferred_push_session_setup },
+         { MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST, deferred_push_session_core_list },
       };
 
       if ((row = menu_enum_index_find(&ix, deferred_push_map,
