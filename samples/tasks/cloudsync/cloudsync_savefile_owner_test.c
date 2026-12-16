@@ -43,10 +43,9 @@
  *      write the wrong hash into the local manifest - which is exactly
  *      the state that makes the next diff miss the difference.
  *
- * content_savefile_is_live() reads save.c's file-static lists, every
- * session console's, so the predicate is copied verbatim below rather
- * than linked.  If save.c amends it, the copy here must follow.
- * file_list_search() is the real one.
+ * content_savefile_is_live() reads a file-static list, so the predicate
+ * is copied verbatim below rather than linked.  If save.c amends it, the
+ * copy here must follow.  file_list_search() is the real one.
  */
 
 #include <stdio.h>
@@ -64,39 +63,17 @@
  * path_deinit_savefile() frees once save RAM has been written out. */
 static struct string_list *task_save_files = NULL;
 
-/* As runloop.h */
-#define RUNLOOP_CONSOLES 4
-
-/* Stand in for save.c's accessor: a session's consoles 1+ each hold a
- * list of their own, and none has a record outside a session. */
-static struct string_list *console_save_files[RUNLOOP_CONSOLES];
-static unsigned save_console_records;
-
-static unsigned save_console_end(void)
-{
-   return save_console_records ? RUNLOOP_CONSOLES : 1;
-}
-
-static struct string_list **save_console_files(unsigned console)
-{
-   return console ? &console_save_files[console] : &task_save_files;
-}
-
 /* Verbatim copy of save.c::content_savefile_is_live(). */
 static bool content_savefile_is_live(const char *path)
 {
    size_t i;
-   unsigned console;
-   struct string_list **files;
 
    if (!task_save_files || string_is_empty(path))
       return false;
 
-   for (console = 0; console < save_console_end(); console++)
-      if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->size; i++)
-            if (string_is_equal_noncase((*files)->elems[i].data, path))
-               return true;
+   for (i = 0; i < task_save_files->size; i++)
+      if (string_is_equal_noncase(task_save_files->elems[i].data, path))
+         return true;
 
    return false;
 }
@@ -169,25 +146,21 @@ static void test_console_saves(void)
 
    task_save_files = string_list_new();
    string_list_append(task_save_files, "/home/u/saves/a.srm", attr);
-   console_save_files[1] = string_list_new();
-   save_console_records  = 1;
-   string_list_append(console_save_files[1],
-         "/home/u/saves/a (P2).srm", attr);
+   check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
+         "console 1's save RAM is not owned before it joins the list");
 
+   attr.i = 1 << 28; /* runloop.h's RUNLOOP_CONSOLE_MEMORY(1, 0) */
+   string_list_append(task_save_files, "/home/u/saves/a (P2).srm", attr);
    check(content_savefile_is_live("/home/u/saves/A (P2).SRM"),
-         "console 1's save RAM is owned while its list exists");
+         "console 1's save RAM is owned while the list exists");
    check(content_savefile_is_live("/home/u/saves/a.srm"),
          "console 0's is owned beside it");
 
-   string_list_free(console_save_files[1]);
-   console_save_files[1] = NULL;
-   save_console_records  = 0;
-
-   check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
-         "console 1's ownership is released once its list is torn down");
-
    string_list_free(task_save_files);
    task_save_files = NULL;
+
+   check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
+         "console 1's ownership is released once the list is torn down");
 }
 
 static void append_entry(file_list_t *list, size_t idx,

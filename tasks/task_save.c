@@ -141,7 +141,6 @@ struct sram_block
    void *data;
    size_t size;
    unsigned type;
-   unsigned console;
 };
 
 enum save_task_state_flags
@@ -501,29 +500,15 @@ bool content_undo_load_state(void)
          && savefile_list->size
          && config_get_ptr()->bools.block_sram_overwrite)
    {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
+         calloc(savefile_list->size, sizeof(*blocks))))
       {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
+         num_blocks = (unsigned)savefile_list->size;
+         for (i = 0; i < num_blocks; i++)
+            blocks[i].type = savefile_list->elems[i].attr.i;
       }
    }
 
@@ -532,7 +517,7 @@ bool content_undo_load_state(void)
       retro_ctx_memory_info_t    mem_info;
 
       mem_info.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
+      core_get_memory(&mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -551,7 +536,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory_console(blocks[i].console, &mem_info);
+         core_get_memory(&mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -619,7 +604,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory_console(blocks[i].console, &mem_info);
+         core_get_memory(&mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
@@ -1974,29 +1959,15 @@ static void content_load_state_apply(retro_task_t *task,
          && config_get_ptr()->bools.block_sram_overwrite
       )
    {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
+         calloc(savefile_list->size, sizeof(*blocks))))
       {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
+         num_blocks = (unsigned)savefile_list->size;
+         for (i = 0; i < num_blocks; i++)
+            blocks[i].type = savefile_list->elems[i].attr.i;
       }
    }
 
@@ -2005,7 +1976,7 @@ static void content_load_state_apply(retro_task_t *task,
       retro_ctx_memory_info_t mem_info;
 
       mem_info.id    = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
+      core_get_memory(&mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -2024,7 +1995,7 @@ static void content_load_state_apply(retro_task_t *task,
 
          mem_info.id     = blocks[i].type;
 
-         core_get_memory_console(blocks[i].console, &mem_info);
+         core_get_memory(&mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -2056,7 +2027,7 @@ static void content_load_state_apply(retro_task_t *task,
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory_console(blocks[i].console, &mem_info);
+         core_get_memory(&mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
