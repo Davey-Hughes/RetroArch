@@ -1367,6 +1367,16 @@ void cocoa_publish_focus(bool focused);
       NSString *__core                  = [filenames objectAtIndex:0];
       const char *core_name             = sysinfo->library_name;
 
+      if (task_content_session_load_pending())
+      {
+#ifdef HAVE_CORE_LOAD_CHECK
+         if (core_name)
+            task_content_warning_waits(__core.UTF8String);
+#endif
+         [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+         return;
+      }
+
       if (core_name)
       {
          content_ctx_info_t content_info = {0};
@@ -1415,6 +1425,8 @@ static void open_core_handler(ui_browser_window_state_t *state, bool result)
    if (task_content_warning_waits(state->result))
       return;
 #endif
+   if (task_content_session_load_pending())
+      return;
 
    path_set(RARCH_PATH_CORE, state->result);
 #ifdef HAVE_CORE_LOAD_CHECK
@@ -1459,6 +1471,9 @@ static void open_document_handler(
       if (task_content_warning_waits(state->result))
          return;
 #endif
+      if (task_content_session_load_pending())
+         return;
+
       path_set(RARCH_PATH_CONTENT, state->result);
 
       if (core_name && *core_name)
