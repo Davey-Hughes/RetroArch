@@ -37,6 +37,7 @@
 #include "gfx/video_driver.h"
 #include "input/input_driver.h"
 #include "input/input_remapping.h"
+#include "tasks/task_content.h"
 #ifdef HAVE_NETWORKING
 #include "network/netplay/netplay.h"
 #endif
@@ -954,7 +955,8 @@ void core_session_close_failed(void)
       return;
    core_session_closing = true;
    core_session_show();
-   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   if (!task_content_session_finished(false))
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
 #endif
 }
 
