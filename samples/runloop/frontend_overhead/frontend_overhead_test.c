@@ -104,6 +104,7 @@
 #include "../../../network/netplay/netplay.h"
 #endif
 #include "../../../retroarch.h"
+#include "../../../accessibility.h"
 #include "../../../paths.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
@@ -13040,6 +13041,70 @@ static void lane_session_start(void)
          "session start: a refused request changed the session");
 
    {
+      unsigned saved_count                   = core_session_count;
+      enum msg_hash_enums refusal            = MSG_UNKNOWN;
+      static const char *const valid2[2]     = { "a.gb", "b.gb" };
+      static const char *const valid4[4]     = {
+         "a.gb", "b.gb", "c.gb", "d.gb" };
+      static const char *const empty_slot[2] = { "a.gb", "" };
+      static const char *const null_slot[2]  = { "a.gb", NULL };
+      static char overlong[PATH_MAX_LENGTH + 8];
+      const char *long_slot[2];
+
+      memset(overlong, 'x', sizeof(overlong) - 1);
+      overlong[sizeof(overlong) - 1] = '\0';
+      long_slot[0] = "a.gb";
+      long_slot[1] = overlong;
+
+      CHECK(!core_session_can_start(valid2, 0, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count 0");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 1, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count 1");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid4, CORE_SESSION_MAX + 1, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count > max");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(NULL, 2, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: NULL roms");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 2, true, &refusal)
+            && refusal == MSG_SESSION_SUBSYSTEM, "can_start: subsystem");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(empty_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: empty rom");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(null_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: NULL rom entry");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(long_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: overlong rom");
+      overlong[PATH_MAX_LENGTH] = '\0';
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(long_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT,
+            "can_start: exact PATH_MAX_LENGTH rom");
+      overlong[PATH_MAX_LENGTH - 1] = '\0';
+      CHECK(core_session_can_start(long_slot, 2, false, &refusal),
+            "can_start: PATH_MAX_LENGTH - 1 rom");
+#ifdef HAVE_NETWORKING
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 2, false, &refusal)
+            && refusal == MSG_SESSION_NETPLAY, "can_start: netplay");
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+      CHECK(!core_session_can_start(valid2, 1, false, NULL),
+            "can_start: NULL refusal pointer");
+      CHECK(core_session_can_start(valid2, 2, false, &refusal),
+            "can_start: valid 2 roms");
+      CHECK(core_session_can_start(valid4, 4, false, &refusal),
+            "can_start: valid 4 roms");
+      CHECK(core_session_count == saved_count,
+            "can_start: mutated core_session_count");
+   }
+
+   {
       struct retro_audio_callback audio_cb;
       struct retro_fastforwarding_override ff;
       struct retro_framebuffer fb;
@@ -15250,6 +15315,239 @@ static bool lane_npwait_at_edge(const int **in_run, unsigned n)
          return false;
    return true;
 }
+
+static input_device_driver_t lane_co_safety_joypad;
+static void (*lane_co_safety_poll_real)(void);
+static void (*lane_co_safety_saved_run0)(void);
+static unsigned lane_co_safety_polls_total;
+static unsigned lane_co_safety_polls_before_run;
+static unsigned lane_co_safety_polls_in_co;
+static bool     lane_co_safety_run0_entered;
+static bool     lane_co_safety_in_co_inside;
+static bool     lane_co_safety_do_av;
+static struct retro_system_av_info lane_co_safety_orig_av;
+static double   lane_co_safety_fps_inside;
+#ifdef HAVE_ACCESSIBILITY
+static frontend_ctx_driver_t lane_co_safety_fe;
+static unsigned lane_co_safety_speak_calls;
+static unsigned lane_co_safety_speak_in_co;
+static unsigned lane_co_safety_speak_inside_run;
+static char     lane_co_safety_speak_last[512];
+static int      lane_co_safety_msg_mode;
+static char     lane_co_safety_long_msg[301];
+#endif
+
+static void lane_co_safety_joypad_poll(void)
+{
+   lane_co_safety_polls_total++;
+   if (core_session_in_cothread())
+      lane_co_safety_polls_in_co++;
+   else if (!lane_co_safety_run0_entered)
+      lane_co_safety_polls_before_run++;
+   if (lane_co_safety_poll_real)
+      lane_co_safety_poll_real();
+}
+
+#ifdef HAVE_ACCESSIBILITY
+static bool lane_co_safety_speak(int speed, const char *speak_text,
+      int priority)
+{
+   (void)speed;
+   (void)priority;
+   lane_co_safety_speak_calls++;
+   if (core_session_in_cothread())
+      lane_co_safety_speak_in_co++;
+   strlcpy(lane_co_safety_speak_last, speak_text ? speak_text : "",
+         sizeof(lane_co_safety_speak_last));
+   return true;
+}
+#endif
+
+static void lane_co_safety_run0(void)
+{
+   lane_co_safety_run0_entered = true;
+   lane_co_safety_in_co_inside = core_session_in_cothread();
+   lane_co_safety_saved_run0();
+   if (lane_co_safety_do_av)
+   {
+      struct retro_system_av_info av1 = lane_co_safety_orig_av;
+      struct retro_system_av_info av2 = lane_co_safety_orig_av;
+      av1.timing.fps         = 50.0;
+      av1.timing.sample_rate = 48000.0;
+      av2.timing.fps         = 59.7275;
+      av2.timing.sample_rate = 44100.0;
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av1);
+      runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av2);
+      lane_co_safety_fps_inside = video_state_get_ptr()->av_info.timing.fps;
+   }
+#ifdef HAVE_ACCESSIBILITY
+   if (lane_co_safety_msg_mode == 1)
+   {
+      runloop_msg_queue_push("", 0, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      lane_co_safety_speak_inside_run = lane_co_safety_speak_calls;
+   }
+   else if (lane_co_safety_msg_mode == 2)
+   {
+      runloop_msg_queue_push("", 0, 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      runloop_msg_queue_push(lane_co_safety_long_msg,
+            strlen(lane_co_safety_long_msg), 1, 60, false, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      lane_co_safety_speak_inside_run = lane_co_safety_speak_calls;
+   }
+#endif
+}
+
+static void lane_session_cothread_safety(void)
+{
+   runloop_state_t *runloop_st             = runloop_state_get_ptr();
+   video_driver_state_t *video_st          = video_state_get_ptr();
+   input_driver_state_t *input_st          = input_state_get_ptr();
+   settings_t *settings                    = config_get_ptr();
+   const input_device_driver_t *joypad_real = input_st->primary_joypad;
+   unsigned saved_poll_setting             = settings->uints.input_poll_type_behavior;
+   enum poll_type saved_poll_type          = runloop_st->current_core.poll_type;
+   double orig_fps;
+   unsigned had                            = failures;
+#ifdef HAVE_ACCESSIBILITY
+   frontend_state_t *fe_st                 = frontend_state_get_ptr();
+   frontend_ctx_driver_t *saved_fe         = fe_st->current_frontend_ctx;
+   access_state_t *access_st               = access_state_get_ptr();
+   bool saved_access_enable                = settings->bools.accessibility_enable;
+   bool saved_access_state                 = access_st->enabled;
+   unsigned idx;
+#endif
+
+   CHECK(core_session_uses_cothreads(),
+         "cothread safety: linked session did not report cothreads active");
+   CHECK(!core_session_in_cothread(),
+         "cothread safety: in_cothread true outside core_session_run");
+
+   /* 1. POLL_TYPE_LATE forced to main-stack early poll under cothreads */
+   CHECK(joypad_real && joypad_real->poll,
+         "cothread safety: primary joypad has no poll callback");
+   if (joypad_real && joypad_real->poll)
+   {
+      settings->uints.input_poll_type_behavior = POLL_TYPE_LATE;
+      core_set_poll_type(POLL_TYPE_LATE);
+      lane_co_safety_joypad       = *joypad_real;
+      lane_co_safety_poll_real    = lane_co_safety_joypad.poll;
+      lane_co_safety_joypad.poll  = lane_co_safety_joypad_poll;
+      input_st->primary_joypad    = &lane_co_safety_joypad;
+
+      lane_co_safety_polls_total      = 0;
+      lane_co_safety_polls_before_run = 0;
+      lane_co_safety_polls_in_co      = 0;
+      lane_co_safety_run0_entered     = false;
+      lane_co_safety_in_co_inside     = false;
+      lane_co_safety_do_av            = false;
+#ifdef HAVE_ACCESSIBILITY
+      lane_co_safety_msg_mode         = 0;
+#endif
+      lane_co_safety_saved_run0       = runloop_st->current_core.retro_run;
+      runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+      run_session_iterations(1);
+
+      runloop_st->current_core.retro_run       = lane_co_safety_saved_run0;
+      input_st->primary_joypad                 = joypad_real;
+      settings->uints.input_poll_type_behavior = saved_poll_setting;
+      core_set_poll_type(saved_poll_type);
+
+      CHECK(lane_co_safety_run0_entered && lane_co_safety_in_co_inside,
+            "cothread safety: console 0 retro_run did not see in_cothread");
+      CHECK(!core_session_in_cothread(),
+            "cothread safety: in_cothread stuck true after run");
+      CHECK(lane_co_safety_polls_in_co == 0,
+            "cothread safety: input_driver_poll called inside cothread");
+      CHECK(lane_co_safety_polls_before_run == 1
+            && lane_co_safety_polls_total == 1,
+            "cothread safety: early poll did not run once before cothread");
+   }
+
+   /* 2. Repeated console 0 SET_SYSTEM_AV_INFO deferred to OS stack */
+   lane_co_safety_orig_av          = runloop_st->consoles[0].av_info;
+   orig_fps                        = video_st->av_info.timing.fps;
+   lane_co_safety_run0_entered     = false;
+   lane_co_safety_in_co_inside     = false;
+   lane_co_safety_do_av            = true;
+   lane_co_safety_fps_inside       = 0.0;
+#ifdef HAVE_ACCESSIBILITY
+   lane_co_safety_msg_mode         = 0;
+#endif
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+   run_session_iterations(1);
+
+   runloop_st->current_core.retro_run = lane_co_safety_saved_run0;
+   lane_co_safety_do_av               = false;
+
+   CHECK(lane_co_safety_in_co_inside && !core_session_in_cothread(),
+         "cothread safety: AV info test did not bracket cothread state");
+   CHECK(fabs(lane_co_safety_fps_inside - orig_fps) < 0.001,
+         "cothread safety: SET_SYSTEM_AV_INFO applied on cothread stack");
+   CHECK(fabs(video_st->av_info.timing.fps - 59.7275) < 0.0001
+         && fabs(video_st->av_info.timing.sample_rate - 44100.0) < 0.01,
+         "cothread safety: deferred SET_SYSTEM_AV_INFO did not apply latest"
+         " timing on OS stack");
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+         &lane_co_safety_orig_av);
+
+   /* 3. Deferred accessibility speech (empty + >255-byte truncation) */
+#ifdef HAVE_ACCESSIBILITY
+   memset(&lane_co_safety_fe, 0, sizeof(lane_co_safety_fe));
+   if (saved_fe)
+      lane_co_safety_fe = *saved_fe;
+   lane_co_safety_fe.accessibility_speak = lane_co_safety_speak;
+   fe_st->current_frontend_ctx           = &lane_co_safety_fe;
+   settings->bools.accessibility_enable  = true;
+   access_st->enabled                    = true;
+
+   for (idx = 0; idx < 300; idx++)
+      lane_co_safety_long_msg[idx] = (char)('A' + (idx % 26));
+   lane_co_safety_long_msg[300] = '\0';
+
+   lane_co_safety_speak_calls      = 0;
+   lane_co_safety_speak_in_co      = 0;
+   lane_co_safety_speak_inside_run = 0;
+   lane_co_safety_speak_last[0]    = '\0';
+   lane_co_safety_msg_mode         = 1;
+   lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+   runloop_st->current_core.retro_run = lane_co_safety_run0;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_calls == 0 && lane_co_safety_speak_in_co == 0,
+         "cothread safety: empty OSD message triggered accessibility speak");
+
+   lane_co_safety_msg_mode = 2;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_inside_run == 0
+         && lane_co_safety_speak_in_co == 0,
+         "cothread safety: accessibility_speak called inside cothread");
+   CHECK(lane_co_safety_speak_calls == 1
+         && strlen(lane_co_safety_speak_last) == 255
+         && memcmp(lane_co_safety_speak_last,
+               lane_co_safety_long_msg, 255) == 0,
+         "cothread safety: deferred accessibility message not flushed"
+         " once with 255-char truncation");
+
+   /* Next iteration with no message must not re-speak */
+   lane_co_safety_msg_mode = 0;
+   run_session_iterations(1);
+   CHECK(lane_co_safety_speak_calls == 1,
+         "cothread safety: pending accessibility flag not cleared on flush");
+
+   runloop_st->current_core.retro_run   = lane_co_safety_saved_run0;
+   fe_st->current_frontend_ctx          = saved_fe;
+   settings->bools.accessibility_enable = saved_access_enable;
+   access_st->enabled                   = saved_access_state;
+#endif
+
+   if (failures == had)
+      printf("[pass] session cothread safety: early poll, deferred AV info,"
+            " deferred accessibility\n");
+}
 #endif
 
 static void lane_session_npwait(void)
@@ -15301,14 +15599,66 @@ static void lane_session_npwait(void)
    }
 
    /* Lazy promotion without premature linked flag */
+   CHECK(!core_session_uses_cothreads(),
+         "session npwait: uses_cothreads true before empty poll");
    *l[0].empty_polls = 1;
    run_session_iterations(1);
    CHECK(!core_session_linked(),
          "session npwait: empty poll marked session linked");
    CHECK(!core_session_netpacket_cothreads_active(),
          "session npwait: promoted mid-frame instead of next frame");
+   CHECK(core_session_uses_cothreads(),
+         "session npwait: uses_cothreads false on pending promotion frame");
    *l[0].empty_polls = 0;
-   run_session_iterations(1);
+   {
+      runloop_state_t *runloop_st              = runloop_state_get_ptr();
+      input_driver_state_t *input_st           = input_state_get_ptr();
+      settings_t *settings                     = config_get_ptr();
+      const input_device_driver_t *joypad_real = input_st->primary_joypad;
+      unsigned saved_poll_setting              = settings->uints.input_poll_type_behavior;
+      enum poll_type saved_poll_type           = runloop_st->current_core.poll_type;
+
+      settings->uints.input_poll_type_behavior = POLL_TYPE_LATE;
+      core_set_poll_type(POLL_TYPE_LATE);
+      lane_co_safety_polls_total      = 0;
+      lane_co_safety_polls_before_run = 0;
+      lane_co_safety_polls_in_co      = 0;
+      lane_co_safety_run0_entered     = false;
+      lane_co_safety_in_co_inside     = false;
+      lane_co_safety_do_av            = false;
+#ifdef HAVE_ACCESSIBILITY
+      lane_co_safety_msg_mode         = 0;
+#endif
+      CHECK(joypad_real && joypad_real->poll,
+            "session npwait: primary joypad has no poll callback");
+      if (joypad_real && joypad_real->poll)
+      {
+         lane_co_safety_joypad      = *joypad_real;
+         lane_co_safety_poll_real   = lane_co_safety_joypad.poll;
+         lane_co_safety_joypad.poll = lane_co_safety_joypad_poll;
+         input_st->primary_joypad   = &lane_co_safety_joypad;
+      }
+      lane_co_safety_saved_run0          = runloop_st->current_core.retro_run;
+      runloop_st->current_core.retro_run = lane_co_safety_run0;
+
+      run_session_iterations(1);
+
+      runloop_st->current_core.retro_run       = lane_co_safety_saved_run0;
+      if (joypad_real && joypad_real->poll)
+         input_st->primary_joypad              = joypad_real;
+      settings->uints.input_poll_type_behavior = saved_poll_setting;
+      core_set_poll_type(saved_poll_type);
+
+      CHECK(lane_co_safety_run0_entered && lane_co_safety_in_co_inside,
+            "session npwait: promoted frame 1 did not see in_cothread");
+      CHECK(!core_session_in_cothread(),
+            "session npwait: in_cothread stuck true after promoted frame 1");
+      if (joypad_real && joypad_real->poll)
+         CHECK(lane_co_safety_polls_in_co == 0
+               && lane_co_safety_polls_before_run == 1,
+               "session npwait: POLL_TYPE_LATE polled inside cothread on"
+               " promoted frame 1");
+   }
    CHECK(core_session_netpacket_cothreads_active(),
          "session npwait: did not promote on frame after empty poll");
    CHECK(!core_session_linked(),
@@ -16319,6 +16669,7 @@ static void lane_link_both(void)
    if (failures == had)
       printf("[pass] link both: a core offering netpacket and the link got"
             " the bus, no netpacket session, a state saved\n");
+   lane_session_cothread_safety();
 }
 
 /* A core asking for the link with no interface, then with version 0:
@@ -17705,6 +18056,8 @@ int main(int argc, char *argv[])
          lane_session_features();
          /* after the lanes that read the first cells: it re-packs */
          lane_session_geometry();
+         CHECK(!core_session_uses_cothreads() && !core_session_in_cothread(),
+               "session run: non-cothread session reported cothread state");
          /* it reloads the config */
          lane_session_override_names();
          /* last: it closes the session */

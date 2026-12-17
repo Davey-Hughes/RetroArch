@@ -220,7 +220,10 @@ ifneq ($(META_QUEST_BUILD),1)
    DEFINES += -DHAVE_OVERLAY
 endif
 
-DEFINES += -DHAVE_LINK
+# libco/x86.c uses W^X mprotect in .data, rejected by Android 10+ SELinux execmod
+ifneq ($(TARGET_ARCH_ABI),x86)
+   DEFINES += -DHAVE_LINK
+endif
 
 ifeq ($(HAVE_RETROSSL),1)
    DEFINES += -DHAVE_RETROSSL

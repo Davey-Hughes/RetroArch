@@ -40,6 +40,7 @@
 #include "gfx/video_driver.h"
 #include "input/input_driver.h"
 #include "input/input_remapping.h"
+#include "tasks/task_content.h"
 #ifdef HAVE_NETWORKING
 #include "network/netplay/netplay.h"
 #endif
@@ -53,6 +54,7 @@ typedef char core_session_audio_consoles_checked[
 #define CORE_SESSION_STARTS
 static char core_session_roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
 unsigned core_session_count;
+bool core_session_in_run = false;
 static bool core_session_hw_render;
 static bool core_session_landed[CORE_SESSION_MAX];
 static bool core_session_failed;
@@ -115,38 +117,103 @@ static void core_session_keep_name(void)
    strlcpy(core_session_core_name, name ? name : "",
          sizeof(core_session_core_name));
 }
+
+bool core_session_uses_cothreads(void)
+{
+#ifdef CORE_SESSION_BUS
+   return core_session_bus_get() != NULL
+      || core_session_npco_active
+      || (core_session_npco_promote && !core_session_npco_failed);
+#else
+   return false;
 #endif
+}
+
+#if defined(CORE_SESSION_BUS) && defined(ANDROID)
+static void core_session_warn_saf_cothreads(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k;
+
+   if (!runloop_st->system.info.need_fullpath)
+      return;
+   for (k = 0; k < core_session_count; k++)
+   {
+      if (     strncmp(core_session_roms[k], "saf://", 6) == 0
+            || strncmp(core_session_roms[k], "content://", 10) == 0)
+      {
+         RARCH_WARN("[Session] Core needs fullpath with SAF/content URI (%s); "
+               "SAF VFS calls during retro_run() are unsafe on cothread stacks.\n",
+               core_session_roms[k]);
+         return;
+      }
+   }
+}
+#endif
+#endif
+
+bool core_session_can_start(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal)
+{
+#ifdef CORE_SESSION_STARTS
+   unsigned i;
+   if (subsystem)
+   {
+      if (refusal)
+         *refusal = MSG_SESSION_SUBSYSTEM;
+      return false;
+   }
+   if (!roms || count < 2 || count > CORE_SESSION_MAX)
+   {
+      if (refusal)
+         *refusal = MSG_SESSION_ROM_COUNT;
+      return false;
+   }
+   for (i = 0; i < count; i++)
+   {
+      if (!roms[i] || !*roms[i] || strlen(roms[i]) >= PATH_MAX_LENGTH)
+      {
+         if (refusal)
+            *refusal = MSG_SESSION_INVALID_CONTENT;
+         return false;
+      }
+   }
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+   {
+      if (refusal)
+         *refusal = MSG_SESSION_NETPLAY;
+      return false;
+   }
+#endif
+   return true;
+#else
+   (void)roms;
+   (void)count;
+   (void)subsystem;
+   if (refusal)
+      *refusal = MSG_SESSION_UNSUPPORTED;
+   return false;
+#endif
+}
 
 bool core_session_request(const char *const *roms, unsigned count,
       bool subsystem, enum msg_hash_enums *refusal)
 {
 #ifdef CORE_SESSION_STARTS
    unsigned i;
-   if (subsystem)
-      *refusal = MSG_SESSION_SUBSYSTEM;
-   else if (count < 2 || count > CORE_SESSION_MAX)
-      *refusal = MSG_SESSION_ROM_COUNT;
-#ifdef HAVE_NETWORKING
-   else if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-      *refusal = MSG_SESSION_NETPLAY;
-#endif
-   else
-   {
-      for (i = 0; i < count; i++)
-         strlcpy(core_session_roms[i], roms[i],
-               sizeof(core_session_roms[i]));
-      core_session_count     = count;
-      core_session_hw_render = false;
-      runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_SESSION;
-      return true;
-   }
+   if (!core_session_can_start(roms, count, subsystem, refusal))
+      return false;
+   for (i = 0; i < count; i++)
+      strlcpy(core_session_roms[i], roms[i],
+            sizeof(core_session_roms[i]));
+   core_session_count     = count;
+   core_session_hw_render = false;
+   runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_SESSION;
+   return true;
 #else
-   (void)roms;
-   (void)count;
-   (void)subsystem;
-   *refusal = MSG_SESSION_UNSUPPORTED;
+   return core_session_can_start(roms, count, subsystem, refusal);
 #endif
-   return false;
 }
 
 void core_session_names(void)
@@ -1023,7 +1090,12 @@ bool core_session_poll(void)
 #ifdef CORE_SESSION_BUS
    /* before rewind sizes its buffer, nothing yet in flight */
    if (runloop_st->consoles_wrapped & RUNLOOP_CONSOLES_LINK)
+   {
       core_session_bus_up();
+#ifdef ANDROID
+      core_session_warn_saf_cothreads();
+#endif
+   }
 #endif
    core_session_is_up = true;
    /* autosave over every console, as content init starts console 0's */
@@ -1073,7 +1145,8 @@ void core_session_close_failed(void)
       return;
    core_session_closing = true;
    core_session_show();
-   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   if (!task_content_session_finished(false))
+      command_event(CMD_EVENT_UNLOAD_CORE, NULL);
 #endif
 }
 
@@ -1105,6 +1178,7 @@ void core_session_unload(void)
 
    memset(core_session_landed, 0, sizeof(core_session_landed));
    core_session_count     = 0;
+   core_session_in_run    = false;
    runloop_st->consoles_wrapped &= ~RUNLOOP_CONSOLES_SESSION;
    core_session_hw_render = false;
    core_session_failed    = false;
@@ -1577,6 +1651,9 @@ static void core_session_npco_create(void)
    core_session_npco_running = -1;
    core_session_npco_count   = n;
    core_session_npco_active  = true;
+#ifdef ANDROID
+   core_session_warn_saf_cothreads();
+#endif
 }
 
 /* The parked console at i of the queue, taken off it */
@@ -1668,7 +1745,9 @@ void core_session_run(void)
 #ifdef CORE_SESSION_BUS
    if (core_session_bus_get())
    {
+      core_session_in_run = true;
       core_session_bus_run();
+      core_session_in_run = false;
       return;
    }
    if (     core_session_npco_promote
@@ -1677,7 +1756,9 @@ void core_session_run(void)
       core_session_npco_create();
    if (core_session_npco_active)
    {
+      core_session_in_run = true;
       core_session_npco_run();
+      core_session_in_run = false;
       return;
    }
 #endif

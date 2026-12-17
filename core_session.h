@@ -27,6 +27,11 @@ RETRO_BEGIN_DECLS
 
 #define CORE_SESSION_MAX RUNLOOP_CONSOLES
 
+/* Checks whether a session with @count ROMs in @roms can start without
+ * mutating session state; false with the reason in *refusal if non-NULL. */
+bool core_session_can_start(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal);
+
 /* Keeps one ROM per console for the content load; false with the
  * reason in *refusal. Builds without sessions refuse every request. */
 bool core_session_request(const char *const *roms, unsigned count,
@@ -36,9 +41,14 @@ bool core_session_request(const char *const *roms, unsigned count,
  * plain read, as the frame asks it each iteration. */
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 extern unsigned core_session_count;
+extern bool core_session_in_run;
 #define core_session_pending() (core_session_count + 0u)
+#define core_session_in_cothread() (core_session_in_run)
+bool core_session_uses_cothreads(void);
 #else
 #define core_session_pending() 0u
+#define core_session_in_cothread() false
+#define core_session_uses_cothreads() false
 #endif
 
 const char *core_session_rom(unsigned console);
@@ -53,9 +63,9 @@ void core_session_refuse_hw_render(void);
 /* Console 0's game loaded: consoles 1+ start loading side by side. */
 void core_session_game_loaded(void);
 
-/* From core_run while a session is pending: brings up the consoles that
- * have landed. True once every console is up; false while one is loading
- * or once the session has failed. */
+/* Advances the session from core_run, or before menu processing while
+ * a staged launch is waiting for bring-up. True when every console is
+ * up; false while one is loading or once the session has failed. */
 bool core_session_poll(void);
 
 /* After a console's SET_GEOMETRY or SET_SYSTEM_AV_INFO: a max past the
