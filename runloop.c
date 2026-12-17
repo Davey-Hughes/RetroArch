@@ -471,6 +471,15 @@ static runloop_state_t runloop_state;
 /* What the memory map's generation is set from: counts on across every
  * map and every core, so no two maps ever share a generation */
 static unsigned runloop_mmap_generation;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+static bool core_session_av_deferred;
+#ifdef HAVE_ACCESSIBILITY
+static bool core_session_speak_pending;
+static bool core_session_speak_enable;
+static unsigned core_session_speak_speed;
+static char core_session_speak_buf[256];
+#endif
+#endif
 
 /* Defined here, before its first user: the SET_MESSAGE_EXT STATUS
  * path in the environment callback defers through this machinery,
@@ -3901,6 +3910,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* Frames go to instance 0's callbacks */
          if (slot != CORE_INSTANCE_MAIN_SLOT)
             return false;
+#ifdef ANDROID
+         if (core_session_pending() >= 2)
+            return false;
+#endif
 
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
@@ -3926,6 +3939,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          /* Instance 0 keeps the location callbacks */
          if (slot != CORE_INSTANCE_MAIN_SLOT)
             return false;
+#ifdef ANDROID
+         if (core_session_pending() >= 2)
+            return false;
+#endif
 
          RARCH_LOG("[Environ] GET_LOCATION_INTERFACE.\n");
          cb->start                       = driver_location_start;
@@ -4037,9 +4054,14 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             struct retro_system_av_info session_info;
             runloop_st->consoles[0].av_info =
                *(const struct retro_system_av_info*)data;
+            core_session_av_changed(0, true);
+            if (core_session_in_cothread())
+            {
+               core_session_av_deferred = true;
+               return true;
+            }
             session_info        = video_state_get_ptr()->av_info;
             session_info.timing = runloop_st->consoles[0].av_info.timing;
-            core_session_av_changed(0, true);
             return runloop_set_system_av_info(&session_info);
          }
 #endif
@@ -5251,6 +5273,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #endif
 
       case RETRO_ENVIRONMENT_GET_DEVICE_POWER:
+#ifdef ANDROID
+         if (core_session_in_cothread())
+            return false;
+#endif
          {
             struct retro_device_power *status = (struct retro_device_power *)data;
             frontend_ctx_driver_t *frontend = frontend_get_ptr();
@@ -6433,6 +6459,10 @@ void runloop_event_deinit_core(void)
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    core_session_unload();
+   core_session_av_deferred = false;
+#ifdef HAVE_ACCESSIBILITY
+   core_session_speak_pending = false;
+#endif
 #endif
    core_unload_game();
 
@@ -7261,7 +7291,7 @@ static INLINE void core_input_poll_plain(struct retro_core_t *core)
  * iteration's later polls only mark their console */
 static INLINE void core_input_poll_now(struct retro_core_t *core)
 {
-   if (!runloop_state.consoles[0].port_count)
+   if (!runloop_state.consoles[0].port_count && !core_session_polled)
    {
       core_input_poll_plain(core);
       return;
@@ -8494,10 +8524,26 @@ void runloop_msg_queue_push(
    if (is_accessibility_enabled(
             accessibility_enable,
             access_st->enabled))
-      accessibility_speak_priority(
-            accessibility_enable,
-            accessibility_narrator_speech_speed,
-            (char*) msg, 0);
+   {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (core_session_in_cothread())
+      {
+         if (msg && *msg)
+         {
+            strlcpy(core_session_speak_buf, msg,
+                  sizeof(core_session_speak_buf));
+            core_session_speak_enable  = accessibility_enable;
+            core_session_speak_speed   = accessibility_narrator_speech_speed;
+            core_session_speak_pending = true;
+         }
+      }
+      else
+#endif
+         accessibility_speak_priority(
+               accessibility_enable,
+               accessibility_narrator_speech_speed,
+               (char*) msg, 0);
+   }
 #endif
 #if defined(HAVE_GFX_WIDGETS)
    if (widgets_active)
@@ -12709,13 +12755,26 @@ bool core_run(void)
     * and input_poll or the first input_state sets it. */
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (session)
-      core_session_polled = false;
+   {
+      core_session_polled      = false;
+      core_session_av_deferred = false;
+#ifdef HAVE_ACCESSIBILITY
+      core_session_speak_pending = false;
 #endif
-   if (early_polling)
+   }
+#endif
+   if (early_polling
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         || (session && core_session_uses_cothreads())
+#endif
+      )
    {
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
       if (session)
+      {
          core_input_poll_now(current_core);
+         core_session_polled = true;
+      }
       else
 #endif
          core_input_poll_plain(current_core);
@@ -12742,6 +12801,24 @@ bool core_run(void)
       {
          core_session_run();
          video_driver_session_present();
+         if (core_session_av_deferred)
+         {
+            struct retro_system_av_info session_info;
+            core_session_av_deferred = false;
+            session_info             = video_state_get_ptr()->av_info;
+            session_info.timing      = runloop_st->consoles[0].av_info.timing;
+            runloop_set_system_av_info(&session_info);
+         }
+#ifdef HAVE_ACCESSIBILITY
+         if (core_session_speak_pending)
+         {
+            core_session_speak_pending = false;
+            accessibility_speak_priority(
+                  core_session_speak_enable,
+                  core_session_speak_speed,
+                  core_session_speak_buf, 0);
+         }
+#endif
          /* the fallback below is for an iteration no console polled */
          if (core_session_polled)
             current_core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
