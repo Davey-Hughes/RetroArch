@@ -81,6 +81,9 @@ enum microphone_state_flags
     * so the driver will need to create this microphone
     * when it's ready.
     *
+    * Also set when a core opens one on a linked session's cothread,
+    * until core_run_session_deferred() runs on the OS stack.
+    *
     * This flag is also used to reinitialize microphones
     * that were closed as part of a driver reinit.
     *

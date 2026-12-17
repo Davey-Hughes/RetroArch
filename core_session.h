@@ -41,9 +41,14 @@ bool core_session_request(const char *const *roms, unsigned count,
  * plain read, as the frame asks it each iteration. */
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 extern unsigned core_session_count;
+extern bool core_session_in_run;
 #define core_session_pending() (core_session_count + 0u)
+#define core_session_in_cothread() (core_session_in_run)
+bool core_session_uses_cothreads(void);
 #else
 #define core_session_pending() 0u
+#define core_session_in_cothread() false
+#define core_session_uses_cothreads() false
 #endif
 
 const char *core_session_rom(unsigned console);

@@ -98,6 +98,7 @@
 #include "../command.h"
 #include "../configuration.h"
 #include "../core_instance.h"
+#include "../core_session.h"
 #include "../driver.h"
 #include "../frontend/frontend_driver.h"
 #include "../retroarch.h"
@@ -19471,8 +19472,11 @@ retro_microphone_t *microphone_driver_open_mic(const retro_microphone_params_t *
    mic_driver_microphone_handle_init(&mic_st->microphone, params);
 
    /* If driver_context is NULL, the handle won't have
-    * a valid microphone context (but we'll create one later) */
-   if (driver_context)
+    * a valid microphone context (but we'll create one later).
+    * Nor on a session's cothread: a driver's open may need the OS stack,
+    * as Android's does to ask Java for the permission.
+    * core_run_session_deferred() opens it after the consoles' run. */
+   if (driver_context && !core_session_in_cothread())
    {
       /* If the microphone driver is ready to open a microphone... */
       if (mic_driver_open_mic_internal(&mic_st->microphone)) /* If the microphone was successfully initialized... */
@@ -19481,9 +19485,9 @@ retro_microphone_t *microphone_driver_open_mic(const retro_microphone_params_t *
          goto error;
    }
    else
-   { /* If the driver isn't ready to create a microphone... */
+   { /* If the driver can't create a microphone yet... */
       mic_st->microphone.flags |= MICROPHONE_FLAG_PENDING;
-      RARCH_LOG("[Microphone] Microphone requested before driver context was ready; deferring initialization.\n");
+      RARCH_LOG("[Microphone] Microphone requested before it could be opened; deferring initialization.\n");
    }
 
    return &mic_st->microphone;
