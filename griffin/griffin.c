@@ -1691,6 +1691,8 @@ RETROARCH
 #define crash libco_crash
 #include "../libretro-common/libco/libco.c"
 #undef crash
+#undef thread_local
+#undef LIBCO_C
 #endif
 #include "../core_session.c"
 #ifdef HAVE_LINK

@@ -25,18 +25,6 @@
 
 #include <retro_common_api.h>
 
-#ifdef LIBCO_C
-  #ifdef LIBCO_MP
-    #ifdef _MSC_VER
-      #define thread_local __declspec(thread)
-    #else
-      #define thread_local __thread
-    #endif
-  #else
-    #define thread_local
-  #endif
-#endif
-
 RETRO_BEGIN_DECLS
 
 typedef void* cothread_t;
@@ -96,4 +84,18 @@ void co_switch(cothread_t cothread);
 RETRO_END_DECLS
 
 /* ifndef LIBCO_H */
+#endif
+
+/* Outside LIBCO_H so unity builds that included libco.h earlier still
+ * define thread_local when libco.c re-includes it with LIBCO_C. */
+#if defined(LIBCO_C) && !defined(thread_local)
+  #ifdef LIBCO_MP
+    #ifdef _MSC_VER
+      #define thread_local __declspec(thread)
+    #else
+      #define thread_local __thread
+    #endif
+  #else
+    #define thread_local
+  #endif
 #endif
