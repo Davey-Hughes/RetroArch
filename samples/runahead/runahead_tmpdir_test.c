@@ -5,18 +5,34 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#if !defined(_WIN32) && !defined(ANDROID)
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#if defined(ANDROID) && !defined(_WIN32)
+#include <compat/strl.h>
+#endif
 
 #define RARCH_WARN(...) do { } while (0)
 
 #include "runahead_tmpdir_fragment.c"
+#if defined(ANDROID) && !defined(_WIN32)
+static const char *stub_app_cores_dir;
+
+static const char *android_app_cores_dir(void)
+{
+   return stub_app_cores_dir;
+}
+
+#include "runahead_tmpdir_alloc_fragment.c"
+#endif
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("   FAIL "); \
    printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+#if !defined(_WIN32) && !defined(ANDROID)
 static char base[64];
 static char path[128];
 
@@ -37,11 +53,71 @@ static void make_dir(const char *name, mode_t mode)
    mkdir(at(name), 0700);
    chmod(at(name), mode);
 }
+#endif
 
 int main(void)
 {
-   char target[128];
+#if defined(ANDROID) && !defined(_WIN32)
+   {
+      const char *app_cores = "/data/user/0/com.retroarch.aarch64/cores";
+      const char *sdcard    = "/sdcard/RetroArch/cores";
+      char *got;
 
+      CHECK(runahead_tmp_dir_private(app_cores),
+            "Android app cores dir refused");
+
+      stub_app_cores_dir = app_cores;
+      got = get_tmpdir_alloc(sdcard);
+      CHECK(got != NULL && strcmp(got, app_cores) == 0,
+            "Android prefers app cores dir over override_dir (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+      printf("   ok   Android prefers app cores dir over override_dir\n");
+
+      stub_app_cores_dir = app_cores;
+      got = get_tmpdir_alloc("");
+      CHECK(got != NULL && strcmp(got, app_cores) == 0,
+            "Android prefers app cores dir over empty override_dir (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+      printf("   ok   Android prefers app cores dir over empty override_dir\n");
+
+      stub_app_cores_dir = NULL;
+      got = get_tmpdir_alloc(app_cores);
+      CHECK(got != NULL && strcmp(got, app_cores) == 0,
+            "Android falls back to override_dir when app cores dir is NULL (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+
+      stub_app_cores_dir = "";
+      got = get_tmpdir_alloc(app_cores);
+      CHECK(got != NULL && strcmp(got, app_cores) == 0,
+            "Android falls back to override_dir when app cores dir is empty (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+      printf("   ok   Android falls back to override_dir when app cores dir is NULL or empty\n");
+
+      stub_app_cores_dir = NULL;
+      got = get_tmpdir_alloc("");
+      CHECK(got == NULL,
+            "Android returns NULL when app cores dir is NULL and override_dir is empty (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+      printf("   ok   Android returns NULL when app cores dir is NULL and override_dir is empty\n");
+
+      stub_app_cores_dir = NULL;
+      got = get_tmpdir_alloc(NULL);
+      CHECK(got != NULL && got[0] == '\0',
+            "Android returns empty allocated string when both dirs are NULL (got \"%s\")",
+            got ? got : "(null)");
+      free(got);
+      printf("   ok   Android returns empty string when both dirs are NULL\n");
+   }
+#elif defined(_WIN32)
+   CHECK(runahead_tmp_dir_private("C:\\Temp"),
+         "Windows temp dir refused");
+   printf("   ok   Windows takes its temp dir as is\n");
+#else
    strcpy(base, "/tmp/ra_tmpdir_XXXXXX");
    if (!mkdtemp(base))
       return 2;
@@ -52,6 +128,8 @@ int main(void)
    CHECK(mode_of(at("world")) == 0777, "a single-user temp dir's mode changed");
    printf("   ok   a single-user console takes its temp dir as is\n");
 #else
+   {
+      char target[128];
 
    make_dir("own", 0700);
    CHECK(runahead_tmp_dir_private(at("own")), "a 0700 directory of ours refused");
@@ -94,6 +172,7 @@ int main(void)
    }
    else
       printf("   skip another owner and another group need root to set up\n");
+   }
 #endif
 
    {
@@ -101,6 +180,7 @@ int main(void)
       snprintf(cmd, sizeof(cmd), "rm -rf %s", base);
       if (system(cmd) != 0) { }
    }
+#endif
    if (failures)
    {
       printf("FAIL runahead_tmpdir_test: %u failure(s)\n", failures);
