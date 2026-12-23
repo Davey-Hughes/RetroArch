@@ -555,15 +555,17 @@ static size_t save_file_slots_num         = 0;
 /* While a save of the files writes: the recovery files it named, not
  * shown again by that save, and the first file whose recovery it
  * names, told once it ends, for the files after it in that folder
- * too. */
+ * too: [1] of those Save Backups does not list. */
 static unsigned save_files_rec_depth;
 static bool save_items_rec_once;
 static struct string_list *save_items_rec_shown;
-static char *save_files_rec_path;
-static char *save_files_rec_dir;
-static bool save_files_rec_more;
-static bool save_files_rec_unlisted;
-static bool save_files_rec_log;
+static struct
+{
+   char *path;
+   char *dir;
+   bool more;
+   bool log;
+} save_files_rec[2];
 
 /* Kept for each item of the current set, indexed like its items, from
  * its registration to event_save_items_deinit(). Main thread. */
@@ -2062,33 +2064,32 @@ static void save_files_rec_begin(void)
 
 static void save_files_rec_end(void)
 {
+   unsigned i;
    if (!save_files_rec_depth || --save_files_rec_depth)
       return;
-   if (save_files_rec_path)
+   for (i = 0; i < 2; i++)
    {
-      enum msg_hash_enums msg = save_files_rec_more
+      enum msg_hash_enums msg = save_files_rec[i].more
          ? MSG_SAVES_WRITE_RECOVERED : MSG_SAVE_WRITE_RECOVERED;
-      if (save_files_rec_unlisted)
-         msg = save_files_rec_more
+      if (i)
+         msg = save_files_rec[i].more
             ? MSG_SAVES_WRITE_RECOVERED_IN : MSG_STATE_WRITE_RECOVERED;
-      save_file_notice_in(msg, save_files_rec_path, save_files_rec_dir,
-            save_files_rec_log);
+      if (save_files_rec[i].path)
+         save_file_notice_in(msg, save_files_rec[i].path,
+               save_files_rec[i].dir, save_files_rec[i].log);
+      free(save_files_rec[i].path);
+      free(save_files_rec[i].dir);
    }
-   free(save_files_rec_path);
-   free(save_files_rec_dir);
-   save_files_rec_path     = NULL;
-   save_files_rec_dir      = NULL;
-   save_files_rec_more     = false;
-   save_files_rec_unlisted = false;
-   save_files_rec_log      = false;
-   save_items_rec_once     = false;
+   memset(save_files_rec, 0, sizeof(save_files_rec));
+   save_items_rec_once  = false;
    string_list_free(save_items_rec_shown);
    save_items_rec_shown = NULL;
 }
 
 /* MSG_SAVE_WRITE_RECOVERED for @path, its recovery at @place: in a save
- * of the files, one notice for the files it names in one folder. It
- * names the folder when Save Backups does not list one (@unlisted). */
+ * of the files, one notice for the files it names in one folder, and
+ * one that names the folder for those Save Backups does not list
+ * (@unlisted) */
 static void save_file_rec_notice(const char *path, int place,
       bool unlisted, bool log)
 {
@@ -2097,23 +2098,21 @@ static void save_file_rec_notice(const char *path, int place,
    if (dir)
    {
       const char *in = save_file_place_dir(dir, path, place, false);
-      if (!save_files_rec_path)
+      if (!save_files_rec[unlisted].path)
       {
          if (in != dir)
             strlcpy(dir, in, PATH_MAX_LENGTH);
-         if ((save_files_rec_path = strdup(path)))
+         if ((save_files_rec[unlisted].path = strdup(path)))
          {
-            save_files_rec_dir      = dir;
-            save_files_rec_unlisted = unlisted;
-            save_files_rec_log      = log;
+            save_files_rec[unlisted].dir = dir;
+            save_files_rec[unlisted].log = log;
             return;
          }
       }
-      else if (     string_is_equal(in, save_files_rec_dir)
-               && !string_is_equal(path, save_files_rec_path))
+      else if (     string_is_equal(in, save_files_rec[unlisted].dir)
+               && !string_is_equal(path, save_files_rec[unlisted].path))
       {
-         save_files_rec_more     = true;
-         save_files_rec_unlisted = save_files_rec_unlisted || unlisted;
+         save_files_rec[unlisted].more = true;
          free(dir);
          return;
       }
