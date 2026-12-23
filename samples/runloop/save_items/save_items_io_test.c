@@ -12082,6 +12082,31 @@ static void test_consoles_held_start(void)
    event_load_save_files(false);
    CHECK(save_item_files[1].loaded,
          "held_start: a console without items not loaded");
+
+   /* Its .srm (pass 0), or its core's own file there (1), whose temp is
+    * the core's */
+   strlcpy(tmp, b_sav, sizeof(tmp));
+   strlcat(tmp, ".tmp", sizeof(tmp));
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[1];
+      start();
+      save_session_start = now;
+      put(b_sav, "file", 4);
+      put(tmp, "temp", 4);
+      CHECK(path_set_mtime(tmp, now - 60), "held_start: cannot age a temp");
+      event_load_save_files(false);
+      slot_console_one(b_sav, 4);
+      items[0]               = core_item("b", b_sav);
+      items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+      save_items_loading(1);
+      register_console_one(items, pass);
+      event_load_save_files_console(1, false);
+      CHECK(exists(tmp) == (pass != 0), pass
+            ? "held_start: the core's own temp swept"
+            : "held_start: the .srm's temp left");
+   }
+   save_session_start = was;
    relaunch();
 }
 

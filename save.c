@@ -6415,12 +6415,6 @@ static bool content_load_items(unsigned console,
       return false;
    /* The list may be made after the registration */
    save_item_slots_link(set);
-   /* The .srm or .rtc may be a core item's file, its temps the core's */
-   for (i = 0; task_save_files && i < task_save_files->size; i++)
-      if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
-               == console
-            && !save_items_core_written_live(task_save_files->elems[i].data))
-         save_file_sweep(task_save_files->elems[i].data);
    for (i = 0; set && i < set->num_items; i++)
       if (save_items_frontend_owned(&set->items[i]))
          save_file_sweep(set->items[i].path);
@@ -10913,6 +10907,10 @@ bool event_load_save_files(bool is_sram_load_disabled)
       for (i = 0; set && i < set->num_items; i++)
          if (save_items_frontend_owned(&set->items[i]))
             save_file_record_init(save_file_at(set->items[i].path));
+      /* The .srm or .rtc may be a core item's file, its temps the core's */
+      for (i = 0; task_save_files && i < task_save_files->size; i++)
+         if (!save_items_core_written_live(task_save_files->elems[i].data))
+            save_file_sweep(task_save_files->elems[i].data);
    }
 
    /* Also a later console's whose own load found the saves held. One
@@ -11197,9 +11195,14 @@ bool event_load_save_files_console(unsigned console,
 
    ret = console < SAVE_ITEMS_MAX_CONSOLES
       && content_load_items(console, is_sram_load_disabled);
+   /* Its content's load: nothing has read or written its files yet */
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)
+      {
+         if (!save_items_core_written_live(task_save_files->elems[i].data))
+            save_file_sweep(task_save_files->elems[i].data);
          ret |= content_load_slot(i, is_sram_load_disabled);
+      }
 
    return ret;
 }
