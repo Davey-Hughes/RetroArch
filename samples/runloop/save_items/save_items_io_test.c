@@ -348,6 +348,8 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 static int notice_ids[MAX_NOTICES];
 static unsigned notice_num;
 static char notice_last[256];
+/* What a queue without widgets has left to show */
+static unsigned notice_queued;
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -356,10 +358,10 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    (void)len;
    (void)prio;
    (void)duration;
-   (void)flush;
    (void)title;
    (void)icon;
    (void)category;
+   notice_queued = flush ? 1 : notice_queued + 1;
    if (notice_num < MAX_NOTICES)
       notice_ids[notice_num++] = atoi(msg + 3);
    strlcpy(notice_last, msg, sizeof(notice_last));
@@ -1011,6 +1013,7 @@ static void relaunch(void)
    event_reregistered  = 0;
    snapshot_calls      = 0;
    notice_num     = 0;
+   notice_queued  = 0;
    retro_atomic_store_release_int(&log_num, 0);
    loaded_calls   = 0;
    loaded_saw_file = false;
@@ -13200,6 +13203,38 @@ static void test_core_took_notice(void)
             ? "core_took_notice: console 1's file listed in Save Backups"
             : "core_took_notice: a file console 1 left listed there");
       runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* A close that puts a file of each console in a recovery file: a message
+ * queue without widgets has both messages to show, and nothing older */
+static void test_consoles_recovery_queue(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      load_consoles();
+      event_seed_recovered_save_files();
+      card[0]       = 8;
+      if (!pass)
+         wram[0]    = 7;
+      notice_queued = 1;
+      block_write(a_sav, true);
+      block_write(card2_path, true);
+      save_files_rec_begin();
+      close_console(1, true);
+      close_console(0, true);
+      save_files_rec_end();
+      block_write(a_sav, false);
+      block_write(card2_path, false);
+      CHECK(     notices(MSG_SAVE_WRITE_RECOVERED) == (pass ? 0u : 1u)
+              && notices(MSG_STATE_WRITE_RECOVERED) == 1,
+            "consoles_recovery_queue: not told of each");
+      CHECK(notice_queued == (pass ? 1u : 2u), pass
+            ? "consoles_recovery_queue: an older message left"
+            : "consoles_recovery_queue: console 0's taken off the queue");
    }
    relaunch();
 }
@@ -37520,6 +37555,7 @@ int main(void)
    test_read_only_mid_save();
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
+   test_consoles_recovery_queue();
    test_consoles_after_saves_off();
    test_consoles_compression();
 #endif

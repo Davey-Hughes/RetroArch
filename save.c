@@ -1978,9 +1978,10 @@ static bool save_file_not_listed(const char *path)
 
 /* On screen with the file's name, and @dir for a second %s; with
  * @log, also in the log with its path, and @dir when the text names
- * Save Backups instead (never from autosave_check()). */
+ * Save Backups instead (never from autosave_check()). Without @flush it
+ * waits behind the messages still to show, whatever the queue. */
 static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
-      const char *dir, bool log)
+      const char *dir, bool log, bool flush)
 {
    char s[256];
    unsigned waiting = runloop_state_get_ptr()->notices.count;
@@ -1996,7 +1997,8 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
     * save's. The flush over an empty queue is for the Qt companion,
     * whose status bar drops a message without one. */
    runloop_msg_queue_push(s, (size_t)_len, lost ? 2 : 1, 180,
-         !waiting || (lost && waiting == RUNLOOP_NOTICE_CAPACITY), NULL,
+         flush && (!waiting
+            || (lost && waiting == RUNLOOP_NOTICE_CAPACITY)), NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
    if (log && *dir && !dir_shown)
       RARCH_WARN("[SRAM] %s (\"%s\" -> \"%s\")\n", s, path, dir);
@@ -2016,7 +2018,7 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
 static void save_file_notice(enum msg_hash_enums msg, const char *path,
       bool log)
 {
-   save_file_notice_in(msg, path, "", log);
+   save_file_notice_in(msg, path, "", log, true);
 }
 
 /* The folder at @place (enum save_backups_place) @path's file is in,
@@ -2049,12 +2051,12 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    }
    if (!log && !save_file_notice_shows_dir(msg))
    {
-      save_file_notice_in(msg, path, "", false);
+      save_file_notice_in(msg, path, "", false, true);
       return;
    }
    dir = (char*)malloc(PATH_MAX_LENGTH);
    save_file_notice_in(msg, path,
-         save_file_place_dir(dir, path, place, own), log);
+         save_file_place_dir(dir, path, place, own), log, true);
    free(dir);
 }
 
@@ -2077,6 +2079,7 @@ void save_files_rec_begin(void)
 void save_files_rec_end(void)
 {
    unsigned i;
+   bool flush = true;
    if (!save_files_rec_depth || --save_files_rec_depth)
       return;
    for (i = 0; i < 2; i++)
@@ -2087,8 +2090,11 @@ void save_files_rec_end(void)
          msg = save_files_rec[i].more
             ? MSG_SAVES_WRITE_RECOVERED_IN : MSG_STATE_WRITE_RECOVERED;
       if (save_files_rec[i].path)
+      {
          save_file_notice_in(msg, save_files_rec[i].path,
-               save_files_rec[i].dir, save_files_rec[i].log);
+               save_files_rec[i].dir, save_files_rec[i].log, flush);
+         flush = false;
+      }
       free(save_files_rec[i].path);
       free(save_files_rec[i].dir);
    }
