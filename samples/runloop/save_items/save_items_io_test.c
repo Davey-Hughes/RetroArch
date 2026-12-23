@@ -10942,6 +10942,95 @@ static void test_live_off_thread(void)
    relaunch();
 }
 
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+/* A console whose files cannot be compared with an earlier one's keeps
+ * none. */
+static void test_decide_no_memory(void)
+{
+   struct save_items_paths paths;
+   struct retro_save_item items[1];
+
+   start();
+   memset(&paths, 0, sizeof(paths));
+   paths.savefile_dir = BLK;
+   set_savefile_dir   = DIR_S;
+   items[0]           = buffer_item("a", "a.sav");
+   items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
+   register_items(items, 1);
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_PRIMARY, "decide_no_memory: apart");
+   fail_malloc_size   = 4 * PATH_MAX_LENGTH;
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_READ_ONLY, "decide_no_memory: not compared");
+   fail_malloc_size   = 0;
+   save_items_clear(1);
+   relaunch();
+}
+
+static retro_atomic_int_t live_misses = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+/* Cloud sync's thread: console 0's file is live at every look, and
+ * read-only console 2's at none. */
+static void live_consoles_reader(void *data)
+{
+   (void)data;
+   while (!retro_atomic_load_acquire_int(&live_reader_stop))
+      if (     !save_items_path_is_live(a_sav)
+            || save_items_path_is_live(b_sav))
+         retro_atomic_store_release_int(&live_misses, 1);
+}
+
+/* The other consoles of a session register and unload while cloud sync
+ * asks for console 0's file on its own thread. */
+static void test_live_consoles_off_thread(void)
+{
+   unsigned k, n;
+   sthread_t *t;
+   struct retro_save_item items[3];
+
+   start();
+   items[0] = buffer_item("a", a_sav);
+   items[1] = buffer_item("b", card2_path);
+   items[2] = buffer_item("c", b_sav);
+   register_items(items, 1);
+   retro_atomic_store_release_int(&live_reader_stop, 0);
+   retro_atomic_store_release_int(&live_misses, 0);
+   t = sthread_create(live_consoles_reader, NULL);
+   CHECK(t != NULL, "live_consoles: no thread");
+   for (n = 0; t && n < 1000; n++)
+      for (k = 1; k < 3; k++)
+      {
+         struct save_items_paths paths;
+         struct retro_save_interface iface;
+         struct retro_save_frontend_interface fi;
+         memset(&paths, 0, sizeof(paths));
+         memset(&iface, 0, sizeof(iface));
+         memset(&fi, 0, sizeof(fi));
+         iface.interface_version = 1;
+         iface.num_items         = 1;
+         iface.item_size         = sizeof(struct retro_save_item);
+         iface.items             = &items[k];
+         fi.interface_version    = 1;
+         save_items_loading(k);
+         CHECK(save_items_get_frontend_interface(k, &fi, k == 2
+                  ? RETRO_SAVE_INSTANCE_READ_ONLY
+                  : RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF),
+               "live_consoles: the frontend interface");
+         CHECK(save_items_register(k, &iface, &paths),
+               "live_consoles: registration refused");
+         CHECK(save_items_path_is_live(items[k].path) == (k == 1),
+               "live_consoles: the file of a console that registered");
+         save_items_clear(k);
+      }
+   retro_atomic_store_release_int(&live_reader_stop, 1);
+   if (t)
+      sthread_join(t);
+   CHECK(!retro_atomic_load_acquire_int(&live_misses),
+         "live_consoles: another console changed the answer");
+   relaunch();
+}
+#endif
+
 static unsigned take_back_at;
 
 /* At a reader's take_back_at-th count, the item comes back and is
@@ -34448,6 +34537,10 @@ int main(void)
    test_ownership_patterns();
 #ifdef HAVE_THREADS
    test_live_off_thread();
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   test_decide_no_memory();
+   test_live_consoles_off_thread();
+#endif
 #endif
    test_live_while_leaving();
    test_ownership();

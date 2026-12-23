@@ -140,7 +140,7 @@ typedef struct save_items_dirs
 
 typedef struct save_items_state
 {
-   /* RETRO_SAVE_FEATURE_* the primary instance negotiated. */
+   /* RETRO_SAVE_FEATURE_* the core negotiated. */
    uint64_t features;
    save_items_set_t *current;
    /* What the last registration replaced, or ended when refused, kept
@@ -169,10 +169,19 @@ typedef struct save_items_state
    bool dropped;
    /* A refusal was shown since the content loaded. */
    bool refusal_shown;
-   /* The mode the primary got at that GET, or in the last
+   /* The mode the core got at its GET, or in the last
     * COMPRESSION_CHANGED told; read while asked. */
    unsigned compression;
-   /* The core called GET_SAVE_FRONTEND_INTERFACE as the primary. */
+   /* enum retro_save_instance: PRIMARY or READ_ONLY, as the first GET
+    * or SET of the content load fixed it, once instance_set. */
+   unsigned instance;
+   bool instance_set;
+   /* Told once per content load: that the console is read-only, and that
+    * an item was left out for another console's file. */
+   bool read_only_notified;
+   bool shared_conflict_notified;
+   /* The core called GET_SAVE_FRONTEND_INTERFACE, other than as the
+    * secondary. */
    bool asked;
    /* A SET without that GET, or off the core's thread, was logged. */
    bool unasked_told;
@@ -242,9 +251,26 @@ save_items_state_t *save_items_state_get(unsigned console);
 /* Console 0's. */
 save_items_state_t *save_items_state_get_ptr(void);
 
+/* The instance (enum retro_save_instance) to answer @console's
+ * GET_SAVE_FRONTEND_INTERFACE with: the one it has, else READ_ONLY,
+ * the reason logged, when it may write a file of a lower primary
+ * console's items. Otherwise PRIMARY, as console 0 always is. */
+unsigned save_items_decide_instance(unsigned console,
+      const struct save_items_paths *paths);
+
+/* From its first GET_SAVE_FRONTEND_INTERFACE until
+ * save_items_clear(). */
+bool save_items_is_read_only(unsigned console);
+
+/* True once per content load, for a read-only console: the caller tells
+ * the user. */
+bool save_items_take_read_only_notice(unsigned console);
+
 /* RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE for one instance
  * (enum retro_save_instance); @compression, the user's
- * (enum retro_save_compression). */
+ * (enum retro_save_compression). The first call with @fi, or
+ * save_items_register() before it, fixes PRIMARY or READ_ONLY until
+ * save_items_clear(); SECONDARY changes nothing. */
 bool save_items_get_frontend_interface(unsigned console,
       struct retro_save_frontend_interface *fi, unsigned instance,
       unsigned compression);
@@ -319,7 +345,8 @@ bool save_items_can_register(unsigned console);
  * save_items_loading(). */
 void save_items_unloading(unsigned console);
 
-/* A core is set up for content: its SET registers again. */
+/* A core is set up for content: its first GET or SET fixes its instance
+ * anew, and its SET registers again. */
 void save_items_loading(unsigned console);
 
 /* Ends the set; no SET changes anything until save_items_loading(). */
@@ -341,9 +368,9 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i);
 bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
 
 /* Reports @event, an enum retro_save_frontend_event, with @value to the
- * primary instance's core; on the main thread between retro_run()
- * calls. Raised inside a call save_items_state::callback names, it
- * waits for save_items_ran(). */
+ * primary instance's core, unless the console is read-only; on the main
+ * thread between retro_run() calls. Raised inside a call
+ * save_items_state::callback names, it waits for save_items_ran(). */
 void save_items_frontend_event(unsigned console, unsigned event,
       uint64_t value);
 
@@ -387,8 +414,8 @@ size_t save_items_grow_from_tail(unsigned console, unsigned i, size_t from);
 
 /* Whether @path is the file of a registered item: a frontend-owned
  * file, a core file, or a core folder or a file in it that its
- * patterns select. Any thread: console 0's registry as of its last
- * change. */
+ * patterns select. Any thread: the registries as of their last change,
+ * a read-only console's left out, as it writes no file. */
 bool save_items_path_is_live(const char *path);
 
 /* As save_items_path_is_live(), for the files the core writes itself:
