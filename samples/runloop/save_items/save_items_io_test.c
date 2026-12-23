@@ -11544,6 +11544,45 @@ static void test_core_took_no_move(void)
    relaunch();
 }
 
+/* An image the game never changed, with no file or the file it was
+ * loaded from: nothing is lost when another console's core takes the
+ * file while the saves are held. */
+static void test_console_core_takes_untouched(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char saved[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+      fill_bytes(saved, sizeof(saved), 0x60);
+      if (pass)
+         put(card2_path, saved, sizeof(saved));
+      items[0]                  = card_item("b", card2_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_save_items_fill(false);
+      register_items(NULL, 0);
+      CHECK(save_item_num_orphans == 1, "core_takes_untouched: no image");
+      runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      items[0]                  = core_item("b", card2_path);
+      load_console_one(items, 1);
+      runloop_st.save_load_hold = 0;
+      put(card2_path, core, sizeof(core));
+      notice_num                = 0;
+      save_files();
+      CHECK(!save_item_num_orphans && !notice_num
+            && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0), pass
+            ? "core_takes_untouched: the loaded image kept, or a notice"
+            : "core_takes_untouched: an image of no file kept, or a notice");
+      runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -35675,6 +35714,7 @@ int main(void)
    test_core_takes_after_two();
    test_core_takes_after_type();
    test_core_took_no_move();
+   test_console_core_takes_untouched();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
