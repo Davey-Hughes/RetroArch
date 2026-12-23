@@ -304,6 +304,7 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
             && runloop_st->consoles[j].core.retro_run == core->retro_run)
          return false;
 
+   save_items_loading(k);
    core->retro_set_environment(core_session_environment[k]);
    core_session_console_enter(k);
    core->retro_init();
@@ -427,7 +428,8 @@ static void core_session_show(void)
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 }
 
-/* As runahead_secondary_core_destroy, for console k */
+/* As runahead_secondary_core_destroy, for console k, its saves as
+ * core_unload_game() ends console 0's */
 static void core_session_console_unload(runloop_state_t *runloop_st,
       unsigned k)
 {
@@ -444,11 +446,25 @@ static void core_session_console_unload(runloop_state_t *runloop_st,
    core_session_console_leave(k);
    if (core->flags & RETRO_CORE_FLAG_GAME_LOADED)
    {
+      bool use_sram  = (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM) != 0;
+      bool saves_off = runloop_save_files_off();
+      event_save_items_unloading_console(k, use_sram, saves_off);
       core_session_console_enter(k);
       core->retro_unload_game();
       core_session_console_gone(k);
       core_session_console_leave(k);
+      event_save_items_final_console(k, use_sram,
+#if defined(HAVE_COMPRESSION)
+            config_get_ptr()->uints.save_file_compression,
+#else
+            false,
+#endif
+            saves_off);
    }
+   /* Before retro_deinit(), as console 0's: a SET there changes nothing.
+    * Also after a load that failed, which may have registered items. */
+   event_save_items_deinit_console(k);
+   save_items_clear(k);
    if (core->flags & RETRO_CORE_FLAG_INITED)
    {
       core_session_console_enter(k);

@@ -6853,10 +6853,13 @@ void runloop_event_deinit_core(void)
    else
       input_remapping_restore_global_config(true, false);
 
+   /* One recovery notice for every console's last write */
+   save_files_rec_begin();
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    core_session_unload();
 #endif
    core_unload_game();
+   save_files_rec_end();
 
    /* Reset core sensor tracking — the core is going away */
    {

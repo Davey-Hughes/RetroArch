@@ -784,6 +784,11 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
 void event_save_items_final_console(unsigned console, bool is_sram_used,
       unsigned compression, bool saves_off);
 
+/* Between the two, one notice for the recovery files of every save, a
+ * session's closes together. They nest. */
+void save_files_rec_begin(void);
+void save_files_rec_end(void);
+
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);
 void event_save_items_deinit_console(unsigned console);

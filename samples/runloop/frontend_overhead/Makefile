@@ -35,7 +35,9 @@ all:
 # console 2's SHUTDOWN, savedir on a.bin b.bin where console 2's save
 # folder cannot be made, saveclash on a.bin "a (P3).bin" a.bin, where
 # console 3's suffixed save name is console 2's, held on a.bin b.bin with
-# the saves held as the consoles come up.
+# the saves held as the consoles come up, items and itemstold on a.bin
+# b.bin c.bin and itemsfail and itemslate on a.bin b.bin fail.bin, with
+# save items registered past the session's refusal.
 # The session runs' lanes check for leaks after a close, not at exit.
 # Then the link runs, the link test core for each case of
 # lane_link_cases (both, probe, unlisted, stagger and order: the harness
@@ -64,7 +66,7 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@for session in run fail early gpu guard nosave gone shutdown savedir saveclash held; do \
+	@for session in run fail early gpu guard nosave gone shutdown savedir saveclash held items itemstold itemsfail itemslate; do \
 	   HARNESS_SESSION=$$session \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \

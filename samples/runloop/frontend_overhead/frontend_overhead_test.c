@@ -93,6 +93,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <boolean.h>
+#include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <time/rtime.h>
 #include <rthreads/rthreads.h>
@@ -278,6 +279,27 @@ void __wrap_rcheevos_idle(void)
    __real_rcheevos_idle();
 }
 #endif
+
+/* The recovery messages asked for, those that name Save Backups and those
+ * that name a folder: the queue keeps only the last. --wrap, as above. */
+static retro_atomic_int_t recovery_told[2] = {
+   RETRO_ATOMIC_INT_INITIALIZER(0), RETRO_ATOMIC_INT_INITIALIZER(0) };
+void __real_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category);
+void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category);
+void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
+      unsigned prio, unsigned duration, bool flush, char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   if (strstr(msg, "your progress is in"))
+      retro_atomic_fetch_add_int(
+            &recovery_told[strstr(msg, "in Save Backups") ? 0 : 1], 1);
+   __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
+         icon, category);
+}
 
 /* Heap counting by glibc interposition, as the threaded-video harness
  * does it; only where that works and no allocator sanitizer is in the
@@ -16320,6 +16342,422 @@ static void lane_session_gone(void)
 #endif
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+/* What a console's registry of save items held as its core was called */
+struct session_save_look
+{
+   unsigned console;
+   enum harness_core_entry at;
+   bool in_use;
+   bool unloading;
+   bool read_only;
+   bool registered;
+   bool unloaded;    /* its .unl is in its file */
+};
+static struct session_save_look session_save_looks[16];
+static unsigned session_save_looks_num;
+/* 1 << console: its SET was taken as its game loaded; it made one from
+ * its deinit */
+static unsigned session_save_sets;
+static unsigned session_save_end_sets;
+/* The save RAM of consoles 0 and 1, changed as console 2's game unloads:
+ * the close has saved the files by then */
+static retro_ctx_memory_info_t session_save_mem[2];
+/* From then on no save file can be written */
+static bool session_save_blocks;
+
+static const char session_save_roms[RUNLOOP_CONSOLES + 1] = "abc";
+
+/* A folder with a file in it takes the place of @rom's save */
+static void session_save_block(char rom, const char *ext)
+{
+   char path[600];
+   char was[600];
+   snprintf(path, sizeof(path), "%s/saves/%c.%s", harness_dir_g, rom, ext);
+   snprintf(was, sizeof(was), "%s/%c.%s.was", harness_dir_g, rom, ext);
+   rename(path, was);
+   path_mkdir(path);
+   strlcat(path, "/keep", sizeof(path));
+   filestream_write_file(path, "keep", 4);
+}
+
+static bool session_save_unloaded(char rom)
+{
+   char name[8];
+   uint8_t got[9];
+   uint8_t want[8];
+   snprintf(name, sizeof(name), "%c.unl", rom);
+   memset(want, rom, sizeof(want));
+   return lane_session_read_save(name, got, sizeof(got)) == sizeof(want)
+      && !memcmp(got, want, sizeof(want));
+}
+
+/* HARNESS_CORE_SAVE_HOOK: answers each console as the environment answers
+ * a normal launch's, since a session's refuses the two calls, and notes
+ * what the registry held at the other entries */
+static bool session_save_hook(void (*run)(void),
+      enum harness_core_entry at, unsigned cmd, void *data)
+{
+   unsigned i;
+   struct save_items_paths paths;
+   const save_items_state_t *st;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned k                  = RUNLOOP_CONSOLES - 1;
+
+   while (k && runloop_st->consoles[k].core.retro_run != run)
+      k--;
+   st = save_items_state_get(k);
+   if (cmd == RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE)
+      return save_items_get_frontend_interface(k,
+            (struct retro_save_frontend_interface*)data,
+            RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF);
+   if (cmd == RETRO_ENVIRONMENT_SET_SAVE_INTERFACE)
+   {
+      if (at == HARNESS_ENTRY_deinit)
+         session_save_end_sets |= 1u << k;
+      if (st->unloading)
+         return true;
+      memset(&paths, 0, sizeof(paths));
+      paths.core         = "harness";
+      paths.savefile     = k ? runloop_st->consoles[k].savefile
+         : runloop_st->name.savefile;
+      paths.savefile_dir = k ? runloop_st->consoles[k].savefile_dir
+         : runloop_st->savefile_dir;
+      if (!save_items_register(k, (const struct retro_save_interface*)data,
+               &paths))
+         return false;
+      event_save_items_registered_console(k);
+      save_items_drop_previous(k);
+      if (at == HARNESS_ENTRY_load_game)
+         session_save_sets |= 1u << k;
+      return true;
+   }
+
+   if (at == HARNESS_ENTRY_unload_game && k == 2)
+   {
+      for (i = 0; i < 2; i++)
+         if (session_save_mem[i].data)
+            memset(session_save_mem[i].data, 0xA0 + i,
+                  session_save_mem[i].size);
+      for (i = 0; session_save_blocks && i < 3; i++)
+      {
+         session_save_block(session_save_roms[i], "srm");
+         session_save_block(session_save_roms[i], "unl");
+      }
+   }
+   if (session_save_looks_num < ARRAY_SIZE(session_save_looks))
+   {
+      struct session_save_look *look =
+         &session_save_looks[session_save_looks_num];
+      look->console    = k;
+      look->at         = at;
+      look->in_use     = st->in_use;
+      look->unloading  = st->unloading;
+      look->read_only  = save_items_is_read_only(k);
+      look->registered = st->current != NULL;
+      look->unloaded   = session_save_unloaded(session_save_roms[k]);
+   }
+   session_save_looks_num++;
+   return true;
+}
+
+/* The files below @dir, and the sum of a checksum of each one's path and
+ * bytes */
+static unsigned session_saves_tree(const char *dir, uint32_t *sum)
+{
+   struct dirent *ent;
+   unsigned n = 0;
+   DIR *d     = opendir(dir);
+   while (d && (ent = readdir(d)))
+   {
+      char path[700];
+      void *data  = NULL;
+      int64_t len = 0;
+      if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+         continue;
+      snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+      if (path_is_directory(path))
+      {
+         n += session_saves_tree(path, sum);
+         continue;
+      }
+      filestream_read_file(path, &data, &len);
+      *sum += encoding_crc32(encoding_crc32(0, (const uint8_t*)path,
+               strlen(path)), (const uint8_t*)data, (size_t)len);
+      free(data);
+      n++;
+   }
+   if (d)
+      closedir(d);
+   return n;
+}
+
+/* The entries looked at are @want's, each a console and then s for
+ * set_environment, u for unload_game or d for deinit; and the console's
+ * registry was as it must be there */
+static void lane_session_items_looks(const char *want)
+{
+   char got[2 * ARRAY_SIZE(session_save_looks) + 1];
+   unsigned i;
+   bool begun   = true;
+   bool ended   = true;
+   bool cleared = true;
+   for (i = 0; i < session_save_looks_num
+         && i < ARRAY_SIZE(session_save_looks); i++)
+   {
+      const struct session_save_look *look = &session_save_looks[i];
+      got[2 * i] = (char)('0' + look->console);
+      if (look->at == HARNESS_ENTRY_set_environment)
+      {
+         got[2 * i + 1] = 's';
+         if (     !look->in_use || look->unloading || look->read_only
+               || look->registered)
+            begun = false;
+      }
+      else if (look->at == HARNESS_ENTRY_unload_game)
+      {
+         got[2 * i + 1] = 'u';
+         if (!look->unloading || !look->registered)
+            ended = false;
+      }
+      else
+      {
+         got[2 * i + 1] = 'd';
+         if (!look->unloading || look->registered || look->in_use)
+            cleared = false;
+      }
+   }
+   got[2 * i] = '\0';
+   if (strcmp(got, want))
+      fprintf(stderr, "calls: %s, not %s\n", got, want);
+   CHECK(!strcmp(got, want), "session items: the consoles were not called"
+         " in order");
+   CHECK(begun, "session items: a core's first call found its registry not"
+         " its own to register with");
+   CHECK(ended, "session items: a game unloaded with its items not closing");
+   CHECK(cleared, "session items: a core's deinit found its items still"
+         " registered");
+}
+
+/* Nothing of the closed session's items is left on consoles 1 and up, nor
+ * a file held for one that waits */
+static void lane_session_items_gone(void)
+{
+   unsigned k;
+   char path[600];
+   static const char *const names[] = { "a.srm", "b.srm", "c.srm",
+      "fail.srm", "a.unl", "b.unl", "c.unl", "fail.unl" };
+   bool cleared = !save_items_state_get(0)->current;
+   bool loads   = true;
+   bool live    = false;
+
+   for (k = 1; k < RUNLOOP_CONSOLES; k++)
+   {
+      static uint8_t bytes[4];
+      static struct retro_save_segment seg = { bytes, sizeof(bytes) };
+      static struct retro_save_item item;
+      struct retro_save_interface iface;
+      struct save_items_paths paths;
+      const save_items_state_t *st = save_items_state_get(k);
+      if (     st->current || st->previous || st->num_issues || st->in_use
+            || st->num_retired)
+         cleared = false;
+      /* what the next session's console k would find */
+      memset(&item, 0, sizeof(item));
+      memset(&iface, 0, sizeof(iface));
+      memset(&paths, 0, sizeof(paths));
+      snprintf(path, sizeof(path), "%s/next.srm", harness_dir_g);
+      item.id                 = "srm";
+      item.path               = "srm";
+      item.storage            = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+      item.root               = RETRO_SAVE_ROOT_FRONTEND;
+      item.segments           = &seg;
+      item.num_segments       = 1;
+      item.legacy_memory      = RETRO_SAVE_NO_LEGACY_MEMORY;
+      iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+      iface.num_items         = 1;
+      iface.item_size         = sizeof(item);
+      iface.items             = &item;
+      paths.savefile          = path;
+      save_items_loading(k);
+      if (     !save_items_register(k, &iface, &paths)
+            || event_save_items_loaded())
+         loads = false;
+      save_items_clear(k);
+   }
+   for (k = 0; k < ARRAY_SIZE(names); k++)
+   {
+      snprintf(path, sizeof(path), "%s/saves/%s", harness_dir_g, names[k]);
+      if (content_savefile_is_live(path))
+         live = true;
+   }
+   CHECK(cleared, "session items: a console's registry was left behind");
+   CHECK(loads, "session items: the next session's console would not load"
+         " its items");
+   CHECK(!live, "session items: a file is still held for an item");
+}
+
+/* The itemsfail and itemslate runs, --session a.bin b.bin fail.bin:
+ * console 2's core refuses its game after it registered items, or loads it
+ * and the session then fails it. The close leaves nothing of the items and
+ * no file changed, though console 2 wrote its never filled memory as its
+ * game unloaded. */
+static void lane_session_items_failed(bool late)
+{
+   unsigned had     = failures;
+   uint32_t before  = 0;
+   uint32_t after   = 0;
+   unsigned files_before;
+   unsigned files_after;
+   char saves[512];
+
+   snprintf(saves, sizeof(saves), "%s/saves", harness_dir_g);
+   files_before = session_saves_tree(saves, &before);
+   lane_session_close_out();
+   files_after  = session_saves_tree(saves, &after);
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "session items failed: the close leaked");
+#endif
+   CHECK(core_session_pending() == 0 && session_save_sets == 7,
+         "session items failed: console 2 did not fail after its SET");
+   CHECK(files_before == 3 && files_after == files_before
+         && before == after,
+         "session items failed: the close changed a file");
+   lane_session_items_looks(late ? "0s1s2s2u2d1u1d0u0d"
+         : "0s1s2s2d1u1d0u0d");
+   lane_session_items_gone();
+   if (failures == had)
+      printf("[pass] session items: console 2 failed %s its game loaded:"
+            " no file changed, no console's items left\n",
+            late ? "after" : "before");
+}
+#endif
+
+/* The items run, --session a.bin b.bin c.bin, each console's core with its
+ * save RAM and what it writes as it unloads in save items. They load,
+ * autosave and are written at the close, each console's before the next
+ * unloads. The itemstold run: at the close no file can be written. One
+ * message tells of consoles 1 and 2, whose recovery files Save Backups
+ * does not list, beside the one for console 0. */
+static void lane_session_items(bool told)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   (void)told;
+   printf("[skip] session items: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned i;
+   unsigned runs2;
+   int seen[2];
+   uint8_t want[8];
+   uint8_t got[9];
+   const uint8_t *loaded1;
+   const unsigned *runs_at;
+   struct retro_save_frontend_interface fi;
+#ifdef HAVE_THREADS
+   retro_time_t until;
+#endif
+
+   /* as a core that asks once its console has ended */
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   save_items_get_frontend_interface(1, &fi, RETRO_SAVE_INSTANCE_READ_ONLY,
+         RETRO_SAVE_COMPRESSION_OFF);
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up() && session_save_sets == 7,
+         "session items: three consoles with items did not come up");
+   if (!core_session_up())
+      return;
+   run_frames(2);
+   loaded1 = (const uint8_t*)lane_session_sym(1, "harness_sram_loaded");
+   CHECK(   loaded1
+         && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session items: console 1's item was not loaded before its first run");
+   for (i = 0; i < 3; i++)
+      CHECK(save_items_legacy_retired(i, RETRO_MEMORY_SAVE_RAM),
+            "session items: a console's save RAM is not its item's");
+
+#ifdef HAVE_THREADS
+   /* a watchdog: autosave's first write follows the first runs */
+   until = cpu_features_get_time_usec() + 15000000;
+   while (   (     lane_session_seeded("b.srm")
+                || !lane_session_read_save("a.srm", got, sizeof(got))
+                || !lane_session_read_save("c.srm", got, sizeof(got)))
+          && cpu_features_get_time_usec() < until)
+   {
+      runloop_iterate();
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(   !lane_session_seeded("b.srm")
+         && lane_session_read_save("a.srm", got, sizeof(got))
+         && lane_session_read_save("c.srm", got, sizeof(got)),
+         "session items: autosave did not write every console's item");
+#endif
+
+   for (i = 0; i < 2; i++)
+   {
+      session_save_mem[i].id = RUNLOOP_CONSOLE_MEMORY(i,
+            RETRO_MEMORY_SAVE_RAM);
+      core_get_memory(&session_save_mem[i]);
+   }
+   runs_at             = (const unsigned*)lane_session_sym(2, "harness_runs");
+   runs2               = runs_at ? *runs_at : 0;
+   session_save_blocks = told;
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(), "session items: the close leaked");
+#endif
+   for (i = 0; i < 2; i++)
+      seen[i] = retro_atomic_load_acquire_int(&recovery_told[i]);
+
+   if (told)
+   {
+      if (seen[0] != 1 || seen[1] != 1)
+         fprintf(stderr, "messages: %d and %d\n", seen[0], seen[1]);
+      CHECK(seen[0] == 1 && seen[1] == 1, "session items: a message for each"
+            " console's recovery files at the close");
+   }
+   else
+   {
+      CHECK(!seen[0] && !seen[1],
+            "session items: a recovery file at the close");
+      for (i = 0; i < 2; i++)
+      {
+         memset(want, 0xA0 + i, sizeof(want));
+         CHECK(   lane_session_read_save(i ? "b.srm" : "a.srm", got,
+                     sizeof(got)) == sizeof(want)
+               && !memcmp(got, want, sizeof(want)),
+               "session items: what a console held as its game unloaded was"
+               " not written");
+      }
+      CHECK(file_holds("c.srm", 2, runs2),
+            "session items: console 2's item was not written");
+      for (i = 0; i < session_save_looks_num
+            && i < ARRAY_SIZE(session_save_looks); i++)
+         CHECK(session_save_looks[i].unloaded
+               == (session_save_looks[i].at == HARNESS_ENTRY_deinit),
+               "session items: what a game wrote as it unloaded was not in"
+               " its file by its core's deinit");
+   }
+   lane_session_items_looks("0s1s2s2u2d1u1d0u0d");
+   CHECK(session_save_end_sets == 7,
+         "session items: a core's deinit made no SET");
+   lane_session_items_gone();
+   if (failures == had)
+      printf("[pass] session items: %s\n", told
+            ? "one message told of consoles 1 and 2's recovery files"
+            : "each console's items loaded, autosaved and were written"
+              " before the next one unloaded, none left after");
+#endif
+}
+
 /* The gpu run, --session a.bin b.bin from a core that draws with the
  * GPU only, in OpenGL ES 2, which has no blit for the consoles' frames
  * (samples/runloop/session_hw has the ones that do): its game does not load once SET_HW_RENDER is refused, and
@@ -18559,8 +18997,10 @@ int main(int argc, char *argv[])
     * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
     * console 2's save folder cannot be made; saveclash: a.bin
     * "a (P3).bin" a.bin, console 3's suffixed save name taken; held:
-    * a.bin b.bin with the saves held as the consoles come up; link: the
-    * link test core, the case HARNESS_LINK names (lane_link_cases) */
+    * a.bin b.bin with the saves held as the consoles come up; items and
+    * itemstold: a.bin b.bin c.bin with save items; itemsfail and itemslate:
+    * a.bin b.bin fail.bin with them; link: the link test core, the case
+    * HARNESS_LINK names (lane_link_cases) */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -18581,6 +19021,14 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "gone");
    bool        session_held  = session_mode
          && !strcmp(session_env, "held");
+   bool        session_items_told = session_mode
+         && !strcmp(session_env, "itemstold");
+   bool        session_items_late = session_mode
+         && !strcmp(session_env, "itemslate");
+   bool        session_items_fail = session_items_late
+         || (session_mode && !strcmp(session_env, "itemsfail"));
+   bool        session_items = session_items_told || session_items_fail
+         || (session_mode && !strcmp(session_env, "items"));
    bool        session_shutdown = session_mode
          && !strcmp(session_env, "shutdown");
    bool        session_savedir = session_mode
@@ -18617,11 +19065,12 @@ int main(int argc, char *argv[])
             && !session_gpu && !session_guard && !session_nosave
             && !session_gone && !session_shutdown && !session_savedir && !session_saveclash
             && !session_held && !session_npwait && !session_npwait_guard
-            && !session_link)
+            && !session_items && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, gone, shutdown, savedir, saveclash, held, npwait,"
-               " npwait_guard or link\n");
+               " nosave, gone, shutdown, savedir, saveclash, held, items,"
+               " itemstold, itemsfail, itemslate, npwait, npwait_guard or"
+               " link\n");
          return 1;
       }
 #ifndef HARNESS_LINK_RUNS
@@ -18679,8 +19128,19 @@ int main(int argc, char *argv[])
       setenv("HARNESS_CORE_SESSION", "1", 1);
       if (session_fail || session_savedir || session_saveclash)
          setenv("HARNESS_CORE_SRAM", "1", 1);
-      if (session_run)
+      if (session_run || session_items)
          setenv("HARNESS_CORE_SAVE_API", "1", 1);
+      if (session_items)
+      {
+         char hook[32];
+         snprintf(hook, sizeof(hook), "%llu",
+               (unsigned long long)(uintptr_t)session_save_hook);
+         setenv("HARNESS_CORE_SAVE_HOOK", hook, 1);
+         setenv("HARNESS_CORE_UNLOAD_WRITES",
+               session_items_fail ? "f" : "abc", 1);
+      }
+      if (session_items_late)
+         setenv("HARNESS_CORE_FAIL_LATE", "1", 1);
       if (session_gpu)
          setenv("HARNESS_CORE_HW_RENDER", "1", 1);
       if (session_guard)
@@ -18762,7 +19222,8 @@ int main(int argc, char *argv[])
       }
 #endif
       if (     session_fail || session_run || session_nosave || session_gone
-            || session_savedir || session_saveclash || session_held)
+            || session_savedir || session_saveclash || session_held
+            || session_items)
       {
          char saves[512];
          FILE *f;
@@ -18777,6 +19238,16 @@ int main(int argc, char *argv[])
          {
             fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
             fclose(f);
+         }
+         for (r = 0; session_items_fail && r < 2; r++)
+         {
+            snprintf(saves, sizeof(saves), "%s/saves/fail.%s", dir,
+                  r ? "unl" : "srm");
+            if ((f = fopen(saves, "wb")))
+            {
+               fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+               fclose(f);
+            }
          }
       }
    }
@@ -18823,7 +19294,8 @@ int main(int argc, char *argv[])
          fprintf(cfg, "rewind_granularity = \"2\"\n");
       }
       if (     session_fail || session_run || session_nosave || session_gone
-            || session_savedir || session_saveclash || session_held)
+            || session_savedir || session_saveclash || session_held
+            || session_items)
       {
          /* autosave on, its files where the lanes look */
          fprintf(cfg, "autosave_interval = \"1\"\n");
@@ -18968,8 +19440,10 @@ int main(int argc, char *argv[])
       rarch_argv[rarch_argc++] = (char*)"--session";
       rarch_argv[rarch_argc++] = rom_path[0];
       rarch_argv[rarch_argc++] = rom_path[session_saveclash ? 3 : 1];
-      if (session_fail)
+      if (session_fail || session_items_fail)
          rarch_argv[rarch_argc++] = rom_path[3];
+      else if (session_items)
+         rarch_argv[rarch_argc++] = rom_path[2];
       else if (   session_run || session_guard || session_shutdown
                || session_saveclash || session_npwait)
          rarch_argv[rarch_argc++] = rom_path[0];
@@ -19013,6 +19487,12 @@ int main(int argc, char *argv[])
       lane_session_shutdown();
    else if (session_held)
       lane_session_held();
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+   else if (session_items_fail)
+      lane_session_items_failed(session_items_late);
+#endif
+   else if (session_items)
+      lane_session_items(session_items_told);
    else
    {
       run_frames(5);

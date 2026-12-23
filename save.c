@@ -2068,13 +2068,13 @@ static void save_file_other_notice(struct save_file *f, const char *path,
             retro_atomic_load_acquire_int(&f->other_place), true, log);
 }
 
-static void save_files_rec_begin(void)
+void save_files_rec_begin(void)
 {
    save_files_rec_depth++;
    save_items_rec_once = true;
 }
 
-static void save_files_rec_end(void)
+void save_files_rec_end(void)
 {
    unsigned i;
    if (!save_files_rec_depth || --save_files_rec_depth)
