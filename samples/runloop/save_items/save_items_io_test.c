@@ -12048,6 +12048,7 @@ static void test_consoles_held_start(void)
    unsigned pass;
    int64_t now       = (int64_t)time(NULL);
    int64_t was       = save_session_start;
+   struct retro_save_item failed[1];
    char tmp[PATH_MAX_LENGTH];
    strlcpy(tmp, card2_path, sizeof(tmp));
    strlcat(tmp, ".tmp", sizeof(tmp));
@@ -12109,6 +12110,16 @@ static void test_consoles_held_start(void)
    event_load_save_files(false);
    CHECK(save_item_files[1].loaded,
          "held_start: a console without items not loaded");
+
+   /* Its load failed before it had slots: its items stay as they are */
+   start();
+   put(card2_path, legacy_ram1, 4);
+   failed[0] = card_item("b", card2_path);
+   save_items_loading(1);
+   register_console_one(failed, 1);
+   event_load_save_files(false);
+   CHECK(!save_item_files[1].loaded,
+         "held_start: a console whose load failed is loaded");
 
    /* Its .srm (pass 0), or its core's own file there (1), whose temp is
     * the core's */

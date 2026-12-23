@@ -11015,10 +11015,9 @@ bool event_load_save_files(bool is_sram_load_disabled)
    }
 
    /* Also a later console's whose own load found the saves held. One
-    * not up yet, with neither slots nor items, is left for that load. */
+    * without slots is not up yet, and is left for that load. */
    for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
-      if (     (     !k || savefile_count_console(k)
-                  || save_items_state_get(k)->current)
+      if (     (!k || savefile_count_console(k))
             && content_load_items(k, is_sram_load_disabled))
          ret = true;
 
