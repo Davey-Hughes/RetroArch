@@ -2771,6 +2771,53 @@ static void backup_name_room(void)
    CHECK(strlen(path_basename(name)) + 5 + 14 < SAVE_BACKUPS_NAME_MAX);
 }
 
+/* In save folder @dir, the recovery file of a session's second player's
+ * save keeps the player where its game is cut, and neither player's is
+ * found for the other's save. */
+static void player_cut(const char *dir)
+{
+   struct save_backup_name p;
+   char game[160];
+   static char one[PATH_MAX_LENGTH], two[PATH_MAX_LENGTH];
+   static char r1[PATH_MAX_LENGTH], r2[PATH_MAX_LENGTH];
+   static char s[PATH_MAX_LENGTH];
+   const char *name;
+   snprintf(s, sizeof(s), "%s/backups", dir);
+   memset(game, 'P', 150);
+   game[150] = '\0';
+   snprintf(one, sizeof(one), "%s/%s.srm", dir, game);
+   snprintf(two, sizeof(two), "%s/%s (P2).srm", dir, game);
+   cut_game(game, s, "Snes9x", ".srm");
+   save_backups_set_roots(dir, NULL, NULL, NULL, NULL, NULL, "Snes9x");
+   CHECK(save_backups_recover(r2, sizeof(r2), two, "p2", 2, true));
+   CHECK(!save_backups_find_mine(s, sizeof(s), one, INT64_MIN, NULL, NULL));
+   CHECK(save_backups_recover(r1, sizeof(r1), one, "p1", 2, true));
+   name = path_basename(r2);
+   CHECK(save_backups_parse(name, &p) && p.game_len == strlen(game));
+   if (game[p.game_len - 1] == '~')
+      CHECK(name[--p.game_len] == '~');
+   CHECK(     p.game_len > 5
+         && !memcmp(name + p.game_len - 5, " (P2)", 5)
+         && name[p.game_len - 6] == 'P');
+   CHECK(     save_backups_find_mine(s, sizeof(s), one, INT64_MIN, NULL, NULL)
+         && same_path(s, r1));
+   CHECK(     save_backups_find_mine(s, sizeof(s), two, INT64_MIN, NULL, NULL)
+         && same_path(s, r2));
+   CHECK(!save_backups_recovery_alike(one, two));
+   /* Two games of player 2's cut alike */
+   snprintf(s, sizeof(s), "%s/", dir);
+   memset(game, 'P', 149);
+   strcpy(game + 149, "Q (P2).srm");
+   strlcat(s, game, sizeof(s));
+   CHECK(save_backups_recovery_alike(two, s));
+}
+
+static void backup_player_cut(void)
+{
+   set_time(3, 0, 0);
+   player_cut(ROOT "/players");
+}
+
 #ifdef SAVE_BACKUPS_PATH_MAX
 /* ROOT "/<name>/dd..d", with the d that make the path of a file in it,
  * up to its name, @len UTF-16 units long; false when the run folder is
@@ -2882,6 +2929,10 @@ static void backup_deep(void)
             NULL));
       CHECK(*s && same_path(s, t));
    }
+
+   CHECK(deep_dir(dir, sizeof(dir), "deep2",
+         SAVE_BACKUPS_PATH_MAX - 4 - 72 - 32));
+   player_cut(dir);
 }
 
 /* The shortest cut game is the mark alone. A copy whose name does not
@@ -4371,6 +4422,7 @@ int main(void)
    backup_list_failed();
    backup_list_made_meanwhile();
    backup_name_room();
+   backup_player_cut();
 #ifdef SAVE_BACKUPS_PATH_MAX
    backup_deep();
    backup_no_room();

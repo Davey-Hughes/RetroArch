@@ -70,6 +70,8 @@
 /* Ends a game cut to fit its path, so retention can tell, wherever the
  * copy is later. */
 #define SAVE_BACKUPS_CUT_MARK    '~'
+/* FILE_PATH_CONSOLE_SAVE_SUFFIX, its number one digit */
+#define SAVE_BACKUPS_PLAYER_LEN  5
 
 #ifndef SAVE_BACKUPS_PATH_MAX
 #if defined(_WIN32) && !defined(_XBOX)
@@ -745,15 +747,34 @@ static size_t save_backups_game_max(size_t core_len, size_t ext_len)
       ? SAVE_BACKUPS_NAME_MAX - 1 - fixed : 1;
 }
 
-/* How much of @game a name keeps. A cut game is never more than
- * SAVE_BACKUPS_CUT_ROOM bytes under the limit. */
+/* How long the " (P2)" is that a name cut to the first @kept bytes of
+ * @game puts after them: without it, the save of a session's later
+ * player would pass for the first one's. 0 when @game is not cut, or is
+ * no such save's. */
+static size_t save_backups_player_len(const char *game, size_t game_len,
+      size_t kept)
+{
+   if (kept >= game_len || game_len < SAVE_BACKUPS_PLAYER_LEN)
+      return 0;
+   game += game_len - SAVE_BACKUPS_PLAYER_LEN;
+   return     !memcmp(game, " (P", 3)
+           && game[3] >= '0' && game[3] <= '9' && game[4] == ')'
+      ? SAVE_BACKUPS_PLAYER_LEN : 0;
+}
+
+/* How much of @game a name keeps from its start. A cut game, with its
+ * player, is never more than SAVE_BACKUPS_CUT_ROOM bytes under the
+ * limit. */
 static size_t save_backups_game_len(const char *game, size_t game_len,
       size_t core_len, size_t ext_len)
 {
    unsigned i;
+   size_t player;
    size_t limit = save_backups_game_max(core_len, ext_len);
    if (game_len <= limit)
       return game_len;
+   player       = save_backups_player_len(game, game_len, limit);
+   limit        = limit > player ? limit - player : 0;
    for (i = 0; i < SAVE_BACKUPS_CUT_ROOM && limit
          && ((unsigned char)game[limit] & 0xC0) == 0x80; i++)
       limit--;
@@ -842,10 +863,11 @@ static size_t save_backups_game_fit(long dir_units, const char *game,
    if (dir_units < 0)
       return n;
    room = save_backups_game_room((size_t)dir_units, core, ext);
-   if (!n || (long)save_backups_units(game, n) <= room)
+   if (!n || (long)(save_backups_units(game, n)
+            + save_backups_player_len(game, game_len, n)) <= room)
       return n;
    *mark = true;
-   room--;
+   room -= 1 + (long)save_backups_player_len(game, game_len, 0);
    for (i = 0; i < n; i++)
    {
       unsigned char c = (unsigned char)game[i];
@@ -999,15 +1021,18 @@ static unsigned save_backups_record(unsigned seq, const char *time)
 }
 
 /* @name (a basename) is a copy of the file named @base, whose game
- * field is its first @game_len bytes, then the cut mark when @mark, and
- * whose extension is @ext. */
+ * field is its first @game_len bytes, then a cut one's player, then the
+ * cut mark when @mark, and whose extension is @ext, @base's own. */
 static bool save_backups_of(const char *name, struct save_backup_name *out,
       const char *base, size_t game_len, bool mark, const char *ext)
 {
+   size_t player = save_backups_player_len(base, (size_t)(ext - base),
+         game_len);
    return save_backups_parse(name, out)
-      && out->game_len == game_len + (mark ? 1 : 0)
+      && out->game_len == game_len + player + (mark ? 1 : 0)
       && !memcmp(name, base, game_len)
-      && (!mark || name[game_len] == SAVE_BACKUPS_CUT_MARK)
+      && !memcmp(name + game_len, ext - player, player)
+      && (!mark || name[game_len + player] == SAVE_BACKUPS_CUT_MARK)
       && string_is_equal(name + out->ext_off, ext);
 }
 
@@ -1132,14 +1157,18 @@ static bool save_backups_free_name(char *s, size_t len, const char *dir,
 {
    size_t _len, name_off;
    unsigned i;
+   size_t player = save_backups_player_len(c->base, c->base_len,
+         c->game_len);
    *claim = -1;
    if (!path_mkdir(dir))
       return false;
    name_off = fill_pathname_join(s, dir, "", len);
-   if (name_off + c->game_len + (c->mark ? 1 : 0) >= len)
+   if (name_off + c->game_len + player + (c->mark ? 1 : 0) >= len)
       return false;
    memcpy(s + name_off, c->base, c->game_len);
    _len    = name_off + c->game_len;
+   memcpy(s + _len, c->ext - player, player);
+   _len   += player;
    if (c->mark)
       s[_len++] = SAVE_BACKUPS_CUT_MARK;
    s[_len] = '\0';
@@ -2439,7 +2468,7 @@ void save_backups_entries_free(struct save_backups_entries *e)
 static bool save_backups_alike_in(const char *dir, const char *a,
       const char *b, const char *field)
 {
-   size_t i, na, nb;
+   size_t i, na, nb, pa, pb;
    bool ma, mb;
    long units     = save_backups_dir_units(dir);
    const char *ea = save_backups_ext(a);
@@ -2448,11 +2477,17 @@ static bool save_backups_alike_in(const char *dir, const char *a,
          ea, &ma);
    nb             = save_backups_game_fit(units, b, (size_t)(eb - b), field,
          eb, &mb);
-   if (na + ma != nb + mb)
+   pa             = save_backups_player_len(a, (size_t)(ea - a), na);
+   pb             = save_backups_player_len(b, (size_t)(eb - b), nb);
+   ea            -= pa;
+   eb            -= pb;
+   if (na + pa + ma != nb + pb + mb)
       return false;
-   for (i = 0; i < na + ma; i++)
-      if (     (i < na ? a[i] : SAVE_BACKUPS_CUT_MARK)
-            != (i < nb ? b[i] : SAVE_BACKUPS_CUT_MARK))
+   for (i = 0; i < na + pa + ma; i++)
+      if (     (i < na ? a[i] : i < na + pa ? ea[i - na]
+                  : SAVE_BACKUPS_CUT_MARK)
+            != (i < nb ? b[i] : i < nb + pb ? eb[i - nb]
+                  : SAVE_BACKUPS_CUT_MARK))
          return false;
    return true;
 }

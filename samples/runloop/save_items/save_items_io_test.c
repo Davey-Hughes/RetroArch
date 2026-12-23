@@ -12401,6 +12401,48 @@ static void test_slot_recovered_close(void)
    relaunch();
 }
 
+/* That recovery file keeps its player where a long name is cut, and the
+ * next session, with the game on both consoles, tells player 2 of it. */
+static void test_slot_recovered_names(void)
+{
+   unsigned row;
+   for (row = 0; row < 2; row++)
+   {
+      struct retro_save_item items[1];
+      char item[PATH_MAX_LENGTH], own[PATH_MAX_LENGTH];
+      char rec[PATH_MAX_LENGTH];
+      char stem[131];
+      int64_t made = 0;
+      memset(stem, 'L', sizeof(stem));
+      stem[row ? 130 : 1] = '\0';
+      fill_pathname_join(item, dir_s, stem, sizeof(item));
+      strlcpy(own, item, sizeof(own));
+      strlcat(item, ".sav", sizeof(item));
+      strlcat(own, " (P2).sav", sizeof(own));
+
+      slot_held_start(item);
+      legacy_ram1[0] = 9;
+      save_files();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+            && holds(rec, legacy_ram1, 5) && path_get_mtime(rec, &made)
+            && strstr(path_basename(rec), " (P2) - "), row
+            ? "slot_names: a long name's player cut off"
+            : "slot_names: no player in the name");
+      relaunch();
+      path_set_mtime(item, made - 100);
+      items[0] = card_item("a", item);
+      register_items(items, 1);
+      event_load_save_files(false);
+      CHECK(!notice_num, "slot_names: player 1 told of player 2's file");
+      slot_console_one(own, 5);
+      event_load_save_files_console(1, false);
+      CHECK(     notice_num == 1 && notices(MSG_SAVE_RECOVERY_NEWER_IN) == 1
+            && strstr(notice_last, " (P2).sav|"),
+            "slot_names: player 2 not told of the file");
+   }
+   relaunch();
+}
+
 /* It can be put in no recovery file: it is only in memory, and is tried
  * again */
 static void test_slot_recovered_refused(void)
@@ -36746,6 +36788,7 @@ int main(void)
    test_slot_another_owns();
    test_slot_owner_changes();
    test_slot_recovered_close();
+   test_slot_recovered_names();
    test_slot_recovered_refused();
    test_slot_recovered_state_load();
    test_consoles_after_saves_off();
