@@ -11402,6 +11402,148 @@ static void test_consoles_images_in_order(void)
    }
    relaunch();
 }
+/* Console 0's item leaves an image, @first, that console 1's blob at the
+ * same file refuses; then that one leaves a newer image, @newest */
+static void leave_two(unsigned char *first, unsigned char *newest)
+{
+   struct retro_save_item items[1];
+   leave_card(card2_path, 0x31, first);
+   items[0]    = blob_item("c", card2_path);
+   blob_refuse = true;
+   load_console_one(items, 1);
+   blob_refuse = false;
+   fill_bytes(blob_state, 6, 0x51);
+   memcpy(newest, blob_state, 6);
+   blob_len    = 6;
+   register_console_one(NULL, 0);
+}
+
+/* A file went from console 0's item to console 1's, and the core of
+ * either takes it: both items' images land, the newest last, or, with
+ * the saves held, each goes to a recovery file. */
+static void test_core_takes_after_two(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char first[6], newest[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      bool held = pass > 1;
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      leave_two(first, newest);
+      CHECK(save_item_num_orphans == 2, "core_takes_two: not both waiting");
+      if (held)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      items[0] = core_item("b", card2_path);
+      CHECK(set_console_items(pass & 1, items, 1, true),
+            "core_takes_two: cannot register");
+      runloop_st.save_load_hold = 0;
+      CHECK(held ? !exists(card2_path)
+            :    holds(card2_path, newest, sizeof(newest))
+              && !save_item_num_orphans,
+            "core_takes_two: not the newest in the file for the core to read");
+      put(card2_path, core, sizeof(core));
+      save_files();
+      CHECK(holds(card2_path, core, sizeof(core)) && !save_item_num_orphans,
+            "core_takes_two: the core's save written over, or still waiting");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+               == (held ? 2u : 0u)
+            && holding(BACKUPS, newest, sizeof(newest)) == (unsigned)held,
+            "core_takes_two: an image in no recovery file, or a needless one");
+      CHECK(!logged('W', "is a core-owned item's file now"),
+            "core_takes_two: an image dropped");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* A file went from console 1's item to console 0's of another type, and
+ * the core of either takes it: the old type's image is copied, and the
+ * newest lands. */
+static void test_core_takes_after_type(void)
+{
+   unsigned char saved[6], old[6], newest[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      fill_bytes(saved, sizeof(saved), 0x60);
+      put(card2_path, saved, sizeof(saved));
+      register_items(NULL, 0);
+      event_load_save_files(false);
+      items[0]          = card_item("a", card2_path);
+      items[0].format   = "core:a";
+      load_console_one(items, 1);
+      card[0]           = 7;
+      memcpy(old, card, sizeof(old));
+      register_console_one(NULL, 0);
+      items[0].id       = "b";
+      items[0].format   = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      card[0]           = 8;
+      memcpy(newest, card, sizeof(newest));
+      register_items(NULL, 0);
+      CHECK(save_item_num_orphans == 2 && save_item_orphans[0].copy_only,
+            "core_takes_type: not one to copy and one to write");
+      items[0]          = core_item("b", card2_path);
+      CHECK(set_console_items(pass, items, 1, true),
+            "core_takes_type: cannot register");
+      CHECK(     holds(card2_path, newest, sizeof(newest))
+            && !save_item_num_orphans,
+            "core_takes_type: not the newest in the file for the core to read");
+      CHECK(holding(BACKUPS, old, sizeof(old)) == 1,
+            "core_takes_type: the old type's image not copied");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* An image a core took the file from before stays out of it: console 1's
+ * item left the file to console 1's own core, which finds that item's
+ * last image there. */
+static void test_core_took_no_move(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char last[6];
+   struct retro_save_item items[1], own[1];
+
+   start();
+   runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+   leave_card(card2_path, 0x31, last);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+   own[0]                    = core_item("b", card2_path);
+   load_console_one(own, 1);
+   put(card2_path, core, sizeof(core));
+   register_console_one(NULL, 0);
+   items[0]                  = card_item("c", card2_path);
+   register_console_one(items, 1);
+   content_fill_items_all(1, false);
+   card[0]                   = 8;
+   register_console_one(NULL, 0);
+   runloop_st.save_load_hold = 0;
+   CHECK(     save_item_num_orphans == 2 && save_item_orphans[0].core_took
+         && save_item_orphans[1].console == 1,
+         "core_took_no_move: not both waiting");
+   register_console_one(own, 1);
+   CHECK(holds(card2_path, card, sizeof(card)),
+         "core_took_no_move: its own last image not in the file");
+   save_files();
+   CHECK(holds(card2_path, card, sizeof(card)) && !save_item_num_orphans,
+         "core_took_no_move: written over, or still waiting");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "core_took_no_move: the older image in no recovery file");
+   runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -17928,6 +18070,106 @@ static void test_console_core_takes_from_writer(void)
             "core_takes_writer: a needless recovery file");
       runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
    }
+   relaunch();
+}
+
+/* Console 0's writer is still at the file when console 1's item has
+ * been there too: either console's core gets the newest image, also when
+ * console 1 swaps its item for its core's in one registration, and the
+ * writer puts no older one over the core's save. */
+static void test_core_takes_after_writer(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char newest[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 3; pass++)
+   {
+      sthread_t *t;
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      items[0]          = card_item("b", card2_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      worker_rename(card2_path, 2);
+      card[0]           = 7;
+      register_items(NULL, 0);
+      wait_rename_held();
+      load_console_one(items, 1);
+      card[0]           = 8;
+      memcpy(newest, card, sizeof(newest));
+      if (pass < 2)
+         register_console_one(NULL, 0);
+      t                 = sthread_create(rename_go_on, NULL);
+      items[0]          = core_item("b", card2_path);
+      CHECK(set_console_items(pass != 0, items, 1, true),
+            "core_takes_after: cannot register");
+      CHECK(     holds(card2_path, newest, sizeof(newest))
+            && !autosave_state.num_retired && !save_item_num_orphans,
+            "core_takes_after: not the newest in its file for the core");
+      put(card2_path, core, sizeof(core));
+      if (t)
+         sthread_join(t);
+      retired_release();
+      save_files();
+      CHECK(holds(card2_path, core, sizeof(core)),
+            "core_takes_after: an older image over the core's save");
+      CHECK(!recovered() && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0),
+            "core_takes_after: a needless recovery file");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* Console 1's core takes a file from inside the blob_load() that reads
+ * the image of another file's writer: the writer at the file it takes is
+ * freed all the same, and the newest image lands behind it. */
+static void test_console_core_takes_in_final_load(void)
+{
+   unsigned char last[6], newest[6];
+   struct retro_save_item items[2], again[2];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   items[0]          = card_item("b", card2_path);
+   items[1]          = buffer_item("c", b_sav);
+   register_items(items, 2);
+   event_load_save_files(false);
+   if (!start_autosave(false) || !save_item_files[0].files[1].autosave)
+      return;
+   wait_requested(save_item_files[0].files[1].autosave);
+   worker_rename(b_sav, 2);
+   card[0]           = 7;
+   wram[0]           = 9;
+   memcpy(last, card, sizeof(last));
+   register_items(NULL, 0);
+   wait_rename_held();
+   CHECK(wait_holds(card2_path, last, sizeof(last)),
+         "core_takes_final: not written");
+   load_console_one(items, 1);
+   card[0]           = 8;
+   memcpy(newest, card, sizeof(newest));
+   register_console_one(NULL, 0);
+   CHECK(autosave_state.num_retired == 2 && save_item_num_orphans == 1,
+         "core_takes_final: not both writers and the image");
+   items[0]          = blob_item("d", b_sav);
+   again[0]          = items[0];
+   again[1]          = core_item("e", card2_path);
+   rereg_items       = again;
+   rereg_n           = 2;
+   rereg_console     = 1;
+   blob_reregister   = true;
+   register_console_one(items, 1);
+   content_fill_items_all(1, false);
+   CHECK(blob_len == 12 && blob_state[0] == 9,
+         "core_takes_final: not read whole");
+   CHECK(holds(card2_path, newest, sizeof(newest)) && !save_item_num_orphans,
+         "core_takes_final: not the newest in the file for the core to read");
+   retired_release();
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
    relaunch();
 }
 
@@ -35430,6 +35672,9 @@ int main(void)
    test_core_took_image_waits();
    test_console_core_takes_in_blob_load();
    test_consoles_images_in_order();
+   test_core_takes_after_two();
+   test_core_takes_after_type();
+   test_core_took_no_move();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
@@ -35579,6 +35824,8 @@ int main(void)
    test_console_one_retired();
    test_console_one_given_back();
    test_console_core_takes_from_writer();
+   test_core_takes_after_writer();
+   test_console_core_takes_in_final_load();
    test_worker_copies_across();
    test_item_moves_while_worker_runs();
    test_type_copy_lent_across();
