@@ -397,7 +397,10 @@ enum save_file_flags
    /* Its worker set a state load's torn image aside */
    SAVE_FILE_ASIDE_MADE         = (1 << 26),
    /* Longer than the memory it was loaded into, not written since */
-   SAVE_FILE_LARGER             = (1 << 27)
+   SAVE_FILE_LARGER             = (1 << 27),
+   /* Logged: a slot's memory is not written there, as another console's
+    * item has it */
+   SAVE_FILE_OWNER_TOLD         = (1 << 28)
 };
 
 #define SAVE_FILE_PRIMARY_TYPE_OWES \
@@ -9391,26 +9394,44 @@ static bool save_item_slot_taken(unsigned i)
          || save_item_waiting(path);
 }
 
-/* Slot @i is not the legacy writer's now: an item has it. A memory
- * reporting a size after the items were filled, at a file an item
- * keeps, is retired here (one writer). */
+/* Slot @i is not the legacy writer's now: an item has it, or another
+ * console's item its file. A memory reporting a size after the items
+ * were filled, at a file an item keeps, is retired here (one writer). */
 static bool save_item_slot_held(unsigned i)
 {
-   unsigned held;
+   unsigned held, owner;
    retro_ctx_memory_info_t mem;
    unsigned type    = task_save_files->elems[i].attr.i;
    unsigned console = RUNLOOP_MEMORY_CONSOLE(type);
    const char *path = task_save_files->elems[i].data;
    if (save_item_slot_taken(i))
       return true;
+   mem.id   = type;
+   mem.data = NULL;
+   mem.size = 0;
+   if (save_items_other_owner(console, path, &owner, &held))
+   {
+      struct save_file *f = save_file_get(i);
+      if (     f
+            && !(retro_atomic_load_acquire_int(&f->flags)
+               & SAVE_FILE_OWNER_TOLD)
+            && core_get_memory(&mem) && mem.data && mem.size)
+      {
+         char who[256];
+         retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_OWNER_TOLD);
+         save_items_who(who, sizeof(who),
+               save_items_state_get(owner)->current, held);
+         RARCH_WARN("[SRAM] %s has \"%s\": console %u's memory %u is not "
+               "written there.\n", who, path, console + 1,
+               RUNLOOP_MEMORY_TYPE(type));
+      }
+      return true;
+   }
    if (     console >= SAVE_ITEMS_MAX_CONSOLES
          || !save_item_files[console].loaded
          || save_item_files[console].fill_pending
          || !save_items_state_get(console)->current)
       return false;
-   mem.id   = type;
-   mem.data = NULL;
-   mem.size = 0;
    if (     !core_get_memory(&mem) || !mem.data || !mem.size
          || (held = save_items_check_memory(console,
                RUNLOOP_MEMORY_TYPE(type), path)) == SAVE_ITEMS_NONE)

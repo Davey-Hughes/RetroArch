@@ -12181,6 +12181,53 @@ static void test_consoles_write_fails(void)
    relaunch();
 }
 
+/* Console 1's .srm is the file of console 0's item: only the item is
+ * written there, however the save is made, and that is logged once.
+ * Once the item leaves, the memory gets the file. */
+static void test_slot_another_owns(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = card_item("a", b_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   slot_console_one(b_sav, 5);
+   event_load_save_files_console(1, false);
+   card[0]        = 7;
+   legacy_ram1[0] = 9;
+   CHECK(!save_files() && event_save_files_in_memory(),
+         "slot_another_owns: a memory in no file not reported");
+   CHECK(holds(b_sav, card, sizeof(card)),
+         "slot_another_owns: saved over the item's file");
+   CHECK(logged('W', "console 2's memory 0 is not written there") == 1,
+         "slot_another_owns: not logged");
+   card[0]        = 8;
+   event_flush_save_files(true, false, 0);
+   CHECK(holds(b_sav, card, sizeof(card)),
+         "slot_another_owns: flushed over the item's file");
+#ifdef HAVE_THREADS
+   CHECK(autosave_start(false, 1), "slot_another_owns: autosave_start");
+   autosave_check();
+   CHECK(!autosave_state.list[0], "slot_another_owns: a second writer");
+   autosave_deinit();
+#endif
+   /* An erased memory is no reason to empty the item's file */
+   legacy_size1   = 0;
+   card[0]        = 9;
+   CHECK(save_files() && holds(b_sav, card, sizeof(card)),
+         "slot_another_owns: a memory without a size reported or saved");
+   legacy_size1   = 5;
+   save_files();
+   CHECK(logged('W', "is not written there") == 1,
+         "slot_another_owns: logged again");
+   register_items(NULL, 0);
+   save_files();
+   CHECK(holds(b_sav, legacy_ram1, 5),
+         "slot_another_owns: the memory not given its file back");
+   relaunch();
+}
+
 /* A compression setting reaches both consoles' cores, once. */
 static void test_consoles_compression(void)
 {
@@ -36430,6 +36477,7 @@ int main(void)
    test_consoles_held_start();
    test_consoles_state_load();
    test_consoles_write_fails();
+   test_slot_another_owns();
    test_consoles_compression();
 #endif
 #ifdef HAVE_THREADS

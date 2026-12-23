@@ -3508,13 +3508,10 @@ bool save_items_other_owner(unsigned console, const char *path,
       unsigned *owner, unsigned *item)
 {
    unsigned i, j;
-   char *buf;
+   char *buf = NULL;
    bool held = false;
-   if (     string_is_empty(path)
-         || !(buf = (char*)malloc(3 * PATH_MAX_LENGTH)))
+   if (string_is_empty(path))
       return false;
-   strlcpy(buf, path, PATH_MAX_LENGTH);
-   save_items_tidy_path(buf);
    for (j = 0; !held && j < SAVE_ITEMS_MAX_CONSOLES; j++)
    {
       const save_items_state_t *st = &save_items_st[j];
@@ -3522,6 +3519,14 @@ bool save_items_other_owner(unsigned console, const char *path,
       if (     j == console || !set
             || st->instance == RETRO_SAVE_INSTANCE_READ_ONLY)
          continue;
+      /* Asked at each copy of a slot: only a session's need the memory */
+      if (!buf)
+      {
+         if (!(buf = (char*)malloc(3 * PATH_MAX_LENGTH)))
+            return false;
+         strlcpy(buf, path, PATH_MAX_LENGTH);
+         save_items_tidy_path(buf);
+      }
       for (i = 0; !held && i < set->num_items; i++)
          if (     save_items_written(&set->items[i])
                && save_items_has_file(&st->dirs, &set->items[i], buf,
