@@ -521,6 +521,7 @@ static unsigned blob_loads;
 #define REREG_GENERATION 8
 static const struct retro_save_item *rereg_items;
 static unsigned rereg_n;
+static unsigned rereg_console;
 static unsigned rereg_inside;
 static unsigned rereg_refusals;
 static bool blob_reregister;
@@ -557,6 +558,8 @@ static const char *live_at_register_path;
 static bool live_at_register;
 static void register_items(const struct retro_save_item *items,
       unsigned n);
+static bool set_console_items(unsigned console,
+      const struct retro_save_item *items, unsigned n, bool tell);
 
 /* The core registers rereg_items from inside this ask for save RAM,
  * counted from 1: from retro_get_memory_data() or its size */
@@ -687,7 +690,8 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
    if (blob_reregister)
    {
       blob_reregister = false;
-      register_items(rereg_items, rereg_n);
+      CHECK(set_console_items(rereg_console, rereg_items, rereg_n, true),
+            "cannot register");
    }
    if (blob_refuse || len > sizeof(blob_state))
       return false;
@@ -961,6 +965,7 @@ static void relaunch(void)
    blob_loads     = 0;
    rereg_items    = NULL;
    rereg_n        = 0;
+   rereg_console  = 0;
    rereg_inside   = 0;
    rereg_refusals = 0;
    memory_registers  = 0;
@@ -11117,6 +11122,194 @@ static void test_console_one_records(void)
          "console_one_records: its item names a freed file");
    relaunch();
 }
+
+/* An item of console 0 at @path came and left, its last image, @last,
+ * in no file yet */
+static void leave_card(const char *path, unsigned char from,
+      unsigned char *last)
+{
+   struct retro_save_item items[1];
+   items[0] = card_item("b", path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_save_items_fill(false);
+   fill_bytes(card, sizeof(card), from);
+   memcpy(last, card, sizeof(card));
+   register_items(NULL, 0);
+}
+
+/* The core of console 1 takes the file console 0's item left: that
+ * item's last image is in it before the core can look, or, with the
+ * saves held, off or failing, in a recovery file and never over what
+ * the core wrote since. */
+static void test_core_takes_file(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char last[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 4; pass++)
+   {
+      start();
+      leave_card(card2_path, 0x31, last);
+      if (pass != 2)
+         runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass == 1)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      if (pass == 3)
+         refuse_rename(card2_path);
+      items[0] = core_item("b", card2_path);
+      load_console_one(items, 1);
+      if (!pass)
+         CHECK(holds(card2_path, last, sizeof(last)) && !save_item_num_orphans,
+               "core_takes: not in its file for the core to read");
+      else
+         CHECK(!exists(card2_path), "core_takes: written all the same");
+      refuse_rename(NULL);
+      runloop_st.save_load_hold = 0;
+      runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+      put(card2_path, core, sizeof(core));
+      register_console_one(items, 1);
+      CHECK(holds(card2_path, core, sizeof(core)),
+            "core_takes: the core's save written over at its next set");
+      save_files();
+      CHECK(holds(card2_path, core, sizeof(core)) && !save_item_num_orphans,
+            "core_takes: the core's save written over, or still waiting");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+               == (unsigned)(pass != 0)
+            && holding(BACKUPS, last, sizeof(last))
+               == (unsigned)(pass != 0),
+            "core_takes: not in one recovery file, or in a needless one");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* An image that could not be written before another console's core had
+ * its file fills no later item there, keeps none of their images
+ * waiting, and stays until a recovery file holds it. */
+static void test_core_took_image_waits(void)
+{
+   static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
+   unsigned char last[6], mid[6], newest[6];
+   struct retro_save_item items[1];
+
+   start();
+   leave_card(card2_path, 0x31, last);
+   items[0] = core_item("b", card2_path);
+   load_console_one(items, 1);
+   put(card2_path, core, sizeof(core));
+   register_console_one(NULL, 0);
+   items[0] = card_item("c", card2_path);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(!memcmp(card, core, sizeof(core)),
+         "core_took: filled from an image older than its file");
+   card[0]  = 8;
+   memcpy(mid, card, sizeof(mid));
+   register_items(NULL, 0);
+   fail_malloc_size = PATH_MAX_LENGTH;
+   save_files();
+   fail_malloc_size = 0;
+   CHECK(     holds(card2_path, mid, sizeof(mid)) && save_item_num_orphans == 1
+         && event_save_files_in_memory(),
+         "core_took: a later image waits behind it, or it is lost");
+   register_items(items, 1);
+   event_save_items_fill(false);
+   card[0]  = 9;
+   memcpy(newest, card, sizeof(newest));
+   register_items(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(     !memcmp(card, newest, sizeof(newest))
+         && save_item_num_orphans == 1, "core_took: gone with a later one");
+   save_files();
+   CHECK(     holds(card2_path, newest, sizeof(newest))
+         && !save_item_num_orphans
+         && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+         && holding(BACKUPS, last, sizeof(last)) == 1,
+         "core_took: not in a recovery file");
+   relaunch();
+}
+
+/* Console 1's core registers from inside blob_load(), which reads an
+ * image console 0's item left: the core takes that image's file, then
+ * another waiting before it. */
+static void test_console_core_takes_in_blob_load(void)
+{
+   unsigned char other[6], last[6];
+   struct retro_save_item items[1], again[2];
+
+   start();
+   runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+   leave_card(card2_path, 0x31, last);
+   items[0]        = blob_item("b", card2_path);
+   again[0]        = core_item("b", card2_path);
+   rereg_items     = again;
+   rereg_n         = 1;
+   rereg_console   = 1;
+   blob_reregister = true;
+   load_console_one(items, 1);
+   CHECK(     blob_len == sizeof(last) && !memcmp(blob_state, last, 6)
+         && holds(card2_path, last, sizeof(last)) && !save_item_num_orphans,
+         "core_takes_blob: not read whole, or not in its file");
+
+   start();
+   leave_card(card_path, 0x51, other);
+   leave_card(card2_path, 0x31, last);
+   again[0]        = items[0];
+   again[1]        = core_item("c", card_path);
+   rereg_items     = again;
+   rereg_n         = 2;
+   rereg_console   = 1;
+   blob_reregister = true;
+   blob_refuse     = true;
+   load_console_one(items, 1);
+   blob_refuse     = false;
+   CHECK(     holds(card_path, other, sizeof(other))
+         && save_item_num_orphans == 1
+         && !memcmp(save_item_orphans[0].data, last, sizeof(last))
+         && (save_item_orphans[0].owe_after & (1 << SAVE_BACKUP_UNREADABLE)),
+         "core_takes_blob: the refused image not the one owed a copy");
+   runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   relaunch();
+}
+
+/* A file that moves between consoles gets its images in the order they
+ * were taken, all of them before an item there now. */
+static void test_consoles_images_in_order(void)
+{
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      register_items(NULL, 0);
+      event_load_save_files(false);
+      items[0]    = card_item("b", card2_path);
+      load_console_one(items, 1);
+      card[0]     = 7;
+      register_console_one(NULL, 0);
+      items[0]    = blob_item("c", card2_path);
+      blob_refuse = true;
+      register_items(items, 1);
+      event_save_items_fill(false);
+      blob_refuse = false;
+      memcpy(blob_state, "last", 4);
+      blob_len    = 4;
+      if (pass)
+         register_items(NULL, 0);
+      CHECK(save_item_num_orphans == 1 + pass
+            && save_item_orphans[0].console == 1, "images_order: not waiting");
+      save_files();
+      CHECK(holds(card2_path, "last", 4), pass
+            ? "images_order: an older image on top of the last"
+            : "images_order: an older image on top of the item's");
+   }
+   relaunch();
+}
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -17523,6 +17716,119 @@ static void test_console_one_retired(void)
    event_save_items_back_put(true);
    CHECK(!memcmp(card, last, sizeof(last)) && holds(card2_path, last, 6),
          "console_one_retired: not put back, or not written");
+   relaunch();
+}
+
+/* The held rename goes on while the main thread waits for it */
+static void rename_go_on(void *data)
+{
+   (void)data;
+   retro_sleep(50);
+   retro_atomic_store_release_int(&worker_rename_mode, 0);
+}
+
+/* Console 1's core takes the file console 0's writer has yet to write,
+ * from retro_run() and from inside the blob_load() that reads that
+ * writer's image. */
+static void test_console_core_takes_from_writer(void)
+{
+   unsigned char last[6];
+   unsigned pass;
+   struct retro_save_item items[1], again[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      sthread_t *t;
+      start();
+      runloop_st.flags |= RUNLOOP_FLAG_USE_SRAM;
+      items[0]          = card_item("b", card2_path);
+      register_items(items, 1);
+      event_load_save_files(false);
+      if (!start_autosave(false))
+         return;
+      worker_rename(card2_path, 2);
+      card[0]           = 7;
+      memcpy(last, card, sizeof(last));
+      register_items(NULL, 0);
+      wait_rename_held();
+      t                 = sthread_create(rename_go_on, NULL);
+      again[0]          = core_item("b", card2_path);
+      items[0]          = pass ? blob_item("b", card2_path) : again[0];
+      rereg_items       = again;
+      rereg_n           = 1;
+      rereg_console     = 1;
+      blob_reregister   = pass != 0;
+      load_console_one(items, 1);
+      CHECK(holds(card2_path, last, sizeof(last)),
+            "core_takes_writer: not in its file for the core to read");
+      CHECK(pass || !autosave_state.num_retired,
+            "core_takes_writer: its writer not freed");
+      CHECK(!pass || (blob_len == 6 && !memcmp(blob_state, last, 6)),
+            "core_takes_writer: not read whole");
+      if (t)
+         sthread_join(t);
+      retired_release();
+      CHECK(!recovered() && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0),
+            "core_takes_writer: a needless recovery file");
+      runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+/* Console 0's item changes type at the file console 1's copy job still
+ * holds: that job borrows the old type's image to copy it, and the
+ * image no longer names the job once it is freed. */
+static void test_type_copy_lent_across(void)
+{
+   unsigned char saved[6], old[6];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   fill_bytes(saved, sizeof(saved), 0x60);
+   put(card2_path, saved, sizeof(saved));
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   items[0]        = card_item("a", card2_path);
+   items[0].format = "core:a";
+   load_console_one(items, 1);
+   memset(card, 0, sizeof(card));
+   copy_rename(true);
+   content_save_item_file(save_items_state_get(1)->current, 0,
+         RETRO_SAVE_COMPRESSION_OFF, false, false, true, false, false, 0);
+   if (autosave_state.num_retired != 1)
+   {
+      CHECK(0, "lent_across: no copy job");
+      copy_rename(false);
+      return;
+   }
+   h               = autosave_state.retired[0];
+   wait_copy_held();
+   register_console_one(NULL, 0);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   card[1]         = 8;
+   memcpy(old, card, sizeof(old));
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   card[2]         = 9;
+   event_save_files(true, false, false, true, NULL, NULL);
+   CHECK(     save_item_num_orphans == 1 && save_item_orphans[0].copy_only
+         && save_item_orphans[0].console == 0
+         && save_item_orphans[0].job == h && h->console == 1,
+         "lent_across: the old type's image not lent to the job");
+   copy_rename(false);
+   jobs_done();
+   CHECK(!save_item_num_orphans || !save_item_orphans[0].job,
+         "lent_across: the image names a freed job");
+   event_save_files(true, false, false, true, NULL, NULL);
+   jobs_done();
+   CHECK(     holds(card2_path, card, sizeof(card)) && !save_item_num_orphans
+         && holding(BACKUPS, old, sizeof(old)) == 1,
+         "lent_across: the old type's image not copied once, or the new "
+         "one not written");
    relaunch();
 }
 
@@ -34962,6 +35268,10 @@ int main(void)
    test_owner_no_memory();
    test_console_one_memory();
    test_console_one_records();
+   test_core_takes_file();
+   test_core_took_image_waits();
+   test_console_core_takes_in_blob_load();
+   test_consoles_images_in_order();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
@@ -35110,6 +35420,8 @@ int main(void)
    test_console_one_writer();
    test_console_one_retired();
    test_console_one_given_back();
+   test_console_core_takes_from_writer();
+   test_type_copy_lent_across();
 #endif
    test_given_back_held();
    test_explicit_save_given_back();
