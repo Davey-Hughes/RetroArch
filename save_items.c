@@ -2244,7 +2244,8 @@ static void save_items_leave_other(save_items_check_t *c,
       const char *why)
 {
    save_item_t *a = &set->items[i];
-   a->shared      = !save_items_frontend_writes(a->item.storage);
+   a->shared      = field == RETRO_SAVE_FIELD_PATH
+         && !save_items_frontend_writes(a->item.storage);
    save_items_find(c, i, &a->item, field, RETRO_SAVE_VERDICT_LEFT_OUT,
          "SET_SAVE_INTERFACE, \"Ownership\"",
          "\"%s\": %s \"%s\" of Player %u, and a file has one writer%s",

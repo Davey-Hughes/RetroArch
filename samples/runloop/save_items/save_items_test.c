@@ -6134,6 +6134,43 @@ static void test_console_resolved(void)
    consoles_clear();
 }
 
+/* What is said of a file two players write is said of an item's own file
+ * alone: one left out for an earlier name writes no other's. */
+static void test_console_conflict(void)
+{
+   static const char *const old_x[] = { "x.sav", NULL };
+   struct retro_save_interface iface;
+   struct save_items_paths p    = first_paths();
+   struct save_items_paths mine = console_paths(2);
+   struct retro_save_item it    = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   struct retro_save_item own   = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "own.sav");
+   own.legacy_paths = old_x;
+
+   consoles_clear();
+   iface_of(&iface, &it, 1);
+   assert(save_items_register(0, &iface, &p));
+   iface_of(&iface, &own, 1);
+   assert(save_items_register(2, &iface, &mine));
+   assert(console_set(2)->items[0].left_out);
+   assert(!save_items_take_shared_conflict(2));
+   assert(!strstr(save_items_state_get(2)->issues[0].text,
+         "the core may still write it"));
+
+   /* Its own file is another's too, a later console's */
+   save_items_clear(2);
+   it.path = "own.sav";
+   p       = console_paths(3);
+   iface_of(&iface, &it, 1);
+   assert(save_items_register(3, &iface, &p));
+   iface_of(&iface, &own, 1);
+   assert(save_items_register(2, &iface, &mine));
+   assert(save_items_state_get(2)->num_issues == 1);
+   assert(!strcmp(save_items_take_shared_conflict(2), "Battery RAM"));
+   consoles_clear();
+}
+
 /* The files that count as live are every primary console's, each tested
  * against its own directories, and none of a read-only one's. */
 static void test_console_live(void)
@@ -6308,6 +6345,7 @@ int main(void)
    test_console_precedence();
    test_other_owner();
    test_console_resolved();
+   test_console_conflict();
    test_console_live();
 #endif
    printf("save_items_test: OK (consoles: %u)\n",
