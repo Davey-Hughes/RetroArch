@@ -198,7 +198,8 @@ typedef struct save_items_state
    /* From retro_unload_game() until the next core is set up: a SET
     * changes nothing, as one from retro_deinit() would outlive the core. */
    bool unloading;
-   /* The core's name, for the lines save.c logs. */
+   /* The core's name, for the lines save.c logs; above console 0, with
+    * the player. */
    char *core;
    save_items_dirs_t dirs;
    /* The retro_get_memory_size, retro_get_memory_data, blob_size,
@@ -355,7 +356,7 @@ void save_items_check_caller(unsigned console, const char *core,
       bool other_thread);
 
 /* "<core>: save item <i> "<id>" ("<label>")", for a line about item
- * @i of @set. */
+ * @i of @set; "<core> (Player <n>)" for one of a console above 0. */
 void save_items_who(char *s, size_t len, const save_items_set_t *set,
       unsigned i);
 

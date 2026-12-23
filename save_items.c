@@ -2994,7 +2994,7 @@ static void save_items_summary(const char *core, const save_items_set_t *set,
    }
    if (unload_writes)
    {
-      char line[256];
+      char line[512];
       snprintf(line, sizeof(line), "%s: items flagged UNLOAD_WRITES are "
             "read after retro_unload_game returns, so a core keeps them "
             "until retro_deinit. See libretro.h, SET_SAVE_INTERFACE, "
@@ -3219,11 +3219,26 @@ static void save_items_check_kept(save_items_check_t *c,
    free(buf);
 }
 
+/* What a line about @console's core begins with: every console of a
+ * session runs the same @core, so a later one's names its player. */
+static const char *save_items_log_core(char *s, size_t len,
+      unsigned console, const char *core)
+{
+   if (string_is_empty(core))
+      core = "Core";
+   if (!console)
+      return core;
+   snprintf(s, len, "%s (Player %u)", core, console + 1);
+   return s;
+}
+
 bool save_items_register(unsigned console,
       const struct retro_save_interface *iface,
       const struct save_items_paths *paths)
 {
    unsigned i, j;
+   char name[256];
+   const char *core;
    save_items_check_t c;
    save_items_set_t *set;
    save_items_state_t *st = &save_items_st[console];
@@ -3231,16 +3246,17 @@ bool save_items_register(unsigned console,
 
    memset(&c, 0, sizeof(c));
    c.st             = st;
-   c.core           = paths->core;
+   core             = save_items_log_core(name, sizeof(name), console,
+         paths->core);
+   c.core           = core;
    /* A later GET may not turn a console that registered as the primary
     * into a read-only one. */
    st->instance_set = true;
    st->refused      = false;
-   if (     !string_is_empty(paths->core)
-         && !string_is_equal(paths->core, st->core))
+   if (!string_is_equal(core, st->core))
    {
       free(st->core);
-      st->core = strdup(paths->core);
+      st->core = strdup(core);
    }
    st->dropped = false;
    if (!save_items_check_call(&c, iface))
@@ -3373,7 +3389,7 @@ bool save_items_register(unsigned console,
 
    save_items_check_end(&c);
    save_items_issues_reserve(st, set);
-   save_items_summary(paths->core, set, cur);
+   save_items_summary(core, set, cur);
    save_items_set_free(st->previous);
    st->previous = cur;
    st->current  = set;
@@ -3605,9 +3621,9 @@ bool save_items_take_refusal(unsigned console)
 void save_items_check_caller(unsigned console, const char *core,
       bool other_thread)
 {
+   char name[256];
    save_items_state_t *st = &save_items_st[console];
-   if (string_is_empty(core))
-      core = "Core";
+   core = save_items_log_core(name, sizeof(name), console, core);
    if (!st->asked && !st->unasked_told)
    {
       st->unasked_told = true;

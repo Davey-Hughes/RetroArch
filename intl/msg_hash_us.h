@@ -35419,6 +35419,14 @@ MSG_HASH(
    "Details are in the log."
    )
 MSG_HASH(
+   MSG_SAVE_ITEMS_READ_ONLY,
+   "Player %u shares save files with another player. Its progress will not be saved."
+   )
+MSG_HASH(
+   MSG_SAVE_ITEM_SHARED_CONFLICT,
+   "Player %u's save \"%s\" is also another player's file; saves may conflict."
+   )
+MSG_HASH(
    MSG_SAVE_OTHER_CONTENT,
    "%s was written by another game; a copy is in Save Backups."
    )

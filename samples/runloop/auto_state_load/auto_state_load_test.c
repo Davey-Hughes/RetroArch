@@ -344,8 +344,23 @@ void runtime_log_add_runtime_usec(runtime_log_t *log, retro_time_t usec)
 void runtime_log_set_last_played_now(runtime_log_t *log)
 { (void)log; runtime_dates++; }
 
+/* The save item notices show what the shipping build's do */
+static bool us_texts;
+static const char *us_text(enum msg_hash_enums msg)
+{
+   switch (msg)
+   {
+#include "../../../intl/msg_hash_us.h"
+      default:
+         break;
+   }
+   return "";
+}
+
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
+   if (us_texts)
+      return us_text(msg);
    if (msg == MSG_REPLAY_SLOT_TAKEN)
       return "taken %d %d";
    if (msg == MSG_REPLAY_SLOT_TAKEN_AUTO)
@@ -397,7 +412,9 @@ void path_deinit_savefile(void) {}
 void path_init_savefile_new(void) {}
 void path_init_savefile_rtc(const char *savefile_path)
 { (void)savefile_path; }
-bool path_is_empty(enum rarch_path_type type) { (void)type; return true; }
+static bool subsystem_named;
+bool path_is_empty(enum rarch_path_type type)
+{ return type != RARCH_PATH_SUBSYSTEM || !subsystem_named; }
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx,
       void *data)
 { (void)enum_idx; (void)data; return false; }
@@ -2204,6 +2221,215 @@ static void test_console_save_paths(void)
    console_paths_clean();
 }
 
+/* Each console's core, as asked for its save RAM and RTC */
+static unsigned memory_asked[3];
+static size_t console_memory(unsigned console, unsigned id)
+{
+   memory_asked[console] |= 1u << id;
+   /* save RAM on consoles 0 and 2, an RTC on 1 and 2 */
+   return id == RETRO_MEMORY_SAVE_RAM ? (console != 1) * 8
+        : id == RETRO_MEMORY_RTC      ? (console != 0) * 8 : 0;
+}
+#define CONSOLE_MEMORY(k) \
+static size_t memory_size##k(unsigned id) { return console_memory(k, id); } \
+static void *memory_data##k(unsigned id) \
+{ \
+   static uint8_t data[8]; \
+   return console_memory(k, id) ? data : NULL; \
+}
+CONSOLE_MEMORY(0)
+CONSOLE_MEMORY(1)
+CONSOLE_MEMORY(2)
+
+/* What names the save items of each console of a session: its ROM as
+ * given, its own .srm and folder, the other consoles' .srm, and what its
+ * own core reports, the core not being loaded yet at its first SET */
+static void test_console_item_paths(void)
+{
+   enum { DIFFERENT = 0, SAME, NO_FOLDER, ROWS };
+   static const char *const srm[ROWS][3] = {
+      { T "/saves/FireRed.srm", T "/saves/LeafGreen.srm", T "/saves/b.srm" },
+      { T "/saves/FireRed.srm", T "/saves/FireRed (P2).srm",
+        T "/saves/FireRed (P3).srm" },
+      { T "/saves/FireRed.srm", T "/saves/LeafGreen.srm", T "/saves/b.srm" }
+   };
+   static const char *const dirs[3] = {
+      T "/saves", T "/saves/player2", T "/saves/player3"
+   };
+   static struct subsystem_paths subsystem;
+   const char *member = session_roms[1];
+   const char *other  = session_roms[2];
+   unsigned row, j, k;
+
+   for (row = 0; row < ROWS; row++)
+   {
+      struct save_items_paths p;
+      console_paths_clean();
+      reset(0, false);
+      strlcpy(test_dir_savefile, T "/saves", sizeof(test_dir_savefile));
+      strlcpy(test_dir_savestate, T "/states", sizeof(test_dir_savestate));
+      runloop_state.system.info.library_name = "Harness";
+      session_pending   = 3;
+      session_roms[1]   = row == SAME ? session_roms[0] : member;
+      session_roms[2]   = row == SAME ? session_roms[0] : other;
+      if (row != NO_FOLDER)
+         path_mkdir(T "/saves");
+      strcpy(runloop_state.name.savefile, srm[row][0]);
+      strcpy(runloop_state.name.savestate, T "/states/FireRed.state");
+      strcpy(runloop_state.name.replay, T "/states/FireRed.replay");
+      strcpy(runloop_state.savefile_dir, dirs[0]);
+      runloop_save_roots[0] = row == NO_FOLDER
+            ? RUNLOOP_SAVE_ROOT_NONE : RUNLOOP_SAVE_ROOT_CONFIGURED;
+      runloop_path_console_saves(T "/saves", false, false);
+      /* Console 0's alone */
+      subsystem_named                   = true;
+      runloop_state.subsystem_fullpaths = &subsystem;
+      runloop_state.system.disk_control.record_enabled = true;
+      runloop_state.current_core.retro_get_memory_size     = memory_size0;
+      runloop_state.current_core.retro_get_memory_data     = memory_data0;
+      runloop_state.consoles[1].core.retro_get_memory_size = memory_size1;
+      runloop_state.consoles[1].core.retro_get_memory_data = memory_data1;
+      runloop_state.consoles[2].core.retro_get_memory_size = memory_size2;
+      runloop_state.consoles[2].core.retro_get_memory_data = memory_data2;
+
+      for (k = 0; k < 3; k++)
+      {
+         memset(memory_asked, 0, sizeof(memory_asked));
+         memset(&p, 0xff, sizeof(p));
+         runloop_save_items_paths(&runloop_state, k, &p);
+         CHECK_CONSOLE(p.savefile && !strcmp(p.savefile, srm[row][k]),
+               "item paths: not its own .srm");
+         CHECK_CONSOLE(p.savefile_dir && !strcmp(p.savefile_dir, dirs[k]),
+               "item paths: not the folder its core is told");
+         CHECK_CONSOLE(p.content && !strcmp(p.content,
+                  k ? session_roms[k] : "test"),
+               "item paths: not its own ROM as given");
+         for (j = 0; j < SAVE_ITEMS_MAX_CONSOLES; j++)
+            CHECK_CONSOLE(j == k || j > 2 ? !p.savefiles[j]
+                  :    p.savefiles[j]
+                    && !strcmp(p.savefiles[j], srm[row][j]),
+                  "item paths: not the other consoles' .srm");
+         CHECK_CONSOLE(     p.legacy_live[RETRO_MEMORY_SAVE_RAM] == (k != 1)
+                         && p.legacy_live[RETRO_MEMORY_RTC] == (k != 0),
+               "item paths: not what its core reports");
+         for (j = 0; j < 3; j++)
+            CHECK_CONSOLE(memory_asked[j] == (j == k ? 3u : 0u),
+                  "item paths: another console's core asked");
+         CHECK_CONSOLE(     !p.subsystem == (k != 0)
+                         && !p.disk_index == (k != 0)
+                         && p.savefile_dir_is_dir
+                            == (!k && row != NO_FOLDER),
+               "item paths: console 0's subsystem or disk index");
+         CHECK_CONSOLE(     !strcmp(p.core, "Harness")
+                         && !strcmp(p.save_root, T "/saves")
+                         && !strcmp(p.state_root, T "/states")
+                         && !strcmp(p.savestate, T "/states/FireRed.state")
+                         && !strcmp(p.replay, T "/states/FireRed.replay"),
+               "item paths: what the session shares");
+      }
+      CHECK_CONSOLE(path_is_directory(T "/saves/player2")
+            == (row != NO_FOLDER), "item paths: the folder made or not");
+
+      /* No name when a console's could not be made */
+      free(runloop_state.consoles[2].savefile_dir);
+      runloop_state.consoles[2].savefile_dir = NULL;
+      runloop_save_items_paths(&runloop_state, 2, &p);
+      CHECK_CONSOLE(!p.savefile_dir, "item paths: a folder never made");
+      for (k = 1; k < 3; k++)
+      {
+         free(runloop_state.consoles[k].savefile);
+         free(runloop_state.consoles[k].savefile_dir);
+      }
+      memset(runloop_state.consoles, 0, sizeof(runloop_state.consoles));
+      session_pending = 0;
+      runloop_save_items_paths(&runloop_state, 0, &p);
+      for (j = 0; j < SAVE_ITEMS_MAX_CONSOLES; j++)
+         CHECK_CONSOLE(!p.savefiles[j], "item paths: a console of no session");
+   }
+   subsystem_named     = false;
+   session_roms[1]     = member;
+   session_roms[2]     = other;
+   reset(0, false);
+   *test_dir_savefile  = '\0';
+   *test_dir_savestate = '\0';
+   console_paths_clean();
+}
+
+/* What save_items.c has to tell of a console, once each */
+static unsigned tell_console;
+static bool tell_read_only, tell_refusal;
+static const char *tell_left_out, *tell_conflict;
+bool save_items_take_read_only_notice(unsigned console)
+{
+   bool ret       = tell_read_only && console == tell_console;
+   tell_read_only = false;
+   return ret;
+}
+bool save_items_take_refusal(unsigned console)
+{
+   bool ret     = tell_refusal && console == tell_console;
+   tell_refusal = false;
+   return ret;
+}
+const char *save_items_take_left_out(unsigned console)
+{
+   const char *ret = console == tell_console ? tell_left_out : NULL;
+   tell_left_out   = NULL;
+   return ret;
+}
+const char *save_items_take_shared_conflict(unsigned console)
+{
+   const char *ret = console == tell_console ? tell_conflict : NULL;
+   tell_conflict   = NULL;
+   return ret;
+}
+
+/* Each notice a registration leaves, as shown: a later console's name
+ * its player, console 0's read as with no session */
+static void test_console_item_notices(void)
+{
+   static const struct
+   {
+      const char *text;
+      unsigned console;
+      char kind;
+   } rows[] = {
+      { "The core's save setup was refused; its saves may not be written.",
+        0, 'r' },
+      { "The core's save \"Card\" could not be set up and is not being "
+        "saved.", 0, 'l' },
+      { "Player 2: The core's save setup was refused; its saves may not be "
+        "written.", 1, 'r' },
+      { "Player 3: The core's save \"Card\" could not be set up and is not "
+        "being saved.", 2, 'l' },
+      { "Player 2 shares save files with another player. Its progress will "
+        "not be saved.", 1, 'o' },
+      { "Player 4's save \"Card\" is also another player's file; saves may "
+        "conflict.", 3, 'c' }
+   };
+   unsigned i;
+   reset(0, false);
+   us_texts = true;
+   for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+   {
+      notices        = 0;
+      *last_notice   = '\0';
+      tell_console   = rows[i].console;
+      tell_read_only = rows[i].kind == 'o';
+      tell_refusal   = rows[i].kind == 'r';
+      tell_left_out  = rows[i].kind == 'l' ? "Card" : NULL;
+      tell_conflict  = rows[i].kind == 'c' ? "Card" : NULL;
+      runloop_save_items_tell(rows[i].console);
+      CHECK_CONSOLE(notices == 1, "item notices: not one shown");
+      CHECK_CONSOLE(!strcmp(last_notice, rows[i].text),
+            "item notices: another text");
+      runloop_save_items_tell(rows[i].console);
+      CHECK_CONSOLE(notices == 1, "item notices: shown again");
+   }
+   us_texts = false;
+   notices  = 0;
+}
+
 int main(void)
 {
    unsigned i;
@@ -2341,6 +2567,8 @@ int main(void)
 #endif
    test_rolling_states();
    test_console_save_paths();
+   test_console_item_paths();
+   test_console_item_notices();
    if (console_failures)
    {
       puts("console-path failures");

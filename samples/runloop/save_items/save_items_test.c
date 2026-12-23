@@ -4748,7 +4748,7 @@ static void test_console_state(void)
    p.core = "OtherCore";
    assert(save_items_register(3, &iface, &p));
    save_items_who(who, sizeof(who), console_set(3), 0);
-   assert(!strncmp(who, "OtherCore: ", 11));
+   assert(!strncmp(who, "OtherCore (Player 4): ", 22));
    save_items_who(who, sizeof(who), console_set(0), 0);
    assert(!strncmp(who, "TestCore: ", 10));
 
@@ -5300,6 +5300,47 @@ static void test_instance_ended(void)
    consoles_clear();
 }
 
+/* Every console runs one core: a line about a later one names its
+ * player, and one about console 0 reads as with no session. */
+static void test_console_log(void)
+{
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p;
+   char who[256];
+   unsigned k;
+   for (k = 0; k < 2; k++)
+   {
+      const char *core = k ? "TestCore (Player 2)" : "TestCore";
+      char line[256];
+      unsigned i;
+      consoles_clear();
+      save_items_loading(k);
+      p              = console_paths(k);
+      items[0]       = clean_item("x");
+      items[0].flags = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+      items[1]       = clean_item("y");
+      items[1].scope = 9;
+      iface_of(&iface, items, 2);
+      logs_clear();
+      save_items_check_caller(k, "TestCore", true);
+      assert(save_items_register(k, &iface, &p));
+      assert(logs_at('W') + logs_at('E') >= 3 && logs_at('L') == 2);
+      snprintf(line, sizeof(line), "[SRAM] %s: ", core);
+      for (i = 0; i < num_logs; i++)
+         assert(!strncmp(logs[i], line, strlen(line)));
+      snprintf(line, sizeof(line), "%s: save item 0 \"x\"", core);
+      save_items_who(who, sizeof(who), console_set(k), 0);
+      assert(!strncmp(who, line, strlen(line)));
+      p.core         = NULL;
+      save_items_clear(k);
+      assert(save_items_register(k, &iface, &p));
+      save_items_who(who, sizeof(who), console_set(k), 0);
+      assert(!strncmp(who, k ? "Core (Player 2): " : "Core: ", 6 + 11 * k));
+   }
+   consoles_clear();
+}
+
 /* A read-only console registers as any other, at a primary's files too,
  * and neither loses an item to it nor takes one from it. */
 static void test_read_only_registration(void)
@@ -5455,8 +5496,8 @@ static void test_console_ownership(void)
    static const char *const tmp[]   = { "*.tmp", NULL };
    static const char *const old_x[] = { "gone.sav", "X.sav", NULL };
    static const char *const old_c[] = { "cards/x.mcd", NULL };
-   static const char line[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
-         ": path = \"/bios/x.sav\": the file of \"y\" of Player 1, and a "
+   static const char line[] = "TestCore (Player 2): save item 0 \"x\" "
+         "(\"Battery RAM\"): path = \"/bios/x.sav\": the file of \"y\" of Player 1, and a "
          "file has one writer. See libretro.h, SET_SAVE_INTERFACE, "
          "\"Ownership\"." LEFT;
    static const unsigned kinds[] = { RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
@@ -5602,8 +5643,8 @@ static void test_console_legacy(void)
    static const char *const rtc[]  = { "p1.rtc.auto.tmp", NULL };
    static const char *const none[] = { "p1.sav", NULL };
    static const char *const old[]  = { "/saves/p1.srm", NULL };
-   static const char line[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
-         ": path = \"/saves/p1.srm\": the file of \"RETRO_MEMORY_SAVE_RAM\" "
+   static const char line[] = "TestCore (Player 2): save item 0 \"x\" "
+         "(\"Battery RAM\"): path = \"/saves/p1.srm\": the file of \"RETRO_MEMORY_SAVE_RAM\" "
          "of Player 1, and a file has one writer. See libretro.h, "
          "SET_SAVE_INTERFACE, \"Ownership\"." LEFT;
    struct retro_save_interface iface;
@@ -6064,6 +6105,7 @@ int main(void)
    test_decide_instance();
    test_instance_latch();
    test_instance_ended();
+   test_console_log();
    test_read_only_registration();
    test_console_ownership();
    test_console_legacy();

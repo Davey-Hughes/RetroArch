@@ -623,8 +623,9 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       fprintf(stderr, "%.*s\n", (int)len, msg);
 }
 
-void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(unsigned console, const char *name)
 {
+   (void)console;
    disk_lock();
    host_notices++;
    disk_unlock();
@@ -756,14 +757,14 @@ static bool host_register(const struct retro_save_interface *iface)
    if (!save_items_register(0, iface, &paths))
    {
       if (save_items_take_refusal(0))
-         runloop_save_items_notice(NULL);
+         runloop_save_items_notice(0, NULL);
       if (save_items_state_get_ptr()->dropped)
          event_save_items_registered();
       save_items_drop_previous(0);
       return false;
    }
    while ((left_out = save_items_take_left_out(0)))
-      runloop_save_items_notice(left_out);
+      runloop_save_items_notice(0, left_out);
    event_save_items_registered();
    save_items_drop_previous(0);
    return true;

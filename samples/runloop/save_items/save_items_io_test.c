@@ -348,8 +348,10 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 static int notice_ids[MAX_NOTICES];
 static unsigned notice_num;
 static char notice_last[256];
-/* What a queue without widgets has left to show */
+/* What a queue without widgets has left to show, and the console of the
+ * last left-out item or refusal */
 static unsigned notice_queued;
+static unsigned notice_console;
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
@@ -368,8 +370,9 @@ void runloop_msg_queue_push(const char *msg, size_t len,
 }
 
 /* runloop.c's notice of a left-out item */
-void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(unsigned console, const char *name)
 {
+   notice_console = console;
    if (notice_num < MAX_NOTICES)
       notice_ids[notice_num++] = name ? MSG_SAVE_ITEM_LEFT_OUT
                                       : MSG_SAVE_ITEMS_REFUSED;
@@ -1014,6 +1017,7 @@ static void relaunch(void)
    snapshot_calls      = 0;
    notice_num     = 0;
    notice_queued  = 0;
+   notice_console = 0;
    retro_atomic_store_release_int(&log_num, 0);
    loaded_calls   = 0;
    loaded_saw_file = false;
@@ -13237,6 +13241,27 @@ static void test_consoles_recovery_queue(void)
             ? "consoles_recovery_queue: an older message left"
             : "consoles_recovery_queue: console 0's taken off the queue");
    }
+   relaunch();
+}
+
+/* An item of console 1 left out at its first fill, for save RAM its core
+ * reports only then: said of console 1, on screen and in the log */
+static void test_console_left_out_told(void)
+{
+   struct retro_save_item items[1];
+   start();
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   set_savefile   = eep_path;
+   slot_console_one(eep_path, 5);
+   items[0]       = card_item("b", eep_path);
+   load_console_one(items, 1);
+   CHECK(     notices(MSG_SAVE_ITEM_LEFT_OUT) == 1
+           && save_items_state_get(1)->current->items[0].left_out,
+         "console_left_out: not left out, or not said");
+   CHECK(notice_console == 1, "console_left_out: said of console 0");
+   CHECK(logged('E', "Core (Player 2): save item 0 \"b\"") == 1,
+         "console_left_out: the log does not name the player");
    relaunch();
 }
 
@@ -37678,6 +37703,7 @@ int main(void)
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
    test_consoles_recovery_queue();
+   test_console_left_out_told();
    test_read_only_load_told();
    test_read_only_load_logged();
    test_consoles_after_saves_off();

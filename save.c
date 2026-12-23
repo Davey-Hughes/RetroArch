@@ -6372,7 +6372,7 @@ static void content_check_items_reported(unsigned console, bool at_load)
                save_file_owe(save_file_get(k), SAVE_BACKUP_CORE_CHANGED);
    }
    while (left && (name = save_items_take_left_out(console)))
-      runloop_save_items_notice(name);
+      runloop_save_items_notice(console, name);
 }
 
 static void save_items_seed_late(unsigned console);

@@ -2757,9 +2757,10 @@ static const char *runloop_system_dir(settings_t *settings)
    return dir_get_ptr(RARCH_DIR_SYSTEM);
 }
 
-/* What a save item's root names, as the core was told it. */
+/* What a save item's root names, as console @console's core was told
+ * it. */
 static void runloop_save_items_paths(runloop_state_t *runloop_st,
-      struct save_items_paths *paths)
+      unsigned console, struct save_items_paths *paths)
 {
    unsigned i;
    paths->core                = runloop_st->system.info.library_name;
@@ -2780,35 +2781,102 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->session             = runloop_netplay_dir;
    for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
       paths->savefiles[i]      = NULL;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
+      if (i != console)
+         paths->savefiles[i]   = i ? runloop_st->consoles[i].savefile
+            : runloop_st->name.savefile;
+   if (console)
+   {
+      paths->subsystem           = NULL;
+      paths->savefile            = runloop_st->consoles[console].savefile;
+      paths->savefile_dir        = runloop_st->consoles[console].savefile_dir;
+      paths->content             = core_session_rom(console);
+      paths->disk_index          = NULL;
+      paths->savefile_dir_is_dir = false;
+   }
+#endif
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;
       mem.id                = i;
       mem.data              = NULL;
       mem.size              = 0;
-      paths->legacy_live[i] = core_get_memory(&mem) && mem.data && mem.size;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      /* core_get_memory() answers for one with its game loaded, and a
+       * core may register before that */
+      if (console)
+      {
+         struct retro_core_t *core = &runloop_st->consoles[console].core;
+         CORE_SESSION_CONSOLE_ENTER(runloop_st, console);
+         mem.size = core->retro_get_memory_size(i);
+         mem.data = core->retro_get_memory_data(i);
+         CORE_SESSION_CONSOLE_LEAVE(runloop_st, console);
+      }
+      else
+#endif
+         core_get_memory(&mem);
+      paths->legacy_live[i] = mem.data && mem.size;
+   }
+}
+
+static void runloop_save_items_push(const char *msg)
+{
+   RARCH_WARN("[SRAM] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+
+/* What @console's last GET or SET left to say on screen, each once a
+ * content load */
+static void runloop_save_items_tell(unsigned console)
+{
+   char msg[512];
+   const char *name;
+   if (save_items_take_read_only_notice(console))
+   {
+      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SAVE_ITEMS_READ_ONLY),
+            console + 1);
+      runloop_save_items_push(msg);
+   }
+   if (save_items_take_refusal(console))
+      runloop_save_items_notice(console, NULL);
+   while ((name = save_items_take_left_out(console)))
+      runloop_save_items_notice(console, name);
+   if ((name = save_items_take_shared_conflict(console)))
+   {
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_SAVE_ITEM_SHARED_CONFLICT), console + 1, name);
+      runloop_save_items_push(msg);
    }
 }
 
 /* A refused registration, or the left-out item @name; the log has
  * the details while logging is on. */
-void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(unsigned console, const char *name)
 {
    char msg[512];
+   size_t _len = 0;
+   if (console)
+   {
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_PLAYER),
+            console + 1);
+      _len = strlcat(msg, ": ", sizeof(msg));
+   }
    if (name)
-      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SAVE_ITEM_LEFT_OUT),
-            name);
+      snprintf(msg + _len, sizeof(msg) - _len,
+            msg_hash_to_str(MSG_SAVE_ITEM_LEFT_OUT), name);
    else
-      strlcpy(msg, msg_hash_to_str(MSG_SAVE_ITEMS_REFUSED), sizeof(msg));
+      strlcpy(msg + _len, msg_hash_to_str(MSG_SAVE_ITEMS_REFUSED),
+            sizeof(msg) - _len);
    if (verbosity_is_enabled())
    {
       strlcat(msg, " ", sizeof(msg));
       strlcat(msg, msg_hash_to_str(MSG_SAVE_ITEMS_DETAILS_IN_LOG),
             sizeof(msg));
    }
-   RARCH_WARN("[SRAM] %s\n", msg);
-   runloop_msg_queue_push(msg, strlen(msg), 1, 180, false, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   runloop_save_items_push(msg);
 }
 
 #ifndef HAVE_MICROPHONE
@@ -4656,7 +4724,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 
       case RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE:
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         /* the registry is one content's: every console keeps its .srm */
+         /* Refused, as SET is, to every console of a session: each keeps
+          * its .srm */
          if (core_session_pending())
             return false;
 #endif
@@ -4673,7 +4742,6 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
       {
          struct save_items_paths paths;
-         const char *left_out;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
          if (core_session_pending())
             return false;
@@ -4703,20 +4771,18 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
           * changes nothing */
          if (save_items_state_get_ptr()->unloading)
             return true;
-         runloop_save_items_paths(runloop_st, &paths);
+         runloop_save_items_paths(runloop_st, 0, &paths);
          if (!save_items_register(0,
                   (const struct retro_save_interface*)data, &paths))
          {
-            if (save_items_take_refusal(0))
-               runloop_save_items_notice(NULL);
+            runloop_save_items_tell(0);
             /* A refused set ended the one before. */
             if (save_items_state_get_ptr()->dropped)
                event_save_items_registered();
             save_items_drop_previous(0);
             return false;
          }
-         while ((left_out = save_items_take_left_out(0)))
-            runloop_save_items_notice(left_out);
+         runloop_save_items_tell(0);
          event_save_items_registered();
          save_items_drop_previous(0);
          break;

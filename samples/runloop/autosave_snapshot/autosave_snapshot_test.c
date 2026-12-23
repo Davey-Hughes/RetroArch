@@ -404,8 +404,9 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 }
 
 /* runloop.c's notice of a left-out save item */
-void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(unsigned console, const char *name)
 {
+   (void)console;
    (void)name;
 }
 

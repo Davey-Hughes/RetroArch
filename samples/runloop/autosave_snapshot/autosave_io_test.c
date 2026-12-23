@@ -232,8 +232,9 @@ static unsigned state_changes;
 void runloop_savestate_files_changed(void) { state_changes++; }
 
 /* runloop.c's notice of a left-out save item */
-void runloop_save_items_notice(const char *name)
+void runloop_save_items_notice(unsigned console, const char *name)
 {
+   (void)console;
    (void)name;
 }
 
