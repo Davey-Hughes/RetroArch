@@ -12245,7 +12245,8 @@ static void test_slot_another_owns(void)
    event_load_save_files_console(1, false);
    card[0]        = 7;
    legacy_ram1[0] = 9;
-   CHECK(!save_files() && event_save_files_in_memory(),
+   CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
+         && event_save_files_in_memory(),
          "slot_another_owns: a memory in no file not reported");
    CHECK(holds(b_sav, card, sizeof(card)),
          "slot_another_owns: saved over the item's file");
@@ -12317,6 +12318,140 @@ static void test_slot_owner_changes(void)
    save_items_clear(0);
    CHECK(!save_item_slot_held(0),
          "slot_owner_changes: the end of a console not seen");
+   relaunch();
+}
+
+/* Console 0's item at @path, which is console 1's .srm too, both loaded */
+static void slot_held_start(const char *path)
+{
+   static const unsigned char old[6] = {1, 2, 3, 4, 5, 6};
+   struct retro_save_item items[1];
+   start();
+   put(path, old, sizeof(old));
+   items[0] = card_item("a", path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   slot_console_one(path, 5);
+   event_load_save_files_console(1, false);
+   card[0]  = 7;
+}
+
+/* A memory whose file another console's item has goes to a recovery file
+ * at the close, with its player in the name, and one notice. Unchanged
+ * since its load it leaves none, and none is made before the close. */
+static void test_slot_recovered_close(void)
+{
+   unsigned n;
+   char rec[PATH_MAX_LENGTH];
+
+   slot_held_start(b_sav);
+   save_files();
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) && !recovered()
+         && !notice_num, "slot_recovered: unchanged, in a recovery file");
+
+   legacy_ram1[0] = 9;
+   event_save_files(true, false, false, true, NULL, NULL);
+   event_flush_kept_save_files(true, false);
+#ifdef HAVE_THREADS
+   CHECK(autosave_start(false, 1), "slot_recovered: autosave_start");
+   for (n = 0; n < 3; n++)
+      autosave_check();
+   autosave_deinit();
+#endif
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) && !recovered()
+         && !notice_num, "slot_recovered: a file or notice before the close");
+
+   for (n = 0; n < 2; n++)
+   {
+      save_files();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+            && holds(rec, legacy_ram1, 5) && !recovered(), n
+            ? "slot_recovered: recovered twice"
+            : "slot_recovered: the memory lost at the close");
+      CHECK(!strncmp(path_basename(rec), "b (P2) ", 7),
+            "slot_recovered: named as a copy of the item's");
+      CHECK(     notice_num == 1 && notices(MSG_STATE_WRITE_RECOVERED) == 1
+            && strstr(notice_last, "b (P2).sav|"),
+            "slot_recovered: not one notice, of player 2's");
+   }
+   CHECK(!event_save_files_in_memory() && holds(b_sav, card, sizeof(card)),
+         "slot_recovered: reported as only in memory, or the item not saved");
+
+   /* Loaded again: what it holds is the file's */
+   legacy_ram1[0] = 10;
+   event_load_save_files(false);
+   CHECK(legacy_ram1[0] == 7, "slot_recovered: not loaded again");
+   save_files();
+   CHECK(copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1,
+         "slot_recovered: unchanged since a later load, recovered");
+   relaunch();
+}
+
+/* It can be put in no recovery file: it is only in memory, and is tried
+ * again */
+static void test_slot_recovered_refused(void)
+{
+   slot_held_start(blk_srm);
+   save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, "as_core");
+   block_copies(true);
+   legacy_ram1[0] = 9;
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && notices(MSG_SAVE_WRITE_FAILED) == 1 && notice_num == 1,
+         "slot_refused: not reported as only in memory");
+   block_copies(false);
+   save_files();
+   CHECK(     holding(BLK "/backups", legacy_ram1, 5) == 1
+         && !event_save_files_in_memory(), "slot_refused: not tried again");
+   relaunch();
+}
+
+/* A state load replaces both consoles' memories, whose files the other's
+ * items have: each goes to its player's recovery file first, a clock as
+ * save RAM, and one notice tells of all. */
+static void test_slot_recovered_state_load(void)
+{
+   unsigned pass;
+   char rtc[PATH_MAX_LENGTH];
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[2];
+      start();
+      late_rtc = true;
+      memset(rtc_ram, 0, sizeof(rtc_ram));
+      path_init_savefile_rtc(srm_path);
+      strlcpy(rtc, task_save_files->elems[1].data, sizeof(rtc));
+      items[0] = card_item("a", b_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      slot_console_one(b_sav, 5);
+      items[0] = buffer_item("b", srm_path);
+      items[1] = blob_item("c", rtc);
+      load_console_one(items, 2);
+      event_load_save_files_console(1, false);
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      CHECK(!copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) && !notice_num,
+            "slot_state_load: unchanged, in a recovery file");
+      memset(legacy_ram, 1, sizeof(legacy_ram));
+      memset(legacy_ram1, 2, sizeof(legacy_ram1));
+      if (pass)
+         memset(rtc_ram, 3, sizeof(rtc_ram));
+      event_flush_save_files(true, false,
+            1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      CHECK(     holding(BACKUPS, legacy_ram, sizeof(legacy_ram)) == 1
+            && holding(BACKUPS, legacy_ram1, 5) == 1,
+            "slot_state_load: save RAM lost");
+      CHECK(holding(BACKUPS, rtc_ram, sizeof(rtc_ram)) == pass,
+            "slot_state_load: a clock lost, or an unchanged one kept");
+      CHECK(notice_num == 1 && notices(MSG_SAVES_WRITE_RECOVERED_IN) == 1,
+            "slot_state_load: not one notice for all");
+      /* retro_unserialize() */
+      memset(legacy_ram1, 4, sizeof(legacy_ram1));
+      save_files();
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 3 + pass
+            && holding(BACKUPS, legacy_ram1, 5) == 1,
+            "slot_state_load: not the state's memory alone at the close");
+   }
    relaunch();
 }
 
@@ -36571,6 +36706,9 @@ int main(void)
    test_consoles_write_fails();
    test_slot_another_owns();
    test_slot_owner_changes();
+   test_slot_recovered_close();
+   test_slot_recovered_refused();
+   test_slot_recovered_state_load();
    test_consoles_compression();
 #endif
 #ifdef HAVE_THREADS

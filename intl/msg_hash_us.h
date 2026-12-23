@@ -34459,6 +34459,10 @@ MSG_HASH(
    "Couldn't save %s and other saves; your progress is in Save Backups."
    )
 MSG_HASH(
+   MSG_SAVES_WRITE_RECOVERED_IN,
+   "Couldn't save %s and other saves; your progress is in %s."
+   )
+MSG_HASH(
    MSG_STATE_WRITE_RECOVERED,
    "Couldn't save %s; your progress is in %s."
    )

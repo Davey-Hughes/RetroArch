@@ -45,6 +45,7 @@
 #include "core.h"
 #include "core_info.h"
 #include "core_session.h"
+#include "file_path_special.h"
 #include "msg_hash.h"
 #include "runloop.h"
 #include "save_backups.h"
@@ -406,7 +407,8 @@ enum save_file_flags
 #define SAVE_FILE_PRIMARY_TYPE_OWES \
    (SAVE_FILE_RECORD_OWES | SAVE_FILE_RECOVERED_TYPE_OWES)
 
-/* Saving off for want of a folder: main thread only */
+/* Saving off for want of a folder, and a slot another console's item
+ * keeps from its file: main thread only */
 enum save_file_rec_flags
 {
    SAVE_FILE_REC_RAN            = (1 << 0), /* a frame ran */
@@ -560,6 +562,7 @@ static struct string_list *save_items_rec_shown;
 static char *save_files_rec_path;
 static char *save_files_rec_dir;
 static bool save_files_rec_more;
+static bool save_files_rec_unlisted;
 static bool save_files_rec_log;
 
 /* Kept for each item of the current set, indexed like its items, from
@@ -1929,6 +1932,7 @@ static bool save_file_notice_shows_dir(enum msg_hash_enums msg)
 {
    return msg == MSG_SAVE_RAM_CUT_COPIED || msg == MSG_SAVE_ITEM_TYPE_CHANGED
        || msg == MSG_STATE_WRITE_RECOVERED
+       || msg == MSG_SAVES_WRITE_RECOVERED_IN
        || msg == MSG_SAVE_RECOVERY_NEWER_IN
        || msg == MSG_SAVE_CHANGED_ELSEWHERE_IN;
 }
@@ -2061,26 +2065,34 @@ static void save_files_rec_end(void)
    if (!save_files_rec_depth || --save_files_rec_depth)
       return;
    if (save_files_rec_path)
-      save_file_notice_in(save_files_rec_more
-            ? MSG_SAVES_WRITE_RECOVERED : MSG_SAVE_WRITE_RECOVERED,
-            save_files_rec_path, save_files_rec_dir, save_files_rec_log);
+   {
+      enum msg_hash_enums msg = save_files_rec_more
+         ? MSG_SAVES_WRITE_RECOVERED : MSG_SAVE_WRITE_RECOVERED;
+      if (save_files_rec_unlisted)
+         msg = save_files_rec_more
+            ? MSG_SAVES_WRITE_RECOVERED_IN : MSG_STATE_WRITE_RECOVERED;
+      save_file_notice_in(msg, save_files_rec_path, save_files_rec_dir,
+            save_files_rec_log);
+   }
    free(save_files_rec_path);
    free(save_files_rec_dir);
-   save_files_rec_path  = NULL;
-   save_files_rec_dir   = NULL;
-   save_files_rec_more  = false;
-   save_files_rec_log   = false;
-   save_items_rec_once  = false;
+   save_files_rec_path     = NULL;
+   save_files_rec_dir      = NULL;
+   save_files_rec_more     = false;
+   save_files_rec_unlisted = false;
+   save_files_rec_log      = false;
+   save_items_rec_once     = false;
    string_list_free(save_items_rec_shown);
    save_items_rec_shown = NULL;
 }
 
 /* MSG_SAVE_WRITE_RECOVERED for @path, its recovery at @place: in a save
- * of the files, one notice for the files it names in one folder, and
- * one for each file Save Backups does not list. */
-static void save_file_rec_notice(const char *path, int place, bool log)
+ * of the files, one notice for the files it names in one folder. It
+ * names the folder when Save Backups does not list one (@unlisted). */
+static void save_file_rec_notice(const char *path, int place,
+      bool unlisted, bool log)
 {
-   char *dir = save_files_rec_depth && !save_file_not_listed(path)
+   char *dir = save_files_rec_depth
       ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (dir)
    {
@@ -2091,22 +2103,24 @@ static void save_file_rec_notice(const char *path, int place, bool log)
             strlcpy(dir, in, PATH_MAX_LENGTH);
          if ((save_files_rec_path = strdup(path)))
          {
-            save_files_rec_dir = dir;
-            save_files_rec_log = log;
+            save_files_rec_dir      = dir;
+            save_files_rec_unlisted = unlisted;
+            save_files_rec_log      = log;
             return;
          }
       }
       else if (     string_is_equal(in, save_files_rec_dir)
                && !string_is_equal(path, save_files_rec_path))
       {
-         save_files_rec_more = true;
+         save_files_rec_more     = true;
+         save_files_rec_unlisted = save_files_rec_unlisted || unlisted;
          free(dir);
          return;
       }
       free(dir);
    }
-   save_file_place_notice(MSG_SAVE_WRITE_RECOVERED, path, place, false,
-         log);
+   save_file_place_notice(unlisted ? MSG_STATE_WRITE_RECOVERED
+         : MSG_SAVE_WRITE_RECOVERED, path, place, false, log);
 }
 
 /* A copy that failed: with @held (the image went to the held file)
@@ -2128,7 +2142,8 @@ static void save_file_backup_notice(struct save_file *f, const char *path,
                || retro_atomic_load_acquire_int(&f->held_told) != place + 1)
          {
             retro_atomic_store_release_int(&f->held_told, place + 1);
-            save_file_rec_notice(path, place, log);
+            save_file_rec_notice(path, place, save_file_not_listed(path),
+                  log);
          }
       }
    }
@@ -4665,7 +4680,8 @@ static void save_file_rec_made(struct save_file *f, const char *path,
       retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_MADE);
    }
    if (!named && !save_items_rec_named(rec))
-      save_file_rec_notice(path, save_backups_place_of(rec), true);
+      save_file_rec_notice(path, save_backups_place_of(rec),
+            save_file_not_listed(path), true);
    RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
    if (save_items_rec_once && !save_items_rec_named(rec))
    {
@@ -9517,6 +9533,72 @@ static bool save_item_slot_waits(unsigned i)
          && !save_item_slot_saved(i, mem.data, mem.size);
 }
 
+/* Save RAM of checksum @crc is as @f's slot last was: at its load, or
+ * in a recovery file */
+static bool save_file_slot_same(const struct save_file *f, uint32_t crc,
+      bool sync)
+{
+   return   (f->rec_flags & SAVE_FILE_REC_SLOT) && crc == f->rec_slot_crc
+         && (!sync || !(f->rec_flags & SAVE_FILE_REC_SLOT_UNSYNCED));
+}
+
+static void save_file_slot_keep(struct save_file *f, uint32_t crc,
+      bool sync)
+{
+   f->rec_slot_crc = crc;
+   f->rec_flags   |= SAVE_FILE_REC_SLOT;
+   if (sync)
+      f->rec_flags &= ~SAVE_FILE_REC_SLOT_UNSYNCED;
+   else
+      f->rec_flags |= SAVE_FILE_REC_SLOT_UNSYNCED;
+}
+
+/* Slot @i's memory goes to a recovery file when another console's item
+ * has its file. The name says whose it is: under the file's own it would
+ * pass for a copy of the item's. True when that file has it, or when it
+ * is as its load left it. */
+static bool save_item_slot_recover(unsigned i, bool sync)
+{
+   uint32_t crc;
+   retro_ctx_memory_info_t mem;
+   char *name          = NULL;
+   char *rec           = NULL;
+   unsigned id         = task_save_files->elems[i].attr.i;
+   unsigned console    = RUNLOOP_MEMORY_CONSOLE(id);
+   const char *path    = task_save_files->elems[i].data;
+   struct save_file *f = save_file_get(i);
+
+   mem.id   = id;
+   mem.data = NULL;
+   mem.size = 0;
+   if (     !f || !save_items_other_owner(console, path, &f->owner)
+         || !core_get_memory(&mem) || !mem.data || !mem.size)
+      return false;
+   crc = encoding_crc32(0, (const uint8_t*)mem.data, mem.size);
+   if (save_file_slot_same(f, crc, sync))
+      return true;
+   if (!(name = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return false;
+   rec = name + PATH_MAX_LENGTH;
+   strlcpy(name, path, PATH_MAX_LENGTH);
+   path_remove_extension(name);
+   snprintf(rec, PATH_MAX_LENGTH, FILE_PATH_CONSOLE_SAVE_SUFFIX ".%s",
+         console + 1, path_get_extension(path));
+   strlcat(name, rec, PATH_MAX_LENGTH);
+   if (save_file_recover_own(save_file_at(name), rec, PATH_MAX_LENGTH,
+            name, mem.data, mem.size, sync, false))
+   {
+      RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+      save_file_rec_notice(name, save_backups_place_of(rec), true, true);
+      save_file_slot_keep(f, crc, sync);
+      free(name);
+      return true;
+   }
+   save_file_notice(MSG_SAVE_WRITE_FAILED, name, true);
+   free(name);
+   return false;
+}
+
 bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
       bool copy, const char *path_cheat_database,
       const char *path_cheat_user)
@@ -9545,8 +9627,10 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
       {
          if (save_item_slot_waits(i))
          {
-            ret                  = false;
-            save_files_in_memory = true;
+            ret = false;
+            /* The close, or a suspend a kill may follow */
+            if (!sync || !save_item_slot_recover(i, true))
+               save_files_in_memory = true;
          }
       }
       else
@@ -9628,11 +9712,14 @@ static void save_files_flush(bool is_sram_used, unsigned compression,
             == RETRO_MEMORY_SAVE_RAM ? owed : 0;
       if (save_item_slot_held(i))
       {
+         bool waits = save_item_slot_waits(i);
+         if (waits && !kept && save_item_slot_recover(i, false))
+            continue;
 #ifdef HAVE_THREADS
          if (bits)
             save_file_recover_given_back(i, bits);
 #endif
-         if (kept && save_item_slot_waits(i))
+         if (kept && waits)
             missed = true;
          continue;
       }
@@ -9968,17 +10055,9 @@ static void save_file_recover_slot(struct save_file *f, const char *path,
       const void *data, size_t len, bool sync)
 {
    uint32_t crc = encoding_crc32(0, (const uint8_t*)data, len);
-   if (     (f->rec_flags & SAVE_FILE_REC_SLOT) && crc == f->rec_slot_crc
-         && (!sync || !(f->rec_flags & SAVE_FILE_REC_SLOT_UNSYNCED)))
-      return;
-   if (!save_file_recover_crc(f, path, data, len, crc, sync, true))
-      return;
-   f->rec_slot_crc = crc;
-   f->rec_flags   |= SAVE_FILE_REC_SLOT;
-   if (sync)
-      f->rec_flags &= ~SAVE_FILE_REC_SLOT_UNSYNCED;
-   else
-      f->rec_flags |= SAVE_FILE_REC_SLOT_UNSYNCED;
+   if (     !save_file_slot_same(f, crc, sync)
+         && save_file_recover_crc(f, path, data, len, crc, sync, true))
+      save_file_slot_keep(f, crc, sync);
 }
 
 /* Item @i's file state while saves are off; NULL when it has none */
@@ -10883,6 +10962,16 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
             || content_get_memory(&mem_info, &ram, i))
       ret = content_load_ram_file(i);
    save_file_check_recovery(i);
+   /* What save_item_slot_recover() compares with. With saves off the
+    * memory at the first frame counts instead. */
+   mem_info.id   = task_save_files->elems[i].attr.i;
+   mem_info.data = NULL;
+   mem_info.size = 0;
+   if (     f && !(f->rec_flags & SAVE_FILE_REC_RAN)
+         && (ret || !(f->rec_flags & SAVE_FILE_REC_SLOT))
+         && core_get_memory(&mem_info) && mem_info.data && mem_info.size)
+      save_file_slot_keep(f, encoding_crc32(0,
+               (const uint8_t*)mem_info.data, mem_info.size), true);
    return ret;
 }
 
