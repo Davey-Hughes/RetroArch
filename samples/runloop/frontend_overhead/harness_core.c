@@ -83,6 +83,10 @@ static harness_save_hook_t save_hook;
  * letter when HARNESS_CORE_UNLOAD_WRITES has that letter */
 static uint8_t unload_ram[8];
 static char    unload_letter;
+/* With the hook, an item it registers as its ports are set, after its
+ * saves load, and what that held at the first run */
+static uint8_t port_ram[8];
+uint8_t harness_port_loaded[8];
 /* HARNESS_CORE_BIG: given b.bin, the max is 400x300, as for a core whose
  * max depends on its content */
 static int session_big;
@@ -779,6 +783,8 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    port_device_calls++;
    if (harness_in_run)
       port_device_calls_in_run++;
+   else if (save_hook)
+      harness_core_save_api(HARNESS_ENTRY_set_controller_port_device);
 }
 
 void harness_core_port_device(unsigned port, unsigned *device,
@@ -883,7 +889,10 @@ void retro_run(void)
    {
       uint32_t id = harness_client_id;
       if (harness_runs == 1)
+      {
          memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
+         memcpy(harness_port_loaded, port_ram, sizeof(port_ram));
+      }
       if (!harness_sram_still)
       {
          memcpy(session_sram, &id, sizeof(id));
@@ -1150,11 +1159,12 @@ static bool harness_save_call(enum harness_core_entry at, unsigned cmd,
 }
 
 /* As a core moved to the Save API asks: its save RAM as an item, and
- * with the hook, what it writes while it unloads as another */
+ * with the hook, what it writes while it unloads as another, and one more
+ * from its ports on */
 static void harness_core_save_api(enum harness_core_entry at)
 {
-   static struct retro_save_segment seg[2];
-   static struct retro_save_item item[2];
+   static struct retro_save_segment seg[3];
+   static struct retro_save_item item[3];
    struct retro_save_frontend_interface front;
    struct retro_save_interface iface;
 
@@ -1179,8 +1189,17 @@ static void harness_core_save_api(enum harness_core_entry at)
    item[1].segments        = &seg[1];
    item[1].legacy_memory   = RETRO_SAVE_NO_LEGACY_MEMORY;
    item[1].flags           = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   seg[2].data             = port_ram;
+   seg[2].size             = sizeof(port_ram);
+   item[2]                 = item[1];
+   item[2].id              = "prt";
+   item[2].path            = "prt";
+   item[2].segments        = &seg[2];
+   item[2].flags           = 0;
    iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
    iface.num_items         = save_hook ? 2 : 1;
+   if (at == HARNESS_ENTRY_set_controller_port_device)
+      iface.num_items      = 3;
    iface.item_size         = sizeof(item[0]);
    iface.items             = item;
    harness_save_api        = 0;

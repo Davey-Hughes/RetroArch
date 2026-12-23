@@ -14802,6 +14802,10 @@ bool core_run(void)
          runloop_st->max_frames += (unsigned)(video_st->frame_count - shown);
       return false;
    }
+   /* The poll calls into the cores after this frame's fill: a console
+    * coming up, or a context_reset, may have registered save items */
+   if (session && event_save_items_fill_pending())
+      runloop_save_items_fill(runloop_st);
 #endif
 
 #ifdef HAVE_NETWORKING

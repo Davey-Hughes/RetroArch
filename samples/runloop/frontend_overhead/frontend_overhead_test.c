@@ -16546,7 +16546,8 @@ static void lane_session_items_gone(void)
    unsigned k;
    char path[600];
    static const char *const names[] = { "a.srm", "b.srm", "c.srm",
-      "fail.srm", "a.unl", "b.unl", "c.unl", "fail.unl" };
+      "fail.srm", "a.unl", "b.unl", "c.unl", "fail.unl", "a.prt", "b.prt",
+      "c.prt" };
    bool cleared = !save_items_state_get(0)->current;
    bool loads   = true;
    bool live    = false;
@@ -16691,6 +16692,11 @@ static void lane_session_items(bool told)
    CHECK(   loaded1
          && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
          "session items: console 1's item was not loaded before its first run");
+   loaded1 = (const uint8_t*)lane_session_sym(1, "harness_port_loaded");
+   CHECK(   loaded1
+         && !memcmp(loaded1, session_sram_seed, sizeof(session_sram_seed)),
+         "session items: an item console 1 registered after its saves loaded"
+         " was not loaded before its first run");
    for (i = 0; i < 3; i++)
       CHECK(save_items_legacy_retired(i, RETRO_MEMORY_SAVE_RAM),
             "session items: a console's save RAM is not its item's");
@@ -19252,6 +19258,13 @@ int main(int argc, char *argv[])
             fclose(f);
          snprintf(saves, sizeof(saves), "%s/saves/b.srm", dir);
          if (!session_fail && (f = fopen(saves, "wb")))
+         {
+            fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
+            fclose(f);
+         }
+         snprintf(saves, sizeof(saves), "%s/saves/b.prt", dir);
+         if (     session_items && !session_items_fail
+               && (f = fopen(saves, "wb")))
          {
             fwrite(session_sram_seed, 1, sizeof(session_sram_seed), f);
             fclose(f);
