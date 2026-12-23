@@ -11105,7 +11105,8 @@ static void test_console_one_records(void)
    register_console_one(NULL, 0);
    wram[0]        = 2;
    register_items(NULL, 0);
-   CHECK(save_item_num_orphans == 2 && !save_item_files[1].num,
+   CHECK(     save_item_num_orphans == 2 && !save_item_files[1].num
+         && content_savefile_is_live(card2_path),
          "console_one_records: the last images not waiting");
    load_console_one(other, 1);
    register_items(items, 1);
@@ -11120,6 +11121,97 @@ static void test_console_one_records(void)
    path_deinit_savefile();
    CHECK(!save_item_files[1].files[0].file && !save_item_files[0].files[0].file,
          "console_one_records: its item names a freed file");
+   relaunch();
+}
+
+/* Saves off: console 1's last image goes to a recovery file, unless the
+ * unload's writes are no progress to keep. */
+static void test_console_one_recovered(void)
+{
+   unsigned char last[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      register_items(NULL, 0);
+      event_load_save_files(false);
+      items[0] = card_item("b", card2_path);
+      load_console_one(items, 1);
+      save_file_at(card2_path)->rec_flags |= SAVE_FILE_REC_RAN;
+      fill_bytes(card, sizeof(card), 0x41);
+      memcpy(last, card, sizeof(last));
+      register_console_one(NULL, 0);
+      if (pass)
+         save_item_seed_unload(save_file_at(card2_path), NULL);
+      event_recover_save_files(true);
+      CHECK(     recovered() == 1 - pass
+            && holding("cfg/recovery", last, sizeof(last)) == 1 - pass, pass
+            ? "console_one_recovered: an unload's image recovered"
+            : "console_one_recovered: the last image in no recovery file");
+   }
+   relaunch();
+}
+
+/* Console 0's item changes the type of the file console 1's item left:
+ * that item's last image is copied once, before the new type's first
+ * write. What the image owes for the change is cancelled with it. */
+static void test_type_change_across(void)
+{
+   const int type = 1 << SAVE_BACKUP_CORE_CHANGED;
+   unsigned char saved[6], last[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct save_file *f;
+      start();
+      fill_bytes(saved, sizeof(saved), 0x60);
+      put(card2_path, saved, sizeof(saved));
+      register_items(NULL, 0);
+      event_load_save_files(false);
+      items[0]        = card_item("a", card2_path);
+      items[0].format = "core:a";
+      load_console_one(items, 1);
+      card[0]         = 7;
+      memcpy(last, card, sizeof(last));
+      register_console_one(NULL, 0);
+      f               = save_file_at(card2_path);
+      if (pass)
+      {
+         save_file_type_owe(f);
+         CHECK(     (save_item_orphans[0].owe_after & type)
+               && save_file_type_owed(f),
+               "type_across: not owed behind the waiting image");
+         save_file_type_cancel(f);
+         CHECK(!(save_item_orphans[0].owe_after & type) && !f->type_owed,
+               "type_across: still owed once cancelled");
+         break;
+      }
+      items[0].id     = "b";
+      items[0].format = "core:b";
+      register_items(items, 1);
+      event_save_items_fill(false);
+      CHECK(!memcmp(card, last, sizeof(last)),
+            "type_across: not filled from the last image");
+      CHECK(     save_item_num_orphans == 1 && save_item_orphans[0].copy_only
+            && save_file_type_owed(f) && !save_file_owes_type(f, card2_path),
+            "type_across: the change paid before its copy");
+      save_item_orphans[0].owe_after |= type;
+      CHECK(save_file_owes_type(f, card2_path),
+            "type_across: what the image owes the file not seen");
+      save_item_orphans[0].owe_after &= ~type;
+      card[1]         = 8;
+      save_files();
+      CHECK(     holds(card2_path, card, sizeof(card))
+            && !save_item_num_orphans && !save_file_type_owed(f),
+            "type_across: the new type not written");
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+            && holding(BACKUPS, last, sizeof(last)) == 1,
+            "type_across: not copied once");
+   }
    relaunch();
 }
 
@@ -17716,6 +17808,70 @@ static void test_console_one_retired(void)
    event_save_items_back_put(true);
    CHECK(!memcmp(card, last, sizeof(last)) && holds(card2_path, last, 6),
          "console_one_retired: not put back, or not written");
+   relaunch();
+}
+
+/* An item takes another place in the set after its worker wrote and
+ * before that worker asks again: thread sanitizer sees whether the
+ * worker reads the place. No atomic here orders the two. */
+static void test_item_moves_while_worker_runs(void)
+{
+   struct retro_save_item items[2], moved[2];
+
+   start();
+   items[0] = card_item("a", card2_path);
+   items[1] = buffer_item("b", b_sav);
+   moved[0] = items[1];
+   moved[1] = items[0];
+   register_items(items, 2);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   card[0]  = 7;
+   autosave_lock();
+   autosave_unlock();
+   retro_sleep(100);
+   register_items(moved, 2);
+   CHECK(     save_item_files[0].files[1].autosave
+         && save_item_files[0].files[1].autosave->item == 1,
+         "item_moves: its worker not moved with it");
+   CHECK(wait_holds(card2_path, card, sizeof(card)),
+         "item_moves: not written");
+   relaunch();
+}
+
+/* Console 0's worker copies the image console 1's item of another type
+ * left at its file, before its own first write there. */
+static void test_worker_copies_across(void)
+{
+   unsigned char last[6];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   items[0]        = card_item("a", card2_path);
+   items[0].format = "core:a";
+   load_console_one(items, 1);
+   card[0]         = 7;
+   memcpy(last, card, sizeof(last));
+   register_console_one(NULL, 0);
+   items[0].id     = "b";
+   items[0].format = "core:b";
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(     save_item_num_orphans == 1 && save_item_orphans[0].copy_only
+         && save_item_orphans[0].console == 1,
+         "worker_across: the old type's image not waiting");
+   if (!(h = start_autosave(false)))
+      return;
+   card[1]         = 8;
+   capture(h);
+   capture(h);
+   CHECK(     holding(BACKUPS, last, sizeof(last)) == 1
+         && holds(card2_path, card, sizeof(card)),
+         "worker_across: not copied and written by the worker");
    relaunch();
 }
 
@@ -35268,6 +35424,8 @@ int main(void)
    test_owner_no_memory();
    test_console_one_memory();
    test_console_one_records();
+   test_console_one_recovered();
+   test_type_change_across();
    test_core_takes_file();
    test_core_took_image_waits();
    test_console_core_takes_in_blob_load();
@@ -35421,6 +35579,8 @@ int main(void)
    test_console_one_retired();
    test_console_one_given_back();
    test_console_core_takes_from_writer();
+   test_worker_copies_across();
+   test_item_moves_while_worker_runs();
    test_type_copy_lent_across();
 #endif
    test_given_back_held();
