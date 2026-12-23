@@ -2019,10 +2019,13 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
    }
 }
 
+/* A session's notices wait their turn: one still to show may be the only
+ * word that another player's progress is not saved */
 static void save_file_notice(enum msg_hash_enums msg, const char *path,
       bool log)
 {
-   save_file_notice_in(msg, path, "", log, true);
+   save_file_notice_in(msg, path, "", log,
+         !runloop_state_get_ptr()->savefile_consoles);
 }
 
 /* save_file_notice() from @console's load: a read-only one says of a file
@@ -2077,6 +2080,7 @@ static void save_file_place_notice(enum msg_hash_enums msg,
       const char *path, int place, bool own, bool log)
 {
    char *dir;
+   bool flush = !runloop_state_get_ptr()->savefile_consoles;
    if (save_file_not_listed(path))
    {
       if (msg == MSG_SAVE_WRITE_RECOVERED)
@@ -2088,12 +2092,12 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    }
    if (!log && !save_file_notice_shows_dir(msg))
    {
-      save_file_notice_in(msg, path, "", false, true);
+      save_file_notice_in(msg, path, "", false, flush);
       return;
    }
    dir = (char*)malloc(PATH_MAX_LENGTH);
    save_file_notice_in(msg, path,
-         save_file_place_dir(dir, path, place, own), log, true);
+         save_file_place_dir(dir, path, place, own), log, flush);
    free(dir);
 }
 

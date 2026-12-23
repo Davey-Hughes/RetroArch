@@ -13523,6 +13523,32 @@ static void test_consoles_recovery_queue(void)
    relaunch();
 }
 
+/* A notice of a file takes the place of what is still to show, but not in a
+ * session, where that may say that a player's progress is not saved */
+static void test_notice_in_a_session(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      char msg[96];
+      bool session = pass >= 3;
+      start();
+      if (session)
+         path_init_savefile_rtc_console(1, eep_path);
+      notice_queued = 1;
+      if (pass % 3)
+         save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, a_sav,
+               SAVE_BACKUPS_PLACE_CONFIG, true, pass % 3 == 1);
+      else
+         save_file_notice(MSG_SAVE_FILE_EMPTY, a_sav, true);
+      snprintf(msg, sizeof(msg), "notice_in_a_session %u: %s", pass, session
+            ? "an older message taken off the queue"
+            : "an older message left");
+      CHECK(notice_num == 1 && notice_queued == (session ? 2u : 1u), msg);
+   }
+   relaunch();
+}
+
 /* An item of console 1 left out at its first fill, for save RAM its core
  * reports only then: said of console 1, on screen and in the log */
 static void test_console_left_out_told(void)
@@ -37983,6 +38009,7 @@ int main(void)
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
    test_consoles_recovery_queue();
+   test_notice_in_a_session();
    test_console_left_out_told();
    test_read_only_load_told();
    test_read_only_load_logged();
