@@ -90,6 +90,9 @@ typedef struct save_item
    struct retro_save_item item;
    /* Resolved path; NULL when the item has none. */
    char *path;
+   /* In a session, @path as save_items_paths::resolve() gives it, for
+    * comparing it with another console's alone; NULL otherwise. */
+   char *real;
    /* Resolved legacy_paths, NULL-terminated; NULL when none. */
    char **legacy;
    /* What a longer file held past a buffer item's segments, written
@@ -202,6 +205,12 @@ typedef struct save_items_state
     * the player. */
    char *core;
    save_items_dirs_t dirs;
+   /* As save_item_t::real */
+   save_items_dirs_t real_dirs;
+   /* By console, the .srm and .rtc names of each other one at the last
+    * SET, in two PATH_MAX_LENGTH halves: as given, then as
+    * save_item_t::real. NULL when not known. */
+   char *others[SAVE_ITEMS_MAX_CONSOLES][2];
    /* The retro_get_memory_size, retro_get_memory_data, blob_size,
     * blob_save, get_generation, can_snapshot or frontend_event call in
     * progress on the main thread, by name; NULL when none. */
@@ -243,6 +252,10 @@ struct save_items_paths
    /* By console, the .srm of each other one in the session, which gives
     * its .rtc as @savefile does; NULL when there is none. */
    const char *savefiles[SAVE_ITEMS_MAX_CONSOLES];
+   /* In a session, makes a path absolute and resolves its links, in place,
+    * to tell whether two consoles' paths are one file; NULL when it
+    * cannot. NULL outside one: nothing is resolved. */
+   char *(*resolve)(char *s, size_t len);
    bool savefile_dir_is_dir;
    /* savefile_dir is a netplay session's folder, for every file the
     * frontend writes. */

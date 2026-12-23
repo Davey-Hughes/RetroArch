@@ -106,6 +106,9 @@ static bool RETRO_CALLCONV test_legacy_load(unsigned item, unsigned index,
    return true;
 }
 
+/* plain_paths()'s in a session */
+static char *(*resolver)(char *s, size_t len);
+
 static struct save_items_paths plain_paths(void)
 {
    struct save_items_paths p;
@@ -121,6 +124,7 @@ static struct save_items_paths plain_paths(void)
    p.replay              = "/states/Game.v1.2.replay";
    p.disk_index          = "/saves/Game.v1.2.ldci";
    p.savefile_dir_is_dir = true;
+   p.resolve             = resolver;
    p.legacy_live[RETRO_MEMORY_SAVE_RAM] = true;
    p.legacy_live[RETRO_MEMORY_RTC]      = true;
    return p;
@@ -5938,6 +5942,198 @@ static void test_other_owner(void)
    assert(!save_items_other_owner(0, "/saves/p3.sav", &owner));
 }
 
+/* A disk with "/" the current folder, where /link is /saves and /roms2 is
+ * /roms, .out files are kept on another one, and nothing in /gone can be
+ * resolved. */
+static unsigned num_resolved;
+static char *fake_resolve(char *s, size_t len)
+{
+   char in[256];
+   num_resolved++;
+   snprintf(in, sizeof(in), "%s%s", *s == '/' ? "" : "/", s);
+   if (!strncmp(in, "/gone/", 6))
+   {
+      strlcpy(s, "cut", len);
+      return NULL;
+   }
+   if (strstr(in, ".out"))
+      snprintf(s, len, "/other%s", in);
+   else if (!strncmp(in, "/link", 5) && (!in[5] || in[5] == '/'))
+      snprintf(s, len, "/saves%s", in + 5);
+   else if (!strncmp(in, "/roms2/", 7))
+      snprintf(s, len, "/roms/%s", in + 7);
+   else
+      strlcpy(s, in, len);
+   return s;
+}
+
+/* Two consoles' paths are also compared as the disk has them, by the same
+ * rules. */
+static void test_console_resolved(void)
+{
+   static const char *const mcd[]   = { "*.mcd", NULL };
+   static const char *const all[]   = { "*", NULL };
+   static const char *const kept[]  = { "*.mcd", "records/*", NULL };
+   static const char *const old_x[] = { "/link/x.sav", NULL };
+   unsigned pass;
+   struct retro_save_interface iface;
+   save_items_owner_t owner;
+   struct save_items_paths p;
+   struct save_items_paths mine;
+   struct retro_save_item a, b, it;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      bool on       = pass != 0;
+      resolver      = on ? fake_resolve : NULL;
+      num_resolved  = 0;
+      p             = first_paths();
+
+      /* A save directory given through the link */
+      mine              = console_paths(1);
+      mine.savefile_dir = "/link";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "x.sav");
+      assert(shares(&it, &mine) == on);
+      mine.savefile_dir = "link/cards/p2";
+      it = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "cards");
+      assert(shares(&it, &mine) == on);
+      it.exclude        = all;
+      assert(!shares(&it, &mine));
+      /* A file inside it alone, then one inside its ROM's folder alone */
+      mine.savefile_dir = "/link/player2";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "player2/x.sav");
+      assert(shares(&it, &mine) == on);
+      mine              = console_paths(1);
+      mine.content      = "/roms2/nes/sub/b.nes";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_CONTENT_DIR, "sub/x.sav");
+      assert(shares(&it, &mine) == on);
+      /* Its .srm */
+      mine              = console_paths(1);
+      mine.savefile     = "/link/p2.srm";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "p2.rtc");
+      assert(shares(&it, &mine) == on);
+      /* A link in its save directory to a file elsewhere */
+      mine              = console_paths(1);
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "player2/x.out");
+      assert(shares(&it, &mine));
+
+      /* A file in a folder and one beside its patterns */
+      mine = console_paths(1);
+      b    = folder_item("y", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/cards");
+      b.include = mcd;
+      a    = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
+            "/link/cards/a.mcd");
+      assert(loses(&a, &b, &mine) == on);
+      a.path = "/link/cards/a.txt";
+      assert(!loses(&a, &b, &mine));
+      a.path = "/saves/cards/a.out.mcd";
+      assert(loses(&a, &b, &mine));
+      /* The write temps of one the frontend writes */
+      b      = buffer_at("y", RETRO_SAVE_ROOT_ABSOLUTE, "/link/x.sav");
+      a.path = "/saves/x.sav.tmp";
+      assert(loses(&a, &b, &mine) == on);
+      /* The file itself */
+      a.path = "/saves/x.sav";
+      assert(loses(&a, &b, &mine) == on);
+      /* As given where nothing can be resolved */
+      a.path = "/gone/x.sav";
+      b.path = "/gone/y.sav";
+      assert(!loses(&a, &b, &mine));
+      b.path = "/gone/x.sav";
+      assert(loses(&a, &b, &mine));
+      /* Another's .srm */
+      a.path = "/saves/p1.srm";
+      mine.savefiles[0] = "/link/p1.srm";
+      assert(loses(&a, NULL, &mine) == on);
+      a.path = "/saves/p1.rtc";
+      assert(loses(&a, NULL, &mine) == on);
+
+      /* Files the frontend keeps in a linked save directory are in no
+       * item's folder */
+      consoles_clear();
+      save_items_loading(0);
+      save_items_loading(1);
+      p.save_root = p.savefile_dir = "/link";
+      b = folder_item("y", RETRO_SAVE_ROOT_SAVE_DIR, "");
+      b.include = kept;
+      iface_of(&iface, &b, 1);
+      p.savefiles[1] = "link/p2.srm";
+      assert(save_items_register(0, &iface, &p));
+      assert(!strcmp(console_set(0)->items[0].path, "/link"));
+      num_resolved = 0;
+      assert(other_owner(1, "/saves/a.mcd", &owner) == false);
+      assert(other_owner(1, "link/p2.srm", &owner) == false);
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
+            "/saves/p2.srm");
+      iface_of(&iface, &it, 1);
+      consoles_clear();
+      save_items_loading(0);
+      assert(save_items_register(0, &iface, &p));
+      save_items_loading(1);
+      num_resolved = 0;
+      assert(other_owner(1, "link/p2.srm", &owner) == on);
+      assert(!other_owner(1, "/saves/p2.rtc", &owner));
+      assert(!num_resolved);
+      iface_of(&iface, &b, 1);
+      save_items_clear(0);
+      save_items_loading(0);
+      assert(save_items_register(0, &iface, &p));
+      a.path = "/saves/records/a.mcd";
+      iface_of(&iface, &a, 1);
+      mine   = console_paths(1);
+      assert(save_items_register(1, &iface, &mine));
+      assert(!console_set(1)->items[0].left_out);
+      a.path = "/saves/a.mcd";
+      assert(save_items_register(1, &iface, &mine));
+      assert(console_set(1)->items[0].left_out == on);
+
+      /* Whoever had a file before the other's .srm keeps it */
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
+            "/link/p2.srm");
+      iface_of(&iface, &it, 1);
+      p              = first_paths();
+      p.savefiles[1] = "/saves/p2.srm";
+      consoles_clear();
+      save_items_loading(0);
+      assert(save_items_register(0, &iface, &p));
+      save_items_loading(1);
+      assert(save_items_register(0, &iface, &p));
+      assert(!console_set(0)->items[0].left_out);
+      save_items_clear(0);
+      save_items_loading(0);
+      assert(save_items_register(0, &iface, &p));
+      assert(console_set(0)->items[0].left_out == on);
+
+      /* An earlier name */
+      b = buffer_at("y", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/x.sav");
+      a = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/z.sav");
+      a.legacy_paths = old_x;
+      assert(loses(&a, &b, &mine) == on);
+      assert(on == (num_resolved != 0));
+   }
+
+   /* One that could not be resolved counts as shared. */
+   resolver = NULL;
+   consoles_clear();
+   p    = first_paths();
+   it   = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   iface_of(&iface, &it, 1);
+   assert(save_items_register(0, &iface, &p));
+   save_items_loading(1);
+   mine = console_paths(1);
+   assert(save_items_decide_instance(1, &mine)
+         == RETRO_SAVE_INSTANCE_PRIMARY);
+   mine.resolve = fake_resolve;
+   assert(save_items_decide_instance(1, &mine)
+         == RETRO_SAVE_INSTANCE_READ_ONLY);
+   consoles_clear();
+}
+
 /* The files that count as live are every primary console's, each tested
  * against its own directories, and none of a read-only one's. */
 static void test_console_live(void)
@@ -6111,6 +6307,7 @@ int main(void)
    test_console_legacy();
    test_console_precedence();
    test_other_owner();
+   test_console_resolved();
    test_console_live();
 #endif
    printf("save_items_test: OK (consoles: %u)\n",

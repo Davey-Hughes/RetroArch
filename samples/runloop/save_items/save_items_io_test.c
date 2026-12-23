@@ -11076,6 +11076,285 @@ static void test_owner_no_memory(void)
    relaunch();
 }
 
+/* How often a path was resolved */
+static unsigned resolves;
+static char *resolve_counted(char *s, size_t len)
+{
+   resolves++;
+   return path_resolve_realpath_weak(s, len);
+}
+
+/* @path from the current folder; absolute after a '@' */
+static void spell(char *s, const char *path)
+{
+   *s = '\0';
+   if (*path == '@')
+   {
+      strlcpy(s, ".", PATH_MAX_LENGTH);
+      path_resolve_realpath(s, PATH_MAX_LENGTH, false);
+      strlcat(s, "/", PATH_MAX_LENGTH);
+      path++;
+   }
+   strlcat(s, path, PATH_MAX_LENGTH);
+}
+
+/* A session of two with these ROMs, their saves beside them or apart */
+static void rom_paths(struct save_items_paths *p, const char *const *roms,
+      bool beside)
+{
+   static char content[2][PATH_MAX_LENGTH];
+   static char dir[2][PATH_MAX_LENGTH];
+   static char srm[2][PATH_MAX_LENGTH];
+   char name[16];
+   unsigned k;
+   memset(p, 0, 2 * sizeof(*p));
+   for (k = 0; k < 2; k++)
+   {
+      spell(content[k], roms[k]);
+      if (beside)
+      {
+         strlcpy(dir[k], content[k], sizeof(dir[k]));
+         path_basedir(dir[k]);
+      }
+      else
+         snprintf(dir[k], sizeof(dir[k]), DIR_S "/player%u/", k + 1);
+      snprintf(name, sizeof(name), "own%u.srm", k + 1);
+      fill_pathname_join(srm[k], dir[k], name, sizeof(srm[k]));
+      p[k].core          = "TestCore";
+      p[k].savefile      = srm[k];
+      p[k].savefile_dir  = dir[k];
+      p[k].content       = content[k];
+      p[k].resolve       = resolve_counted;
+      p[!k].savefiles[k] = srm[k];
+   }
+}
+
+/* Console @k's SET of @it alone, as a primary one's: where it is, "" when
+ * it was left out */
+static const char *rom_register(unsigned k, const struct retro_save_item *it,
+      const struct save_items_paths *paths)
+{
+   struct retro_save_interface iface;
+   const save_item_t *item;
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = 1;
+   iface.num_items         = 1;
+   iface.item_size         = sizeof(*it);
+   iface.items             = it;
+   CHECK(save_items_register(k, &iface, paths), "one_file: refused");
+   save_items_drop_previous(k);
+   item = &save_items_state_get(k)->current->items[0];
+   return item->left_out || !item->path ? "" : item->path;
+}
+
+static void rom_relaunch(void)
+{
+   save_items_clear(1);
+   save_items_clear(0);
+   save_items_loading(0);
+}
+
+#define ONE_FILE(cond, what) \
+   do { \
+      char one_file_msg[128]; \
+      snprintf(one_file_msg, sizeof(one_file_msg), "one_file: %s: %s", \
+            rows[i].name, what); \
+      CHECK(cond, one_file_msg); \
+   } while (0)
+
+/* Two players' files are one however their ROMs are spelled: relative or
+ * absolute, through a linked folder, or a ROM that is itself a link. Each
+ * is still written where it is with that ROM alone. */
+static void test_consoles_one_file(void)
+{
+   static const struct
+   {
+      const char *name;
+      const char *roms[2];
+      const char *path;    /* NULL: the ROM */
+      unsigned storage;
+      unsigned root;
+      bool beside;         /* the saves are beside the ROM */
+      bool one;
+   } rows[] = {
+      { "a relative ROM", { "s/one/a.nes", "@s/one/a.nes" }, NULL,
+         RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         false, true },
+      { "beside a relative ROM", { "s/one/a.nes", "@s/one/a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_FRONTEND_BUFFER, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, true },
+      { "beside a ROM in the current folder", { "a.nes", "@a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, true },
+      { "a folder beside a relative ROM", { "@s/one/a.nes", "s/one/a.nes" },
+         "cards", RETRO_SAVE_STORAGE_CORE_FOLDER,
+         RETRO_SAVE_ROOT_CONTENT_DIR, false, true },
+      { "saves beside a relative ROM", { "s/one/a.nes", "@s/one/a.nes" },
+         "x.sav", RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
+         RETRO_SAVE_ROOT_SAVE_DIR, true, true },
+#ifndef _WIN32
+      { "a linked folder's ROM", { "s/one/a.nes", "s/link/a.nes" }, NULL,
+         RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         false, true },
+      { "beside a linked folder's ROM", { "@s/link/a.nes", "s/one/a.nes" },
+         "x.sav", RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
+         RETRO_SAVE_ROOT_CONTENT_DIR, false, true },
+      { "saves beside a linked folder's ROM",
+         { "s/one/a.nes", "s/link/a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR, true, true },
+      { "a linked ROM", { "s/one/ln.nes", "s/two/a.nes" }, NULL,
+         RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         false, true },
+      { "beside a linked ROM", { "s/one/ln.nes", "s/two/a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_FRONTEND_BUFFER, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, false },
+      { "saves beside a linked ROM", { "s/two/a.nes", "s/one/ln.nes" },
+         "x.sav", RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+         true, false },
+#endif
+      { "two ROMs", { "s/one/a.nes", "@s/two/a.nes" }, NULL,
+         RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         false, false },
+      { "beside two ROMs", { "s/one/a.nes", "@s/two/a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, false },
+      { "saves beside two ROMs", { "s/one/a.nes", "@s/two/a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_FRONTEND_BUFFER, RETRO_SAVE_ROOT_SAVE_DIR,
+         true, false }
+   };
+   static char alone[2][PATH_MAX_LENGTH];
+   struct save_items_paths p[2];
+   struct retro_save_item it;
+   unsigned i, k;
+
+   start();
+   path_mkdir(DIR_S "/one");
+   path_mkdir(DIR_S "/two");
+   put(DIR_S "/one/a.nes", "one", 3);
+   put(DIR_S "/two/a.nes", "two", 3);
+#ifndef _WIN32
+   CHECK(     !symlink("one", DIR_S "/link")
+         && !symlink("../two/a.nes", DIR_S "/one/ln.nes"),
+         "one_file: no links here");
+#endif
+
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      rom_paths(p, rows[i].roms, rows[i].beside);
+      it              = card_item("x", rows[i].path);
+      it.storage      = rows[i].storage;
+      it.root         = rows[i].root;
+      if (it.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      {
+         it.segments     = NULL;
+         it.num_segments = 0;
+      }
+
+      resolves        = 0;
+      for (k = 0; k < 2; k++)
+      {
+         struct save_items_paths of = p[k];
+         of.resolve       = NULL;
+         of.savefiles[!k] = NULL;
+         rom_relaunch();
+         strlcpy(alone[k], rom_register(0, &it, &of), sizeof(alone[k]));
+         ONE_FILE(*alone[k], "not kept with its ROM alone");
+      }
+      ONE_FILE(!resolves, "resolved outside a session");
+
+      rom_relaunch();
+      ONE_FILE(!strcmp(rom_register(0, &it, &p[0]), alone[0]),
+            "player 1's moved");
+      save_items_loading(1);
+      ONE_FILE(save_items_decide_instance(1, &p[1])
+            == (rows[i].one ? RETRO_SAVE_INSTANCE_READ_ONLY
+               : RETRO_SAVE_INSTANCE_PRIMARY), "player 2's instance");
+      ONE_FILE(!strcmp(rom_register(1, &it, &p[1]),
+               rows[i].one ? "" : alone[1]),
+            rows[i].one ? "player 2 keeps it too" : "player 2's moved");
+
+      rom_relaunch();
+      save_items_loading(1);
+      ONE_FILE(!strcmp(rom_register(1, &it, &p[1]), alone[1]),
+            "player 2's, first, moved");
+      ONE_FILE(!strcmp(rom_register(0, &it, &p[0]),
+               rows[i].one ? "" : alone[0]),
+            "player 1's after player 2's");
+   }
+
+   /* Player 1's item in place of player 2's .srm or .rtc, and at an
+    * earlier name */
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      static const char *const names[] = { "own2.srm", "own2.rtc" };
+      static const char *const old[]   = { "own2.srm", NULL };
+      if (!rows[i].beside)
+         continue;
+      rom_paths(p, rows[i].roms, true);
+      for (k = 0; k < 2; k++)
+      {
+         static char slot[PATH_MAX_LENGTH];
+         save_items_owner_t owner;
+         memset(&owner, 0, sizeof(owner));
+         strlcpy(slot, p[1].savefile, sizeof(slot));
+         if (k)
+            fill_pathname(slot, p[1].savefile, ".rtc", sizeof(slot));
+         it      = card_item("x", names[k]);
+         it.root = RETRO_SAVE_ROOT_CONTENT_DIR;
+         rom_relaunch();
+         rom_register(0, &it, &p[0]);
+         resolves = 0;
+         ONE_FILE(save_items_other_owner(1, slot, &owner) == rows[i].one
+               && (!rows[i].one || (!owner.console && !owner.item)),
+               "player 2's slot");
+         content_savefile_is_live(slot);
+         ONE_FILE(!resolves, "resolved outside a GET or SET");
+         save_items_loading(1);
+         ONE_FILE(save_items_decide_instance(1, &p[1])
+               == (rows[i].one ? RETRO_SAVE_INSTANCE_READ_ONLY
+                  : RETRO_SAVE_INSTANCE_PRIMARY), "its instance by its slot");
+         rom_relaunch();
+         save_items_loading(1);
+         ONE_FILE(!*rom_register(0, &it, &p[0]) == rows[i].one,
+               "player 1's in place of player 2's slot");
+      }
+      p[0].savefiles[1] = NULL;
+      it                = card_item("x", "own2.srm");
+      it.root           = RETRO_SAVE_ROOT_CONTENT_DIR;
+      rom_relaunch();
+      save_items_loading(1);
+      rom_register(1, &it, &p[1]);
+      it              = card_item("y", "y.sav");
+      it.root         = RETRO_SAVE_ROOT_CONTENT_DIR;
+      it.legacy_paths = old;
+      ONE_FILE(!*rom_register(0, &it, &p[0]) == rows[i].one,
+            "an earlier name of player 1's");
+   }
+
+   /* A .srm given by its name alone, not there yet */
+   {
+      static const char *const roms[] = { "a.nes", "@b.nes" };
+      rom_paths(p, roms, false);
+      p[1].savefiles[0] = "own1.srm";
+      it      = card_item("x", "own1.srm");
+      it.root = RETRO_SAVE_ROOT_CONTENT_DIR;
+      rom_relaunch();
+      save_items_loading(1);
+      CHECK(!*rom_register(1, &it, &p[1]), "one_file: a bare .srm name");
+   }
+
+   filestream_delete(DIR_S "/one/a.nes");
+   filestream_delete(DIR_S "/two/a.nes");
+#ifndef _WIN32
+   unlink(DIR_S "/one/ln.nes");
+   unlink(DIR_S "/link");
+#endif
+   path_rmdir(DIR_S "/one");
+   path_rmdir(DIR_S "/two");
+   relaunch();
+}
+#undef ONE_FILE
+
 /* An item of console 1 in its save RAM's place is held against console
  * 1's memory and slot, never console 0's. */
 static void test_console_one_memory(void)
@@ -37667,6 +37946,7 @@ int main(void)
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_decide_no_memory();
    test_owner_no_memory();
+   test_consoles_one_file();
    test_console_one_memory();
    test_callbacks_by_console();
    test_console_one_records();

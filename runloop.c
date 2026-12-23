@@ -2780,9 +2780,12 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->savefile_dir_is_dir = paths->subsystem
       && path_is_directory(runloop_st->savefile_dir);
    paths->session             = runloop_netplay_dir;
+   paths->resolve             = NULL;
    for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
       paths->savefiles[i]      = NULL;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (core_session_pending())
+      paths->resolve          = path_resolve_realpath_weak;
    for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
       if (i != console)
          paths->savefiles[i]   = i ? runloop_st->consoles[i].savefile

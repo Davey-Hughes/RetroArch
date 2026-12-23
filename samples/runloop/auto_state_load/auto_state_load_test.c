@@ -2320,6 +2320,8 @@ static void test_console_item_paths(void)
             CHECK_CONSOLE(memory_asked[j] == (set && j == k ? 3u : 0u),
                   set ? "item paths: another console's core asked"
                       : "item paths: a core asked at a GET");
+         CHECK_CONSOLE(p.resolve == path_resolve_realpath_weak,
+               "item paths: nothing to resolve them with");
          CHECK_CONSOLE(     !p.subsystem == (k != 0)
                          && !p.disk_index == (k != 0)
                          && p.savefile_dir_is_dir
@@ -2350,6 +2352,7 @@ static void test_console_item_paths(void)
       runloop_save_items_paths(&runloop_state, 0, true, &p);
       for (j = 0; j < SAVE_ITEMS_MAX_CONSOLES; j++)
          CHECK_CONSOLE(!p.savefiles[j], "item paths: a console of no session");
+      CHECK_CONSOLE(!p.resolve, "item paths: resolved outside a session");
    }
    subsystem_named     = false;
    session_roms[1]     = member;
