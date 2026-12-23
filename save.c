@@ -65,6 +65,9 @@ struct ram_type
 };
 
 static struct string_list *task_save_files = NULL;
+/* 1 << console, for the read-only ones that ended: their slots stay on
+ * the list */
+static unsigned save_slots_read_only = 0;
 /* An unsynced write may have left bytes the disk does not hold yet: a
  * synced request writes them again even when they match. */
 static bool save_files_unsynced = false;
@@ -925,11 +928,23 @@ static struct save_file *save_file_at(const char *path)
    return f;
 }
 
-/* Main thread: slot @slot's file state. The list grows as a session's
- * consoles come up, and the slots with it. */
+/* Slot @i's console is read-only, or was until it ended: its memory is
+ * loaded, never saved, and its file may be another console's */
+static bool save_slot_read_only(unsigned i)
+{
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i);
+   return   (save_slots_read_only & (1u << console))
+         || (console < SAVE_ITEMS_MAX_CONSOLES
+            && save_items_is_read_only(console));
+}
+
+/* Main thread: slot @slot's file state, none for a read-only console's.
+ * The list grows as a session's consoles come up, and the slots with
+ * it. */
 static struct save_file *save_file_get(unsigned slot)
 {
-   if (!task_save_files || slot >= task_save_files->size)
+   if (     !task_save_files || slot >= task_save_files->size
+         || save_slot_read_only(slot))
       return NULL;
    if (slot >= save_file_slots_num)
    {
@@ -5406,6 +5421,8 @@ void event_save_items_deinit_console(unsigned console)
    free(con->files);
    save_item_orphans_free(console);
    memset(con, 0, sizeof(*con));
+   if (save_items_is_read_only(console))
+      save_slots_read_only |= 1u << console;
 }
 
 void event_save_items_deinit(void)
@@ -6096,11 +6113,14 @@ static bool content_load_item_file(const save_items_set_t *set,
    const save_item_t *it   = &set->items[i];
    struct save_file *file  = r->file;
    const char *path        = it->path;
-   struct save_item_orphan *o = save_item_waiting(path);
+   /* What is still to be written there is another console's to settle: a
+    * read-only one reads the file as it is */
+   bool read_only          = save_items_is_read_only(set->console);
+   struct save_item_orphan *o = read_only ? NULL : save_item_waiting(path);
    unsigned regs           = con->registrations;
 #ifdef HAVE_THREADS
    size_t last_len         = 0;
-   autosave_t *w           = save_file_writer(path);
+   autosave_t *w           = read_only ? NULL : save_file_writer(path);
    const void *last        = w ? autosave_final_newest(w, &last_len) : NULL;
 #endif
 
@@ -6341,7 +6361,9 @@ static bool content_fill_items(unsigned console,
       own         = save_items_size(set, i) - it->tail_size;
       r->tell     = true;
       r->taken_up = true;
-      if (!r->file)
+      /* A read-only console's item has no file state: it is that of the
+       * console that writes the file */
+      if (!r->file && !save_items_is_read_only(console))
          r->file = save_file_at(it->path);
       /* Another program's save there is finished */
       if (save_file_differs(r->file, it->path))
@@ -6435,7 +6457,8 @@ static bool content_load_items(unsigned console,
    /* The list may be made after the registration */
    save_item_slots_link(set);
    for (i = 0; set && i < set->num_items; i++)
-      if (save_items_frontend_owned(&set->items[i]))
+      if (     save_items_frontend_owned(&set->items[i])
+            && !save_items_is_read_only(console))
          save_file_sweep(set->items[i].path);
    con->loaded  = true;
    con->loading = true;
@@ -7917,6 +7940,8 @@ static bool content_save_items_any(unsigned compression, bool sync,
    {
       const struct save_item_files *con = &save_item_files[k];
       const save_items_set_t *set       = save_items_state_get(k)->current;
+      if (save_items_is_read_only(k))
+         continue;
       for (i = 0; set && i < con->num; i++)
          if (     con->files[i].taken_up
                && save_items_frontend_owned(&set->items[i]))
@@ -8453,7 +8478,8 @@ static void autosave_items_start(unsigned console, bool fresh)
    struct save_item_files *con = &save_item_files[console];
    const save_items_set_t *set = save_items_state_get(console)->current;
 
-   if (!autosave_state.interval || !con->loaded || !set)
+   if (     !autosave_state.interval || !con->loaded || !set
+         || save_items_is_read_only(console))
       return;
    /* A job that has ended leaves its file to the item's worker */
    autosave_retired_reap(true);
@@ -8753,7 +8779,8 @@ static void save_item_file_give_up(const save_items_set_t *old,
    struct save_file *f;
    const save_item_t *it = &old->items[i];
    if (     !r->taken_up || !it->item.format
-         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+         || it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || save_items_is_read_only(old->console))
       return;
    own   = save_items_size(old, i) - it->tail_size;
    whole = (r->grow_from && r->grow_from < own ? r->grow_from : own)
@@ -8772,7 +8799,7 @@ static void save_item_file_give_up(const save_items_set_t *old,
 
 /* Item @i of @old left the set or changed its file: its last image waits
  * for the next save of the files. None is kept for an item not filled
- * yet or a blob in its own fill. */
+ * yet, a read-only console's, or a blob in its own fill. */
 static void save_item_file_close(const save_items_set_t *old,
       unsigned i, const save_items_set_t *set)
 {
@@ -8788,7 +8815,8 @@ static void save_item_file_close(const save_items_set_t *old,
    struct save_item_file *r   = &con->files[i];
    bool settled;
    bool keep                  = r->taken_up
-      && save_items_frontend_owned(it);
+      && save_items_frontend_owned(it)
+      && !save_items_is_read_only(old->console);
    /* Use This Save is replacing the file: the image waits as an
     * orphan, which only the saves it holds write */
    bool held                  = (runloop_state_get_ptr()->save_load_hold
@@ -9001,7 +9029,9 @@ static void save_item_file_reshape(const save_items_set_t *old,
       r->grow_from                               = had;
       save_item_files[set->console].fill_pending = true;
    }
-   if (lost || (had > own && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE)))
+   if (     !save_items_is_read_only(set->console)
+         && (  lost
+            || (had > own && (it->item.flags & RETRO_SAVE_FLAG_EXACT_SIZE))))
    {
       if (!r->file)
          r->file = save_file_at(it->path);
@@ -9024,7 +9054,8 @@ static void save_item_owe_given_back(unsigned id)
       autosave_t *w;
 #endif
       const char *path = task_save_files->elems[k].data;
-      if ((unsigned)task_save_files->elems[k].attr.i != id)
+      if (     (unsigned)task_save_files->elems[k].attr.i != id
+            || save_slot_read_only(k))
          continue;
       if ((o = save_item_waiting(path)))
          o->owe_after |= 1 << SAVE_BACKUP_NOT_LOADED;
@@ -9181,12 +9212,14 @@ static void save_item_files_land(const save_items_set_t *set, char **to)
 }
 
 /* Finds the slot whose file each item new to its file has by another name
- * of it: once, as it takes calls to the disk */
+ * of it: once, as it takes calls to the disk. A read-only console's items
+ * write no file. */
 static void save_item_slots_link(const save_items_set_t *set)
 {
    unsigned i, k;
    struct save_item_files *con;
-   if (!set || !task_save_files || !task_save_files->size)
+   if (     !set || !task_save_files || !task_save_files->size
+         || save_items_is_read_only(set->console))
       return;
    con = &save_item_files[set->console];
    for (i = 0; i < con->num; i++)
@@ -9202,7 +9235,7 @@ static void save_item_slots_link(const save_items_set_t *set)
       {
          const char *name = task_save_files->elems[k].data;
          char *s;
-         if (SAVE_PATH_EQUAL(name, path))
+         if (SAVE_PATH_EQUAL(name, path) || save_slot_read_only(k))
             continue;
          if (!(s = save_file_target(name)))
             r->slot_known = false;
@@ -9284,6 +9317,8 @@ void event_save_items_registered_console(unsigned console)
    const save_items_set_t *old  = st->previous;
    struct save_item_file *files = NULL;
    char **to;
+   /* Its files' states are those of the consoles that write them */
+   bool read_only               = save_items_is_read_only(console);
 
    con->registrations++;
    if (     set
@@ -9306,7 +9341,8 @@ void event_save_items_registered_console(unsigned console)
          files[next] = con->files[i];
          files[next].start_failed = false;
          files[next].start_empty  = false;
-         if (!string_is_equal(old->items[i].item.id,
+         if (     !read_only
+               && !string_is_equal(old->items[i].item.id,
                   set->items[next].item.id))
             save_file_keep_held(save_file_at(set->items[next].path));
 #ifdef HAVE_THREADS
@@ -9346,13 +9382,13 @@ void event_save_items_registered_console(unsigned console)
       save_item_owe_given_back(RUNLOOP_CONSOLE_MEMORY(old->console,
                old->items[i].item.legacy_memory));
    /* Opening the content freed the types the replaced set named */
-   for (i = 0; old && i < old->num_items; i++)
+   for (i = 0; !read_only && old && i < old->num_items; i++)
    {
       struct save_file *f = save_file_at(old->items[i].path);
       if (f && !f->type_held.known)
          save_items_held_set(&f->type_held, &old->items[i]);
    }
-   to = save_items_new_targets(set, old);
+   to = read_only ? NULL : save_items_new_targets(set, old);
    save_item_slots_link(set);
 #ifdef HAVE_THREADS
    save_item_slots_end();
@@ -9363,7 +9399,7 @@ void event_save_items_registered_console(unsigned console)
       free(to[i]);
    free(to);
    /* An item still to be filled takes its file at its fill */
-   for (i = 0; i < con->num; i++)
+   for (i = 0; !read_only && i < con->num; i++)
       if (     con->files[i].taken_up
             && save_items_frontend_owned(&set->items[i]))
       {
@@ -9401,15 +9437,17 @@ void event_save_items_registered(void)
 static bool save_item_slot_taken(unsigned i)
 {
    const char *path = task_save_files->elems[i].data;
-   return   save_memory_retired(task_save_files->elems[i].attr.i)
+   return   save_slot_read_only(i)
+         || save_memory_retired(task_save_files->elems[i].attr.i)
          || save_item_slot_linked(i)
          || save_file_open(path)
          || save_item_waiting(path);
 }
 
 /* Slot @i is not the legacy writer's now: an item has it, or another
- * console's item its file. A memory reporting a size after the items
- * were filled, at a file an item keeps, is retired here (one writer). */
+ * console's item its file, or its console is read-only. A memory
+ * reporting a size after the items were filled, at a file an item keeps,
+ * is retired here (one writer). */
 static bool save_item_slot_held(unsigned i)
 {
    unsigned held;
@@ -9419,7 +9457,8 @@ static bool save_item_slot_held(unsigned i)
    unsigned console    = RUNLOOP_MEMORY_CONSOLE(type);
    const char *path    = task_save_files->elems[i].data;
    struct save_file *f = save_file_get(i);
-   if (save_memory_retired(type) || save_item_slot_linked(i))
+   if (     save_slot_read_only(i) || save_memory_retired(type)
+         || save_item_slot_linked(i))
       return true;
    mem.id   = type;
    mem.data = NULL;
@@ -9466,7 +9505,8 @@ static bool save_item_slot_held(unsigned i)
    return true;
 }
 
-/* Slot @i's memory is the game's, and no item names it */
+/* Slot @i's memory is the game's, and no item names it. A read-only
+ * console's is no save. */
 static bool save_item_slot_memory(unsigned i, retro_ctx_memory_info_t *mem)
 {
    unsigned j;
@@ -9477,6 +9517,8 @@ static bool save_item_slot_memory(unsigned i, retro_ctx_memory_info_t *mem)
    mem->id   = id;
    mem->data = NULL;
    mem->size = 0;
+   if (save_slot_read_only(i))
+      return false;
    for (j = 0; set && j < set->num_items; j++)
       if (RUNLOOP_CONSOLE_MEMORY(console,
                set->items[j].item.legacy_memory) == id)
@@ -9598,6 +9640,14 @@ static bool save_item_slot_recover(unsigned i, bool sync)
    return false;
 }
 
+/* Said where a save of @console's would be reported */
+static void save_items_tell_read_only(unsigned console)
+{
+   if (save_items_is_read_only(console))
+      RARCH_WARN("[SRAM] Player %u's progress was not saved: their console "
+            "only reads its save files.\n", console + 1);
+}
+
 bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
       bool copy, const char *path_cheat_database,
       const char *path_cheat_user)
@@ -9608,6 +9658,9 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    bool rewrite = sync && save_files_unsynced;
    save_files_held      = false;
    save_files_in_memory = false;
+   /* An explicit save: a close tells it once, at its console's end */
+   for (i = 0; !sync && copy && i < SAVE_ITEMS_MAX_CONSOLES; i++)
+      save_items_tell_read_only(i);
 #ifdef HAVE_CHEATS
    cheat_manager_save_game_specific_cheats(path_cheat_database,
          path_cheat_user);
@@ -9665,7 +9718,8 @@ static void save_file_recover_given_back(unsigned i, int bits)
    const char *path = task_save_files->elems[i].data;
    autosave_t *w    = save_file_writer(path);
 
-   if (!w || save_memory_retired(task_save_files->elems[i].attr.i))
+   if (     !w || save_slot_read_only(i)
+         || save_memory_retired(task_save_files->elems[i].attr.i))
       return;
    mem.id   = task_save_files->elems[i].attr.i;
    mem.data = NULL;
@@ -9772,6 +9826,8 @@ static bool content_items_landed(unsigned console)
    unsigned i;
    struct save_item_files *con = &save_item_files[console];
    const save_items_set_t *set = save_items_state_get(console)->current;
+   if (save_items_is_read_only(console))
+      return true;
 #ifdef HAVE_THREADS
    for (i = 0; i < con->num; i++)
       if (autosave_missed(con->files[i].autosave))
@@ -9928,8 +9984,10 @@ static void save_item_backs_take(unsigned console)
       }
       if (!b->want || b->data)
          continue;
-      /* The image the flush would have saved */
-      if (save_items_can_snapshot(set, i))
+      /* The image the flush would have saved. A read-only console has no
+       * finished save but what its core holds. */
+      if (     save_items_is_read_only(console)
+            || save_items_can_snapshot(set, i))
          b->data = b->owned = save_item_image(set, i, &b->len);
       else
          b->data = save_item_kept_image(set, i, &b->len, &b->owned);
@@ -10059,13 +10117,15 @@ static void save_file_recover_slot(struct save_file *f, const char *path,
       save_file_slot_keep(f, crc, sync);
 }
 
-/* Item @i's file state while saves are off; NULL when it has none */
+/* Item @i's file state while saves are off; NULL when it has none, as a
+ * read-only console's */
 static struct save_file *save_item_rec_file(const save_items_set_t *set,
       unsigned i)
 {
    struct save_item_file *r = &save_item_files[set->console].files[i];
    if (     !r->taken_up
-         || !save_items_frontend_owned(&set->items[i]))
+         || !save_items_frontend_owned(&set->items[i])
+         || save_items_is_read_only(set->console))
       return NULL;
    if (!r->file)
       r->file = save_file_at(set->items[i].path);
@@ -10259,7 +10319,8 @@ void event_save_items_unloading_console(unsigned console,
    const save_items_set_t *set = save_items_state_get(console)->current;
    save_items_unloading(console);
    if (     !(is_sram_used || saves_off)
-         || runloop_state_get_ptr()->save_load_hold)
+         || runloop_state_get_ptr()->save_load_hold
+         || save_items_is_read_only(console))
       return;
    for (i = 0; set && i < con->num; i++)
    {
@@ -10348,6 +10409,7 @@ void event_save_items_final_console(unsigned console, bool is_sram_used,
    if (     !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)
       return;
+   save_items_tell_read_only(console);
    save_files_rec_begin();
    if (is_sram_used)
    {
@@ -10358,7 +10420,7 @@ void event_save_items_final_console(unsigned console, bool is_sram_used,
    }
    else
       save_item_orphans_recover(true);
-   for (i = 0; set && i < con->num; i++)
+   for (i = 0; !save_items_is_read_only(console) && set && i < con->num; i++)
    {
       struct save_item_file *r = &con->files[i];
       void *data               = r->unload;
@@ -11009,7 +11071,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
             save_file_record_init(save_file_at(set->items[i].path));
       /* The .srm or .rtc may be a core item's file, its temps the core's */
       for (i = 0; task_save_files && i < task_save_files->size; i++)
-         if (!save_items_core_written_live(task_save_files->elems[i].data))
+         if (     !save_slot_read_only(i)
+               && !save_items_core_written_live(task_save_files->elems[i].data))
             save_file_sweep(task_save_files->elems[i].data);
    }
 
@@ -11168,7 +11231,8 @@ void path_deinit_savefile(void)
    runloop_state_get_ptr()->savefile_consoles = false;
    if (task_save_files)
       string_list_free(task_save_files);
-   task_save_files = NULL;
+   task_save_files      = NULL;
+   save_slots_read_only = 0;
    save_item_files_unlink();
    while (save_file_list)
    {
@@ -11298,7 +11362,8 @@ bool event_load_save_files_console(unsigned console,
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)
       {
-         if (!save_items_core_written_live(task_save_files->elems[i].data))
+         if (     !save_slot_read_only(i)
+               && !save_items_core_written_live(task_save_files->elems[i].data))
             save_file_sweep(task_save_files->elems[i].data);
          ret |= content_load_slot(i, is_sram_load_disabled);
       }

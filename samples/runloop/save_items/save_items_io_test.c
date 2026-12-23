@@ -566,6 +566,8 @@ static unsigned snapshot_calls;
 
 static bool set_items(const struct retro_save_item *items, unsigned n,
       bool tell);
+/* 1 << console, for the instances that ask as READ_ONLY */
+static unsigned read_only_consoles;
 /* Asked between a registration and its event */
 static const char *live_at_register_path;
 static bool live_at_register;
@@ -894,7 +896,9 @@ static bool set_console_items(unsigned console,
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
    CHECK(save_items_get_frontend_interface(console, &fi,
-            RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
+            (read_only_consoles & (1u << console))
+            ? RETRO_SAVE_INSTANCE_READ_ONLY : RETRO_SAVE_INSTANCE_PRIMARY,
+            RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
    CHECK(save_items_register(console, &iface, &paths),
          "registration refused");
@@ -977,6 +981,7 @@ static void relaunch(void)
    memset(legacy_ram1, 0, sizeof(legacy_ram1));
    legacy_size    = sizeof(legacy_ram);
    legacy_size1   = 0;
+   read_only_consoles = 0;
    no_ram         = false;
    late_rtc       = false;
    set_savefile   = NULL;
@@ -12443,6 +12448,539 @@ static void test_slot_recovered_names(void)
    relaunch();
 }
 
+/* What is on disk where the frontend writes: every file and folder, by
+ * name and bytes */
+static unsigned char *disk_was;
+static size_t disk_was_len;
+
+static unsigned char *disk_now(size_t *len)
+{
+   static const char *const dirs[] = {DIR_S, "cfg"};
+   size_t i, d;
+   unsigned char *s = NULL;
+   *len             = 0;
+   for (d = 0; d < ARRAY_SIZE(dirs); d++)
+   {
+      struct dir_listing *list = dir_paths_new(dirs[d], NULL, true, true,
+            false, true);
+      if (!list)
+         continue;
+      dir_paths_sort(list, true);
+      for (i = 0; i < list->size; i++)
+      {
+         const char *name = list->entries[i].name;
+         size_t _len      = strlen(name) + 1;
+         void *data       = NULL;
+         int64_t size     = 0;
+         if (     !path_is_directory(name)
+               && !filestream_read_file(name, &data, &size))
+            CHECK(0, "disk_now: a file cannot be read");
+         if (size < 0)
+            size = 0;
+         s = (unsigned char*)realloc(s, *len + _len + (size_t)size);
+         memcpy(s + *len, name, _len);
+         if (size)
+            memcpy(s + *len + _len, data, (size_t)size);
+         *len += _len + (size_t)size;
+         free(data);
+      }
+      dir_listing_free(list);
+   }
+   return s;
+}
+
+static void disk_keep(void)
+{
+   free(disk_was);
+   disk_was = disk_now(&disk_was_len);
+}
+
+static bool disk_same(void)
+{
+   size_t len;
+   unsigned char *now = disk_now(&len);
+   bool same          = len == disk_was_len
+      && (!len || !memcmp(now, disk_was, len));
+   free(now);
+   return same;
+}
+
+/* A read-only console's own memory, for a file it shares */
+static unsigned char ro_ram[6];
+
+static struct retro_save_item ro_item(const char *id, const char *path)
+{
+   static struct retro_save_segment ro_seg;
+   struct retro_save_item it = buffer_item(id, path);
+   ro_seg.data               = ro_ram;
+   ro_seg.size               = sizeof(ro_ram);
+   it.segments               = &ro_seg;
+   it.num_segments           = 1;
+   it.scope                  = RETRO_SAVE_SCOPE_SHARED;
+   it.flags                  = RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   return it;
+}
+
+/* The files the frontend keeps a state of */
+static unsigned file_states(void)
+{
+   unsigned n = 0;
+   const struct save_file *f;
+   for (f = save_file_list; f; f = f->next)
+      n++;
+   return n;
+}
+
+/* Its core plays on: all it saves from now holds @v */
+static void ro_play(unsigned char v)
+{
+   memset(ro_ram, v, sizeof(ro_ram));
+   memset(blob_state, v, sizeof(blob_state));
+   memset(wram, v, sizeof(wram));
+   memset(iram, v, sizeof(iram));
+   memset(legacy_ram1, v, sizeof(legacy_ram1));
+}
+
+static bool ro_holds(unsigned char v, bool slot)
+{
+   return   ro_ram[0] == v && blob_state[0] == v && wram[0] == v
+         && iram[3] == v && (!slot || legacy_ram1[0] == v);
+}
+
+/* An old temporary file beside @path */
+static void put_temp(const char *path, const char *suffix)
+{
+   char tmp[PATH_MAX_LENGTH];
+   strlcpy(tmp, path, sizeof(tmp));
+   strlcat(tmp, suffix, sizeof(tmp));
+   put(tmp, "temp", 4);
+   path_set_mtime(tmp, 100000);
+}
+
+/* Every save there is, with saves on or off */
+static void ro_save(bool on, unsigned compression)
+{
+   event_recover_save_files(true);
+   event_save_files(on, compression, false, true, NULL, NULL);
+   event_save_files(on, compression, true, true, NULL, NULL);
+   event_flush_kept_save_files(on, compression);
+   event_flush_save_files(on, compression,
+         1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+   if (on)
+   {
+      unsigned n;
+      CHECK(autosave_start(compression != RETRO_SAVE_COMPRESSION_OFF, 1),
+            "read_only: autosave_start");
+      for (n = 0; n < 3; n++)
+         autosave_check();
+      CHECK(!save_item_files[1].num || !save_item_files[1].files[0].autosave,
+            "read_only: a writer for its item");
+      autosave_deinit();
+   }
+#endif
+}
+
+/* A read-only console, its SET taken, refused or never made, loads its
+ * files, is put back after a state load, and plays through every save,
+ * a set that changes, its close and the saves after it: nothing on disk
+ * changes, and nothing is said but in the log. The saves are on or off,
+ * and it comes up after console 0's load or, that one held, with it. */
+static void test_read_only_zero_writes_and_state_back(void)
+{
+   enum { TAKEN = 0, REFUSED, NEVER, KINDS };
+   static const char no_save[] = "Player 2's progress was not saved";
+   static const unsigned char ten[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+   static const char blob[]           = "a blob";
+   unsigned pass;
+   for (pass = 0; pass < 4 * KINDS; pass++)
+   {
+      char msg[96];
+      const char *legacy[2];
+      struct retro_save_item own[1], items[3];
+      unsigned kind = pass % KINDS;
+      bool on       = !((pass / KINDS) & 1);
+      bool held     = pass >= 2 * KINDS;
+      bool ok       = false;
+      unsigned states, asked;
+
+#define RO_CHECK(cond, what) \
+      do { \
+         snprintf(msg, sizeof(msg), "read_only %u: %s", pass, what); \
+         CHECK(cond, msg); \
+      } while (0)
+
+      start();
+      /* Longer than its item, and one shorter than its save RAM */
+      put(b_sav, ten, sizeof(ten));
+      put(eep_path, ten, 3);
+      put(card2_path, blob, sizeof(blob));
+      put(old_srm, ten, 4);
+      put_temp(b_sav, ".tmp");
+      put_temp(card2_path, autosave_tmp_suffix(card2_path));
+      put_temp(eep_path, ".tmp");
+      ro_play(0);
+      disk_keep();
+
+      own[0]                = card_item("a", a_sav);
+      register_items(own, 1);
+      if (!held)
+         event_load_save_files(false);
+      states                = file_states();
+      read_only_consoles    = 1 << 1;
+      use_legacy_load       = true;
+      legacy[0]             = old_srm;
+      legacy[1]             = NULL;
+      items[0]              = ro_item("r", b_sav);
+      items[1]              = blob_item("c", card2_path);
+      items[1].scope        = RETRO_SAVE_SCOPE_SHARED;
+      items[2]              = buffer_item("d", core_path);
+      items[2].scope        = RETRO_SAVE_SCOPE_SHARED;
+      items[2].legacy_paths = legacy;
+      loaded_calls          = 0;
+      slot_console_one(eep_path, 5);
+      save_items_loading(1);
+      if (kind == TAKEN)
+         register_console_one(items, 3);
+      else
+      {
+         struct retro_save_frontend_interface fi;
+         memset(&fi, 0, sizeof(fi));
+         fi.interface_version = 1;
+         save_items_get_frontend_interface(1, &fi,
+               RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF);
+         if (kind == REFUSED)
+         {
+            struct retro_save_interface iface;
+            struct save_items_paths paths;
+            memset(&iface, 0, sizeof(iface));
+            memset(&paths, 0, sizeof(paths));
+            CHECK(!save_items_register(1, &iface, &paths),
+                  "read_only: a bad SET taken");
+            event_save_items_registered_console(1);
+            save_items_drop_previous(1);
+         }
+      }
+      RO_CHECK(save_items_is_read_only(1), "not read-only");
+      if (held)
+         event_load_save_files(false);
+      else
+         event_load_save_files_console(1, false);
+      RO_CHECK(!memcmp(legacy_ram1, ten, 3), "its .srm not loaded");
+      RO_CHECK(kind || (  !memcmp(ro_ram, ten, sizeof(ro_ram))
+                       && !memcmp(blob_state, blob, sizeof(blob))
+                       && wram[0] == 0x33), "an item not loaded");
+      event_seed_recovered_save_files();
+      event_save_items_ran();
+      RO_CHECK(disk_same(), "the load wrote");
+
+      /* A state load */
+      ro_play(0x41);
+      event_save_items_back_begin(false);
+      event_flush_save_items(on, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+      event_save_items_back_take();
+      ro_play(0xee);
+      loaded_calls = 0;
+      event_save_items_back_put(true);
+      RO_CHECK(kind || (ro_holds(0x41, false) && loaded_calls == 3),
+            "not put back, or its core not told");
+      RO_CHECK(disk_same(), "a state load wrote");
+
+      ro_play(0x42);
+      if (on)
+      {
+         event_flush_kept_save_files(true, false);
+         refuse_rename(b_sav);
+         ok = save_files() && event_save_files_landed()
+            && !event_save_files_held() && !event_save_files_in_memory();
+         refuse_rename(NULL);
+         RO_CHECK(ok, "it failed the save");
+      }
+      RO_CHECK(!logged('W', no_save), "said with no save asked for");
+      ro_save(on, RETRO_SAVE_COMPRESSION_OFF);
+      RO_CHECK(disk_same(), "a save wrote");
+      RO_CHECK(logged('W', no_save) == 1, "the save did not say it once");
+      event_save_files_compression(RETRO_SAVE_COMPRESSION_STANDARD);
+      ro_save(on, RETRO_SAVE_COMPRESSION_STANDARD);
+      RO_CHECK(disk_same(), "a compressed save wrote");
+
+      if (kind == TAKEN)
+      {
+         register_console_one(items, 1);
+         RO_CHECK(!save_item_num_orphans, "a dropped item's image waits");
+         ro_save(on, RETRO_SAVE_COMPRESSION_OFF);
+         RO_CHECK(disk_same(), "a dropped item wrote");
+         register_console_one(items, 3);
+         event_save_items_fill(false);
+         RO_CHECK(     !memcmp(blob_state, blob, sizeof(blob))
+                    && wram[0] == 0x33, "an item back is not loaded");
+         ro_play(0x43);
+         ro_save(on, RETRO_SAVE_COMPRESSION_OFF);
+         RO_CHECK(disk_same(), "an item back wrote");
+      }
+
+      /* Its core unloads: what it wrote while it did is lost too */
+      retro_atomic_store_release_int(&log_num, 0);
+      ro_play(0x44);
+      asked = blob_saves;
+      event_save_items_unloading_console(1, on, !on);
+      RO_CHECK(asked == blob_saves, "asked for an image nothing writes");
+      ro_play(0x45);
+      event_save_items_final_console(1, on, RETRO_SAVE_COMPRESSION_OFF, !on);
+      RO_CHECK(logged('W', no_save) == 1, "the close did not say it once");
+      event_save_items_deinit_console(1);
+      save_items_clear(1);
+      RO_CHECK(disk_same(), "the close wrote");
+      RO_CHECK(states == file_states(), "a state kept of a file of its own");
+
+      /* Its slot stays on the list, and here its memory too */
+      ro_play(0x46);
+      ro_save(on, RETRO_SAVE_COMPRESSION_OFF);
+      RO_CHECK(disk_same(), "a save after its end wrote");
+      event_save_items_unloading_console(0, on, !on);
+      event_save_items_final_console(0, on, RETRO_SAVE_COMPRESSION_OFF, !on);
+      RO_CHECK(disk_same(), "console 0's close wrote");
+      RO_CHECK(logged('W', no_save) == 1, "said after its end");
+      RO_CHECK(!notice_num, "a message on screen");
+      RO_CHECK(!errors(), "an error");
+#undef RO_CHECK
+   }
+   relaunch();
+   slot_console_one(eep_path, 5);
+   CHECK(!save_slot_read_only(0), "read_only: the next content's slot is too");
+   relaunch();
+}
+
+/* A state load while its core is mid-save: it gets back what it held,
+ * not what the file does, and does not hold up the saves. */
+static void test_read_only_mid_save(void)
+{
+   static const unsigned char six[6] = {1, 2, 3, 4, 5, 6};
+   struct retro_save_item items[1];
+   start();
+   items[0]           = card_item("a", a_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   put(b_sav, six, sizeof(six));
+   read_only_consoles = 1 << 1;
+   use_can_snapshot   = true;
+   items[0]           = ro_item("r", b_sav);
+   load_console_one(items, 1);
+   ro_play(0x41);
+   card[0]            = 7;
+   event_flush_kept_save_files(true, false);
+   snapshot_ready     = false;
+   CHECK(     save_files() && event_save_files_landed()
+         && holds(a_sav, card, sizeof(card)),
+         "read_only_mid: it holds up the saves");
+   event_save_items_back_begin(false);
+   event_flush_save_items(true, false, 0);
+   event_save_items_back_take();
+   ro_play(0xee);
+   event_save_items_back_put(true);
+   CHECK(ro_ram[0] == 0x41 && ro_ram[5] == 0x41,
+         "read_only_mid: not what its core held");
+   CHECK(holds(b_sav, six, sizeof(six)), "read_only_mid: written");
+   relaunch();
+}
+
+/* A read-only console at console 0's file, with an item and its save
+ * RAM: what is kept of the file is console 0's alone, and so are its
+ * copies, recovery files and messages, as they are without it. */
+static void test_read_only_beside_primary(void)
+{
+   enum { PLAIN = 0, FOREIGN, LEFT, LEFT_CORE, FAILS, OFF, ROWS };
+   static const unsigned char six[6]   = {1, 2, 3, 4, 5, 6};
+   static const unsigned char other[5] = {9, 9, 9, 9, 9};
+   unsigned row, with;
+   for (row = 0; row < ROWS; row++)
+   {
+      unsigned seen[2][6];
+      for (with = 0; with < 2; with++)
+      {
+         char msg[96];
+         unsigned char last[6];
+         struct save_file was;
+         struct save_item_orphan was_left;
+         struct retro_save_item own[1], items[1];
+         bool on  = row != OFF;
+         bool ok  = true;
+         start();
+         memset(seen[with], 0, sizeof(seen[with]));
+         put(b_sav, six, sizeof(six));
+         own[0]          = card_item("a", b_sav);
+         own[0].format   = "core:a";
+         register_items(own, 1);
+         event_load_save_files(false);
+         event_seed_recovered_save_files();
+         card[0]         = 7;
+         memcpy(last, card, sizeof(last));
+         if (row == LEFT || row == LEFT_CORE)
+            register_items(NULL, 0);
+         if (row == FOREIGN)
+            put(b_sav, other, sizeof(other));
+         if (with)
+         {
+            unsigned n = file_states(), left = save_item_num_orphans;
+            struct retro_save_segment segs1[2];
+            memcpy(&was, save_file_at(b_sav), sizeof(was));
+            if (left)
+               memcpy(&was_left, save_item_orphans, sizeof(was_left));
+            disk_keep();
+            read_only_consoles     = 1 << 1;
+            slot_console_one(b_sav, 5);
+            items[0]               = ro_item("a", b_sav);
+            segs1[0]               = items[0].segments[0];
+            segs1[1]               = segs[0];
+            if (row == LEFT_CORE)
+               items[0]            = core_item("a", b_sav);
+            else
+            {
+               /* Longer than the file, then as long and exact, then gone */
+               items[0].format        = "core:a+b";
+               items[0].segments      = segs1;
+               items[0].num_segments  = 2;
+               items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+            }
+            save_items_loading(1);
+            register_console_one(items, 1);
+            event_load_save_files_console(1, false);
+            CHECK(row == LEFT_CORE || (row == FOREIGN
+                     ? !memcmp(ro_ram, other, sizeof(other))
+                     : !memcmp(ro_ram, six, sizeof(six))),
+                  "read_only_beside: not loaded as the file is");
+            ro_play(0x41);
+            if (row != LEFT_CORE)
+            {
+               items[0].format        = "core:a";
+               items[0].num_segments  = 1;
+               items[0].flags        |= RETRO_SAVE_FLAG_EXACT_SIZE;
+               register_console_one(items, 1);
+               event_save_items_fill(false);
+               register_console_one(NULL, 0);
+               register_console_one(items, 1);
+               event_save_items_fill(false);
+               items[0].id            = "b";
+               register_console_one(items, 1);
+               event_save_items_fill(false);
+            }
+            ro_play(0x42);
+            event_save_items_unloading_console(1, on, !on);
+            snprintf(msg, sizeof(msg), "read_only_beside %u: console 0's "
+                  "state of the file changed", row);
+            CHECK(     n == file_states()
+                    && !memcmp(&was, save_file_at(b_sav), sizeof(was)), msg);
+            snprintf(msg, sizeof(msg), "read_only_beside %u: console 0's "
+                  "last image taken, or one more waits", row);
+            CHECK(     left == save_item_num_orphans
+                    && (!left || !memcmp(&was_left, save_item_orphans,
+                          sizeof(was_left))), msg);
+            snprintf(msg, sizeof(msg), "read_only_beside %u: wrote", row);
+            CHECK(disk_same(), msg);
+         }
+         if (row == FAILS)
+            refuse_rename(b_sav);
+         if (on)
+         {
+            ok = save_files();
+            if (row != LEFT && row != LEFT_CORE)
+               card[1] = 8;
+            event_flush_save_files(true, false, 0);
+         }
+         else
+            event_recover_save_files(true);
+         if (with)
+         {
+            event_save_items_final_console(1, on,
+                  RETRO_SAVE_COMPRESSION_OFF, !on);
+            event_save_items_deinit_console(1);
+            save_items_clear(1);
+         }
+         if (row != LEFT && row != LEFT_CORE)
+            card[2] = 9;
+         event_save_items_unloading_console(0, on, !on);
+         event_save_items_final_console(0, on, RETRO_SAVE_COMPRESSION_OFF,
+               !on);
+         refuse_rename(NULL);
+         snprintf(msg, sizeof(msg), "read_only_beside %u: console 0's last "
+               "image not saved", row);
+         if (row == LEFT || row == LEFT_CORE)
+            CHECK(holds(b_sav, last, sizeof(last)), msg);
+         else if (row == FAILS)
+            CHECK(     !ok && holds(b_sav, six, sizeof(six))
+                    && holding(BACKUPS, card, sizeof(card)) == 1, msg);
+         else if (row == OFF)
+            CHECK(     holds(b_sav, six, sizeof(six))
+                    && holding("cfg/recovery", card, sizeof(card)) == 1, msg);
+         else
+            CHECK(holds(b_sav, card, sizeof(card)), msg);
+         seen[with][0] = copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0);
+         seen[with][1] = copies(BACKUPS, SAVE_BACKUP_CHANGED_ELSEWHERE,
+               NULL, 0);
+         seen[with][2] = copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0);
+         seen[with][3] = recovered();
+         seen[with][4] = notice_num;
+         seen[with][5] = ok;
+         CHECK(row != FOREIGN || seen[with][1] == 1,
+               "read_only_beside: another program's save not copied once");
+      }
+      {
+         char msg[128];
+         snprintf(msg, sizeof(msg), "read_only_beside %u: copies %u, %u; "
+               "recovery files %u, %u; messages %u, %u", row, seen[0][0],
+               seen[1][0], seen[0][3], seen[1][3], seen[0][4], seen[1][4]);
+         CHECK(!memcmp(seen[0], seen[1], sizeof(seen[0])), msg);
+      }
+   }
+   relaunch();
+}
+
+/* Saves off: consoles 0 and 1 leave recovery files, which the runloop
+ * tells of in one message; console 2, read-only, leaves none, nor alone
+ * a reason for one. */
+static void test_session_recovery_only_primary_and_read_only(void)
+{
+   static const unsigned char six[6] = {1, 2, 3, 4, 5, 6};
+   struct retro_save_item items[1];
+   start();
+   put(b_sav, six, sizeof(six));
+   load_consoles();
+   read_only_consoles = 1 << 2;
+   items[0]           = ro_item("r", b_sav);
+   save_items_loading(2);
+   CHECK(set_console_items(2, items, 1, true), "read_only_off: not registered");
+   event_load_save_files_console(2, false);
+   CHECK(     save_items_is_read_only(2)
+         && !memcmp(ro_ram, six, sizeof(six)), "read_only_off: not loaded");
+   event_seed_recovered_save_files();
+   memset(ro_ram, 0x41, sizeof(ro_ram));
+   event_recover_save_files(true);
+   CHECK(!recovered() && !event_save_files_recovered(),
+         "read_only_off: a recovery file to tell of for console 2's alone");
+   wram[0] = 1;
+   card[0] = 2;
+   event_recover_save_files(true);
+   CHECK(     recovered() == 2 && event_save_files_recovered() && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "read_only_off: not a recovery file for each primary console");
+   disk_keep();
+   event_save_items_unloading_console(2, false, true);
+   memset(ro_ram, 0x42, sizeof(ro_ram));
+   event_save_items_final_console(2, false, RETRO_SAVE_COMPRESSION_OFF, true);
+   event_save_items_deinit_console(2);
+   save_items_clear(2);
+   CHECK(disk_same(), "read_only_off: console 2's close wrote");
+   CHECK(logged('W', "Player 3's progress was not saved") == 1,
+         "read_only_off: not in the log");
+   close_console(1, false);
+   close_console(0, false);
+   CHECK(     recovered() == 2 && !notice_num
+         && logged('W', "Unsaved progress") == 2
+         && holds(b_sav, six, sizeof(six)),
+         "read_only_off: more than the primary consoles'");
+   relaunch();
+}
+
 /* It can be put in no recovery file: it is only in memory, and is tried
  * again */
 static void test_slot_recovered_refused(void)
@@ -19360,6 +19898,92 @@ static void test_console_one_given_back(void)
    CHECK(!copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0),
          "console_one_given: a kept memory recovered");
    retired_release();
+   relaunch();
+}
+
+/* A read-only console at a file whose writer, console 0's, is still
+ * renaming its item's last image there: it reads the file as it is, and
+ * the writer owes nothing for it. */
+static void test_read_only_beside_writer(void)
+{
+   static const unsigned char six[6] = {1, 2, 3, 4, 5, 6};
+   unsigned char last[6];
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   put(card2_path, six, sizeof(six));
+   items[0] = card_item("a", card2_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!(h = start_autosave(false)))
+      return;
+   worker_rename(card2_path, 2);
+   card[0] = 7;
+   memcpy(last, card, sizeof(last));
+   register_items(NULL, 0);
+   wait_rename_held();
+   read_only_consoles     = 1 << 1;
+   slot_console_one(card2_path, 5);
+   items[0]               = ro_item("r", card2_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   load_console_one(items, 1);
+   CHECK(!memcmp(ro_ram, six, sizeof(six)),
+         "read_only_writer: not loaded as the file is");
+   register_console_one(NULL, 0);
+   legacy_ram1[0]         = 9;
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   CHECK(     save_file_writer(card2_path) == h
+         && !h->exit_owed,
+         "read_only_writer: the writer owes a copy for it");
+   CHECK(     !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+         && !recovered(), "read_only_writer: its save RAM recovered");
+   retired_release();
+   CHECK(     holds(card2_path, last, sizeof(last))
+         && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0),
+         "read_only_writer: console 0's last image not written alone");
+   relaunch();
+}
+
+/* A core asks for its instance only after its save RAM has a writer:
+ * once read-only, no more is written. */
+static void test_read_only_asked_late(void)
+{
+   static const unsigned char six[6] = {1, 2, 3, 4, 5, 6};
+   struct retro_save_frontend_interface fi;
+   unsigned n;
+   autosave_t *h;
+
+   start();
+   put(eep_path, six, 5);
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   slot_console_one(eep_path, 5);
+   event_load_save_files_console(1, false);
+   CHECK(autosave_start(false, 1), "read_only_late: autosave_start");
+   if (!(h = autosave_state.num ? autosave_state.list[0] : NULL))
+   {
+      CHECK(0, "read_only_late: no writer to stop");
+      return;
+   }
+   wait_requested(h);
+   h->interval          = 0;
+   disk_keep();
+   memset(&fi, 0, sizeof(fi));
+   fi.interface_version = 1;
+   save_items_get_frontend_interface(1, &fi, RETRO_SAVE_INSTANCE_READ_ONLY,
+         RETRO_SAVE_COMPRESSION_OFF);
+   legacy_ram1[0]       = 9;
+   for (n = 0; n < 5; n++)
+   {
+      autosave_check();
+      retro_sleep(1);
+   }
+   save_files();
+   event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+   event_flush_kept_save_files(true, false);
+   autosave_deinit();
+   CHECK(disk_same(), "read_only_late: written");
    relaunch();
 }
 #endif
@@ -36791,6 +37415,10 @@ int main(void)
    test_slot_recovered_names();
    test_slot_recovered_refused();
    test_slot_recovered_state_load();
+   test_read_only_zero_writes_and_state_back();
+   test_read_only_mid_save();
+   test_read_only_beside_primary();
+   test_session_recovery_only_primary_and_read_only();
    test_consoles_after_saves_off();
    test_consoles_compression();
 #endif
@@ -36942,6 +37570,8 @@ int main(void)
    test_console_one_retired();
    test_console_one_final_waits();
    test_console_one_given_back();
+   test_read_only_beside_writer();
+   test_read_only_asked_late();
    test_console_core_takes_from_writer();
    test_core_takes_after_writer();
    test_console_core_takes_in_final_load();
