@@ -2120,13 +2120,13 @@ static void host_check_portmove_state(const char *tag, unsigned want_port,
       return;
    }
    if (smc.cb_calls[SMC_CB_LOADED] != 2
-         || save_item_files[0].num_orphans
+         || save_item_num_orphans
          || !save_item_files[0].files[0].taken_up
          || !save_item_files[0].files[1].taken_up)
    {
       host_fail("%s: loaded=%u orphans=%u taken_up=%d/%d",
             tag, smc.cb_calls[SMC_CB_LOADED],
-            (unsigned)save_item_files[0].num_orphans,
+            (unsigned)save_item_num_orphans,
             save_item_files[0].files[0].taken_up,
             save_item_files[0].files[1].taken_up);
       return;
