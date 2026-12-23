@@ -4833,8 +4833,9 @@ static void test_decide_instance(void)
    unsigned k;
    struct retro_save_interface iface;
    struct retro_save_item it;
-   struct save_items_paths p    = first_paths();
-   struct save_items_paths mine = console_paths(1);
+   struct subsystem_paths *subsystem = NULL;
+   struct save_items_paths p         = first_paths();
+   struct save_items_paths mine      = console_paths(1);
    mine.content = "/roms/gb/Other.gb";
 
    /* Its own files, whether the ROM is another or the same. */
@@ -4902,6 +4903,11 @@ static void test_decide_instance(void)
    assert(shares(&it, &mine));
    mine.content = "/roms/nes/sub/Other.nes";
    assert(!shares(&it, &mine));
+   /* Nor can it be told apart when it could not be kept. */
+   free(save_items_state_get(0)->dirs.content_dir);
+   save_items_state_get(0)->dirs.content_dir = NULL;
+   assert(save_items_decide_instance(1, &mine)
+         == RETRO_SAVE_INSTANCE_READ_ONLY);
    mine.content = NULL;
    assert(!shares(&it, &mine));
 
@@ -4927,6 +4933,12 @@ static void test_decide_instance(void)
    assert(shares(&it, &mine));
    it.path = "p2.sav";
    assert(!shares(&it, &mine));
+   /* A subsystem has neither. */
+   assert(subsystem_paths_append(&subsystem, "/roms/gb/Other.gb"));
+   mine.subsystem = subsystem;
+   assert(!shares(&it, &mine));
+   mine.subsystem = NULL;
+   free(subsystem);
    mine.savefile = NULL;
    it.path = "p2.srm";
    assert(!shares(&it, &mine));

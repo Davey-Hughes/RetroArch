@@ -2879,8 +2879,9 @@ static void save_items_set_dirs(save_items_dirs_t *dirs,
 
 /* What item @it, of a primary console with registry @st, is to a console
  * with @paths that may write its file too; NULL when it may not.
- * @names are that console's save_items_legacy_names(). @buf holds four
- * PATH_MAX_LENGTH parts; without it, an item counts as shared. */
+ * @names are that console's save_items_legacy_names(), and @buf holds
+ * four PATH_MAX_LENGTH parts. An item counts as shared when memory for
+ * these or for its own directory ran out. */
 static const char *save_items_shared(const save_items_state_t *st,
       const save_item_t *it, const struct save_items_paths *paths,
       const char *names, char *buf)
@@ -2894,7 +2895,11 @@ static const char *save_items_shared(const save_items_state_t *st,
       return "is in the system directory";
    if (it->item.root == RETRO_SAVE_ROOT_ABSOLUTE)
       return "is at an absolute path";
-   if (!buf)
+   if (     !buf
+         || (   !names && !paths->subsystem
+             && !string_is_empty(paths->savefile))
+         || (   it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
+             && !st->dirs.content_dir))
       return "could not be compared, for want of memory";
    /* An absolute path, or one with "..", may lead out of its root to one
     * file for both. One inside the owner's directory is taken as made

@@ -10876,6 +10876,40 @@ static void test_saves_off_core_owned_leaves(void)
    }
 }
 
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+/* A console whose files cannot be compared with an earlier one's keeps
+ * none. */
+static void test_decide_no_memory(void)
+{
+   struct save_items_paths paths;
+   struct retro_save_item items[1];
+
+   start();
+   memset(&paths, 0, sizeof(paths));
+   paths.savefile_dir = BLK;
+   paths.savefile     = BLK "/p2.srm";
+   set_savefile_dir   = DIR_S;
+   items[0]           = buffer_item("a", "a.sav");
+   items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
+   register_items(items, 1);
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_PRIMARY, "decide_no_memory: apart");
+   fail_malloc_size   = 4 * PATH_MAX_LENGTH;
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_READ_ONLY, "decide_no_memory: not compared");
+   fail_malloc_size   = 2 * PATH_MAX_LENGTH;
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_READ_ONLY,
+         "decide_no_memory: .srm and .rtc not compared");
+   paths.savefile     = NULL;
+   CHECK(save_items_decide_instance(1, &paths)
+         == RETRO_SAVE_INSTANCE_PRIMARY, "decide_no_memory: no .srm");
+   fail_malloc_size   = 0;
+   save_items_clear(1);
+   relaunch();
+}
+#endif
+
 static struct retro_save_item taken_back[1];
 
 #ifdef HAVE_THREADS
@@ -10943,30 +10977,6 @@ static void test_live_off_thread(void)
 }
 
 #if SAVE_ITEMS_MAX_CONSOLES > 1
-/* A console whose files cannot be compared with an earlier one's keeps
- * none. */
-static void test_decide_no_memory(void)
-{
-   struct save_items_paths paths;
-   struct retro_save_item items[1];
-
-   start();
-   memset(&paths, 0, sizeof(paths));
-   paths.savefile_dir = BLK;
-   set_savefile_dir   = DIR_S;
-   items[0]           = buffer_item("a", "a.sav");
-   items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
-   register_items(items, 1);
-   CHECK(save_items_decide_instance(1, &paths)
-         == RETRO_SAVE_INSTANCE_PRIMARY, "decide_no_memory: apart");
-   fail_malloc_size   = 4 * PATH_MAX_LENGTH;
-   CHECK(save_items_decide_instance(1, &paths)
-         == RETRO_SAVE_INSTANCE_READ_ONLY, "decide_no_memory: not compared");
-   fail_malloc_size   = 0;
-   save_items_clear(1);
-   relaunch();
-}
-
 static retro_atomic_int_t live_misses = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* Cloud sync's thread: console 0's file is live at every look, and
@@ -34535,10 +34545,12 @@ int main(void)
    test_kept_move_type_change();
    test_refused_before_fill();
    test_ownership_patterns();
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   test_decide_no_memory();
+#endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
 #if SAVE_ITEMS_MAX_CONSOLES > 1
-   test_decide_no_memory();
    test_live_consoles_off_thread();
 #endif
 #endif
