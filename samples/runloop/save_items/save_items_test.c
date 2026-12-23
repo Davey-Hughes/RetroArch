@@ -4821,6 +4821,9 @@ static void test_decide_instance(void)
 {
    static const char *const lists[] = { "card_*.mcd", "*.mcd", NULL };
    static const char *const kept[]  = { "records/p2.srm", "p2.srm", NULL };
+   static const char *const sav[]   = { "*.sav", NULL };
+   static const char *const card[]  = { "card_*.sav", NULL };
+   static const char *const roms[]  = { "roms/*.sav", NULL };
    static const char who_x[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
          " of player 1 is in the system directory: player 2 loads its saves "
          "and writes none. See libretro.h, SET_SAVE_INTERFACE, "
@@ -4970,10 +4973,41 @@ static void test_decide_instance(void)
    assert(!folder_shares("GC", NULL, NULL, "/saves/player2/GC"));
    assert(!folder_shares("GC", NULL, NULL, "/saves/GC2"));
    assert(folder_shares("GC", "card_*.mcd", NULL, "/saves/GC"));
-   /* A file is no folder. */
+   /* A file is no folder, but may be in one. */
    mine = console_paths(1);
    it   = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
          "player2");
+   assert(!shares(&it, &mine));
+   it.path = "player2/x.mcd";
+   assert(shares(&it, &mine));
+   it.path = "Player2/sub/x.mcd";
+   assert(shares(&it, &mine));
+   it.path = "player20/x.mcd";
+   assert(!shares(&it, &mine));
+   it.path = "player2/x.mcd";
+   mine.savefile_dir = NULL;
+   assert(!shares(&it, &mine));
+   /* The frontend writes this one, and can leave it out. */
+   mine = console_paths(1);
+   it   = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "player2/x.sav");
+   assert(!shares(&it, &mine));
+
+   /* A folder around the later content's directory. */
+   it           = folder_item("x", RETRO_SAVE_ROOT_CONTENT_DIR, "");
+   it.include   = sav;
+   mine.content = "/roms/nes/sub/Other.nes";
+   assert(shares(&it, &mine));
+   mine.content = "/roms/gb/Other.gb";
+   assert(!shares(&it, &mine));
+   mine.content = NULL;
+   assert(!shares(&it, &mine));
+   mine.content = "/roms/nes/sub/Other.nes";
+   it.include   = card;
+   assert(!shares(&it, &mine));
+   /* A folder of the save directory is not compared with it. */
+   it           = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   it.include   = roms;
+   mine.content = "/saves/roms/Other.nes";
    assert(!shares(&it, &mine));
 
    /* Any item, but not one left out. */

@@ -1634,8 +1634,9 @@ static bool save_items_pattern_reaches(const char *p, const char *s)
 /* Folder item @f may hold files of folder @dir: @dir is its own, or is
  * inside it where its patterns may select a file. In doubt it may: an
  * include pattern counts from its first wildcard on, and an exclude one
- * only when it covers everything in @dir: one that is @dir's name is a
- * file's. @buf holds three PATH_MAX_LENGTH parts. */
+ * only when it covers everything in @dir. A pattern that is just @dir's
+ * name matches a file of that name, not the folder. @buf holds three
+ * PATH_MAX_LENGTH parts. */
 static bool save_items_folder_reaches(const save_item_t *f,
       const char *dir, char *buf)
 {
@@ -2924,11 +2925,19 @@ static const char *save_items_shared(const save_items_state_t *st,
              || save_items_holds_legacy(&st->dirs, it,
                 names + PATH_MAX_LENGTH, buf)))
       return "takes the .srm or .rtc file of the other";
-   if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-         && (dir = save_items_dir(buf + 3 * PATH_MAX_LENGTH,
+   if (     (dir = save_items_dir(buf + 3 * PATH_MAX_LENGTH,
                paths->savefile_dir, NULL))
+         && (it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+            ? save_items_folder_reaches(it, dir, buf)
+            : it->item.storage == RETRO_SAVE_STORAGE_CORE_FILE
+               && save_items_inside(it->path, dir)))
+      return "may write into the other's save directory";
+   if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+         && it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
+         && (dir = save_items_dir(buf + 3 * PATH_MAX_LENGTH, NULL,
+               paths->content))
          && save_items_folder_reaches(it, dir, buf))
-      return "may hold files of the other's save directory";
+      return "may write into the other's content directory";
    return NULL;
 }
 
