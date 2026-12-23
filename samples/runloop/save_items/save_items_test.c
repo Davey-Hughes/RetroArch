@@ -4860,6 +4860,28 @@ static void test_decide_instance(void)
    it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
          "/cards/x.mcd");
    assert(shares(&it, &mine));
+   /* A path that leads out of its root to one place for both. */
+   it.root = RETRO_SAVE_ROOT_SAVE_DIR;
+   assert(shares(&it, &mine));
+   it.root = RETRO_SAVE_ROOT_CONTENT_DIR;
+   assert(shares(&it, &mine));
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FOLDER, RETRO_SAVE_ROOT_SAVE_DIR,
+         "/cards");
+   assert(shares(&it, &mine));
+   it = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "/saves/../cards/x.sav");
+   assert(shares(&it, &mine));
+   /* Each console's own directory, spelled out by its core. */
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+         "/saves/x.mcd");
+   assert(!shares(&it, &mine));
+   assert(!folder_shares("/saves", "card_*.mcd", NULL, "/saves/player2"));
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_CONTENT_DIR,
+         "/roms/nes/x.sav");
+   assert(!shares(&it, &mine));
+   /* Out of each one's directory, to two places. */
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+         "../x.mcd");
+   assert(!shares(&it, &mine));
    /* Described only: nothing is written there. */
    it = stored_at(RETRO_SAVE_STORAGE_EXTERNAL, RETRO_SAVE_ROOT_SYSTEM_DIR,
          "x");
@@ -4983,6 +5005,18 @@ static void test_decide_instance(void)
          == RETRO_SAVE_INSTANCE_READ_ONLY);
    consoles_clear();
    assert(save_items_decide_instance(2, &mine) == RETRO_SAVE_INSTANCE_PRIMARY);
+   /* Folders side by side, and a file beside them. */
+   it   = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+         "../shared.mcd");
+   iface_of(&iface, &it, 1);
+   mine = console_paths(1);
+   assert(save_items_register(1, &iface, &mine));
+   mine = console_paths(2);
+   assert(save_items_decide_instance(2, &mine)
+         == RETRO_SAVE_INSTANCE_READ_ONLY);
+   consoles_clear();
+   it = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   iface_of(&iface, &it, 1);
    header_fill_frontend(&console_fi[1]);
    assert(save_items_get_frontend_interface(1, &console_fi[1],
          RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));

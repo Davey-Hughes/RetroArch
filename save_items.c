@@ -2895,6 +2895,22 @@ static const char *save_items_shared(const save_items_state_t *st,
       return "is at an absolute path";
    if (!buf)
       return "could not be compared, for want of memory";
+   /* An absolute path, or one with "..", may lead out of its root to one
+    * file for both. One inside the owner's directory is taken as made
+    * from it, so the other's is made from its own. */
+   if (     it->item.root == RETRO_SAVE_ROOT_SAVE_DIR
+         || it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR)
+   {
+      dir = it->item.root == RETRO_SAVE_ROOT_SAVE_DIR
+            ? st->dirs.savefile_dir : st->dirs.content_dir;
+      if (     !save_items_within(it->path, strlen(it->path), dir)
+            && save_items_name(buf, &it->item, paths))
+      {
+         save_items_tidy_path(buf);
+         if (string_is_equal_noncase(buf, it->path))
+            return "is at the same path for both";
+      }
+   }
    if (     it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
          && string_is_equal_noncase(save_items_dir(buf, NULL,
                paths->content), st->dirs.content_dir))
