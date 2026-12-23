@@ -1925,8 +1925,8 @@ static bool save_file_notice_shows_dir(enum msg_hash_enums msg)
        || msg == MSG_SAVE_CHANGED_ELSEWHERE_IN;
 }
 
-/* @path is a file of a session's console 1+: Save Backups lists console
- * 0's only */
+/* @path is a file of a session's console 1+, or the last image of an
+ * item that left one waits for it: Save Backups lists console 0's only */
 static bool save_file_not_listed(const char *path)
 {
    size_t i;
@@ -1935,14 +1935,18 @@ static bool save_file_not_listed(const char *path)
       if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
             && string_is_equal(task_save_files->elems[i].data, path))
          return true;
-   for (k = 1; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
       const save_items_set_t *set = save_items_state_get(k)->current;
       for (i = 0; set && i < set->num_items; i++)
-         if (     save_items_frontend_owned(&set->items[i])
+         if (     (k || save_items_frontend_owned(&set->items[i]))
                && string_is_equal(set->items[i].path, path))
-            return true;
+            return k != 0;
    }
+   for (i = 0; i < save_item_num_orphans; i++)
+      if (     save_item_orphans[i].console
+            && SAVE_PATH_EQUAL(save_item_orphans[i].path, path))
+         return true;
    return false;
 }
 
@@ -7664,6 +7668,9 @@ static bool content_save_orphans(unsigned compression, bool sync,
       /* Its file's last copy failed: it may stay only in memory */
       bool failing;
 #endif
+      /* Gone or moved down: a lookup made meanwhile passes over it */
+      if (k < i)
+         o[-1].path = NULL;
       if (land && !o->lands)
       {
          save_item_orphans[k++] = *o;

@@ -11583,6 +11583,45 @@ static void test_console_core_takes_untouched(void)
    relaunch();
 }
 
+/* A recovery file of a file console 1 had or has: the notice names the
+ * folder, as Save Backups lists console 0's files only. */
+static void test_core_took_notice(void)
+{
+   unsigned char last[6];
+   unsigned pass;
+   struct retro_save_item items[1];
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
+      if (pass)
+         leave_card(card2_path, 0x31, last);
+      else
+      {
+         register_items(NULL, 0);
+         event_load_save_files(false);
+         items[0] = card_item("b", card2_path);
+         load_console_one(items, 1);
+         card[0]  = 7;
+         register_console_one(NULL, 0);
+      }
+      runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
+      items[0]                  = core_item("b", card2_path);
+      if (pass)
+         load_console_one(items, 1);
+      else
+         register_items(items, 1);
+      runloop_st.save_load_hold = 0;
+      save_files();
+      CHECK(     notices(MSG_STATE_WRITE_RECOVERED) == 1
+            && !notices(MSG_SAVE_WRITE_RECOVERED), pass
+            ? "core_took_notice: console 1's file listed in Save Backups"
+            : "core_took_notice: a file console 1 left listed there");
+      runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -35715,6 +35754,7 @@ int main(void)
    test_core_takes_after_type();
    test_core_took_no_move();
    test_console_core_takes_untouched();
+   test_core_took_notice();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
