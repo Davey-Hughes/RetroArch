@@ -3275,10 +3275,11 @@ unsigned save_items_decide_instance(unsigned console,
                   paths, names[real], buf, real != 0);
          if (!why)
             continue;
+         /* It names a player above 1 itself */
          save_items_who(who, sizeof(who), set, i);
-         snprintf(line, sizeof(line), "%s of player %u %s: player %u loads "
-               "its saves and writes none. See libretro.h, "
-               "SET_SAVE_INTERFACE, \"Instances\".", who, j + 1, why,
+         snprintf(line, sizeof(line), "%s%s %s: player %u loads its saves "
+               "and writes none. See libretro.h, SET_SAVE_INTERFACE, "
+               "\"Instances\".", who, j ? "" : " of player 1", why,
                console + 1);
          if (!save_items_seen(&st->logged, &st->num_logged, line))
             RARCH_WARN("[SRAM] %s\n", line);

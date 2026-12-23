@@ -5308,6 +5308,10 @@ static void test_instance_ended(void)
  * player, and one about console 0 reads as with no session. */
 static void test_console_log(void)
 {
+   static const char why[] = "TestCore (Player 2): save item 0 \"x\" "
+         "(\"Battery RAM\") is in the system directory: player 3 loads its "
+         "saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"Instances\".";
    struct retro_save_interface iface;
    struct retro_save_item items[2];
    struct save_items_paths p;
@@ -5342,6 +5346,18 @@ static void test_console_log(void)
       save_items_who(who, sizeof(who), console_set(k), 0);
       assert(!strncmp(who, k ? "Core (Player 2): " : "Core: ", 6 + 11 * k));
    }
+
+   /* The reason why one is read-only names the other player once. */
+   consoles_clear();
+   save_items_loading(1);
+   save_items_loading(2);
+   p        = console_paths(1);
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(1, &iface, &p));
+   logs_clear();
+   assert(console_ask(2) == RETRO_SAVE_INSTANCE_READ_ONLY);
+   assert(logged_once('W', why));
    consoles_clear();
 }
 
