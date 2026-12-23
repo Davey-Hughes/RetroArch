@@ -11010,6 +11010,7 @@ static void test_decide_no_memory(void)
    items[0]           = buffer_item("a", "a.sav");
    items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
    register_items(items, 1);
+   save_items_loading(1);
    CHECK(save_items_decide_instance(1, &paths)
          == RETRO_SAVE_INSTANCE_PRIMARY, "decide_no_memory: apart");
    fail_malloc_size   = 4 * PATH_MAX_LENGTH;

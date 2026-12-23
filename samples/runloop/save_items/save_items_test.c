@@ -722,6 +722,7 @@ static void test_legacy_load_feature(void)
    struct save_items_paths p = plain_paths();
 
    /* Kept for the primary instance only. */
+   save_items_loading(0);
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
@@ -2105,6 +2106,7 @@ static void test_caller(void)
 
    /* Nearest valid: GET first, on the core's thread. */
    save_items_clear(0);
+   save_items_loading(0);
    logs_clear();
    header_fill_frontend(&fi);
    assert(save_items_get_frontend_interface(0, &fi,
@@ -4787,6 +4789,7 @@ static bool shares(const struct retro_save_item *it,
    struct save_items_paths p = first_paths();
    iface_of(&iface, it, 1);
    consoles_clear();
+   save_items_loading(1);
    assert(save_items_register(0, &iface, &p));
    assert(console_set(0)->items[0].path);
    instance = save_items_decide_instance(1, mine);
@@ -5078,6 +5081,7 @@ static void test_decide_instance(void)
       items[1].id    = "y";
       iface_of(&iface, items, 2);
       consoles_clear();
+      save_items_loading(1);
       assert(save_items_register(0, &iface, &p));
       assert(save_items_decide_instance(1, &mine)
             == RETRO_SAVE_INSTANCE_READ_ONLY);
@@ -5098,6 +5102,7 @@ static void test_decide_instance(void)
 
    /* Any item, but not one left out. */
    consoles_clear();
+   save_items_loading(1);
    {
       struct retro_save_item items[2];
       items[0]       = buffer_at("a", RETRO_SAVE_ROOT_FRONTEND, "sav");
@@ -5116,6 +5121,7 @@ static void test_decide_instance(void)
    /* Of every earlier console, not of a later one, nor of one that
     * writes nothing. */
    consoles_clear();
+   save_items_loading(2);
    it = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
    iface_of(&iface, &it, 1);
    assert(save_items_register(1, &iface, &mine));
@@ -5124,6 +5130,7 @@ static void test_decide_instance(void)
    assert(save_items_decide_instance(2, &mine)
          == RETRO_SAVE_INSTANCE_READ_ONLY);
    consoles_clear();
+   save_items_loading(2);
    assert(save_items_decide_instance(2, &mine) == RETRO_SAVE_INSTANCE_PRIMARY);
    /* Folders side by side, and a file beside them. */
    it   = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
@@ -5135,6 +5142,8 @@ static void test_decide_instance(void)
    assert(save_items_decide_instance(2, &mine)
          == RETRO_SAVE_INSTANCE_READ_ONLY);
    consoles_clear();
+   save_items_loading(1);
+   save_items_loading(2);
    it = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
    iface_of(&iface, &it, 1);
    header_fill_frontend(&console_fi[1]);
@@ -5217,6 +5226,7 @@ static void test_instance_latch(void)
    save_items_clear(1);
    assert(!save_items_is_read_only(1));
    assert(!save_items_state_get(1)->shared_conflict_notified);
+   save_items_loading(1);
    assert(console_ask(1) == RETRO_SAVE_INSTANCE_PRIMARY);
    first_shares(true);
    logs_clear();
@@ -5254,6 +5264,39 @@ static void test_instance_latch(void)
    save_items_loading(1);
    assert(!save_items_register(1, NULL, &p));
    assert(console_ask(1) == RETRO_SAVE_INSTANCE_PRIMARY);
+   consoles_clear();
+}
+
+/* From save_items_loading(), so in retro_set_environment() too, a GET
+ * counts. One after save_items_clear(), from retro_deinit(), is answered
+ * as before it, and neither decides, logs, tells nor leaves anything. */
+static void test_instance_ended(void)
+{
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      unsigned instance;
+      const save_items_state_t *st = save_items_state_get(k);
+      consoles_clear();
+      save_items_loading(0);
+      if (k)
+      {
+         first_shares(true);
+         save_items_loading(k);
+      }
+      instance = console_ask(k);
+      assert(instance == (k ? RETRO_SAVE_INSTANCE_READ_ONLY
+            : RETRO_SAVE_INSTANCE_PRIMARY));
+      assert(st->instance_set && st->asked);
+      assert(save_items_take_read_only_notice(k) == (k != 0));
+
+      save_items_clear(k);
+      logs_clear();
+      assert(console_ask(k) == instance);
+      assert(!st->instance_set && !st->asked && !st->features);
+      assert(!save_items_take_read_only_notice(k));
+      assert(!num_logs);
+   }
    consoles_clear();
 }
 
@@ -6020,6 +6063,7 @@ int main(void)
    test_console_state();
    test_decide_instance();
    test_instance_latch();
+   test_instance_ended();
    test_read_only_registration();
    test_console_ownership();
    test_console_legacy();

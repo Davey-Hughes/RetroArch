@@ -2616,7 +2616,8 @@ bool save_items_get_frontend_interface(unsigned console,
    fi->storage_kinds    &= SAVE_ITEMS_STORAGE_KINDS;
    fi->item_flags       &= SAVE_ITEMS_ITEM_FLAGS;
    fi->features         &= SAVE_ITEMS_FEATURES;
-   if (instance != RETRO_SAVE_INSTANCE_SECONDARY)
+   /* Nothing is kept of a call from retro_deinit() */
+   if (instance != RETRO_SAVE_INSTANCE_SECONDARY && st->in_use)
    {
       if (!st->instance_set)
          st->instance  = instance;
@@ -3144,6 +3145,9 @@ unsigned save_items_decide_instance(unsigned console,
    save_items_state_t *st = &save_items_st[console];
    if (st->instance_set)
       return st->instance;
+   if (!st->in_use)
+      return st->ended_read_only ? RETRO_SAVE_INSTANCE_READ_ONLY
+         : RETRO_SAVE_INSTANCE_PRIMARY;
    names = save_items_legacy_names(paths);
    buf   = (char*)malloc(4 * PATH_MAX_LENGTH);
    for (j = 0; !why && j < console; j++)

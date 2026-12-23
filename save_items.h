@@ -264,9 +264,10 @@ save_items_state_t *save_items_state_get(unsigned console);
 save_items_state_t *save_items_state_get_ptr(void);
 
 /* The instance (enum retro_save_instance) to answer @console's
- * GET_SAVE_FRONTEND_INTERFACE with: the one it has, else READ_ONLY,
- * the reason logged, when it may write a file of a lower primary
- * console's items. Otherwise PRIMARY, as console 0 always is. */
+ * GET_SAVE_FRONTEND_INTERFACE with: the one it has, or had until
+ * save_items_clear(), else READ_ONLY, the reason logged, when it may
+ * write a file of a lower primary console's items. Otherwise PRIMARY, as
+ * console 0 always is. */
 unsigned save_items_decide_instance(unsigned console,
       const struct save_items_paths *paths);
 
@@ -282,7 +283,8 @@ bool save_items_take_read_only_notice(unsigned console);
  * (enum retro_save_instance); @compression, the user's
  * (enum retro_save_compression). The first call with @fi, or
  * save_items_register() before it, fixes PRIMARY or READ_ONLY until
- * save_items_clear(); SECONDARY changes nothing. */
+ * save_items_clear(). SECONDARY changes nothing, nor does a call between
+ * save_items_clear() and save_items_loading(). */
 bool save_items_get_frontend_interface(unsigned console,
       struct retro_save_frontend_interface *fi, unsigned instance,
       unsigned compression);
