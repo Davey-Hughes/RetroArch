@@ -16632,6 +16632,19 @@ static void lane_session_items_failed(bool late)
             " no file changed, no console's items left\n",
             late ? "after" : "before");
 }
+
+#ifdef HAVE_THREADS
+static void lane_session_sram_still(int still)
+{
+   unsigned k;
+   for (k = 0; k < 3; k++)
+   {
+      int *at = (int*)lane_session_sym(k, "harness_sram_still");
+      if (at)
+         *at = still;
+   }
+}
+#endif
 #endif
 
 /* The items run, --session a.bin b.bin c.bin, each console's core with its
@@ -16683,8 +16696,10 @@ static void lane_session_items(bool told)
             "session items: a console's save RAM is not its item's");
 
 #ifdef HAVE_THREADS
-   /* a watchdog: autosave's first write follows the first runs */
-   until = cpu_features_get_time_usec() + 15000000;
+   /* a watchdog: autosave writes what the first runs changed, at the
+    * latest once it has rested */
+   lane_session_sram_still(1);
+   until = cpu_features_get_time_usec() + 60000000;
    while (   (     lane_session_seeded("b.srm")
                 || !lane_session_read_save("a.srm", got, sizeof(got))
                 || !lane_session_read_save("c.srm", got, sizeof(got)))
@@ -16698,6 +16713,8 @@ static void lane_session_items(bool told)
          && lane_session_read_save("a.srm", got, sizeof(got))
          && lane_session_read_save("c.srm", got, sizeof(got)),
          "session items: autosave did not write every console's item");
+   lane_session_sram_still(0);
+   run_frames(2);
 #endif
 
    for (i = 0; i < 2; i++)

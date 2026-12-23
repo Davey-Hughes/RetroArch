@@ -172,6 +172,9 @@ static uint8_t sram[64];
  * harness_runs, zeroed at unload, and what it held before the first run */
 static uint8_t session_sram[8];
 uint8_t harness_sram_loaded[8];
+/* Set by the harness: retro_run leaves that save RAM as it is, as
+ * autosave may hold back what every run changes for a minute */
+int harness_sram_still;
 
 /* Logged first by each entry point in instance mode. */
 #define HARNESS_ENTRY_FMT(name) "harness entry: " #name "\n",
@@ -881,8 +884,11 @@ void retro_run(void)
       uint32_t id = harness_client_id;
       if (harness_runs == 1)
          memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
-      memcpy(session_sram, &id, sizeof(id));
-      memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+      if (!harness_sram_still)
+      {
+         memcpy(session_sram, &id, sizeof(id));
+         memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+      }
       if (harness_shutdown_at && harness_runs == harness_shutdown_at)
          environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
    }
