@@ -137,8 +137,8 @@ void core_session_console_gone(unsigned console);
       core_session_console_gone(k); \
 } while (0)
 #else
-#define CORE_SESSION_CONSOLE_ENTER(st, k) ((void)0)
-#define CORE_SESSION_CONSOLE_LEAVE(st, k) ((void)0)
+#define CORE_SESSION_CONSOLE_ENTER(st, k) ((void)(k))
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) ((void)(k))
 #define CORE_SESSION_CONSOLE_MOVED(st, k) ((void)0)
 #define CORE_SESSION_CONSOLE_GONE(st, k)  ((void)0)
 #endif

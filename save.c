@@ -44,6 +44,7 @@
 #include "content.h"
 #include "core.h"
 #include "core_info.h"
+#include "core_session.h"
 #include "msg_hash.h"
 #include "runloop.h"
 #include "save_backups.h"
@@ -5844,9 +5845,13 @@ static bool content_load_item_legacy(const save_items_set_t *set,
    if (save_items_can_legacy_load(set->console))
    {
       bool ok;
-      char *old = strdup(path);
-      char *own = strdup(it->path);
-      if ((ok = set->iface.legacy_load(i, n, NULL, buf, rc)) && old && own)
+      unsigned console = set->console;
+      char *old        = strdup(path);
+      char *own        = strdup(it->path);
+      CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
+      ok               = set->iface.legacy_load(i, n, NULL, buf, rc);
+      CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
+      if (ok && old && own)
          RARCH_LOG("[SRAM] Converted \"%s\" to \"%s\"; the old file is "
                "kept.\n", old, own);
       free(old);
@@ -6367,7 +6372,11 @@ static bool content_fill_items(unsigned console,
          con->files[i].tell = false;
          set = save_items_state_get(console)->current;
          if (set && i < set->num_items && set->iface.loaded)
+         {
+            CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
             set->iface.loaded(i);
+            CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
+         }
       }
    } while (seen != con->registrations);
    save_items_seed_late(console);
@@ -9784,7 +9793,11 @@ void event_save_items_back_put(bool loaded)
             && backs->registrations == save_item_files[0].registrations
             && (set = save_items_state_get_ptr()->current)
             && i < set->num_items && set->iface.loaded)
+      {
+         CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), 0);
          set->iface.loaded(i);
+         CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), 0);
+      }
    save_item_backs_free(0);
 }
 

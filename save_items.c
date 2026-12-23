@@ -31,7 +31,9 @@
 #include <encodings/crc32.h>
 
 #include "autosave.h"
+#include "core_session.h"
 #include "file_path_special.h"
+#include "runloop.h"
 #include "save_backups.h"
 #include "save_items.h"
 #include "verbosity.h"
@@ -3750,7 +3752,9 @@ size_t save_items_blob_size(const save_items_set_t *set, unsigned i)
    save_items_state_t *st = &save_items_st[set->console];
    const char *was        = st->callback;
    st->callback           = "blob_size";
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
    len                    = set->iface.blob_size(i);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
    st->callback           = was;
    return len;
 }
@@ -3762,7 +3766,9 @@ static bool save_items_blob_save(const save_items_set_t *set, unsigned i,
    save_items_state_t *st = &save_items_st[set->console];
    const char *was        = st->callback;
    st->callback           = "blob_save";
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
    ok                     = set->iface.blob_save(i, buf, len);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
    st->callback           = was;
    return ok;
 }
@@ -3776,7 +3782,9 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i)
       return 0;
    was          = st->callback;
    st->callback = "get_generation";
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
    gen          = set->iface.get_generation(i);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
    st->callback = was;
    return gen;
 }
@@ -3790,7 +3798,9 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i)
       return true;
    was          = st->callback;
    st->callback = "can_snapshot";
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
    ready        = set->iface.can_snapshot(i);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
    st->callback = was;
    return ready;
 }
@@ -3815,7 +3825,9 @@ void save_items_frontend_event(unsigned console, unsigned event,
    if (event == RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED)
       st->compression = (unsigned)value;
    st->callback = "frontend_event";
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
    set->iface.frontend_event(event, value);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
    st->callback = NULL;
 }
 
@@ -3897,7 +3909,15 @@ bool save_items_copy_in(const save_items_set_t *set, unsigned i,
    size_t off                         = 0;
    const struct retro_save_item *item = &set->items[i].item;
    if (item->storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB)
-      return set->iface.blob_load(i, buf, len);
+   {
+      /* blob_load() may register, which frees @set */
+      bool ok;
+      unsigned console = set->console;
+      CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
+      ok = set->iface.blob_load(i, buf, len);
+      CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
+      return ok;
+   }
    for (k = 0; k < item->num_segments && off < len; k++)
    {
       size_t n = item->segments[k].size;

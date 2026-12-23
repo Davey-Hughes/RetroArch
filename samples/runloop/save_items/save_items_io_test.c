@@ -158,6 +158,15 @@ static void io_test_sthread_join(sthread_t *t)
 }
 #define sthread_join io_test_sthread_join
 #endif
+
+/* A session's build notes the console each call into a core is for */
+#include "../../../core_session.h"
+static unsigned console_calls[RUNLOOP_CONSOLES];
+#undef CORE_SESSION_CONSOLE_ENTER
+#undef CORE_SESSION_CONSOLE_LEAVE
+#define CORE_SESSION_CONSOLE_ENTER(st, k) ((void)console_calls[k]++)
+#define CORE_SESSION_CONSOLE_LEAVE(st, k) ((void)console_calls[k]--)
+
 #define malloc io_test_malloc
 #define calloc io_test_calloc
 #define realloc io_test_save_realloc
@@ -584,6 +593,34 @@ static void memory_asked(bool data)
       rereg_refusals++;
 }
 
+/* The callbacks each console's core heard, 1 << enum core_callback */
+enum core_callback
+{
+   CALLED_SIZE = 0,
+   CALLED_SAVE,
+   CALLED_LOAD,
+   CALLED_GENERATION,
+   CALLED_SNAPSHOT,
+   CALLED_LOADED,
+   CALLED_LEGACY,
+   CALLED_EVENT,
+   CALLED_LAST
+};
+static unsigned console_heard[RUNLOOP_CONSOLES];
+
+static void core_called(enum core_callback which)
+{
+   unsigned k;
+   unsigned n = 0;
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      if (console_calls[k])
+      {
+         n++;
+         console_heard[k] |= 1 << which;
+      }
+   CHECK(n == 1, "a callback outside its console's call");
+}
+
 /* The core's frontend_event(): what it heard, and whether inside its
  * blob_save() or on the secondary instance */
 static bool use_frontend_event;
@@ -603,6 +640,7 @@ static uint64_t event_value_heard;
 static void RETRO_CALLCONV core_frontend_event(unsigned event,
       uint64_t value)
 {
+   core_called(CALLED_EVENT);
    events_heard++;
    if (in_blob_save)
       events_inside++;
@@ -643,6 +681,7 @@ static void reregister_inside(unsigned which)
 static size_t RETRO_CALLCONV blob_size(unsigned item)
 {
    (void)item;
+   core_called(CALLED_SIZE);
    if (in_set)
       core_calls_in_set++;
    blob_sizes++;
@@ -653,6 +692,7 @@ static size_t RETRO_CALLCONV blob_size(unsigned item)
 static bool RETRO_CALLCONV blob_save(unsigned item, void *buf, size_t len)
 {
    (void)item;
+   core_called(CALLED_SAVE);
    if (in_set)
       core_calls_in_set++;
    blob_saves++;
@@ -684,6 +724,7 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
       size_t len)
 {
    (void)item;
+   core_called(CALLED_LOAD);
    if (in_set)
       core_calls_in_set++;
    blob_loads++;
@@ -703,6 +744,7 @@ static bool RETRO_CALLCONV blob_load(unsigned item, const void *buf,
 static uint64_t RETRO_CALLCONV item_generation(unsigned item)
 {
    (void)item;
+   core_called(CALLED_GENERATION);
    reregister_inside(REREG_GENERATION);
    return generation;
 }
@@ -710,6 +752,7 @@ static uint64_t RETRO_CALLCONV item_generation(unsigned item)
 static bool RETRO_CALLCONV item_can_snapshot(unsigned item)
 {
    (void)item;
+   core_called(CALLED_SNAPSHOT);
    snapshot_calls++;
    reregister_inside(REREG_SNAPSHOT);
    return snapshot_ready;
@@ -719,6 +762,7 @@ static bool RETRO_CALLCONV item_can_snapshot(unsigned item)
 static void RETRO_CALLCONV item_loaded(unsigned item)
 {
    (void)item;
+   core_called(CALLED_LOADED);
    loaded_calls++;
    if (in_set)
       loaded_in_set++;
@@ -739,6 +783,7 @@ static bool RETRO_CALLCONV item_legacy_load(unsigned item, unsigned index,
    (void)item;
    (void)format;
    (void)buf;
+   core_called(CALLED_LEGACY);
    legacy_calls++;
    legacy_last_index = index;
    legacy_last_len   = len;
@@ -916,6 +961,9 @@ static void relaunch(void)
    }
    path_deinit_savefile();
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   for (k = 0; k < RUNLOOP_CONSOLES; k++)
+      CHECK(!console_calls[k], "a console's call never ended");
+   memset(console_heard, 0, sizeof(console_heard));
    memset(wram, 0, sizeof(wram));
    memset(iram, 0, sizeof(iram));
    memset(legacy_ram, 0, sizeof(legacy_ram));
@@ -11060,6 +11108,49 @@ static void test_console_one_memory(void)
    save_files();
    CHECK(copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1,
          "console_one_memory: its file not copied");
+   relaunch();
+}
+
+/* Each callback a core gives with its items is called as its own
+ * console's call. */
+static void test_callbacks_by_console(void)
+{
+   static const unsigned char old[6] = {1, 2, 3, 4, 5, 6};
+   struct retro_save_item items[2];
+   const char *legacy[2];
+   unsigned k;
+
+   for (k = 0; k < 2; k++)
+   {
+      size_t len;
+      void *image;
+      start();
+      use_generation         = true;
+      use_can_snapshot       = true;
+      use_legacy_load        = true;
+      use_frontend_event     = true;
+      legacy[0]              = card_path;
+      legacy[1]              = NULL;
+      put(card_path, old, sizeof(old));
+      put(b_sav, old, sizeof(old));
+      items[0]               = blob_item("a", b_sav);
+      items[1]               = card_item("b", card2_path);
+      items[1].legacy_paths  = legacy;
+      save_items_loading(k);
+      CHECK(set_console_items(k, items, 2, true),
+            "callbacks: cannot register");
+      content_load_items(k, false);
+      free((image = save_item_image(save_items_state_get(k)->current, 0,
+                  &len)));
+      CHECK(image && len == sizeof(old), "callbacks: the blob not saved");
+      save_items_generation(save_items_state_get(k)->current, 0);
+      save_items_can_snapshot(save_items_state_get(k)->current, 0);
+      save_items_frontend_event(k,
+            RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+            RETRO_SAVE_COMPRESSION_OFF);
+      CHECK(     console_heard[k] == (1 << CALLED_LAST) - 1
+            && !console_heard[1 - k], "callbacks: another console's call");
+   }
    relaunch();
 }
 
@@ -35756,6 +35847,7 @@ int main(void)
    test_decide_no_memory();
    test_owner_no_memory();
    test_console_one_memory();
+   test_callbacks_by_console();
    test_console_one_records();
    test_console_one_recovered();
    test_type_change_across();
