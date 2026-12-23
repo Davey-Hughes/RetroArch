@@ -1680,6 +1680,39 @@ static bool save_items_has_file(const save_items_dirs_t *dirs,
    return save_items_path_equal(f->path, path);
 }
 
+/* Someone writes a file for item @it. */
+static bool save_items_written(const save_item_t *it)
+{
+   return   !it->left_out && it->path
+         && it->item.storage != RETRO_SAVE_STORAGE_EXTERNAL
+         && it->item.storage != RETRO_SAVE_STORAGE_NOT_PERSISTED;
+}
+
+/* What item @a is to item @b of another console when both may write one
+ * file, for a line that names @b next; NULL when they may not. @da and
+ * @db are their consoles' directories, and @buf holds three
+ * PATH_MAX_LENGTH parts. */
+static const char *save_items_meets(const save_items_dirs_t *da,
+      const save_item_t *a, const save_items_dirs_t *db,
+      const save_item_t *b, char *buf)
+{
+   bool fa = a->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
+   bool fb = b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
+   if (string_is_equal_noncase(a->path, b->path))
+      return fa ? "the folder of" : "the file of";
+   if (fa && fb)
+   {
+      if (     save_items_folder_reaches(a, b->path, buf)
+            || save_items_folder_reaches(b, a->path, buf))
+         return "a folder that may hold files of";
+   }
+   else if (fa && save_items_holds(da, a, b->path, buf))
+      return "a folder that holds the file of";
+   else if (fb && save_items_holds(db, b, a->path, buf))
+      return "inside the folder of";
+   return NULL;
+}
+
 /* Whether item @f has @name, of @len characters, with one of @ends
  * added, as save_items_has_file() says: then @name names that file.
  * @buf as for save_items_match(). */
@@ -2887,9 +2920,8 @@ static const char *save_items_shared(const save_items_state_t *st,
       const char *names, char *buf)
 {
    const char *dir;
-   if (     !it->path
-         || it->item.storage == RETRO_SAVE_STORAGE_EXTERNAL
-         || it->item.storage == RETRO_SAVE_STORAGE_NOT_PERSISTED)
+   save_item_t mine = *it;
+   if (!save_items_written(it))
       return NULL;
    if (it->item.root == RETRO_SAVE_ROOT_SYSTEM_DIR)
       return "is in the system directory";
@@ -2901,26 +2933,35 @@ static const char *save_items_shared(const save_items_state_t *st,
          || (   it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
              && !st->dirs.content_dir))
       return "could not be compared, for want of memory";
-   /* An absolute path, or one with "..", may lead out of its root to one
-    * file for both. One inside the owner's directory is taken as made
-    * from it, so the other's is made from its own. */
+   /* Every console runs one core, so the other is taken to have this item
+    * too, named from its own directories. An absolute path inside the
+    * owner's directory is taken as made from that directory. */
    if (     it->item.root == RETRO_SAVE_ROOT_SAVE_DIR
          || it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR)
    {
       dir = it->item.root == RETRO_SAVE_ROOT_SAVE_DIR
             ? st->dirs.savefile_dir : st->dirs.content_dir;
-      if (     !save_items_within(it->path, strlen(it->path), dir)
-            && save_items_name(buf, &it->item, paths))
+      if (     path_is_absolute(it->item.path)
+            && save_items_within(it->path, strlen(it->path), dir)
+            && !(mine.item.path = save_items_rest(it->path, dir)))
+         mine.item.path = "";
+      if (save_items_name(buf, &mine.item, paths))
       {
+         unsigned k;
          save_items_tidy_path(buf);
          if (string_is_equal_noncase(buf, it->path))
             return "is at the same path for both";
+         mine.path = buf + 3 * PATH_MAX_LENGTH;
+         strlcpy(mine.path, buf, PATH_MAX_LENGTH);
+         /* One that the frontend writes can be left out later. */
+         for (k = 0; !save_items_frontend_owned(it)
+               && k < st->current->num_items; k++)
+            if (     save_items_written(&st->current->items[k])
+                  && save_items_meets(&st->dirs, &mine, &st->dirs,
+                     &st->current->items[k], buf))
+               return "would reach its files from the other's directory";
       }
    }
-   if (     it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
-         && string_is_equal_noncase(save_items_dir(buf, NULL,
-               paths->content), st->dirs.content_dir))
-      return "is in the content directory of both";
    if (     it->item.storage == RETRO_SAVE_STORAGE_IN_CONTENT
          && string_is_equal_noncase(save_items_tidied(buf,
                paths->content), it->path))
@@ -2937,12 +2978,25 @@ static const char *save_items_shared(const save_items_state_t *st,
             : it->item.storage == RETRO_SAVE_STORAGE_CORE_FILE
                && save_items_inside(it->path, dir)))
       return "may write into the other's save directory";
-   if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-         && it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
-         && (dir = save_items_dir(buf + 3 * PATH_MAX_LENGTH, NULL,
-               paths->content))
-         && save_items_folder_reaches(it, dir, buf))
-      return "may write into the other's content directory";
+   if (     it->item.root == RETRO_SAVE_ROOT_CONTENT_DIR
+         && !string_is_empty(paths->content))
+   {
+      /* As save_items_name() takes it: an archive's folder is no
+       * directory. */
+      char *beside = buf + 3 * PATH_MAX_LENGTH;
+      strlcpy(beside, paths->content, PATH_MAX_LENGTH);
+      path_basedir_wrapper(beside);
+      save_items_tidy_path(beside);
+      /* One above the owner's has every file of the owner's inside: the
+       * paths compared above decide then. */
+      if (it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
+            ? save_items_folder_reaches(it, beside, buf)
+            : it->item.storage == RETRO_SAVE_STORAGE_CORE_FILE
+               && save_items_inside(it->path, beside)
+               && !save_items_within(st->dirs.content_dir,
+                  strlen(st->dirs.content_dir), beside))
+         return "may write into the other's content directory";
+   }
    return NULL;
 }
 

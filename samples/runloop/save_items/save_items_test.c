@@ -4824,6 +4824,7 @@ static void test_decide_instance(void)
    static const char *const sav[]   = { "*.sav", NULL };
    static const char *const card[]  = { "card_*.sav", NULL };
    static const char *const roms[]  = { "roms/*.sav", NULL };
+   static const char *const nes[]   = { "nes/*", NULL };
    static const char who_x[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
          " of player 1 is in the system directory: player 2 loads its saves "
          "and writes none. See libretro.h, SET_SAVE_INTERFACE, "
@@ -4902,6 +4903,8 @@ static void test_decide_instance(void)
    mine.content = "/Roms/NES/Other.nes";
    assert(shares(&it, &mine));
    mine.content = "/roms/nes/sub/Other.nes";
+   assert(!shares(&it, &mine));
+   mine.content = "/roms/Other.nes";
    assert(!shares(&it, &mine));
    /* Nor can it be told apart when it could not be kept. */
    free(save_items_state_get(0)->dirs.content_dir);
@@ -5016,11 +5019,82 @@ static void test_decide_instance(void)
    mine.content = "/roms/nes/sub/Other.nes";
    it.include   = card;
    assert(!shares(&it, &mine));
-   /* A folder of the save directory is not compared with it. */
+   /* A folder of the save directory is not compared with it, nor is a
+    * file. */
    it           = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
    it.include   = roms;
    mine.content = "/saves/roms/Other.nes";
    assert(!shares(&it, &mine));
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+         "roms/x.sav");
+   assert(!shares(&it, &mine));
+   /* A file in it. */
+   it.root      = RETRO_SAVE_ROOT_CONTENT_DIR;
+   it.path      = "sub/x.sav";
+   mine.content = "/roms/nes/sub/Other.nes";
+   assert(shares(&it, &mine));
+   mine.content = "/roms/nes/sub/pack.zip#disc/Other.nes";
+   assert(shares(&it, &mine));
+   mine.content = "/roms/nes/sub2/Other.nes";
+   assert(!shares(&it, &mine));
+   mine.content = "/roms/nes/sub/Other.nes";
+   it = buffer_at("x", RETRO_SAVE_ROOT_CONTENT_DIR, "sub/x.sav");
+   assert(!shares(&it, &mine));
+
+   /* An archive's folder is no directory: files go beside the archive. */
+   mine.content = "/roms/nes/pack.zip#disc/Other.nes";
+   it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_CONTENT_DIR,
+         "x.sav");
+   assert(shares(&it, &mine));
+   it.path = "/roms/nes/x.sav";
+   assert(shares(&it, &mine));
+   it         = folder_item("x", RETRO_SAVE_ROOT_CONTENT_DIR, "");
+   it.include = card;
+   assert(shares(&it, &mine));
+   mine.content = "/roms/gb/pack.zip#disc/Other.gb";
+   assert(!shares(&it, &mine));
+
+   /* Content above the owner's: the later console's own folder is around
+    * the owner's files, by its patterns. */
+   mine.content = "/roms/Other.nes";
+   assert(!shares(&it, &mine));
+   it.include = sav;
+   assert(shares(&it, &mine));
+   it.path = "/roms/nes";
+   assert(shares(&it, &mine));
+   it.path    = "";
+   it.exclude = nes;
+   assert(!shares(&it, &mine));
+
+   /* An item of the later console, at the file of another of the
+    * owner's. */
+   {
+      struct retro_save_item items[2];
+      mine.content   = "/roms/Other.nes";
+      items[0]       = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_CONTENT_DIR, "x.sav");
+      items[1]       = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_CONTENT_DIR, "nes/x.sav");
+      items[1].id    = "y";
+      iface_of(&iface, items, 2);
+      consoles_clear();
+      assert(save_items_register(0, &iface, &p));
+      assert(save_items_decide_instance(1, &mine)
+            == RETRO_SAVE_INSTANCE_READ_ONLY);
+      /* One that only describes a file writes none there. */
+      items[0].storage = RETRO_SAVE_STORAGE_EXTERNAL;
+      assert(save_items_register(0, &iface, &p));
+      assert(console_set(0)->items[0].path);
+      assert(save_items_decide_instance(1, &mine)
+            == RETRO_SAVE_INSTANCE_PRIMARY);
+      /* The frontend can leave its own out. */
+      items[0].storage = RETRO_SAVE_STORAGE_CORE_FILE;
+      items[1]         = buffer_at("y", RETRO_SAVE_ROOT_CONTENT_DIR,
+            "nes/x.sav");
+      assert(save_items_register(0, &iface, &p));
+      assert(save_items_decide_instance(1, &mine)
+            == RETRO_SAVE_INSTANCE_PRIMARY);
+   }
 
    /* Any item, but not one left out. */
    consoles_clear();
