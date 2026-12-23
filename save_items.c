@@ -3754,12 +3754,13 @@ void save_items_clear(unsigned console)
 size_t save_items_blob_size(const save_items_set_t *set, unsigned i)
 {
    size_t len;
-   save_items_state_t *st = &save_items_st[set->console];
+   unsigned console       = set->console;
+   save_items_state_t *st = &save_items_st[console];
    const char *was        = st->callback;
    st->callback           = "blob_size";
-   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
    len                    = set->iface.blob_size(i);
-   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
    st->callback           = was;
    return len;
 }
@@ -3768,12 +3769,13 @@ static bool save_items_blob_save(const save_items_set_t *set, unsigned i,
       void *buf, size_t len)
 {
    bool ok;
-   save_items_state_t *st = &save_items_st[set->console];
+   unsigned console       = set->console;
+   save_items_state_t *st = &save_items_st[console];
    const char *was        = st->callback;
    st->callback           = "blob_save";
-   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
    ok                     = set->iface.blob_save(i, buf, len);
-   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
    st->callback           = was;
    return ok;
 }
@@ -3782,14 +3784,15 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i)
 {
    uint64_t gen;
    const char *was;
-   save_items_state_t *st = &save_items_st[set->console];
+   unsigned console       = set->console;
+   save_items_state_t *st = &save_items_st[console];
    if (!set->iface.get_generation)
       return 0;
    was          = st->callback;
    st->callback = "get_generation";
-   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
    gen          = set->iface.get_generation(i);
-   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
    st->callback = was;
    return gen;
 }
@@ -3798,14 +3801,15 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i)
 {
    bool ready;
    const char *was;
-   save_items_state_t *st = &save_items_st[set->console];
+   unsigned console       = set->console;
+   save_items_state_t *st = &save_items_st[console];
    if (!set->iface.can_snapshot)
       return true;
    was          = st->callback;
    st->callback = "can_snapshot";
-   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
    ready        = set->iface.can_snapshot(i);
-   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), set->console);
+   CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
    st->callback = was;
    return ready;
 }
