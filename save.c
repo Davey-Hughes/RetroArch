@@ -567,6 +567,10 @@ static struct
    bool log;
 } save_files_rec[2];
 
+/* What the loads said on screen, by file (attr.i: the message), until
+ * path_deinit_savefile(): a read-only console's does not say it again */
+static struct string_list *save_load_told;
+
 /* Kept for each item of the current set, indexed like its items, from
  * its registration to event_save_items_deinit(). Main thread. */
 struct save_item_file
@@ -2019,6 +2023,39 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
       bool log)
 {
    save_file_notice_in(msg, path, "", log, true);
+}
+
+/* save_file_notice() from @console's load: a read-only one says of a file
+ * only what no console's load said of it */
+static void save_file_load_notice(unsigned console, enum msg_hash_enums msg,
+      const char *path)
+{
+   size_t i;
+   union string_list_elem_attr attr;
+   for (i = 0; save_load_told && i < save_load_told->size; i++)
+      if (     save_load_told->elems[i].attr.i == (int)msg
+            && SAVE_PATH_EQUAL(save_load_told->elems[i].data, path))
+      {
+         if (save_items_is_read_only(console))
+            return;
+         break;
+      }
+   save_file_notice(msg, path, true);
+   if (!save_load_told)
+      save_load_told = string_list_new();
+   attr.i = (int)msg;
+   if (save_load_told && i == save_load_told->size)
+      string_list_append(save_load_told, path, attr);
+}
+
+/* A save read-only @console did not get: only the log says so, as its
+ * file is owed no copy */
+static void save_file_not_loaded(unsigned console, const char *path,
+      bool refused)
+{
+   RARCH_ERR("[SRAM] Player %u's save was not loaded: %s \"%s\".\n",
+         console + 1, refused ? "their core refused" : "could not read",
+         path);
 }
 
 /* The folder at @place (enum save_backups_place) @path's file is in,
@@ -4635,6 +4672,9 @@ static bool content_load_ram_file(unsigned slot)
          {
             save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
          }
+         if (save_slot_read_only(slot))
+            save_file_not_loaded(RUNLOOP_MEMORY_CONSOLE(
+                  task_save_files->elems[slot].attr.i), ram.path, false);
          return false;
       }
    }
@@ -4665,7 +4705,9 @@ static bool content_load_ram_file(unsigned slot)
       /* What a write killed part-way leaves: loaded as if missing.
        * An item reading the same file has told it. */
       if (!save_file_of_item(f))
-         save_file_notice(MSG_SAVE_FILE_EMPTY, ram.path, true);
+         save_file_load_notice(RUNLOOP_MEMORY_CONSOLE(
+               task_save_files->elems[slot].attr.i), MSG_SAVE_FILE_EMPTY,
+               ram.path);
    }
 
    if (buf)
@@ -5806,12 +5848,16 @@ static void save_item_blob_unsaved(const save_items_set_t *set,
 }
 
 /* A buffer item keeps what its file holds past it; without memory for
- * that, the first write below the size loaded copies the file. */
+ * that, the first write below the size loaded copies the file. A
+ * read-only console's file stays as it is. */
 static void save_item_keep_tail(unsigned console, unsigned i,
       const char *path, const void *buf, size_t rc, size_t len)
 {
    save_items_keep_tail(console, i, buf, rc);
-   if (rc > len)
+   if (rc > len && save_items_is_read_only(console))
+      RARCH_LOG("[SRAM] \"%s\" is longer than the item: not loading the %u "
+            "bytes past it.\n", path, (unsigned)(rc - len));
+   else if (rc > len)
       RARCH_LOG("[SRAM] \"%s\" is longer than the item: keeping the %u "
             "bytes past it.\n", path, (unsigned)(rc - len));
    else if (rc < len)
@@ -5857,7 +5903,7 @@ static bool save_item_legacy_written(const char *path)
 /* An earlier name newer than the item's own file may hold a save
  * another version of the core made since; one the frontend still
  * writes is newer after each save. */
-static void save_item_check_forks(const save_item_t *it)
+static void save_item_check_forks(unsigned console, const save_item_t *it)
 {
    unsigned n;
    int64_t own, old;
@@ -5867,7 +5913,8 @@ static void save_item_check_forks(const save_item_t *it)
       if (     path_get_mtime(it->legacy[n], &old) && old > own
             && !save_item_legacy_written(it->legacy[n]))
       {
-         save_file_notice(MSG_SAVE_ITEM_LEGACY_NEWER, it->legacy[n], true);
+         save_file_load_notice(console, MSG_SAVE_ITEM_LEGACY_NEWER,
+               it->legacy[n]);
          return;
       }
 }
@@ -5893,7 +5940,7 @@ static bool content_load_item_legacy(const save_items_set_t *set,
       CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
       ok               = set->iface.legacy_load(i, n, NULL, buf, rc);
       CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
-      if (ok && old && own)
+      if (ok && old && own && !save_items_is_read_only(console))
          RARCH_LOG("[SRAM] Converted \"%s\" to \"%s\"; the old file is "
                "kept.\n", old, own);
       free(old);
@@ -5906,7 +5953,7 @@ static bool content_load_item_legacy(const save_items_set_t *set,
    save_items_copy_in(set, i, buf, rc);
    save_item_keep_tail(set->console, i, path, buf, rc, len);
    if (rc != len)
-      save_file_notice(MSG_SAVE_ITEM_LEGACY_SIZE, path, true);
+      save_file_load_notice(set->console, MSG_SAVE_ITEM_LEGACY_SIZE, path);
    return true;
 }
 
@@ -5947,7 +5994,8 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
 {
    unsigned n;
    int64_t rc;
-   const struct save_item_files *con = &save_item_files[set->console];
+   unsigned console      = set->console;
+   const struct save_item_files *con = &save_item_files[console];
    char *refused         = NULL;
    bool ok               = false;
    unsigned regs         = con->registrations;
@@ -5968,8 +6016,8 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
       {
          rc = 0;
          if (path_get_size(it->legacy[n]) > 0)
-            save_file_notice(MSG_SAVE_ITEM_LEGACY_UNREADABLE,
-                  it->legacy[n], true);
+            save_file_load_notice(console,
+                  MSG_SAVE_ITEM_LEGACY_UNREADABLE, it->legacy[n]);
       }
       if (rc <= 0)
       {
@@ -5988,7 +6036,7 @@ static bool content_load_item_legacy_names(const save_items_set_t *set,
          break;
    }
    if (!ok && refused)
-      save_file_notice(MSG_SAVE_ITEM_LEGACY_REFUSED, refused, true);
+      save_file_load_notice(console, MSG_SAVE_ITEM_LEGACY_REFUSED, refused);
    free(refused);
    if (!ok && regs == con->registrations)
       save_item_check_old_file(set, i);
@@ -6108,7 +6156,8 @@ static bool content_load_item_file(const save_items_set_t *set,
       unsigned i, struct save_item_file *r)
 {
    int64_t rc;
-   struct save_item_files *con = &save_item_files[set->console];
+   unsigned console        = set->console;
+   struct save_item_files *con = &save_item_files[console];
    void *buf               = NULL;
    bool ok                 = false;
    const save_item_t *it   = &set->items[i];
@@ -6116,7 +6165,7 @@ static bool content_load_item_file(const save_items_set_t *set,
    const char *path        = it->path;
    /* What is still to be written there is another console's to settle: a
     * read-only one reads the file as it is */
-   bool read_only          = save_items_is_read_only(set->console);
+   bool read_only          = save_items_is_read_only(console);
    struct save_item_orphan *o = read_only ? NULL : save_item_waiting(path);
    unsigned regs           = con->registrations;
 #ifdef HAVE_THREADS
@@ -6133,7 +6182,7 @@ static bool content_load_item_file(const save_items_set_t *set,
 #endif
    if (!path_is_valid(path))
       return content_load_item_legacy_names(set, i, r);
-   save_item_check_forks(it);
+   save_item_check_forks(console, it);
 #if defined(HAVE_COMPRESSION)
    if (!rzipstream_read_file(path, &buf, &rc))
 #else
@@ -6145,7 +6194,10 @@ static bool content_load_item_file(const save_items_set_t *set,
          rc = 0;
       else
       {
-         RARCH_ERR("[SRAM] Could not read \"%s\".\n", path);
+         if (read_only)
+            save_file_not_loaded(console, path, false);
+         else
+            RARCH_ERR("[SRAM] Could not read \"%s\".\n", path);
          save_file_owe(file, SAVE_BACKUP_UNREADABLE);
          if (     file
                && !(retro_atomic_fetch_or_int(&file->flags,
@@ -6159,7 +6211,7 @@ static bool content_load_item_file(const save_items_set_t *set,
    if (rc <= 0)
    {
       /* What a write killed part-way leaves: loaded as if missing */
-      save_file_notice(MSG_SAVE_FILE_EMPTY, path, true);
+      save_file_load_notice(console, MSG_SAVE_FILE_EMPTY, path);
       save_item_take_up(set, i, r);
    }
    else
@@ -6183,6 +6235,8 @@ static bool content_load_item_file(const save_items_set_t *set,
                         SAVE_FILE_UNREADABLE_NOTICED)
                      & SAVE_FILE_UNREADABLE_NOTICED))
                save_file_notice(MSG_SAVE_FILE_UNREADABLE, name, true);
+            if (read_only && name)
+               save_file_not_loaded(console, name, true);
          }
          free(name);
       }
@@ -11268,6 +11322,8 @@ void path_deinit_savefile(void)
       free(save_file_list);
       save_file_list = next;
    }
+   string_list_free(save_load_told);
+   save_load_told      = NULL;
    free(save_file_slots);
    save_file_slots     = NULL;
    save_file_slots_num = 0;

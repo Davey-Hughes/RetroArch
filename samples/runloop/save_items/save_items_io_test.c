@@ -13239,6 +13239,127 @@ static void test_consoles_recovery_queue(void)
    }
    relaunch();
 }
+
+/* An rzip file no reader takes */
+static const unsigned char bad[32] = {
+   '#', 'R', 'Z', 'I', 'P', 'v', 1, '#', 0, 0, 1, 0, 16, 0, 0, 0, 0, 0, 0, 0,
+   8, 0, 0, 0, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee
+};
+
+/* A read-only console's load says on screen what console 0's did not say
+ * of the same file */
+static void test_read_only_load_told(void)
+{
+   enum { EMPTY = 0, SLOT, NEWER, SIZE, REFUSED, UNREADABLE, KINDS };
+   static const enum msg_hash_enums ids[KINDS] = {
+      MSG_SAVE_FILE_EMPTY, MSG_SAVE_FILE_EMPTY, MSG_SAVE_ITEM_LEGACY_NEWER,
+      MSG_SAVE_ITEM_LEGACY_SIZE, MSG_SAVE_ITEM_LEGACY_REFUSED,
+      MSG_SAVE_ITEM_LEGACY_UNREADABLE
+   };
+   unsigned pass;
+   for (pass = 0; pass < 2 * KINDS; pass++)
+   {
+      char msg[96];
+      const char *legacy[2];
+      struct retro_save_item items[1];
+      unsigned kind = pass % KINDS;
+      bool alone    = pass >= KINDS;
+      int64_t mtime = 0;
+
+      start();
+      if (kind <= NEWER)
+         put(b_sav, bad, kind == NEWER ? 6 : 0);
+      else
+         put(old_srm, bad, kind == UNREADABLE ? sizeof(bad) : 4);
+      if (kind == NEWER)
+      {
+         put(old_srm, bad, 6);
+         CHECK(     path_get_mtime(b_sav, &mtime)
+                 && path_set_mtime(old_srm, mtime + 60),
+               "read_only_told: mtime");
+      }
+      use_legacy_load       = kind == REFUSED;
+      legacy_refuse_below   = 1;
+      legacy[0]             = old_srm;
+      legacy[1]             = NULL;
+      items[0]              = card_item("a", b_sav);
+      items[0].legacy_paths = legacy;
+      register_items(items, alone ? 0 : 1);
+      event_load_save_files(false);
+      snprintf(msg, sizeof(msg), "read_only_told %u: console 0's", pass);
+      CHECK(     notice_num == (alone ? 0u : 1u)
+              && notices(ids[kind]) == notice_num, msg);
+
+      read_only_consoles    = 1 << 1;
+      items[0]              = ro_item("a", b_sav);
+      items[0].legacy_paths = legacy;
+      if (kind == SLOT)
+         slot_console_one(b_sav, 5);
+      save_items_loading(1);
+      register_console_one(items, kind == SLOT ? 0 : 1);
+      event_load_save_files_console(1, false);
+      snprintf(msg, sizeof(msg), "read_only_told %u: %s", pass, alone
+            ? "not said of its own file" : "said again");
+      CHECK(notice_num == 1 && notices(ids[kind]) == 1, msg);
+   }
+
+   /* A primary console says it at each load */
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, bad, 0);
+   event_load_save_files(false);
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_FILE_EMPTY) == 2,
+         "read_only_told: a primary's second load");
+   relaunch();
+}
+
+/* A read-only console's log: no line says that a file is written or
+ * bytes are kept, and one tells of each save its game did not get */
+static void test_read_only_load_logged(void)
+{
+   const char *legacy[2];
+   struct retro_save_item items[2];
+
+   start();
+   put(old_srm, bad, 4);
+   put(b_sav, "0123456789", 10);
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   read_only_consoles    = 1 << 1;
+   use_legacy_load       = true;
+   legacy[0]             = old_srm;
+   legacy[1]             = NULL;
+   items[0]              = buffer_item("d", core_path);
+   items[0].legacy_paths = legacy;
+   items[1]              = ro_item("r", b_sav);
+   load_console_one(items, 2);
+   CHECK(wram[0] == 0x33 && ro_ram[5] == '5', "read_only_log: not loaded");
+   CHECK(!logged('I', "Converted"), "read_only_log: a file converted");
+   CHECK(!logged('I', "keeping"), "read_only_log: bytes kept");
+   CHECK(logged('I', b_sav) >= 1, "read_only_log: the bytes past it");
+
+   start();
+   put(eep_path, bad, sizeof(bad));
+   put(b_sav, bad, sizeof(bad));
+   put(card2_path, "blob", 4);
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   read_only_consoles = 1 << 1;
+   blob_refuse        = true;
+   slot_console_one(eep_path, 5);
+   items[0]           = ro_item("r", b_sav);
+   items[1]           = blob_item("c", card2_path);
+   save_items_loading(1);
+   register_console_one(items, 2);
+   event_load_save_files_console(1, false);
+   CHECK(logged('E', eep_path) == 1, "read_only_log: its .srm");
+   CHECK(logged('E', b_sav) == 1, "read_only_log: its item's file");
+   CHECK(logged('E', card2_path) == 1, "read_only_log: a refused blob");
+   CHECK(logged('E', "Player 2") == 3, "read_only_log: whose");
+   CHECK(!notice_num, "read_only_log: a copy promised");
+   relaunch();
+}
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -37557,6 +37678,8 @@ int main(void)
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
    test_consoles_recovery_queue();
+   test_read_only_load_told();
+   test_read_only_load_logged();
    test_consoles_after_saves_off();
    test_consoles_compression();
 #endif
