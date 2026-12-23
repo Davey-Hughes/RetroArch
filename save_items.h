@@ -179,6 +179,9 @@ typedef struct save_items_state
     * or SET of the content load fixed it, once instance_set. */
    unsigned instance;
    bool instance_set;
+   /* save_items_clear() ended it read-only: its .srm and .rtc stay
+    * unwritten until save_items_loading(). */
+   bool ended_read_only;
    /* Told once per content load: that the console is read-only, and that
     * an item was left out for another console's file. */
    bool read_only_notified;

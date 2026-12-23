@@ -65,9 +65,6 @@ struct ram_type
 };
 
 static struct string_list *task_save_files = NULL;
-/* 1 << console, for the read-only ones that ended: their slots stay on
- * the list */
-static unsigned save_slots_read_only = 0;
 /* An unsynced write may have left bytes the disk does not hold yet: a
  * synced request writes them again even when they match. */
 static bool save_files_unsynced = false;
@@ -933,9 +930,9 @@ static struct save_file *save_file_at(const char *path)
 static bool save_slot_read_only(unsigned i)
 {
    unsigned console = RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i);
-   return   (save_slots_read_only & (1u << console))
-         || (console < SAVE_ITEMS_MAX_CONSOLES
-            && save_items_is_read_only(console));
+   return   console < SAVE_ITEMS_MAX_CONSOLES
+         && (  save_items_is_read_only(console)
+            || save_items_state_get(console)->ended_read_only);
 }
 
 /* Main thread: slot @slot's file state, none for a read-only console's.
@@ -5421,8 +5418,6 @@ void event_save_items_deinit_console(unsigned console)
    free(con->files);
    save_item_orphans_free(console);
    memset(con, 0, sizeof(*con));
-   if (save_items_is_read_only(console))
-      save_slots_read_only |= 1u << console;
 }
 
 void event_save_items_deinit(void)
@@ -10386,15 +10381,24 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 
 /* After retro_unload_game(): @console's last write, synced, its workers
  * stopped first. Nothing while held; a recovery file for each image
- * while saves are off. Console 0 unloads last: what the session shares
- * stays open for it. */
+ * while saves are off. A read-only console has no writer and no image:
+ * those there are, the others' closes end. Console 0 unloads last: what
+ * the session shares stays open for it. */
 void event_save_items_final_console(unsigned console, bool is_sram_used,
       unsigned compression, bool saves_off)
 {
    unsigned i;
    struct save_item_files *con = &save_item_files[console];
    bool rewrite                = save_files_unsynced;
+   bool writes                 = (is_sram_used || saves_off)
+         && !runloop_state_get_ptr()->save_load_hold;
    const save_items_set_t *set = save_items_state_get(console)->current;
+   if (save_items_is_read_only(console))
+   {
+      if (writes)
+         save_items_tell_read_only(console);
+      return;
+   }
 #ifdef HAVE_THREADS
    if (console)
    {
@@ -10406,10 +10410,8 @@ void event_save_items_final_console(unsigned console, bool is_sram_used,
    else
       autosave_items_free(false);
 #endif
-   if (     !(is_sram_used || saves_off)
-         || runloop_state_get_ptr()->save_load_hold)
+   if (!writes)
       return;
-   save_items_tell_read_only(console);
    save_files_rec_begin();
    if (is_sram_used)
    {
@@ -10420,7 +10422,7 @@ void event_save_items_final_console(unsigned console, bool is_sram_used,
    }
    else
       save_item_orphans_recover(true);
-   for (i = 0; !save_items_is_read_only(console) && set && i < con->num; i++)
+   for (i = 0; set && i < con->num; i++)
    {
       struct save_item_file *r = &con->files[i];
       void *data               = r->unload;
@@ -11231,8 +11233,7 @@ void path_deinit_savefile(void)
    runloop_state_get_ptr()->savefile_consoles = false;
    if (task_save_files)
       string_list_free(task_save_files);
-   task_save_files      = NULL;
-   save_slots_read_only = 0;
+   task_save_files = NULL;
    save_item_files_unlink();
    while (save_file_list)
    {

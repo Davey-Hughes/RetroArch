@@ -12728,8 +12728,12 @@ static void test_read_only_zero_writes_and_state_back(void)
       ro_play(0x45);
       event_save_items_final_console(1, on, RETRO_SAVE_COMPRESSION_OFF, !on);
       RO_CHECK(logged('W', no_save) == 1, "the close did not say it once");
+      /* Its slot stays unwritten in either order */
+      if (held)
+         save_items_clear(1);
       event_save_items_deinit_console(1);
-      save_items_clear(1);
+      if (!held)
+         save_items_clear(1);
       RO_CHECK(disk_same(), "the close wrote");
       RO_CHECK(states == file_states(), "a state kept of a file of its own");
 
@@ -12746,8 +12750,78 @@ static void test_read_only_zero_writes_and_state_back(void)
 #undef RO_CHECK
    }
    relaunch();
-   slot_console_one(eep_path, 5);
-   CHECK(!save_slot_read_only(0), "read_only: the next content's slot is too");
+}
+
+/* A console that ended read-only, started again on the same list and no
+ * longer read-only: its save RAM is saved */
+static void test_read_only_then_primary(void)
+{
+   static const unsigned char five[5] = {1, 2, 3, 4, 5};
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      start();
+      put(eep_path, five, sizeof(five));
+      register_items(NULL, 0);
+      event_load_save_files(false);
+      read_only_consoles = 1 << 1;
+      slot_console_one(eep_path, sizeof(five));
+      load_console_one(NULL, 0);
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      if (pass)
+         save_items_clear(1);
+      event_save_items_deinit_console(1);
+      if (!pass)
+         save_items_clear(1);
+      legacy_ram1[0]     = 9;
+      save_files();
+      CHECK(holds(eep_path, five, sizeof(five)),
+            "read_only_again: written after its end");
+      save_items_loading(1);
+      event_load_save_files_console(1, false);
+      CHECK(!memcmp(legacy_ram1, five, sizeof(five)),
+            "read_only_again: not loaded");
+      legacy_ram1[0]     = 9;
+      CHECK(save_files() && holds(eep_path, legacy_ram1, sizeof(five)),
+            "read_only_again: not saved as a primary console's");
+   }
+   relaunch();
+}
+
+/* A read-only console's close leaves console 0's waiting image alone,
+ * where writing it fails and with saves off too: console 0's close has
+ * it, written or in a recovery file */
+static void test_read_only_close_leaves_image(void)
+{
+   static const unsigned char six[6] = {1, 2, 3, 4, 5, 6};
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char last[6];
+      struct retro_save_item items[1];
+      start();
+      put(b_sav, six, sizeof(six));
+      items[0]           = card_item("a", b_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      event_seed_recovered_save_files();
+      card[0]            = 7;
+      memcpy(last, card, sizeof(last));
+      register_items(NULL, 0);
+      read_only_consoles = 1 << 1;
+      load_console_one(NULL, 0);
+      refuse_rename(b_sav);
+      close_console(1, !pass);
+      refuse_rename(NULL);
+      CHECK(     save_item_num_orphans == 1 && !save_item_orphans[0].rec_kept
+              && !recovered() && !notice_num
+              && holding("cfg/recovery", last, sizeof(last)) == 0,
+            "read_only_close: console 0's image written or recovered");
+      close_console(0, true);
+      CHECK(holds(b_sav, last, sizeof(last)) && !recovered(),
+            "read_only_close: console 0's image not saved at its close");
+   }
    relaunch();
 }
 
@@ -19945,6 +20019,30 @@ static void test_read_only_beside_writer(void)
    relaunch();
 }
 
+/* A read-only console's close ends no writer of another's: console 0's,
+ * retired, is left for that console's close */
+static void test_read_only_close_leaves_writer(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0]           = card_item("a", card2_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   card[0]            = 7;
+   register_items(NULL, 0);
+   read_only_consoles = 1 << 1;
+   load_console_one(NULL, 0);
+   CHECK(autosave_state.num_retired == 1,
+         "read_only_close: console 0's writer not retired");
+   close_console(1, true);
+   CHECK(autosave_state.num_retired == 1,
+         "read_only_close: console 0's writer ended");
+   relaunch();
+}
+
 /* A core asks for its instance only after its save RAM has a writer:
  * once read-only, no more is written. */
 static void test_read_only_asked_late(void)
@@ -19958,6 +20056,7 @@ static void test_read_only_asked_late(void)
    put(eep_path, six, 5);
    register_items(NULL, 0);
    event_load_save_files(false);
+   save_items_loading(1);
    slot_console_one(eep_path, 5);
    event_load_save_files_console(1, false);
    CHECK(autosave_start(false, 1), "read_only_late: autosave_start");
@@ -37416,6 +37515,8 @@ int main(void)
    test_slot_recovered_refused();
    test_slot_recovered_state_load();
    test_read_only_zero_writes_and_state_back();
+   test_read_only_then_primary();
+   test_read_only_close_leaves_image();
    test_read_only_mid_save();
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
@@ -37571,6 +37672,7 @@ int main(void)
    test_console_one_final_waits();
    test_console_one_given_back();
    test_read_only_beside_writer();
+   test_read_only_close_leaves_writer();
    test_read_only_asked_late();
    test_console_core_takes_from_writer();
    test_core_takes_after_writer();

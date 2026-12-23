@@ -3716,8 +3716,9 @@ static void save_items_reset_instance(save_items_state_t *st)
 
 void save_items_loading(unsigned console)
 {
-   save_items_st[console].unloading = false;
-   save_items_st[console].in_use    = true;
+   save_items_st[console].unloading       = false;
+   save_items_st[console].in_use          = true;
+   save_items_st[console].ended_read_only = false;
    save_items_reset_instance(&save_items_st[console]);
 }
 
@@ -3751,6 +3752,8 @@ void save_items_clear(unsigned console)
    st->thread_told   = false;
    st->unloading     = true;
    st->in_use        = false;
+   if (st->instance == RETRO_SAVE_INSTANCE_READ_ONLY)
+      st->ended_read_only = true;
    save_items_reset_instance(st);
    free(st->core);
    st->core          = NULL;
