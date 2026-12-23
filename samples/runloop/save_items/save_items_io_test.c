@@ -564,7 +564,7 @@ static void memory_asked(bool data)
    if (event_in_memory)
    {
       event_in_memory = false;
-      save_items_frontend_event(
+      save_items_frontend_event(0,
             RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
             RETRO_SAVE_COMPRESSION_OFF);
    }
@@ -607,7 +607,7 @@ static void RETRO_CALLCONV core_frontend_event(unsigned event,
    if (event_reregister)
    {
       event_reregister = false;
-      if (save_items_can_register())
+      if (save_items_can_register(0))
          event_reregistered++;
    }
 }
@@ -650,11 +650,11 @@ static bool RETRO_CALLCONV blob_save(unsigned item, void *buf, size_t len)
    if (event_inside)
    {
       event_inside = false;
-      save_items_frontend_event(
+      save_items_frontend_event(0,
             RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
             RETRO_SAVE_COMPRESSION_OFF);
       if (event_inside_twice)
-         save_items_frontend_event(
+         save_items_frontend_event(0,
                RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
                RETRO_SAVE_COMPRESSION_CORE);
    }
@@ -801,7 +801,7 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    struct retro_save_interface iface;
    struct retro_save_frontend_interface fi;
    struct save_items_paths paths;
-   if (!save_items_can_register())
+   if (!save_items_can_register(0))
       return false;
    /* Inside retro_unload_game(): changes nothing (libretro.h) */
    if (save_items_state_get_ptr()->unloading)
@@ -832,16 +832,16 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
-   CHECK(save_items_get_frontend_interface(&fi,
+   CHECK(save_items_get_frontend_interface(0, &fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
-   CHECK(save_items_register(&iface, &paths), "registration refused");
+   CHECK(save_items_register(0, &iface, &paths), "registration refused");
    if (live_at_register_path)
       live_at_register = content_savefile_is_live(live_at_register_path);
-   while (tell && save_items_take_left_out())
+   while (tell && save_items_take_left_out(0))
       ;
    event_save_items_registered();
-   save_items_drop_previous();
+   save_items_drop_previous(0);
    in_set                  = false;
    return true;
 }
@@ -861,7 +861,7 @@ static void relaunch(void)
    autosave_deinit();
 #endif
    event_save_items_deinit();
-   save_items_clear();
+   save_items_clear(0);
    path_deinit_savefile();
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    memset(wram, 0, sizeof(wram));
@@ -927,7 +927,7 @@ static void relaunch(void)
    segs[0].size   = sizeof(wram);
    segs[1].data   = iram;
    segs[1].size   = sizeof(iram);
-   save_items_loading();
+   save_items_loading(0);
    path_init_savefile_new();
 }
 
@@ -1051,7 +1051,7 @@ static void test_legacy_retired(void)
    items[0]               = buffer_item("srm", srm_path);
    items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
    register_items(items, 1);
-   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "legacy_retired: save RAM not retired");
 
    CHECK(event_load_save_files(false), "legacy_retired: not loaded");
@@ -1439,7 +1439,7 @@ static void test_told_no_memory(void)
    items[0].root = RETRO_SAVE_ROOT_FRONTEND;
    fail_items_reallocs = true;
    set_items(items, 1, false);
-   while (n < 100 && save_items_take_left_out())
+   while (n < 100 && save_items_take_left_out(0))
       n++;
    fail_items_reallocs = false;
    CHECK(n == 0, "told_no_memory: told again and again");
@@ -2573,12 +2573,12 @@ static void test_left_out_item_gives_back(void)
    items[0].path = NULL;
    register_items(items, 1);
    CHECK(save_item_files.num_orphans == 1
-         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "gives_back: given back before the last image is written");
    event_flush_kept_save_files(true, false);
    CHECK(save_item_files.num_orphans == 0,
          "gives_back: the last image not flushed first");
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "gives_back: save RAM still retired");
    CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
          "gives_back: save RAM not written");
@@ -2603,7 +2603,7 @@ static void test_left_out_item_gives_back(void)
    register_items(items, 1);
    items[0].path = NULL;
    register_items(items, 1);
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "gives_back: kept by an item never filled");
    CHECK(event_load_save_files(false)
          && !memcmp(legacy_ram, on_disk, sizeof(on_disk)),
@@ -2669,7 +2669,7 @@ static void test_left_out_no_image(void)
             && logged('W', "blob_save = false") == (pass == 0 || pass == 3)
             && logged('W', "over its max_size") == (pass == 1),
             "left_out_no_image: not logged once");
-      CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+      CHECK(     save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
             == (pass == 4),
             "left_out_no_image: save RAM not given back");
       memset(legacy_ram, 9, sizeof(legacy_ram));
@@ -2749,7 +2749,7 @@ static void left_out_keeps_held(unsigned how)
    leave_no_image(items, how);
    memset(legacy_ram, 9, sizeof(legacy_ram));
    event_save_files(true, false, false, true, NULL, NULL);
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "left_out_held: save RAM not given back");
    CHECK(holding("cfg/recovery", v2, sizeof(v2)) == 1,
          "left_out_held: save RAM's write replaced the held image");
@@ -2819,7 +2819,7 @@ static void test_left_out_at_fill_copies_srm(void)
       }
       else
          event_save_items_fill(false);
-      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+      CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "left_out_fill: save RAM not given back");
       memset(legacy_ram, 9, sizeof(legacy_ram));
       save_files();
@@ -2861,7 +2861,7 @@ static void test_left_out_in_load_no_copy(void)
    loaded_reregister     = true;
    loaded_reports_rtc    = true;
    event_load_save_files(false);
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "left_out_in_load: save RAM not given back");
    CHECK(!memcmp(legacy_ram, old, sizeof(old)),
          "left_out_in_load: save RAM did not read its file");
@@ -2902,7 +2902,7 @@ static void test_left_out_copies_srm(void)
          register_items(items, how == 2 ? 2 : 1);
          blob_fail_save = false;
          save_files();
-         CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
                "left_out_copies: save RAM not given back");
          CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, NULL, 0) == 1
                && holding(BACKUPS, old, sizeof(old)) == 1,
@@ -2953,7 +2953,7 @@ static void test_left_out_taken_copies_srm(void)
    register_items(items, 2);
    event_save_items_fill(false);
    CHECK(     !save_item_files.num_orphans
-         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "left_out_taken: the image not taken, or save RAM kept");
    memset(legacy_ram, 9, sizeof(legacy_ram));
    save_files();
@@ -3257,7 +3257,7 @@ static void test_reported_at_fill(void)
    save_files();
    CHECK(holds(srm_path, image(), 12),
          "reported_at_fill: save RAM written over the item's file");
-   CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+   CHECK(     save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
          && logged('W', "reported only now") == 1,
          "reported_at_fill: save RAM not retired once");
 
@@ -3833,10 +3833,10 @@ static void register_refused(const struct retro_save_item *items,
    iface.num_items         = n;
    iface.item_size         = sizeof(struct retro_save_item);
    iface.items             = items;
-   CHECK(!save_items_register(&iface, &paths), "register_refused: taken");
+   CHECK(!save_items_register(0, &iface, &paths), "register_refused: taken");
    if (save_items_state_get_ptr()->dropped)
       event_save_items_registered();
-   save_items_drop_previous();
+   save_items_drop_previous(0);
 }
 
 /* An item left out, then back at its file before the next save of the
@@ -4118,7 +4118,7 @@ static void test_orphan_core_after_close(void)
       items[0].path = NULL;
       register_items(items, 1);
       CHECK(     save_item_files.num_orphans == 1
-            && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "orphan_core_after: the left-out image not waiting");
       memset(&core[0], 0, sizeof(core[0]));
       core[0].id            = "core";
@@ -4135,7 +4135,7 @@ static void test_orphan_core_after_close(void)
       save_files();
       CHECK(holds(path, "CORE!!!", 7),
             "orphan_core_after: the memory's image over the core's file");
-      CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+      CHECK(     save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
                   == ((pass & 1) != 0)
             && !logged('W', "reported only now"),
             "orphan_core_after: the memory's retirement");
@@ -4385,14 +4385,14 @@ static void test_orphan_failed_gives_back(void)
       {
          event_save_files(true, false, false, true, NULL, NULL);
          CHECK(     save_item_files.num_orphans == 1
-               && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+               && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
                "failed_gives_back: given back while the image waits");
       }
       memset(legacy_ram, 9, sizeof(legacy_ram));
       save_files();
       block_copies(false);
       CHECK(     !save_item_files.num_orphans
-            && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "failed_gives_back: save RAM still retired");
       CHECK(holds(blk_srm, other, sizeof(other)),
             "failed_gives_back: written without the copy");
@@ -4431,7 +4431,7 @@ static void test_orphan_failed_gives_back(void)
    save_files();
    filestream_delete("cfg/recovery");
    block_copies(false);
-   CHECK(     save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+   CHECK(     save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
          && holds(blk_srm, other, sizeof(other)),
          "failed_gives_back: given back with its image in no file");
 }
@@ -4552,7 +4552,7 @@ static void test_orphan_no_file_waits(void)
             no_file_check(event_save_files_in_memory(), style, how,
                   "the reply does not say memory");
          if (style == 1)
-            no_file_check(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            no_file_check(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
                   style, how, "given back with its image in no file");
          no_file_takes(style, false);
          memset(legacy_ram, 0x7a, sizeof(legacy_ram));
@@ -4564,7 +4564,7 @@ static void test_orphan_no_file_waits(void)
                "the image lost");
          if (style == 1)
             no_file_check(
-                     !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+                     !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
                   && holds(blk_srm, legacy_ram, sizeof(legacy_ram)),
                   style, how, "save RAM not given back");
          if (style == 1)
@@ -4729,12 +4729,12 @@ static void test_orphan_no_file_one_image(void)
    CHECK(save_item_files.num_orphans == 2, "one_image: no second retired");
    save_files();
    CHECK(     save_item_files.num_orphans == 2
-         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: given back while the images wait");
    no_file_takes(2, false);
    save_files();
    CHECK(     !save_item_files.num_orphans
-         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+         && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
          && image_files("new!", 4) == 1,
          "one_image: not given back once both landed");
 
@@ -4809,13 +4809,13 @@ static void test_orphan_no_file_one_image(void)
          && !memcmp(save_item_files.orphans[SAVE_ITEM_WAITING_MAX - 1].data,
             "img4", 4),
          "one_image: not the newest images kept");
-   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: given back while newer images wait");
    no_file_takes(2, false);
    save_files();
    CHECK(     !save_item_files.num_orphans
          && image_files("img4", 4) == 1
-         && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: the newest lost");
 
    /* An older type's image, only to be copied, keeps no place */
@@ -4932,7 +4932,7 @@ static void test_waiting_taken_core_owned(void)
    items[0].path = NULL;
    register_items(items, 1);
    CHECK(     save_item_files.num_orphans == 1
-         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "waiting_core: no image waits");
    items[0] = card_item("card", card_path);
    memset(&items[1], 0, sizeof(items[1]));
@@ -4945,13 +4945,13 @@ static void test_waiting_taken_core_owned(void)
    register_items(items, 2);
    event_save_items_fill(false);
    CHECK(     !save_item_files.num_orphans
-         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "waiting_core: save RAM given back with the core's file");
    put(srm_path, "CORE!!!", 7);
    memset(legacy_ram, 9, sizeof(legacy_ram));
    save_files();
    CHECK(     holds(srm_path, "CORE!!!", 7)
-         && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+         && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "waiting_core: save RAM written over the core's file");
 }
 
@@ -5705,7 +5705,7 @@ static void test_deinit_set_ignored(void)
    /* retro_unload_game() */
    event_save_items_final(true, false, false);
    event_save_items_deinit();
-   save_items_clear();
+   save_items_clear(0);
    /* retro_deinit() */
    use_frontend_event = true;
    register_items(items, 1);
@@ -5715,13 +5715,13 @@ static void test_deinit_set_ignored(void)
    CHECK(!events_heard, "deinit_set: an event told to the closed core");
 
    /* The next core keeps its save RAM the legacy way */
-   save_items_loading();
+   save_items_loading(0);
    path_deinit_savefile();
    path_init_savefile_new();
    path_init_savefile_rtc(srm_path);
    fill_bytes(on_disk, sizeof(on_disk), 0x30);
    put(srm_path, on_disk, sizeof(on_disk));
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "deinit_set: the next core's save RAM retired");
    CHECK(event_load_save_files(false)
          && !memcmp(legacy_ram, on_disk, sizeof(on_disk)),
@@ -10193,7 +10193,7 @@ static void test_ownership(void)
          && content_savefile_is_live(card_file),
          "ownership: held, not only what the core writes itself");
    runloop_st.save_load_hold = 0;
-   save_items_clear();
+   save_items_clear(0);
    CHECK(!content_savefile_is_live(srm_path), "ownership: owned when gone");
 
    start();
@@ -10700,7 +10700,7 @@ static void test_saves_off_untouched_beside(void)
    for (r = 0; r < 5; r++)
       event_recover_save_files(true);
    CHECK(!recovered(), "saves_off_untouched: untouched save RAM recovered");
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "saves_off_untouched: save RAM not given back");
    memset(legacy_ram, 9, sizeof(legacy_ram));
    event_recover_save_files(true);
@@ -10740,10 +10740,10 @@ static void test_saves_off_left_out_image(void)
       register_items(items, 1);
       if (pass == 3)
          event_seed_recovered_save_files();
-      CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+      CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "saves_off_left: given back before its image is safe");
       event_recover_save_files(true);
-      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+      CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "saves_off_left: save RAM still retired");
       memset(legacy_ram, 9, sizeof(legacy_ram));
       event_recover_save_files(true);
@@ -10790,11 +10790,11 @@ static void test_saves_off_left_out_kept(void)
    path_rmdir("cfg/recovery");
    put("cfg/recovery", "x", 1);
    event_recover_save_files(true);
-   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "saves_off_kept: given back with the image in no file");
    filestream_delete("cfg/recovery");
    event_recover_save_files(true);
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "saves_off_kept: not given back once the image is recovered");
 
    start();
@@ -10814,7 +10814,7 @@ static void test_saves_off_left_out_kept(void)
    event_recover_save_files(true);
    CHECK(holding("cfg/recovery", card, sizeof(card)) == 1,
          "saves_off_kept: the image not recovered");
-   CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "saves_off_kept: a core-owned item's file given to save RAM");
 }
 
@@ -10850,11 +10850,11 @@ static void test_saves_off_core_owned_leaves(void)
       items[0].path = NULL;
       register_items(items, 2);
       event_recover_save_files(true);
-      CHECK(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+      CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "saves_off_core_left: given back beside the core-owned item");
       register_items(items, 1);
       event_recover_save_files(true);
-      CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+      CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "saves_off_core_left: save RAM still retired");
       memset(legacy_ram, 9, sizeof(legacy_ram));
       event_recover_save_files(true);
@@ -14828,7 +14828,7 @@ static void test_late_memory_no_worker(void)
    no_ram       = true;
    register_items(items, 1);
    event_load_save_files(false);
-   CHECK(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+   CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "late_memory: retired before it reported");
    no_ram = false;
    CHECK(autosave_start(false, 1), "late_memory: autosave_start");
@@ -26187,7 +26187,7 @@ static void test_compression_changed_called(void)
    items[0]           = blob_item("blob", srm_path);
    register_items(items, 1);
    event_load_save_files(false);
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_STANDARD);
    CHECK(     events_heard == 1 && event_heard == changed
          && event_value_heard == RETRO_SAVE_COMPRESSION_STANDARD,
          "compression_changed: not told once");
@@ -26198,7 +26198,7 @@ static void test_compression_changed_called(void)
    second.frontend_event    = secondary_frontend_event;
    CHECK(save_items_check(&second, "core"),
          "compression_changed: the secondary refused");
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_CORE);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_CORE);
    CHECK(     events_heard == 2 && !events_secondary
          && event_value_heard == RETRO_SAVE_COMPRESSION_CORE,
          "compression_changed: the secondary told, or the primary not");
@@ -26217,10 +26217,10 @@ static void test_compression_changed_called(void)
    CHECK(events_heard == 3, "compression_changed: a held event told twice");
 
    event_reregister = true;
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_STANDARD);
    CHECK(events_heard == 4 && !event_reregistered,
          "compression_changed: registered from inside frontend_event");
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_CORE);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_CORE);
    CHECK(events_heard == 5,
          "compression_changed: not told after frontend_event returned");
 
@@ -26239,7 +26239,7 @@ static void test_compression_changed_called(void)
 
    use_frontend_event = false;
    register_items(items, 1);
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_OFF);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_OFF);
    event_save_items_ran();
    CHECK(!events_heard, "compression_changed: told with no frontend_event");
    event_save_items_deinit();
@@ -26275,7 +26275,7 @@ static void test_frontend_event_newest(void)
    blob_state[0]     ^= 0xff;
    CHECK(save_files() && !event_inside && events_heard == 1,
          "event_newest: no blob_save");
-   save_items_frontend_event(changed, RETRO_SAVE_COMPRESSION_STANDARD);
+   save_items_frontend_event(0, changed, RETRO_SAVE_COMPRESSION_STANDARD);
    event_save_items_ran();
    CHECK(     events_heard == 2
          && event_value_heard == RETRO_SAVE_COMPRESSION_STANDARD,
@@ -26314,7 +26314,7 @@ static void test_event_in_get_memory(void)
 
       event_asks         = true;
       event_reregister   = true;
-      save_items_frontend_event(
+      save_items_frontend_event(0,
             RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
             RETRO_SAVE_COMPRESSION_CORE);
       CHECK(     !event_asks && !event_reregister && !event_reregistered
@@ -28197,7 +28197,7 @@ static void test_type_job_gives_back(void)
       register_items(items, 2);
       CHECK(     save_item_files.num_orphans == 1
             && save_item_files.orphans[0].copy_only
-            && save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "gives_back_job: no type change's image keeping save RAM");
       save_files_now();
       CHECK(     autosave_state.num_retired == 2
@@ -28213,7 +28213,7 @@ static void test_type_job_gives_back(void)
       CHECK(     !autosave_state.num_retired && !save_item_files.num_orphans
             && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
             && holding(BACKUPS, want, sizeof(want)) == 1
-            && !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM),
+            && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "gives_back_job: not copied, or save RAM not given back");
       memset(legacy_ram, 0x3c, sizeof(legacy_ram));
       save_files();
@@ -31310,7 +31310,7 @@ static void test_find_skips_core_written(void)
    items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    register_items(items, 1);
-   CHECK(     !save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+   CHECK(     !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
          && save_items_core_written_live(srm_path),
          "find_skips_core_written: the core's item left out");
    strlcpy(stem, path_basename(srm_path), sizeof(stem));
@@ -34887,7 +34887,7 @@ int main(void)
    test_other_case_held();
 #endif
 
-   save_items_clear();
+   save_items_clear(0);
    event_save_items_deinit();
    path_deinit_savefile();
    clear_dir(BACKUPS);

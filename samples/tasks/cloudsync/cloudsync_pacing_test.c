@@ -926,7 +926,7 @@ static void items_running(bool running)
    struct save_items_paths     paths;
    unsigned i;
 
-   save_items_clear();
+   save_items_clear(0);
    *live_path = '\0';
    if (!running)
       return;
@@ -965,8 +965,8 @@ static void items_running(bool running)
    paths.system_dir          = system_dir;
    paths.savefile_dir_is_dir = true;
    check("items: the core registers its save items",
-         save_items_register(&iface, &paths));
-   save_items_drop_previous();
+         save_items_register(0, &iface, &paths));
+   save_items_drop_previous(0);
 }
 
 /* A sync of the fixture with Sync: System Files @system_files, the last

@@ -734,9 +734,9 @@ static bool host_register(const struct retro_save_interface *iface)
    unsigned i;
    struct save_items_paths paths;
    const char *left_out;
-   if (!save_items_can_register())
+   if (!save_items_can_register(0))
       return false;
-   save_items_check_caller("save_matrix", false);
+   save_items_check_caller(0, "save_matrix", false);
    if (save_items_state_get_ptr()->unloading)
       return true;
    memset(&paths, 0, sizeof(paths));
@@ -753,19 +753,19 @@ static bool host_register(const struct retro_save_interface *iface)
       mem.size = 0;
       paths.legacy_live[i] = core_get_memory(&mem) && mem.data && mem.size;
    }
-   if (!save_items_register(iface, &paths))
+   if (!save_items_register(0, iface, &paths))
    {
-      if (save_items_take_refusal())
+      if (save_items_take_refusal(0))
          runloop_save_items_notice(NULL);
       if (save_items_state_get_ptr()->dropped)
          event_save_items_registered();
-      save_items_drop_previous();
+      save_items_drop_previous(0);
       return false;
    }
-   while ((left_out = save_items_take_left_out()))
+   while ((left_out = save_items_take_left_out(0)))
       runloop_save_items_notice(left_out);
    event_save_items_registered();
-   save_items_drop_previous();
+   save_items_drop_previous(0);
    return true;
 }
 
@@ -789,7 +789,7 @@ static bool host_environ(unsigned cmd, void *data)
          run.shutdown = true;
          return true;
       case RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE:
-         return save_items_get_frontend_interface(data,
+         return save_items_get_frontend_interface(0, data,
                RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF);
       case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
       {
@@ -827,7 +827,7 @@ static bool host_load(const char *text)
    info.path = run.content;
    info.data = text;
    info.size = strlen(text);
-   save_items_loading();
+   save_items_loading(0);
    path_init_savefile_new();
    path_init_savefile_rtc(run.primary);
    if (!retro_load_game(&info))
@@ -978,7 +978,7 @@ static void host_close(bool save)
       run.audit_restart = true;
    }
    event_save_items_deinit();
-   save_items_clear();
+   save_items_clear(0);
    path_deinit_savefile();
 }
 

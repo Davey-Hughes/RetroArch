@@ -35,6 +35,7 @@
 #include "content.h"
 #include "core.h"
 #include "paths.h"
+#include "save_items.h"
 #include "verbosity.h"
 #include "audio/audio_driver.h"
 #include "gfx/video_driver.h"
@@ -53,6 +54,10 @@ typedef char core_session_video_consoles_checked[
       VIDEO_SESSION_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
 typedef char core_session_audio_consoles_checked[
       AUDIO_SESSION_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+typedef char core_session_save_consoles_checked[
+      SAVE_ITEMS_MAX_CONSOLES == RUNLOOP_CONSOLES ? 1 : -1];
+#endif
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 #define CORE_SESSION_STARTS

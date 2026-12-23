@@ -4658,7 +4658,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (core_session_pending())
             return false;
 #endif
-         return save_items_get_frontend_interface(
+         return save_items_get_frontend_interface(0,
                (struct retro_save_frontend_interface*)data,
                RETRO_SAVE_INSTANCE_PRIMARY,
 #if defined(HAVE_COMPRESSION)
@@ -4688,13 +4688,13 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             return false;
          }
 #endif
-         if (!save_items_can_register())
+         if (!save_items_can_register(0))
             return false;
 #ifdef HAVE_THREADS
-         save_items_check_caller(runloop_st->system.info.library_name,
+         save_items_check_caller(0, runloop_st->system.info.library_name,
                runloop_msg_queue_off_main(runloop_st));
 #else
-         save_items_check_caller(runloop_st->system.info.library_name,
+         save_items_check_caller(0, runloop_st->system.info.library_name,
                false);
 #endif
          /* Inside retro_unload_game() (libretro.h) or retro_deinit():
@@ -4702,21 +4702,21 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (save_items_state_get_ptr()->unloading)
             return true;
          runloop_save_items_paths(runloop_st, &paths);
-         if (!save_items_register(
+         if (!save_items_register(0,
                   (const struct retro_save_interface*)data, &paths))
          {
-            if (save_items_take_refusal())
+            if (save_items_take_refusal(0))
                runloop_save_items_notice(NULL);
             /* A refused set ended the one before. */
             if (save_items_state_get_ptr()->dropped)
                event_save_items_registered();
-            save_items_drop_previous();
+            save_items_drop_previous(0);
             return false;
          }
-         while ((left_out = save_items_take_left_out()))
+         while ((left_out = save_items_take_left_out(0)))
             runloop_save_items_notice(left_out);
          event_save_items_registered();
-         save_items_drop_previous();
+         save_items_drop_previous(0);
          break;
       }
 
@@ -6604,7 +6604,7 @@ static bool core_unload_game(void)
    calendar_time_clear();
 
    event_save_items_deinit();
-   save_items_clear();
+   save_items_clear(0);
 
    /* A staged switch keeps the device running until its driver stage
     * sets it aside or closes it, so the menu's audio and its sounds
@@ -9438,7 +9438,7 @@ bool runloop_event_init_core(
    /* Set save redirection paths */
    runloop_path_set_redirect(settings, old_savefile_dir, old_savestate_dir);
 
-   save_items_loading();
+   save_items_loading(0);
 
    /* Set core environment.  A core declares no-game support from
     * retro_set_environment, so the flag starts clear for this one. */

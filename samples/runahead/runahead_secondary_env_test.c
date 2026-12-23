@@ -98,8 +98,8 @@ static void register_primary(void)
    iface.num_items         = 1;
    iface.item_size         = sizeof(item);
    iface.items             = &item;
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    was_current    = st->current;
    was_issues     = st->issues;
    was_num_issues = st->num_issues;
@@ -113,7 +113,7 @@ static void primary_unchanged(void)
    assert(st->current == was_current && !st->previous);
    assert(st->issues == was_issues && st->num_issues == was_num_issues);
    assert(!st->refused && !st->dropped);
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 }
 
 int main(void)
@@ -188,7 +188,7 @@ int main(void)
          RETRO_ENVIRONMENT_GET_CAN_DUPE, NULL));
    assert(primary_calls == 1);
 
-   save_items_clear();
+   save_items_clear(0);
    printf("runahead_secondary_env_test: OK\n");
    return 0;
 }

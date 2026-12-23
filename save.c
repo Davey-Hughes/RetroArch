@@ -5202,7 +5202,7 @@ static int save_item_owed_now(const char *path, int owed)
    unsigned k;
    for (k = 0; task_save_files && k < task_save_files->size; k++)
       if (     SAVE_PATH_EQUAL(task_save_files->elems[k].data, path)
-            && save_items_legacy_retired(task_save_files->elems[k].attr.i))
+            && save_items_legacy_retired(0, task_save_files->elems[k].attr.i))
          return owed & ~(1 << SAVE_BACKUP_NOT_LOADED);
    return owed;
 }
@@ -5216,7 +5216,7 @@ static bool save_item_give_back(unsigned type, bool owe)
 {
    if (save_item_memory_core_owned(type))
       return false;
-   save_items_unretire(type);
+   save_items_unretire(0, type);
    if (owe)
       save_item_owe_given_back(type);
    return true;
@@ -5717,7 +5717,7 @@ static void save_item_blob_unsaved(const save_items_set_t *set,
 static void save_item_keep_tail(unsigned i, const char *path,
       const void *buf, size_t rc, size_t len)
 {
-   save_items_keep_tail(i, buf, rc);
+   save_items_keep_tail(0, i, buf, rc);
    if (rc > len)
       RARCH_LOG("[SRAM] \"%s\" is longer than the item: keeping the %u "
             "bytes past it.\n", path, (unsigned)(rc - len));
@@ -5749,7 +5749,7 @@ static bool save_item_legacy_written(const char *path)
       retro_ctx_memory_info_t mem;
       unsigned type = task_save_files->elems[k].attr.i;
       if (     !SAVE_PATH_EQUAL(task_save_files->elems[k].data, path)
-            || save_items_legacy_retired(type))
+            || save_items_legacy_retired(0, type))
          continue;
       mem.id   = type;
       mem.data = NULL;
@@ -5790,7 +5790,7 @@ static bool content_load_item_legacy(const save_items_set_t *set,
    const save_item_t *it = &set->items[i];
    const char *path      = it->legacy[n];
 
-   if (save_items_can_legacy_load())
+   if (save_items_can_legacy_load(0))
    {
       bool ok;
       char *old = strdup(path);
@@ -6125,8 +6125,8 @@ static bool save_item_fill_grow(unsigned i)
    struct save_item_file *r = &save_item_files.files[i];
    /* Another type's bytes: in the copy owed, never in this memory */
    if (r->file && r->file->type_owed)
-      save_items_drop_tail(i);
-   else if (save_items_grow_from_tail(i, r->grow_from))
+      save_items_drop_tail(0, i);
+   else if (save_items_grow_from_tail(0, i, r->grow_from))
    {
       r->tell = true;
       wrote   = true;
@@ -6196,7 +6196,7 @@ static void content_check_items_reported(bool at_load)
          live[t]  = core_get_memory(&mem) && mem.data && mem.size;
       }
       asked = true;
-      if (!save_items_check_reported(i, live))
+      if (!save_items_check_reported(0, i, live))
          continue;
       left = true;
       if (!at_load)
@@ -6208,7 +6208,7 @@ static void content_check_items_reported(bool at_load)
                   && path_is_valid(task_save_files->elems[k].data))
                save_file_owe(save_file_get(k), SAVE_BACKUP_CORE_CHANGED);
    }
-   while (left && (name = save_items_take_left_out()))
+   while (left && (name = save_items_take_left_out(0)))
       runloop_save_items_notice(name);
 }
 
@@ -6382,7 +6382,7 @@ void event_save_items_ran(void)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
-   save_items_ran();
+   save_items_ran(0);
    /* Told and set aside again after a frame */
    for (i = 0; i < save_item_files.num; i++)
    {
@@ -6883,7 +6883,7 @@ static bool save_item_put(const save_items_set_t *set, unsigned i,
    save_file_owe_bits(r->file, owed);
    save_item_told_type(r->file, it->path);
    if (drop)
-      save_items_drop_tail(i);
+      save_items_drop_tail(0, i);
    if (ok && sync)
       save_file_keep_recovery_at(r->file, it->path);
 #ifdef HAVE_THREADS
@@ -8705,7 +8705,7 @@ static void save_item_file_close(const save_items_set_t *old,
       /* Nothing of it waits for the file. Never filled, the bytes a
        * cut put in front of the next item's tail are not the file's. */
       if (!r->taken_up)
-         save_items_drop_tail(it->next);
+         save_items_drop_tail(0, it->next);
       /* The next write must not replace the image held */
       if (save_item_give_back(memory, false) && r->file)
       {
@@ -8782,7 +8782,7 @@ static void save_item_file_reshape(const save_items_set_t *old,
    /* Never filled: what a cut kept is not the file's */
    if (!r->taken_up)
    {
-      save_items_drop_tail(i);
+      save_items_drop_tail(0, i);
       return;
    }
    had  = save_items_size(old, j) - old->items[j].tail_size;
@@ -8809,7 +8809,7 @@ static void save_item_file_reshape(const save_items_set_t *old,
    if (r->grow_from && had > own)
    {
       size_t from = own > r->grow_from ? own : r->grow_from;
-      save_items_cut_tail(i, from - own, had - from);
+      save_items_cut_tail(0, i, from - own, had - from);
       if (own <= r->grow_from)
          r->grow_from = 0;
    }
@@ -8826,10 +8826,10 @@ static void save_item_file_reshape(const save_items_set_t *old,
       {
          size_t keep = it->tail_size - r->tail_given_up;
          if (keep)
-            save_items_cut_tail(i, keep, r->tail_given_up);
+            save_items_cut_tail(0, i, keep, r->tail_given_up);
          else
          {
-            save_items_drop_tail(i);
+            save_items_drop_tail(0, i);
             r->grow_from = 0;
          }
          r->tail_given_up = 0;
@@ -8856,7 +8856,7 @@ static void save_item_file_reshape(const save_items_set_t *old,
 static void save_item_owe_given_back(unsigned type)
 {
    unsigned k;
-   if (save_items_legacy_retired(type))
+   if (save_items_legacy_retired(0, type))
       return;
    for (k = 0; task_save_files && k < task_save_files->size; k++)
    {
@@ -9080,7 +9080,7 @@ static void save_item_slots_end(void)
    {
       autosave_t *h = autosave_state.list[i];
       if (     !h
-            || !(   save_items_legacy_retired(h->type)
+            || !(   save_items_legacy_retired(0, h->type)
                  || save_items_path_is_live(h->path)
                  || save_item_slot_linked(i)))
          continue;
@@ -9231,7 +9231,7 @@ void event_save_items_registered(void)
 static bool save_item_slot_taken(unsigned i)
 {
    const char *path = task_save_files->elems[i].data;
-   return   save_items_legacy_retired(task_save_files->elems[i].attr.i)
+   return   save_items_legacy_retired(0, task_save_files->elems[i].attr.i)
          || save_item_slot_linked(i)
          || save_file_open(path)
          || save_item_waiting(path);
@@ -9255,7 +9255,7 @@ static bool save_item_slot_held(unsigned i)
    mem.data = NULL;
    mem.size = 0;
    if (     !core_get_memory(&mem) || !mem.data || !mem.size
-         || (held = save_items_check_memory(type, path)) == SAVE_ITEMS_NONE)
+         || (held = save_items_check_memory(0, type, path)) == SAVE_ITEMS_NONE)
       return false;
    {
       char who[256];
@@ -9394,7 +9394,7 @@ static void save_file_recover_given_back(unsigned i, int bits)
    const char *path = task_save_files->elems[i].data;
    autosave_t *w    = save_file_writer(path);
 
-   if (!w || save_items_legacy_retired(task_save_files->elems[i].attr.i))
+   if (!w || save_items_legacy_retired(0, task_save_files->elems[i].attr.i))
       return;
    mem.id   = task_save_files->elems[i].attr.i;
    mem.data = NULL;
@@ -9560,7 +9560,7 @@ void event_save_files_compression(unsigned compression)
    /* A held event is older: this one replaces it */
    if (     !items->asked || items->event_pending
          || compression != items->compression)
-      save_items_frontend_event(
+      save_items_frontend_event(0,
             RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED, compression);
 }
 
@@ -9903,7 +9903,7 @@ void event_recover_save_files(bool sync)
       struct save_file *f = save_file_get(i);
       /* Before the first frame nothing has run */
       if (     f && (f->rec_flags & SAVE_FILE_REC_RAN)
-            && !save_items_legacy_retired(task_save_files->elems[i].attr.i)
+            && !save_items_legacy_retired(0, task_save_files->elems[i].attr.i)
             && content_get_memory(&mem_info, &ram, i))
          save_file_recover_slot(f, task_save_files->elems[i].data,
                mem_info.data, mem_info.size, sync);
@@ -9945,7 +9945,7 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
 {
    unsigned i;
    const save_items_set_t *set = save_items_state_get_ptr()->current;
-   save_items_unloading();
+   save_items_unloading(0);
    if (     !task_save_files || !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)
       return;
@@ -10528,7 +10528,7 @@ bool event_save_find_files(struct save_find_input *in)
       /* The names are console 0's, and a core item's file is never the
        * frontend's to write */
       if (     RUNLOOP_MEMORY_CONSOLE(type)
-            || save_items_legacy_retired(type)
+            || save_items_legacy_retired(0, type)
             || save_items_core_written_live(task_save_files->elems[i].data))
          continue;
       mem.id   = type;
@@ -10619,7 +10619,7 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
       if (path_is_valid(path))
          save_file_owe(f, SAVE_BACKUP_NOT_LOADED);
    }
-   else if (save_items_legacy_retired(task_save_files->elems[i].attr.i))
+   else if (save_items_legacy_retired(0, task_save_files->elems[i].attr.i))
       return false;
    else if (   !save_file_of_item(f)
             || content_get_memory(&mem_info, &ram, i))

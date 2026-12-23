@@ -23,11 +23,28 @@
 #include <lists/string_list.h>
 #include <retro_common_api.h>
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "subsystem_paths.h"
 
 RETRO_BEGIN_DECLS
 
 #define SAVE_ITEMS_INTERFACE_VERSION 1
+
+/* Consoles with a registry of their own: core_instance.h's condition for
+ * a session's consoles, tested here so that every file agrees on it. */
+#ifndef SAVE_ITEMS_MAX_CONSOLES
+#if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
+#define SAVE_ITEMS_MAX_CONSOLES 4
+#else
+#define SAVE_ITEMS_MAX_CONSOLES 1
+#endif
+#endif
+#if SAVE_ITEMS_MAX_CONSOLES != 1 && SAVE_ITEMS_MAX_CONSOLES != 4
+#error "save_items.c has callbacks for 1 console or 4"
+#endif
 
 /* No such item: save_item_t::prev and ::next. */
 #define SAVE_ITEMS_NONE 0xffffffffu
@@ -99,6 +116,8 @@ typedef struct save_items_set
    struct retro_save_entry_interface entries;
    save_item_t *items;
    unsigned num_items;
+   /* The session console that registered it; 0 outside a session. */
+   unsigned console;
    /* The .srm and .rtc names, two PATH_MAX_LENGTH halves, while an item
     * has legacy_unreported bits; NULL otherwise. */
    char *legacy_names;
@@ -215,86 +234,96 @@ struct save_items_paths
 #define SAVE_ITEMS_SESSION_DIR \
    PATH_DEFAULT_SLASH() "outside" PATH_DEFAULT_SLASH()
 
+/* @console, in every call that takes one: a session's console, 0
+ * outside a session. NULL from SAVE_ITEMS_MAX_CONSOLES up; no other
+ * call takes one that high. */
+save_items_state_t *save_items_state_get(unsigned console);
+
+/* Console 0's. */
 save_items_state_t *save_items_state_get_ptr(void);
 
 /* RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE for one instance
  * (enum retro_save_instance); @compression, the user's
  * (enum retro_save_compression). */
-bool save_items_get_frontend_interface(
+bool save_items_get_frontend_interface(unsigned console,
       struct retro_save_frontend_interface *fi, unsigned instance,
       unsigned compression);
 
 /* RETRO_ENVIRONMENT_SET_SAVE_INTERFACE. The old set becomes
  * save_items_state::previous either way. On failure nothing is
  * current, and save_items_state::dropped tells whether a set ended. */
-bool save_items_register(const struct retro_save_interface *iface,
+bool save_items_register(unsigned console,
+      const struct retro_save_interface *iface,
       const struct save_items_paths *paths);
 
 /* At its first fill, item @i of the current set is checked again
  * with the legacy memories the core reports now (@live, by memory
  * type), and left out as at the call. True when it was. */
-bool save_items_check_reported(unsigned i, const bool *live);
+bool save_items_check_reported(unsigned console, unsigned i,
+      const bool *live);
 
-void save_items_drop_previous(void);
+void save_items_drop_previous(unsigned console);
 
 /* Whether a registered item names this memory in legacy_memory. */
-bool save_items_legacy_retired(unsigned memory_type);
+bool save_items_legacy_retired(unsigned console, unsigned memory_type);
 
 /* Legacy memory @memory_type, which the frontend writes at @path,
  * reported a size for the first time since the content loaded. A kept
  * item of the current set at that file, or a core folder holding it,
  * keeps the file, and the memory is retired. Returns that item's index;
  * SAVE_ITEMS_NONE when none, or when the memory was retired already. */
-unsigned save_items_check_memory(unsigned memory_type, const char *path);
+unsigned save_items_check_memory(unsigned console, unsigned memory_type,
+      const char *path);
 
 /* A left-out item's last image reached its file: the memory it retired
  * goes back to the frontend's own saving. */
-void save_items_unretire(unsigned memory_type);
+void save_items_unretire(unsigned console, unsigned memory_type);
 
 /* Whether the frontend loads and writes this item's file. */
 bool save_items_frontend_owned(const save_item_t *it);
 
 /* Whether the core negotiated RETRO_SAVE_FEATURE_LEGACY_LOAD and
  * registered legacy_load(). */
-bool save_items_can_legacy_load(void);
+bool save_items_can_legacy_load(unsigned console);
 
 /* True once per content load, after a registration was refused: the
  * caller tells the user. */
-bool save_items_take_refusal(void);
+bool save_items_take_refusal(unsigned console);
 
 /* Logs, once per content load, a SET_SAVE_INTERFACE before
  * GET_SAVE_FRONTEND_INTERFACE or from @other_thread. */
-void save_items_check_caller(const char *core, bool other_thread);
+void save_items_check_caller(unsigned console, const char *core,
+      bool other_thread);
 
 /* "<core>: save item <i> "<id>" ("<label>")", for a line about item
  * @i of @set. */
 void save_items_who(char *s, size_t len, const save_items_set_t *set,
       unsigned i);
 
-/* The refusals the primary would meet for @iface, logged as for it;
- * nothing is kept. True when it would be accepted. Run-ahead's second
- * instance gets this answer. */
+/* The refusals console 0's primary would meet for @iface, logged as for
+ * it; nothing is kept. True when it would be accepted. Run-ahead's
+ * second instance gets this answer. */
 bool save_items_check(const struct retro_save_interface *iface,
       const char *core);
 
 /* The label, else the id, of a left-out item of the current set that
  * the frontend would write, not told of since the content loaded, once
  * each; NULL when none. */
-const char *save_items_take_left_out(void);
+const char *save_items_take_left_out(unsigned console);
 
 /* False, logged, inside a call save_items_state::callback names: a
  * registration there frees the set its caller reads. */
-bool save_items_can_register(void);
+bool save_items_can_register(unsigned console);
 
 /* retro_unload_game() begins: no SET changes anything until
  * save_items_loading(). */
-void save_items_unloading(void);
+void save_items_unloading(unsigned console);
 
 /* A core is set up for content: its SET registers again. */
-void save_items_loading(void);
+void save_items_loading(unsigned console);
 
 /* Ends the set; no SET changes anything until save_items_loading(). */
-void save_items_clear(void);
+void save_items_clear(unsigned console);
 
 /* Bytes item @i of @set holds now: its segments and kept tail, or
  * blob_size() when within max_size. 0 when there is nothing to copy. A
@@ -315,10 +344,11 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i);
  * primary instance's core; on the main thread between retro_run()
  * calls. Raised inside a call save_items_state::callback names, it
  * waits for save_items_ran(). */
-void save_items_frontend_event(unsigned event, uint64_t value);
+void save_items_frontend_event(unsigned console, unsigned event,
+      uint64_t value);
 
 /* After retro_run(): reports an event that waited. */
-void save_items_ran(void);
+void save_items_ran(unsigned console);
 
 /* Copies item @i into @buf, which holds save_items_size() bytes: the
  * segments in order, then the tail, or blob_save(). */
@@ -341,21 +371,24 @@ bool save_items_copy_in(const save_items_set_t *set, unsigned i,
 
 /* Keeps what @len bytes read for current buffer item @i hold past its
  * segments as its tail. */
-void save_items_keep_tail(unsigned i, const void *buf, size_t len);
+void save_items_keep_tail(unsigned console, unsigned i, const void *buf,
+      size_t len);
 
-void save_items_drop_tail(unsigned i);
+void save_items_drop_tail(unsigned console, unsigned i);
 
 /* Drops @len bytes of current item @i's tail from offset @at. */
-void save_items_cut_tail(unsigned i, size_t at, size_t len);
+void save_items_cut_tail(unsigned console, unsigned i, size_t at,
+      size_t len);
 
 /* Moves the front of current item @i's tail into the segment bytes
  * from offset @from on, which a re-registration added. Returns the
  * bytes moved. */
-size_t save_items_grow_from_tail(unsigned i, size_t from);
+size_t save_items_grow_from_tail(unsigned console, unsigned i, size_t from);
 
 /* Whether @path is the file of a registered item: a frontend-owned
  * file, a core file, or a core folder or a file in it that its
- * patterns select. Any thread: the registry as of its last change. */
+ * patterns select. Any thread: console 0's registry as of its last
+ * change. */
 bool save_items_path_is_live(const char *path);
 
 /* As save_items_path_is_live(), for the files the core writes itself:
@@ -374,8 +407,8 @@ bool save_items_path_or_pending_is_live(const char *path);
  * counts. */
 void save_items_pending(const char *const *paths, unsigned num);
 
-/* As save_items_core_path_is_live(), from the registry as it is. Main
- * thread. */
+/* As save_items_core_path_is_live(), from console 0's registry as it
+ * is. Main thread. */
 bool save_items_core_written_live(const char *path);
 
 /* As save_items_core_written_live(), with names that differ by case

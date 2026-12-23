@@ -18,7 +18,10 @@ include save_io_sources.mk
 IO_TARGET := save_items_io_test
 IO_NT_TARGET := save_items_io_test_nothreads
 IO_SOURCES := save_items_io_test.c $(SAVE_IO_SOURCES)
+# Registries in a build: 4 where a session can run, else 1.
+CONSOLES ?= 4
 CFLAGS += -std=gnu89 -Wall -g -O1 \
+          -DSAVE_ITEMS_MAX_CONSOLES=$(CONSOLES) \
           -I$(ROOT) -I$(ROOT)/libretro-common/include
 # The header alone, held to the C89 the C89_BUILD lane uses.
 C89_CFLAGS := -std=c89 -pedantic -Werror=pedantic -Wall -Wextra -Werror \

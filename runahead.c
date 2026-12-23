@@ -1544,7 +1544,7 @@ static bool runloop_environment_secondary_core_hook(
    if (     (cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL)
          == (RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE
             & ~RETRO_ENVIRONMENT_EXPERIMENTAL))
-      return save_items_get_frontend_interface(
+      return save_items_get_frontend_interface(0,
             (struct retro_save_frontend_interface*)data,
             RETRO_SAVE_INSTANCE_SECONDARY,
 #if defined(HAVE_COMPRESSION)

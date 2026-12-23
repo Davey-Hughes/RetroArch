@@ -36,8 +36,9 @@
 #include "save_items.h"
 #include "verbosity.h"
 
-/* Main-thread data: every call arrives on the core's thread. */
-static save_items_state_t save_items_st;
+/* By session console. Main-thread data: every call arrives on the
+ * core's thread. */
+static save_items_state_t save_items_st[SAVE_ITEMS_MAX_CONSOLES];
 
 /* What save_items_path_is_live() and the like read, on any thread: a
  * copy of the registered items' paths, storage and patterns, of the
@@ -84,6 +85,8 @@ static const char *const save_items_field_names[] = {
 /* One registration's findings. */
 typedef struct save_items_check
 {
+   /* The registry of the console whose set is checked. */
+   save_items_state_t *st;
    const char *core;
    struct retro_save_issue *issues;
    unsigned num_issues;
@@ -100,9 +103,14 @@ typedef struct save_items_check
    bool left;
 } save_items_check_t;
 
+save_items_state_t *save_items_state_get(unsigned console)
+{
+   return console < SAVE_ITEMS_MAX_CONSOLES ? &save_items_st[console] : NULL;
+}
+
 save_items_state_t *save_items_state_get_ptr(void)
 {
-   return &save_items_st;
+   return &save_items_st[0];
 }
 
 static char *save_items_strdup(const char *s, bool *ok)
@@ -253,18 +261,19 @@ static char *save_items_view_dup(const char *s, bool *ok)
    return copy;
 }
 
-/* The registry as it is now; NULL without the memory. The set a
- * registration replaced counts until it is dropped: its leaving items
+/* Console 0's registry as it is now; NULL without the memory. The set
+ * a registration replaced counts until it is dropped: its leaving items
  * are pending only once event_save_items_registered() has run. */
 static save_items_view_t *save_items_view_new(void)
 {
    unsigned i;
-   bool ok                     = true;
-   const save_items_set_t *set = save_items_st.current;
-   const save_items_set_t *old = save_items_st.previous;
-   unsigned num_set            = set ? set->num_items : 0;
-   unsigned num                = num_set + (old ? old->num_items : 0);
-   save_items_view_t *v        = (save_items_view_t*)calloc(1, sizeof(*v));
+   bool ok                      = true;
+   const save_items_state_t *st = &save_items_st[0];
+   const save_items_set_t *set  = st->current;
+   const save_items_set_t *old  = st->previous;
+   unsigned num_set             = set ? set->num_items : 0;
+   unsigned num                 = num_set + (old ? old->num_items : 0);
+   save_items_view_t *v         = (save_items_view_t*)calloc(1, sizeof(*v));
    if (!v || save_items_pending_unknown)
    {
       free(v);
@@ -289,16 +298,11 @@ static save_items_view_t *save_items_view_new(void)
       }
    }
    v->pending           = save_items_strv_dup(save_items_pending_files, &ok);
-   v->dirs.savefile_dir = save_items_view_dup(
-         save_items_st.dirs.savefile_dir, &ok);
-   v->dirs.state_dir    = save_items_view_dup(
-         save_items_st.dirs.state_dir, &ok);
-   v->dirs.content_dir  = save_items_view_dup(
-         save_items_st.dirs.content_dir, &ok);
-   v->dirs.system_dir   = save_items_view_dup(
-         save_items_st.dirs.system_dir, &ok);
-   v->dirs.save_dir     = save_items_view_dup(
-         save_items_st.dirs.save_dir, &ok);
+   v->dirs.savefile_dir = save_items_view_dup(st->dirs.savefile_dir, &ok);
+   v->dirs.state_dir    = save_items_view_dup(st->dirs.state_dir, &ok);
+   v->dirs.content_dir  = save_items_view_dup(st->dirs.content_dir, &ok);
+   v->dirs.system_dir   = save_items_view_dup(st->dirs.system_dir, &ok);
+   v->dirs.save_dir     = save_items_view_dup(st->dirs.save_dir, &ok);
    if (ok)
       return v;
    save_items_view_free(v);
@@ -396,15 +400,15 @@ static void save_items_strs_free(char ***list, unsigned *num)
    *num  = 0;
 }
 
-static void save_items_issues_free(void)
+static void save_items_issues_free(save_items_state_t *st)
 {
    unsigned i;
-   for (i = 0; i < save_items_st.num_issues; i++)
-      free((char*)save_items_st.issues[i].text);
-   free(save_items_st.issues);
-   save_items_st.issues      = NULL;
-   save_items_st.num_issues  = 0;
-   save_items_st.issues_room = 0;
+   for (i = 0; i < st->num_issues; i++)
+      free((char*)st->issues[i].text);
+   free(st->issues);
+   st->issues      = NULL;
+   st->num_issues  = 0;
+   st->issues_room = 0;
 }
 
 /* The frontend, not the core, writes an item of @storage; an unknown
@@ -488,8 +492,7 @@ static void save_items_find(save_items_check_t *c, unsigned i,
          c->room--;
       }
    }
-   if (save_items_seen(&save_items_st.logged, &save_items_st.num_logged,
-         line))
+   if (save_items_seen(&c->st->logged, &c->st->num_logged, line))
       return;
    if (c->lines >= SAVE_ITEMS_MAX_LINES)
    {
@@ -552,6 +555,7 @@ static void save_items_issues_sort(save_items_check_t *c)
 /* The findings become the list get_issues returns. */
 static void save_items_check_end(save_items_check_t *c)
 {
+   save_items_state_t *st = c->st;
    if (c->more && c->more_err)
       RARCH_ERR("[SRAM] %s: and %u more save item findings.\n",
             string_is_empty(c->core) ? "Core" : c->core, c->more);
@@ -559,15 +563,16 @@ static void save_items_check_end(save_items_check_t *c)
       RARCH_WARN("[SRAM] %s: and %u more save item findings.\n",
             string_is_empty(c->core) ? "Core" : c->core, c->more);
    save_items_issues_sort(c);
-   save_items_issues_free();
-   save_items_st.issues     = c->issues;
-   save_items_st.num_issues = c->num_issues;
-   c->issues                = NULL;
+   save_items_issues_free(st);
+   st->issues     = c->issues;
+   st->num_issues = c->num_issues;
+   c->issues      = NULL;
 }
 
 /* Room after the findings for those the first fill may add, one per
  * item it may leave out, so the list never moves after the call. */
-static void save_items_issues_reserve(const save_items_set_t *set)
+static void save_items_issues_reserve(save_items_state_t *st,
+      const save_items_set_t *set)
 {
    unsigned i;
    unsigned room = 0;
@@ -576,11 +581,11 @@ static void save_items_issues_reserve(const save_items_set_t *set)
       if (!set->items[i].left_out && set->items[i].legacy_unreported)
          room++;
    if (     room
-         && (grown = (struct retro_save_issue*)realloc(save_items_st.issues,
-            (save_items_st.num_issues + room) * sizeof(*grown))))
+         && (grown = (struct retro_save_issue*)realloc(st->issues,
+            (st->num_issues + room) * sizeof(*grown))))
    {
-      save_items_st.issues      = grown;
-      save_items_st.issues_room = room;
+      st->issues      = grown;
+      st->issues_room = room;
    }
 }
 
@@ -1006,7 +1011,7 @@ static void save_items_check_item(save_items_check_t *c,
    }
    /* Its file would be named as this content's own */
    else if (   src->scope == RETRO_SAVE_SCOPE_OTHER_CONTENT
-            && !(save_items_st.features & RETRO_SAVE_FEATURE_FOREIGN))
+            && !(c->st->features & RETRO_SAVE_FEATURE_FOREIGN))
       save_items_find(c, i, src, RETRO_SAVE_FIELD_SCOPE,
             RETRO_SAVE_VERDICT_LEFT_OUT, "RETRO_SAVE_FEATURE_FOREIGN",
             "%u: OTHER_CONTENT needs RETRO_SAVE_FEATURE_FOREIGN negotiated",
@@ -1573,34 +1578,36 @@ static const char *save_items_kept_folder(const save_items_dirs_t *dirs,
    return NULL;
 }
 
-/* Folder item @f holds @path: it is inside, and selected. */
-static bool save_items_holds(const save_item_t *f, const char *path,
-      char *buf)
+/* Folder item @f holds @path: it is inside, and selected. @dirs are
+ * @f's console's. */
+static bool save_items_holds(const save_items_dirs_t *dirs,
+      const save_item_t *f, const char *path, char *buf)
 {
-   return   f->path && !save_items_kept_folder(&save_items_st.dirs, path)
+   return   f->path && !save_items_kept_folder(dirs, path)
          && save_items_inside(path, f->path)
          && save_items_selects(f, path + strlen(f->path) + 1, buf);
 }
 
 /* Whether @path is item @f's file, or its folder holds it. */
-static bool save_items_has_file(const save_item_t *f, const char *path,
-      char *buf)
+static bool save_items_has_file(const save_items_dirs_t *dirs,
+      const save_item_t *f, const char *path, char *buf)
 {
    if (f->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER)
-      return save_items_holds(f, path, buf);
+      return save_items_holds(dirs, f, path, buf);
    return save_items_path_equal(f->path, path);
 }
 
 /* Whether item @f has @name, of @len characters, with one of @ends
  * added, as save_items_has_file() says: then @name names that file.
  * @buf as for save_items_match(). */
-static bool save_items_holds_ends(const save_item_t *f, char *name,
-      size_t len, const char *const *ends, char *buf)
+static bool save_items_holds_ends(const save_items_dirs_t *dirs,
+      const save_item_t *f, char *name, size_t len,
+      const char *const *ends, char *buf)
 {
    for (; *ends; ends++)
       if (     strlcpy(name + len, *ends, PATH_MAX_LENGTH - len)
                < PATH_MAX_LENGTH - len
-            && save_items_has_file(f, name, buf))
+            && save_items_has_file(dirs, f, name, buf))
          return true;
    return false;
 }
@@ -1630,7 +1637,7 @@ static void save_items_check_files(save_items_check_t *c,
    char *buf  = (char*)malloc(3 * PATH_MAX_LENGTH);
    char *temp = buf ? buf + 2 * PATH_MAX_LENGTH : NULL;
    const char *session = paths->session
-      ? save_items_st.dirs.savefile_dir : NULL;
+      ? c->st->dirs.savefile_dir : NULL;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *a = &set->items[i];
@@ -1699,7 +1706,7 @@ static void save_items_check_files(save_items_check_t *c,
          }
          if (     fa
                && b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-               && save_items_holds(b, a->path, buf))
+               && save_items_holds(&c->st->dirs, b, a->path, buf))
          {
             save_items_leave_file(c, set, i, j, RETRO_SAVE_FIELD_PATH,
                   a->path, b->item.include || b->item.exclude
@@ -1708,7 +1715,7 @@ static void save_items_check_files(save_items_check_t *c,
             continue;
          }
          if (     fa && temp
-               && save_items_holds_ends(b, temp,
+               && save_items_holds_ends(&c->st->dirs, b, temp,
                   strlcpy(temp, a->path, PATH_MAX_LENGTH),
                   temps, buf))
          {
@@ -1758,11 +1765,12 @@ static bool save_items_memory_retired(const save_items_set_t *set,
       unsigned mem)
 {
    unsigned k;
+   const save_items_state_t *st = &save_items_st[set->console];
    for (k = 0; k < set->num_items; k++)
       if (!set->items[k].left_out && set->items[k].item.legacy_memory == mem)
          return true;
-   for (k = 0; k < save_items_st.num_retired; k++)
-      if (save_items_st.retired[k] == mem)
+   for (k = 0; k < st->num_retired; k++)
+      if (st->retired[k] == mem)
          return true;
    return false;
 }
@@ -1898,21 +1906,21 @@ static void save_items_check_legacy(save_items_check_t *c,
 
 /* Whether folder item @f holds legacy file @name or its write temp:
  * then @buf, of three PATH_MAX_LENGTH parts, names it. */
-static bool save_items_holds_legacy(const save_item_t *f, const char *name,
-      char *buf)
+static bool save_items_holds_legacy(const save_items_dirs_t *dirs,
+      const save_item_t *f, const char *name, char *buf)
 {
    static const char *const ends[] = { "", ".tmp", NULL };
-   return save_items_holds_ends(f, buf, strlcpy(buf, name, PATH_MAX_LENGTH),
-         ends, buf + PATH_MAX_LENGTH);
+   return save_items_holds_ends(dirs, f, buf,
+         strlcpy(buf, name, PATH_MAX_LENGTH), ends, buf + PATH_MAX_LENGTH);
 }
 
 /* Whether item @f has @base plus a slot and one of @ends, as
  * save_items_has_file() says: each of @forms, then the numbers @from
  * to 999, where the slot hotkeys wrap. Then @buf, of three
  * PATH_MAX_LENGTH parts, names it. */
-static bool save_items_holds_slot(const save_item_t *f, const char *base,
-      const char *const *forms, unsigned from, const char *const *ends,
-      char *buf)
+static bool save_items_holds_slot(const save_items_dirs_t *dirs,
+      const save_item_t *f, const char *base, const char *const *forms,
+      unsigned from, const char *const *ends, char *buf)
 {
    unsigned k;
    size_t len;
@@ -1925,13 +1933,14 @@ static bool save_items_holds_slot(const save_item_t *f, const char *base,
             : save_items_path_starts(f->path, buf)))
       return false;
    for (; *forms; forms++)
-      if (save_items_holds_ends(f, buf,
+      if (save_items_holds_ends(dirs, f, buf,
             len + strlcpy(buf + len, *forms, PATH_MAX_LENGTH - len), ends,
             buf + PATH_MAX_LENGTH))
          return true;
    for (k = from; k <= 999; k++)
-      if (save_items_holds_ends(f, buf, len + (size_t)snprintf(buf + len,
-            PATH_MAX_LENGTH - len, "%u", k), ends, buf + PATH_MAX_LENGTH))
+      if (save_items_holds_ends(dirs, f, buf,
+            len + (size_t)snprintf(buf + len, PATH_MAX_LENGTH - len, "%u",
+               k), ends, buf + PATH_MAX_LENGTH))
          return true;
    return false;
 }
@@ -1939,8 +1948,8 @@ static bool save_items_holds_slot(const save_item_t *f, const char *base,
 /* Whether item @f is, or its folder holds, a file the frontend writes
  * or reads for this content beside its .srm and .rtc: then @buf, as
  * for save_items_holds_slot(), names it, and the result says what for. */
-static const char *save_items_holds_own(const save_item_t *f,
-      const struct save_items_paths *paths, char *buf)
+static const char *save_items_holds_own(const save_items_dirs_t *dirs,
+      const save_item_t *f, const struct save_items_paths *paths, char *buf)
 {
    static const char *const state_forms[] = { "", ".auto", NULL };
    static const char *const state_ends[]  = { "", FILE_PATH_PNG_EXTENSION,
@@ -1951,18 +1960,19 @@ static const char *save_items_holds_own(const save_item_t *f,
    static const char *const disk_ends[]   = { "", ".tmp", NULL };
    if (!string_is_empty(paths->savestate))
    {
-      if (save_items_holds_slot(f, paths->savestate, state_forms, 1,
+      if (save_items_holds_slot(dirs, f, paths->savestate, state_forms, 1,
             state_ends, buf))
          return "writes for savestates";
-      if (save_items_holds_slot(f, paths->savestate, none, 0, entry_ends,
-            buf))
+      if (save_items_holds_slot(dirs, f, paths->savestate, none, 0,
+            entry_ends, buf))
          return "loads as an entry state";
    }
    if (     !string_is_empty(paths->replay)
-         && save_items_holds_slot(f, paths->replay, bare, 0, bare, buf))
+         && save_items_holds_slot(dirs, f, paths->replay, bare, 0, bare,
+            buf))
       return "writes for replays";
    if (     !string_is_empty(paths->disk_index)
-         && save_items_holds_slot(f, paths->disk_index, bare, 1000,
+         && save_items_holds_slot(dirs, f, paths->disk_index, bare, 1000,
             disk_ends, buf))
       return "writes for the disk index";
    return NULL;
@@ -1992,7 +2002,7 @@ static void save_items_check_frontend_files(save_items_check_t *c,
       {
          unsigned mem = t ? RETRO_MEMORY_RTC : RETRO_MEMORY_SAVE_RAM;
          if (     save_items_memory_retired(set, mem)
-               || !save_items_holds_legacy(it,
+               || !save_items_holds_legacy(&c->st->dirs, it,
                   names + t * PATH_MAX_LENGTH, buf))
             continue;
          if (!paths->legacy_live[mem])
@@ -2003,7 +2013,8 @@ static void save_items_check_frontend_files(save_items_check_t *c,
             break;
          }
       }
-      if (it->left_out || !(what = save_items_holds_own(it, paths, buf)))
+      if (     it->left_out
+            || !(what = save_items_holds_own(&c->st->dirs, it, paths, buf)))
          continue;
       if (folder)
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -2047,7 +2058,7 @@ static void save_items_check_given_back(save_items_check_t *c,
             if (save_items_memory_retired(set, mem))
                continue;
             if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-                  && save_items_holds_legacy(it, name, buf))
+                  && save_items_holds_legacy(&c->st->dirs, it, name, buf))
                name = buf;
             else if (!save_items_path_equal(it->path, name))
                continue;
@@ -2098,8 +2109,7 @@ static void save_items_check_unnamed(save_items_check_t *c,
             "file: its directory or content is not known. It is not "
             "saved.", string_is_empty(c->core) ? "Core" : c->core, i,
             save_items_id(&it->item));
-      if (!save_items_seen(&save_items_st.logged,
-            &save_items_st.num_logged, buf))
+      if (!save_items_seen(&c->st->logged, &c->st->num_logged, buf))
          RARCH_WARN("[SRAM] %s\n", buf);
    }
    free(buf);
@@ -2271,10 +2281,10 @@ static void save_items_enter_session(save_items_check_t *c,
    free(buf);
 }
 
-static size_t RETRO_CALLCONV save_items_get_path(unsigned item,
+static size_t save_items_get_path_inst(unsigned console, unsigned item,
       char *buf, size_t len)
 {
-   const save_items_set_t *set = save_items_st.current;
+   const save_items_set_t *set = save_items_st[console].current;
    const char *path;
    if (!set || item >= set->num_items || !(path = set->items[item].path))
       return 0;
@@ -2283,18 +2293,20 @@ static size_t RETRO_CALLCONV save_items_get_path(unsigned item,
    return strlcpy(buf, path, len);
 }
 
-static void RETRO_CALLCONV save_items_notify(unsigned event, unsigned item)
+static void save_items_notify_inst(unsigned console, unsigned event,
+      unsigned item)
 {
+   (void)console;
    (void)event;
    (void)item;
 }
 
-static unsigned RETRO_CALLCONV save_items_get_issues(
+static unsigned save_items_get_issues_inst(unsigned console,
       const struct retro_save_issue **issues)
 {
    if (issues)
-      *issues = save_items_st.issues;
-   return save_items_st.num_issues;
+      *issues = save_items_st[console].issues;
+   return save_items_st[console].num_issues;
 }
 
 /* The secondary instance's findings are not listed. */
@@ -2306,10 +2318,44 @@ static unsigned RETRO_CALLCONV save_items_get_no_issues(
    return 0;
 }
 
-bool save_items_get_frontend_interface(
+/* The callbacks carry no context, so each console has its own. */
+#define SAVE_ITEMS_CONSOLE_CALLBACKS(k) \
+static size_t RETRO_CALLCONV save_items_get_path_console##k(unsigned item, \
+      char *buf, size_t len) \
+{ \
+   return save_items_get_path_inst(k, item, buf, len); \
+} \
+static void RETRO_CALLCONV save_items_notify_console##k(unsigned event, \
+      unsigned item) \
+{ \
+   save_items_notify_inst(k, event, item); \
+} \
+static unsigned RETRO_CALLCONV save_items_get_issues_console##k( \
+      const struct retro_save_issue **issues) \
+{ \
+   return save_items_get_issues_inst(k, issues); \
+}
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+#define SAVE_ITEMS_FOR_CONSOLES(m) m(0) m(1) m(2) m(3)
+#define SAVE_ITEMS_CONSOLE_FNS(fn) \
+   { fn##_console0, fn##_console1, fn##_console2, fn##_console3 }
+#else
+#define SAVE_ITEMS_FOR_CONSOLES(m) m(0)
+#define SAVE_ITEMS_CONSOLE_FNS(fn) { fn##_console0 }
+#endif
+SAVE_ITEMS_FOR_CONSOLES(SAVE_ITEMS_CONSOLE_CALLBACKS)
+
+bool save_items_get_frontend_interface(unsigned console,
       struct retro_save_frontend_interface *fi, unsigned instance,
       unsigned compression)
 {
+   static const retro_save_get_path_t get_path[SAVE_ITEMS_MAX_CONSOLES] =
+      SAVE_ITEMS_CONSOLE_FNS(save_items_get_path);
+   static const retro_save_notify_t notify[SAVE_ITEMS_MAX_CONSOLES] =
+      SAVE_ITEMS_CONSOLE_FNS(save_items_notify);
+   static const retro_save_get_issues_t get_issues[SAVE_ITEMS_MAX_CONSOLES] =
+      SAVE_ITEMS_CONSOLE_FNS(save_items_get_issues);
+   save_items_state_t *st = &save_items_st[console];
    if (!fi)
       return true;
    if (!fi->interface_version)
@@ -2322,14 +2368,14 @@ bool save_items_get_frontend_interface(
    fi->features         &= SAVE_ITEMS_FEATURES;
    if (instance == RETRO_SAVE_INSTANCE_PRIMARY)
    {
-      save_items_st.features    = fi->features;
-      save_items_st.compression = compression;
-      save_items_st.asked       = true;
+      st->features    = fi->features;
+      st->compression = compression;
+      st->asked       = true;
    }
-   fi->get_path          = save_items_get_path;
-   fi->notify            = save_items_notify;
+   fi->get_path          = get_path[console];
+   fi->notify            = notify[console];
    fi->get_issues        = instance == RETRO_SAVE_INSTANCE_PRIMARY
-      ? save_items_get_issues : save_items_get_no_issues;
+      ? get_issues[console] : save_items_get_no_issues;
    fi->compression       = compression;
    return true;
 }
@@ -2540,40 +2586,40 @@ static void save_items_find_format_changes(save_items_check_t *c,
    }
 }
 
-static void save_items_retire(unsigned memory_type)
+static void save_items_retire(save_items_state_t *st, unsigned memory_type)
 {
    unsigned i;
    unsigned *list;
    if (memory_type == RETRO_SAVE_NO_LEGACY_MEMORY)
       return;
-   for (i = 0; i < save_items_st.num_retired; i++)
-      if (save_items_st.retired[i] == memory_type)
+   for (i = 0; i < st->num_retired; i++)
+      if (st->retired[i] == memory_type)
          return;
-   if (!(list = (unsigned*)realloc(save_items_st.retired,
-               (save_items_st.num_retired + 1) * sizeof(*list))))
+   if (!(list = (unsigned*)realloc(st->retired,
+               (st->num_retired + 1) * sizeof(*list))))
    {
       RARCH_ERR("[SRAM] No memory to keep a save memory retired.\n");
       return;
    }
-   list[save_items_st.num_retired++] = memory_type;
-   save_items_st.retired             = list;
+   list[st->num_retired++] = memory_type;
+   st->retired             = list;
 }
 
 /* A refusal ends the current set as a replacement would: it becomes
  * previous, read during this call only, and every legacy memory goes
  * back to the frontend's own saving. Frees @set. */
-static bool save_items_refuse(save_items_set_t *set)
+static bool save_items_refuse(save_items_state_t *st, save_items_set_t *set)
 {
-   save_items_set_t *cur = save_items_st.current;
+   save_items_set_t *cur = st->current;
    save_items_set_free(set);
-   free(save_items_st.retired);
-   save_items_st.retired     = NULL;
-   save_items_st.num_retired = 0;
-   save_items_set_free(save_items_st.previous);
-   save_items_st.previous = cur;
-   save_items_st.current  = NULL;
-   save_items_st.refused  = true;
-   save_items_st.dropped  = cur != NULL;
+   free(st->retired);
+   st->retired     = NULL;
+   st->num_retired = 0;
+   save_items_set_free(st->previous);
+   st->previous = cur;
+   st->current  = NULL;
+   st->refused  = true;
+   st->dropped  = cur != NULL;
    save_items_publish();
    return false;
 }
@@ -2635,7 +2681,8 @@ static void save_items_summary(const char *core, const save_items_set_t *set,
       const save_items_set_t *cur)
 {
    unsigned i;
-   bool unload_writes = false;
+   save_items_state_t *st = &save_items_st[set->console];
+   bool unload_writes     = false;
    if (string_is_empty(core))
       core = "Core";
    for (i = 0; i < set->num_items; i++)
@@ -2696,8 +2743,7 @@ static void save_items_summary(const char *core, const save_items_set_t *set,
             "read after retro_unload_game returns, so a core keeps them "
             "until retro_deinit. See libretro.h, SET_SAVE_INTERFACE, "
             "\"Ordering at unload\".", core);
-      if (!save_items_seen(&save_items_st.logged,
-            &save_items_st.num_logged, line))
+      if (!save_items_seen(&st->logged, &st->num_logged, line))
          RARCH_LOG("[SRAM] %s\n", line);
    }
 }
@@ -2731,19 +2777,16 @@ static void save_items_keep_dir(char **s, const char *dir, const char *in,
 /* Keeps the directories save_items_kept_folder() tests, as
  * save_backups.c takes its roots: the save root is the content's
  * directory when it is empty. */
-static void save_items_set_dirs(const struct save_items_paths *paths)
+static void save_items_set_dirs(save_items_dirs_t *dirs,
+      const struct save_items_paths *paths)
 {
    char *buf = (char*)malloc(PATH_MAX_LENGTH);
-   save_items_keep_dir(&save_items_st.dirs.save_dir, paths->save_root,
-         paths->content, buf);
-   save_items_keep_dir(&save_items_st.dirs.savefile_dir,
-         paths->savefile_dir, NULL, buf);
-   save_items_keep_dir(&save_items_st.dirs.state_dir, paths->state_root,
-         NULL, buf);
-   save_items_keep_dir(&save_items_st.dirs.content_dir, NULL,
-         paths->content, buf);
-   save_items_keep_dir(&save_items_st.dirs.system_dir, paths->system_dir,
-         NULL, buf);
+   save_items_keep_dir(&dirs->save_dir, paths->save_root, paths->content,
+         buf);
+   save_items_keep_dir(&dirs->savefile_dir, paths->savefile_dir, NULL, buf);
+   save_items_keep_dir(&dirs->state_dir, paths->state_root, NULL, buf);
+   save_items_keep_dir(&dirs->content_dir, NULL, paths->content, buf);
+   save_items_keep_dir(&dirs->system_dir, paths->system_dir, NULL, buf);
    free(buf);
 }
 
@@ -2755,18 +2798,18 @@ static void save_items_check_kept(save_items_check_t *c,
       save_items_set_t *set)
 {
    unsigned i;
-   char *buf       = (char*)malloc(PATH_MAX_LENGTH);
-   const char *dir = save_items_st.dirs.savefile_dir;
+   char *buf                     = (char*)malloc(PATH_MAX_LENGTH);
+   const save_items_dirs_t *dirs = &c->st->dirs;
    for (i = 0; i < set->num_items; i++)
    {
       save_item_t *it      = &set->items[i];
       const char *reserved = NULL;
       if (it->left_out || !it->path)
          continue;
-      if (!(reserved = save_items_reserved_in(&save_items_st.dirs,
-               it->path, save_items_st.dirs.save_dir)))
-         reserved = save_items_reserved_in(&save_items_st.dirs, it->path,
-               dir);
+      if (!(reserved = save_items_reserved_in(dirs, it->path,
+               dirs->save_dir)))
+         reserved = save_items_reserved_in(dirs, it->path,
+               dirs->savefile_dir);
       if (reserved)
       {
          save_items_find(c, i, &it->item, RETRO_SAVE_FIELD_PATH,
@@ -2778,9 +2821,8 @@ static void save_items_check_kept(save_items_check_t *c,
       }
       else if (buf
             && it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-            && (   save_items_path_equal(it->path,
-                      save_items_st.dirs.save_dir)
-                || save_items_path_equal(it->path, dir))
+            && (   save_items_path_equal(it->path, dirs->save_dir)
+                || save_items_path_equal(it->path, dirs->savefile_dir))
             && !save_items_names_own_root(&it->item, buf))
       {
          c->left = false;
@@ -2791,35 +2833,39 @@ static void save_items_check_kept(save_items_check_t *c,
    free(buf);
 }
 
-bool save_items_register(const struct retro_save_interface *iface,
+bool save_items_register(unsigned console,
+      const struct retro_save_interface *iface,
       const struct save_items_paths *paths)
 {
    unsigned i, j;
    save_items_check_t c;
    save_items_set_t *set;
-   save_items_set_t *cur = save_items_st.current;
+   save_items_state_t *st = &save_items_st[console];
+   save_items_set_t *cur  = st->current;
 
    memset(&c, 0, sizeof(c));
-   c.core                = paths->core;
-   save_items_st.refused = false;
+   c.st        = st;
+   c.core      = paths->core;
+   st->refused = false;
    if (     !string_is_empty(paths->core)
-         && !string_is_equal(paths->core, save_items_st.core))
+         && !string_is_equal(paths->core, st->core))
    {
-      free(save_items_st.core);
-      save_items_st.core = strdup(paths->core);
+      free(st->core);
+      st->core = strdup(paths->core);
    }
-   save_items_st.dropped = false;
+   st->dropped = false;
    if (!save_items_check_call(&c, iface))
    {
       save_items_check_end(&c);
-      return save_items_refuse(NULL);
+      return save_items_refuse(st, NULL);
    }
    if (!(set = (save_items_set_t*)calloc(1, sizeof(*set))))
    {
       RARCH_ERR("[SRAM] No memory for save items.\n");
       save_items_check_end(&c);
-      return save_items_refuse(NULL);
+      return save_items_refuse(st, NULL);
    }
+   set->console     = console;
    set->iface       = *iface;
    set->iface.items = NULL;
    if (iface->entries)
@@ -2834,7 +2880,7 @@ bool save_items_register(const struct retro_save_interface *iface,
       RARCH_ERR("[SRAM] No memory for save items.\n");
       free(set);
       save_items_check_end(&c);
-      return save_items_refuse(NULL);
+      return save_items_refuse(st, NULL);
    }
    set->num_items = iface->num_items;
 
@@ -2848,12 +2894,12 @@ bool save_items_register(const struct retro_save_interface *iface,
       {
          RARCH_ERR("[SRAM] No memory for save items.\n");
          save_items_check_end(&c);
-         return save_items_refuse(set);
+         return save_items_refuse(st, set);
       }
       save_items_check_item(&c, iface, set, i, &src, paths);
    }
 
-   save_items_set_dirs(paths);
+   save_items_set_dirs(&st->dirs, paths);
    save_items_resolve_set(set, paths);
    save_items_check_kept(&c, set);
    save_items_check_unnamed(&c, set, paths);
@@ -2862,7 +2908,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    save_items_check_frontend_files(&c, set, paths);
    save_items_check_given_back(&c, set, paths);
    if (paths->session)
-      save_items_enter_session(&c, set, save_items_st.dirs.savefile_dir);
+      save_items_enter_session(&c, set, st->dirs.savefile_dir);
    for (i = 0; i < set->num_items; i++)
       if (!set->items[i].left_out && set->items[i].legacy_unreported)
       {
@@ -2872,7 +2918,7 @@ bool save_items_register(const struct retro_save_interface *iface,
    if (c.refused)
    {
       save_items_check_end(&c);
-      return save_items_refuse(set);
+      return save_items_refuse(st, set);
    }
 
    /* Described only: no file, and it retires nothing. */
@@ -2897,7 +2943,7 @@ bool save_items_register(const struct retro_save_interface *iface,
                 * stays retired. */
                if (set->items[i].left_out)
                {
-                  save_items_retire(cur->items[j].item.legacy_memory);
+                  save_items_retire(st, cur->items[j].item.legacy_memory);
                   break;
                }
                set->items[i].prev = j;
@@ -2935,22 +2981,24 @@ bool save_items_register(const struct retro_save_interface *iface,
    }
 
    save_items_check_end(&c);
-   save_items_issues_reserve(set);
+   save_items_issues_reserve(st, set);
    save_items_summary(paths->core, set, cur);
-   save_items_set_free(save_items_st.previous);
-   save_items_st.previous = cur;
-   save_items_st.current  = set;
+   save_items_set_free(st->previous);
+   st->previous = cur;
+   st->current  = set;
    save_items_publish();
    return true;
 }
 
-bool save_items_check_reported(unsigned i, const bool *live)
+bool save_items_check_reported(unsigned console, unsigned i,
+      const bool *live)
 {
    unsigned mem;
    char *buf;
    save_items_check_t c;
    save_item_t *it;
-   save_items_set_t *set = save_items_st.current;
+   save_items_state_t *st = &save_items_st[console];
+   save_items_set_t *set  = st->current;
    if (!set || i >= set->num_items)
       return false;
    it = &set->items[i];
@@ -2962,10 +3010,11 @@ bool save_items_check_reported(unsigned i, const bool *live)
    /* The finding takes room kept after the call's, so the list a core
     * holds does not move. */
    memset(&c, 0, sizeof(c));
-   c.core       = save_items_st.core;
-   c.issues     = save_items_st.issues;
-   c.num_issues = save_items_st.num_issues;
-   c.room       = save_items_st.issues_room;
+   c.st         = st;
+   c.core       = st->core;
+   c.issues     = st->issues;
+   c.num_issues = st->num_issues;
+   c.room       = st->issues_room;
    c.fixed      = true;
    buf          = (char*)malloc(3 * PATH_MAX_LENGTH);
    for (mem = 0; mem < 2 && !it->left_out; mem++)
@@ -2974,14 +3023,14 @@ bool save_items_check_reported(unsigned i, const bool *live)
       {
          const char *name = set->legacy_names + mem * PATH_MAX_LENGTH;
          if (     it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER && buf
-               && save_items_holds_legacy(it, name, buf))
+               && save_items_holds_legacy(&st->dirs, it, name, buf))
             name = buf;
          save_items_leave_legacy(&c, set, i, mem, name);
       }
    free(buf);
-   it->legacy_unreported     = 0;
-   save_items_st.num_issues  = c.num_issues;
-   save_items_st.issues_room = c.room;
+   it->legacy_unreported = 0;
+   st->num_issues        = c.num_issues;
+   st->issues_room       = c.room;
    if (!it->left_out)
       return false;
    free(it->path);
@@ -2999,6 +3048,7 @@ bool save_items_check(const struct retro_save_interface *iface,
    unsigned i;
    save_items_check_t c;
    memset(&c, 0, sizeof(c));
+   c.st   = &save_items_st[0];
    c.core = core;
    if (save_items_check_call(&c, iface))
       for (i = 0; i < iface->num_items; i++)
@@ -3013,40 +3063,44 @@ bool save_items_check(const struct retro_save_interface *iface,
    return !c.refused;
 }
 
-void save_items_drop_previous(void)
+void save_items_drop_previous(unsigned console)
 {
-   save_items_set_t *previous = save_items_st.previous;
-   save_items_st.previous     = NULL;
-   save_items_st.dropped      = false;
+   save_items_state_t *st     = &save_items_st[console];
+   save_items_set_t *previous = st->previous;
+   st->previous               = NULL;
+   st->dropped                = false;
    if (!previous)
       return;
    save_items_set_free(previous);
    save_items_publish();
 }
 
-bool save_items_legacy_retired(unsigned memory_type)
+bool save_items_legacy_retired(unsigned console, unsigned memory_type)
 {
    unsigned i;
-   const save_items_set_t *set = save_items_st.current;
+   const save_items_state_t *st = &save_items_st[console];
+   const save_items_set_t *set  = st->current;
    if (memory_type == RETRO_SAVE_NO_LEGACY_MEMORY)
       return false;
    for (i = 0; set && i < set->num_items; i++)
       if (set->items[i].item.legacy_memory == memory_type)
          return true;
-   for (i = 0; i < save_items_st.num_retired; i++)
-      if (save_items_st.retired[i] == memory_type)
+   for (i = 0; i < st->num_retired; i++)
+      if (st->retired[i] == memory_type)
          return true;
    return false;
 }
 
-unsigned save_items_check_memory(unsigned memory_type, const char *path)
+unsigned save_items_check_memory(unsigned console, unsigned memory_type,
+      const char *path)
 {
    unsigned i;
    char *buf;
-   const save_items_set_t *set = save_items_st.current;
+   save_items_state_t *st      = &save_items_st[console];
+   const save_items_set_t *set = st->current;
    unsigned held               = SAVE_ITEMS_NONE;
    if (     !set || string_is_empty(path)
-         || save_items_legacy_retired(memory_type)
+         || save_items_legacy_retired(console, memory_type)
          || !(buf = (char*)malloc(3 * PATH_MAX_LENGTH)))
       return SAVE_ITEMS_NONE;
    strlcpy(buf, path, PATH_MAX_LENGTH);
@@ -3057,24 +3111,24 @@ unsigned save_items_check_memory(unsigned memory_type, const char *path)
       if (it->left_out || !it->path)
          continue;
       if (it->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER
-            ? save_items_holds(it, buf, buf + PATH_MAX_LENGTH)
+            ? save_items_holds(&st->dirs, it, buf, buf + PATH_MAX_LENGTH)
             : save_items_path_equal(it->path, buf))
          held = i;
    }
    free(buf);
    if (held != SAVE_ITEMS_NONE)
-      save_items_retire(memory_type);
+      save_items_retire(st, memory_type);
    return held;
 }
 
-void save_items_unretire(unsigned memory_type)
+void save_items_unretire(unsigned console, unsigned memory_type)
 {
    unsigned i;
-   for (i = 0; i < save_items_st.num_retired; i++)
-      if (save_items_st.retired[i] == memory_type)
+   save_items_state_t *st = &save_items_st[console];
+   for (i = 0; i < st->num_retired; i++)
+      if (st->retired[i] == memory_type)
       {
-         save_items_st.retired[i] =
-            save_items_st.retired[--save_items_st.num_retired];
+         st->retired[i] = st->retired[--st->num_retired];
          return;
       }
 }
@@ -3086,36 +3140,40 @@ bool save_items_frontend_owned(const save_item_t *it)
           || it->item.storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB);
 }
 
-bool save_items_can_legacy_load(void)
+bool save_items_can_legacy_load(unsigned console)
 {
-   return save_items_st.current
-      && save_items_st.current->iface.legacy_load
-      && (save_items_st.features & RETRO_SAVE_FEATURE_LEGACY_LOAD) != 0;
+   const save_items_state_t *st = &save_items_st[console];
+   return st->current
+      && st->current->iface.legacy_load
+      && (st->features & RETRO_SAVE_FEATURE_LEGACY_LOAD) != 0;
 }
 
-bool save_items_take_refusal(void)
+bool save_items_take_refusal(unsigned console)
 {
-   if (!save_items_st.refused || save_items_st.refusal_shown)
+   save_items_state_t *st = &save_items_st[console];
+   if (!st->refused || st->refusal_shown)
       return false;
-   save_items_st.refusal_shown = true;
+   st->refusal_shown = true;
    return true;
 }
 
-void save_items_check_caller(const char *core, bool other_thread)
+void save_items_check_caller(unsigned console, const char *core,
+      bool other_thread)
 {
+   save_items_state_t *st = &save_items_st[console];
    if (string_is_empty(core))
       core = "Core";
-   if (!save_items_st.asked && !save_items_st.unasked_told)
+   if (!st->asked && !st->unasked_told)
    {
-      save_items_st.unasked_told = true;
+      st->unasked_told = true;
       RARCH_WARN("[SRAM] %s: SET_SAVE_INTERFACE came before "
             "GET_SAVE_FRONTEND_INTERFACE, which a core calls first to "
             "learn what this frontend takes. See libretro.h, "
             "GET_SAVE_FRONTEND_INTERFACE.\n", core);
    }
-   if (other_thread && !save_items_st.thread_told)
+   if (other_thread && !st->thread_told)
    {
-      save_items_st.thread_told = true;
+      st->thread_told = true;
       RARCH_WARN("[SRAM] %s: SET_SAVE_INTERFACE came from a thread other "
             "than the core's. See libretro.h, SET_SAVE_INTERFACE, "
             "\"Threads\".\n", core);
@@ -3126,8 +3184,8 @@ void save_items_who(char *s, size_t len, const save_items_set_t *set,
       unsigned i)
 {
    const struct retro_save_item *item = &set->items[i].item;
-   const char *core = string_is_empty(save_items_st.core)
-      ? "Core" : save_items_st.core;
+   const save_items_state_t *st       = &save_items_st[set->console];
+   const char *core = string_is_empty(st->core) ? "Core" : st->core;
    if (item->label)
       snprintf(s, len, "%s: save item %u \"%s\" (\"%s\")", core, i,
             save_items_id(item), item->label);
@@ -3136,102 +3194,107 @@ void save_items_who(char *s, size_t len, const save_items_set_t *set,
             save_items_id(item));
 }
 
-const char *save_items_take_left_out(void)
+const char *save_items_take_left_out(unsigned console)
 {
    unsigned i;
-   const save_items_set_t *set = save_items_st.current;
+   save_items_state_t *st      = &save_items_st[console];
+   const save_items_set_t *set = st->current;
    for (i = 0; set && i < set->num_items; i++)
    {
       const struct retro_save_item *item = &set->items[i].item;
       if (     set->items[i].left_out
             && save_items_frontend_writes(item->storage)
-            && !save_items_seen(&save_items_st.told, &save_items_st.num_told,
+            && !save_items_seen(&st->told, &st->num_told,
                item->id))
          return item->label ? item->label : item->id;
    }
    return NULL;
 }
 
-bool save_items_can_register(void)
+bool save_items_can_register(unsigned console)
 {
    save_items_check_t c;
    unsigned room;
    struct retro_save_issue *grown;
-   if (!save_items_st.callback)
+   save_items_state_t *st = &save_items_st[console];
+   if (!st->callback)
       return true;
    /* The set registered stays: so does the room its first fill may
     * take. */
-   room   = save_items_st.issues_room;
+   room   = st->issues_room;
    memset(&c, 0, sizeof(c));
-   c.core = save_items_st.core;
+   c.st   = st;
+   c.core = st->core;
    save_items_find(&c, RETRO_SAVE_ISSUE_NO_ITEM, NULL,
          RETRO_SAVE_FIELD_NONE, RETRO_SAVE_VERDICT_REFUSED,
          "SET_SAVE_INTERFACE", "made from inside the core's %s(), while "
          "the current set is in use; a core makes it from retro_run()",
-         save_items_st.callback);
+         st->callback);
    save_items_check_end(&c);
    if (     room
-         && (grown = (struct retro_save_issue*)realloc(save_items_st.issues,
-            (save_items_st.num_issues + room) * sizeof(*grown))))
+         && (grown = (struct retro_save_issue*)realloc(st->issues,
+            (st->num_issues + room) * sizeof(*grown))))
    {
-      save_items_st.issues      = grown;
-      save_items_st.issues_room = room;
+      st->issues      = grown;
+      st->issues_room = room;
    }
    return false;
 }
 
-void save_items_unloading(void)
+void save_items_unloading(unsigned console)
 {
-   save_items_st.unloading = true;
+   save_items_st[console].unloading = true;
 }
 
-void save_items_loading(void)
+void save_items_loading(unsigned console)
 {
-   save_items_st.unloading = false;
+   save_items_st[console].unloading = false;
 }
 
-void save_items_clear(void)
+void save_items_clear(unsigned console)
 {
-   free(save_items_st.dirs.save_dir);
-   free(save_items_st.dirs.savefile_dir);
-   free(save_items_st.dirs.state_dir);
-   free(save_items_st.dirs.content_dir);
-   free(save_items_st.dirs.system_dir);
-   save_items_st.dirs.save_dir     = NULL;
-   save_items_st.dirs.savefile_dir = NULL;
-   save_items_st.dirs.state_dir    = NULL;
-   save_items_st.dirs.content_dir  = NULL;
-   save_items_st.dirs.system_dir   = NULL;
-   save_items_drop_previous();
-   save_items_set_free(save_items_st.current);
-   save_items_st.current       = NULL;
+   save_items_state_t *st = &save_items_st[console];
+   free(st->dirs.save_dir);
+   free(st->dirs.savefile_dir);
+   free(st->dirs.state_dir);
+   free(st->dirs.content_dir);
+   free(st->dirs.system_dir);
+   st->dirs.save_dir     = NULL;
+   st->dirs.savefile_dir = NULL;
+   st->dirs.state_dir    = NULL;
+   st->dirs.content_dir  = NULL;
+   st->dirs.system_dir   = NULL;
+   save_items_drop_previous(console);
+   save_items_set_free(st->current);
+   st->current       = NULL;
    save_items_publish();
-   free(save_items_st.retired);
-   save_items_st.retired       = NULL;
-   save_items_st.num_retired   = 0;
-   save_items_st.features      = 0;
-   save_items_st.event_pending = false;
-   save_items_st.refused       = false;
-   save_items_st.dropped       = false;
-   save_items_st.refusal_shown = false;
-   save_items_st.asked         = false;
-   save_items_st.unasked_told  = false;
-   save_items_st.thread_told   = false;
-   save_items_st.unloading     = true;
-   free(save_items_st.core);
-   save_items_st.core          = NULL;
-   save_items_issues_free();
-   save_items_strs_free(&save_items_st.logged, &save_items_st.num_logged);
-   save_items_strs_free(&save_items_st.told, &save_items_st.num_told);
+   free(st->retired);
+   st->retired       = NULL;
+   st->num_retired   = 0;
+   st->features      = 0;
+   st->event_pending = false;
+   st->refused       = false;
+   st->dropped       = false;
+   st->refusal_shown = false;
+   st->asked         = false;
+   st->unasked_told  = false;
+   st->thread_told   = false;
+   st->unloading     = true;
+   free(st->core);
+   st->core          = NULL;
+   save_items_issues_free(st);
+   save_items_strs_free(&st->logged, &st->num_logged);
+   save_items_strs_free(&st->told, &st->num_told);
 }
 
 size_t save_items_blob_size(const save_items_set_t *set, unsigned i)
 {
    size_t len;
-   const char *was        = save_items_st.callback;
-   save_items_st.callback = "blob_size";
+   save_items_state_t *st = &save_items_st[set->console];
+   const char *was        = st->callback;
+   st->callback           = "blob_size";
    len                    = set->iface.blob_size(i);
-   save_items_st.callback = was;
+   st->callback           = was;
    return len;
 }
 
@@ -3239,10 +3302,11 @@ static bool save_items_blob_save(const save_items_set_t *set, unsigned i,
       void *buf, size_t len)
 {
    bool ok;
-   const char *was        = save_items_st.callback;
-   save_items_st.callback = "blob_save";
+   save_items_state_t *st = &save_items_st[set->console];
+   const char *was        = st->callback;
+   st->callback           = "blob_save";
    ok                     = set->iface.blob_save(i, buf, len);
-   save_items_st.callback = was;
+   st->callback           = was;
    return ok;
 }
 
@@ -3250,12 +3314,13 @@ uint64_t save_items_generation(const save_items_set_t *set, unsigned i)
 {
    uint64_t gen;
    const char *was;
+   save_items_state_t *st = &save_items_st[set->console];
    if (!set->iface.get_generation)
       return 0;
-   was                    = save_items_st.callback;
-   save_items_st.callback = "get_generation";
-   gen                    = set->iface.get_generation(i);
-   save_items_st.callback = was;
+   was          = st->callback;
+   st->callback = "get_generation";
+   gen          = set->iface.get_generation(i);
+   st->callback = was;
    return gen;
 }
 
@@ -3263,43 +3328,46 @@ bool save_items_can_snapshot(const save_items_set_t *set, unsigned i)
 {
    bool ready;
    const char *was;
+   save_items_state_t *st = &save_items_st[set->console];
    if (!set->iface.can_snapshot)
       return true;
-   was                    = save_items_st.callback;
-   save_items_st.callback = "can_snapshot";
-   ready                  = set->iface.can_snapshot(i);
-   save_items_st.callback = was;
+   was          = st->callback;
+   st->callback = "can_snapshot";
+   ready        = set->iface.can_snapshot(i);
+   st->callback = was;
    return ready;
 }
 
-void save_items_frontend_event(unsigned event, uint64_t value)
+void save_items_frontend_event(unsigned console, unsigned event,
+      uint64_t value)
 {
-   const save_items_set_t *set = save_items_st.current;
+   save_items_state_t *st      = &save_items_st[console];
+   const save_items_set_t *set = st->current;
    if (!set || !set->iface.frontend_event)
       return;
-   if (save_items_st.callback)
+   if (st->callback)
    {
-      save_items_st.event         = event;
-      save_items_st.event_value   = value;
-      save_items_st.event_pending = true;
+      st->event         = event;
+      st->event_value   = value;
+      st->event_pending = true;
       return;
    }
    /* Newer than one still waiting */
-   save_items_st.event_pending = false;
+   st->event_pending = false;
    if (event == RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED)
-      save_items_st.compression = (unsigned)value;
-   save_items_st.callback      = "frontend_event";
+      st->compression = (unsigned)value;
+   st->callback = "frontend_event";
    set->iface.frontend_event(event, value);
-   save_items_st.callback = NULL;
+   st->callback = NULL;
 }
 
-void save_items_ran(void)
+void save_items_ran(unsigned console)
 {
-   if (!save_items_st.event_pending || save_items_st.callback)
+   save_items_state_t *st = &save_items_st[console];
+   if (!st->event_pending || st->callback)
       return;
-   save_items_st.event_pending = false;
-   save_items_frontend_event(save_items_st.event,
-         save_items_st.event_value);
+   st->event_pending = false;
+   save_items_frontend_event(console, st->event, st->event_value);
 }
 
 size_t save_items_size(const save_items_set_t *set, unsigned i)
@@ -3385,15 +3453,16 @@ bool save_items_copy_in(const save_items_set_t *set, unsigned i,
    return true;
 }
 
-void save_items_keep_tail(unsigned i, const void *buf, size_t len)
+void save_items_keep_tail(unsigned console, unsigned i, const void *buf,
+      size_t len)
 {
    size_t own;
    save_item_t *it;
-   save_items_set_t *set = save_items_st.current;
+   save_items_set_t *set = save_items_st[console].current;
    if (!set || i >= set->num_items)
       return;
    it = &set->items[i];
-   save_items_drop_tail(i);
+   save_items_drop_tail(console, i);
    if (it->item.storage != RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
       return;
    own = save_items_buffer_size(&it->item);
@@ -3408,9 +3477,9 @@ void save_items_keep_tail(unsigned i, const void *buf, size_t len)
    it->tail_size = len - own;
 }
 
-void save_items_drop_tail(unsigned i)
+void save_items_drop_tail(unsigned console, unsigned i)
 {
-   save_items_set_t *set = save_items_st.current;
+   save_items_set_t *set = save_items_st[console].current;
    if (!set || i >= set->num_items)
       return;
    free(set->items[i].tail);
@@ -3418,10 +3487,11 @@ void save_items_drop_tail(unsigned i)
    set->items[i].tail_size = 0;
 }
 
-void save_items_cut_tail(unsigned i, size_t at, size_t len)
+void save_items_cut_tail(unsigned console, unsigned i, size_t at,
+      size_t len)
 {
    save_item_t *it;
-   save_items_set_t *set = save_items_st.current;
+   save_items_set_t *set = save_items_st[console].current;
    if (!set || i >= set->num_items)
       return;
    it = &set->items[i];
@@ -3433,15 +3503,15 @@ void save_items_cut_tail(unsigned i, size_t at, size_t len)
          (const unsigned char*)it->tail + at + len,
          it->tail_size - at - len);
    if (!(it->tail_size -= len))
-      save_items_drop_tail(i);
+      save_items_drop_tail(console, i);
 }
 
-size_t save_items_grow_from_tail(unsigned i, size_t from)
+size_t save_items_grow_from_tail(unsigned console, unsigned i, size_t from)
 {
    unsigned k;
    size_t n;
    size_t off            = 0;
-   save_items_set_t *set = save_items_st.current;
+   save_items_set_t *set = save_items_st[console].current;
    save_item_t *it;
    if (!set || i >= set->num_items || !set->items[i].tail_size)
       return 0;
@@ -3463,7 +3533,7 @@ size_t save_items_grow_from_tail(unsigned i, size_t from)
       off = end;
    }
    if (n == it->tail_size)
-      save_items_drop_tail(i);
+      save_items_drop_tail(console, i);
    else
    {
       memmove(it->tail, (const unsigned char*)it->tail + n,
@@ -3577,9 +3647,10 @@ static bool save_items_view_live(const char *path, bool core_only,
 
 static bool save_items_set_live(const char *path, bool exact)
 {
-   const save_items_set_t *set = save_items_st.current;
-   return set && save_items_live(set->items, set->num_items,
-         &save_items_st.dirs, path, true, exact);
+   const save_items_state_t *st = &save_items_st[0];
+   const save_items_set_t *set  = st->current;
+   return set && save_items_live(set->items, set->num_items, &st->dirs,
+         path, true, exact);
 }
 
 bool save_items_path_is_live(const char *path)

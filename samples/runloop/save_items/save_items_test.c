@@ -170,23 +170,23 @@ static void test_negotiate(void)
 {
    struct retro_save_frontend_interface fi;
 
-   assert(save_items_get_frontend_interface(NULL,
+   assert(save_items_get_frontend_interface(0, NULL,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    header_fill_frontend(&fi);
    fi.interface_version = 0;
-   assert(!save_items_get_frontend_interface(&fi,
+   assert(!save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    header_fill_frontend(&fi);
    fi.interface_version = 2;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.interface_version == 1);
    assert(fi.compression == RETRO_SAVE_COMPRESSION_OFF);
 
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_STANDARD));
    assert(fi.compression == RETRO_SAVE_COMPRESSION_STANDARD);
    assert(fi.interface_version == 1);
@@ -203,7 +203,7 @@ static void test_negotiate(void)
    header_fill_frontend(&fi);
    fi.storage_kinds = RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE);
    fi.item_flags    = 0;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.storage_kinds
          == RETRO_SAVE_STORAGE_BIT(RETRO_SAVE_STORAGE_CORE_FILE));
@@ -217,11 +217,11 @@ static void expect_refused(const struct retro_save_interface *iface)
 {
    struct save_items_paths p = plain_paths();
    const save_items_set_t *before = cur();
-   assert(!save_items_register(iface, &p));
+   assert(!save_items_register(0, iface, &p));
    assert(!cur());
    assert(prev() == before);
    assert(save_items_state_get_ptr()->dropped == (before != NULL));
-   save_items_drop_previous();
+   save_items_drop_previous(0);
    assert(!prev() && !save_items_state_get_ptr()->dropped);
 }
 
@@ -230,12 +230,12 @@ static void expect_left_out(const struct retro_save_interface *iface,
       unsigned i)
 {
    struct save_items_paths p = plain_paths();
-   assert(save_items_register(iface, &p));
+   assert(save_items_register(0, iface, &p));
    assert(cur()->items[i].left_out && !cur()->items[i].path);
    assert(!save_items_frontend_owned(&cur()->items[i]));
    assert(cur()->items[i].item.legacy_memory == RETRO_SAVE_NO_LEGACY_MEMORY);
-   assert(!save_items_take_refusal());
-   save_items_drop_previous();
+   assert(!save_items_take_refusal(0));
+   save_items_drop_previous(0);
 }
 
 static void test_validation(void)
@@ -248,8 +248,8 @@ static void test_validation(void)
    /* Twice, so a refusal has a previous set to leave alone too. */
    items[0] = item_named("base");
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur() && cur()->num_items == 1);
    assert(prev() && prev()->num_items == 1);
 
@@ -302,7 +302,7 @@ static void test_validation(void)
 
    /* Zero items is a set; a core file needs no callbacks. */
    iface_of(&iface, NULL, 0);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->num_items == 0);
    items[0] = item_named("card");
    items[0].storage  = RETRO_SAVE_STORAGE_CORE_FILE;
@@ -313,8 +313,8 @@ static void test_validation(void)
    iface.blob_size  = NULL;
    iface.blob_save  = NULL;
    iface.blob_load  = NULL;
-   assert(save_items_register(&iface, &p));
-   save_items_clear();
+   assert(save_items_register(0, &iface, &p));
+   save_items_clear(0);
    assert(!cur() && !prev());
 }
 
@@ -372,7 +372,7 @@ static void test_deep_copy(void)
    iface.item_size   = sizeof(wide[0]);
    iface.legacy_load = test_legacy_load;
 
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 
    /* Everything the core owned may go now; only segment data stays.
     * Scribbled first, so a shallow copy fails without ASan too. */
@@ -431,7 +431,7 @@ static void test_deep_copy(void)
    assert(c->legacy_memory == RETRO_MEMORY_RTC);
    assert(!strcmp(cur()->items[1].path, "/bios/clock.bin"));
 
-   save_items_clear();
+   save_items_clear(0);
 }
 
 static void register_ids(const char *const *ids, unsigned n)
@@ -446,7 +446,7 @@ static void register_ids(const char *const *ids, unsigned n)
       items[i].path = ids[i];
    }
    iface_of(&iface, items, n);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 }
 
 static void test_matching(void)
@@ -469,7 +469,7 @@ static void test_matching(void)
    assert(prev()->items[2].next == 0);
    /* The replaced set's buffers are still there to be read. */
    assert(prev()->items[1].item.segments[0].data == wram);
-   save_items_drop_previous();
+   save_items_drop_previous(0);
    assert(!prev());
 
    register_ids(c, 4);
@@ -484,7 +484,7 @@ static void test_matching(void)
    assert(prev()->items[0].next == SAVE_ITEMS_NONE);
    assert(prev()->items[2].next == 0);
 
-   save_items_clear();
+   save_items_clear(0);
    assert(!cur() && !prev());
 }
 
@@ -523,11 +523,11 @@ static const char *path_of(unsigned root, const char *path,
    if (path && !strcmp(path, "rtc"))
       items[0].legacy_memory = RETRO_MEMORY_RTC;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, p));
+   save_items_drop_previous(0);
 
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    need = fi.get_path(0, NULL, 0);
    if (!need)
@@ -668,7 +668,7 @@ static void test_naming(void)
 
    /* Truncated as strlcpy truncates; the length still says it all. */
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    p = plain_paths();
    path_of(RETRO_SAVE_ROOT_SAVE_DIR, "core/card1.mcd", 0, &p);
@@ -677,7 +677,7 @@ static void test_naming(void)
    assert(!strcmp(tiny, "/saves/"));
    assert(fi.get_path(1, tiny, sizeof(tiny)) == 0);
 
-   save_items_clear();
+   save_items_clear(0);
    assert(fi.get_path(0, tiny, sizeof(tiny)) == 0);
 }
 
@@ -687,7 +687,7 @@ static void test_legacy(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 
    items[0] = item_named("srm");
    items[1] = item_named("card");
@@ -695,23 +695,23 @@ static void test_legacy(void)
    items[1].path          = "card";
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
-   assert(!save_items_legacy_retired(RETRO_SAVE_NO_LEGACY_MEMORY));
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
+   assert(!save_items_legacy_retired(0, RETRO_SAVE_NO_LEGACY_MEMORY));
 
    /* A subsystem memory type, and a core file retiring RTC. */
    items[0].legacy_memory = 0x101;
    items[0].path          = "s101";
    items[1].legacy_memory = RETRO_MEMORY_RTC;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(save_items_legacy_retired(0x101));
-   assert(save_items_legacy_retired(RETRO_MEMORY_RTC));
+   assert(save_items_register(0, &iface, &p));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, 0x101));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_RTC));
 
-   save_items_clear();
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
+   save_items_clear(0);
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
 }
 
 static void test_legacy_load_feature(void)
@@ -723,13 +723,13 @@ static void test_legacy_load_feature(void)
 
    /* Kept for the primary instance only. */
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == RETRO_SAVE_FEATURE_LEGACY_LOAD);
    header_fill_frontend(&fi);
    fi.features = 0;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(save_items_state_get_ptr()->features
          == RETRO_SAVE_FEATURE_LEGACY_LOAD);
@@ -737,25 +737,25 @@ static void test_legacy_load_feature(void)
    /* Called only with the bit negotiated and the callback set. */
    items[0] = item_named("srm");
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!cur()->iface.legacy_load);
-   assert(!save_items_can_legacy_load());
+   assert(!save_items_can_legacy_load(0));
    iface.legacy_load = test_legacy_load;
-   assert(save_items_register(&iface, &p));
-   assert(save_items_can_legacy_load());
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_can_legacy_load(0));
    header_fill_frontend(&fi);
    fi.features = 0;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.features == 0);
-   assert(!save_items_can_legacy_load());
+   assert(!save_items_can_legacy_load(0));
 
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
-   save_items_clear();
+   save_items_clear(0);
    assert(save_items_state_get_ptr()->features == 0);
-   assert(!save_items_can_legacy_load());
+   assert(!save_items_can_legacy_load(0));
 }
 
 static void test_legacy_names(void)
@@ -773,7 +773,7 @@ static void test_legacy_names(void)
    items[1].root         = RETRO_SAVE_ROOT_CONTENT_FILE;
    items[1].path         = NULL;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 
    /* An unsafe name is left out; the content file has no earlier name. */
    it = &cur()->items[0];
@@ -782,7 +782,7 @@ static void test_legacy_names(void)
    assert(!it->legacy[2]);
    assert(!cur()->items[1].legacy);
 
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A registered set, which the refusal that follows ends. */
@@ -791,10 +791,10 @@ static void conflict_start(void)
    struct retro_save_interface iface;
    struct retro_save_item items[1];
    struct save_items_paths p = plain_paths();
-   save_items_clear();
+   save_items_clear(0);
    items[0] = item_named("srm");
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 }
 
 /* Item @i alone is left out, for its file, and told once. */
@@ -812,10 +812,10 @@ static void expect_conflict(const struct retro_save_interface *iface,
          n++;
       }
    assert(n == 1);
-   assert(save_items_take_left_out());
-   assert(!save_items_take_left_out());
+   assert(save_items_take_left_out(0));
+   assert(!save_items_take_left_out(0));
    expect_left_out(iface, i);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
 }
 
 static void test_conflict(void)
@@ -873,7 +873,7 @@ static void test_conflict(void)
          expect_left_out(&iface, d);
          assert(!cur()->items[!d].left_out && cur()->items[!d].path);
          /* No save is lost, so none is told. */
-         assert(!save_items_take_left_out());
+         assert(!save_items_take_left_out(0));
       }
       items[0] = item_named("srm");
    }
@@ -906,7 +906,7 @@ static void test_conflict(void)
    /* Nearest valid: a sibling folder. */
    items[0].path = "cards/a.bin";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!cur()->items[0].left_out && cur()->items[0].path);
 
    /* An earlier name that is another item's file. */
@@ -938,7 +938,7 @@ static void test_conflict(void)
    items[0].root    = RETRO_SAVE_ROOT_ABSOLUTE;
    items[0].path    = "/abs/card.bin";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    items[0] = item_named("a");
    items[0].root         = RETRO_SAVE_ROOT_ABSOLUTE;
    items[0].path         = "/abs/a.bin";
@@ -946,17 +946,17 @@ static void test_conflict(void)
    items[1] = item_named("b");
    items[1].path = "b";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   assert(!save_items_take_refusal());
+   assert(save_items_register(0, &iface, &p));
+   assert(!save_items_take_refusal(0));
 
    /* A refusal for another reason is reported too, once. */
    items[1].id = "a";
    iface_of(&iface, items, 2);
    expect_refused(&iface);
-   assert(save_items_take_refusal());
-   assert(!save_items_take_refusal());
+   assert(save_items_take_refusal(0));
+   assert(!save_items_take_refusal(0));
 
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A refusal ends the current set; what it retired stays retired until
@@ -967,7 +967,7 @@ static void test_dropped(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    items[0] = item_named("srm");
    items[0].legacy_paths  = NULL;
    items[1] = item_named("rtc");
@@ -975,17 +975,17 @@ static void test_dropped(void)
    items[1].legacy_paths  = NULL;
    items[1].legacy_memory = RETRO_MEMORY_RTC;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
 
    /* Refused for a duplicate id: the set ends, and the memories it
     * retired go back to the frontend's own saving. */
    items[1].id = "srm";
    iface_of(&iface, items, 2);
    expect_refused(&iface);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
-   assert(!save_items_legacy_retired(RETRO_SAVE_NO_LEGACY_MEMORY));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
+   assert(!save_items_legacy_retired(0, RETRO_SAVE_NO_LEGACY_MEMORY));
    assert(save_items_state_get_ptr()->num_retired == 0);
 
    /* Refused again with nothing current: nothing more to end. */
@@ -999,46 +999,46 @@ static void test_dropped(void)
    items[1].path          = "eep";
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!prev() && !save_items_state_get_ptr()->dropped);
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
-   assert(save_items_legacy_retired(0x101));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
+   assert(save_items_legacy_retired(0, 0x101));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
 
    /* At the .srm name it is left out: save RAM is the frontend's again,
     * and the core reports it. */
-   save_items_drop_previous();
+   save_items_drop_previous(0);
    items[0].path = "srm";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].left_out);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   save_items_drop_previous();
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   save_items_drop_previous(0);
 
    /* What an item a later set left out kept retired goes back too. */
-   save_items_clear();
+   save_items_clear(0);
    items[0] = item_named("srm");
    items[0].legacy_paths = NULL;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    items[0].root = 6;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    assert(cur()->items[0].left_out);
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
    assert(save_items_state_get_ptr()->num_retired == 1);
    items[1] = items[0];
    iface_of(&iface, items, 2);
    expect_refused(&iface);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
    assert(save_items_state_get_ptr()->num_retired == 0);
 
-   save_items_clear();
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
+   save_items_clear(0);
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
    assert(!save_items_state_get_ptr()->retired);
    assert(save_items_state_get_ptr()->num_retired == 0);
 }
@@ -1191,7 +1191,7 @@ static void test_port_move(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    items[0]              = item_named("tpak1");
    items[0].legacy_paths = NULL;
    items[0].root         = RETRO_SAVE_ROOT_ABSOLUTE;
@@ -1199,20 +1199,20 @@ static void test_port_move(void)
    items[0].format       = "gb:sram";
    items[0].port         = 1;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 
    /* The cart moves to port 2: linked. */
    items[0].id   = "tpak2";
    items[0].port = 2;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0 && prev()->items[0].next == 0);
 
    /* Another tag at that file: not linked. */
    items[0].id     = "tpak1";
    items[0].format = "gb:rtc";
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
    assert(prev()->items[0].next == SAVE_ITEMS_NONE);
 
@@ -1220,21 +1220,21 @@ static void test_port_move(void)
    items[0].id           = "tpak2";
    items[0].num_segments = 1;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
 
    /* Untagged, the same size: linked. */
    items[0].id     = "tpak1";
    items[0].format = NULL;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0);
 
    /* A new id at a new file: not linked. */
    items[0].id   = "tpak2";
    items[0].path = "/abs/other.sav";
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
 
    /* The id is kept at another file: a kept id wins, so the new id at
@@ -1243,7 +1243,7 @@ static void test_port_move(void)
    items[0].path = "/abs/x.sav";
    items[1].id   = "tpak1";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0);
    assert(cur()->items[1].prev == SAVE_ITEMS_NONE);
 
@@ -1253,11 +1253,11 @@ static void test_port_move(void)
    expect_refused(&iface);
    items[1].id = "tpak1";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == SAVE_ITEMS_NONE);
    assert(cur()->items[1].prev == SAVE_ITEMS_NONE);
 
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A kept id stays linked wherever it moves; at its own file a format
@@ -1269,7 +1269,7 @@ static void test_kept_move(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    items[0]              = item_named("cart");
    items[0].legacy_paths = NULL;
    items[0].root         = RETRO_SAVE_ROOT_ABSOLUTE;
@@ -1280,24 +1280,24 @@ static void test_kept_move(void)
    items[1].path         = "/abs/rtc.sav";
    items[1].format       = "gb:rtc";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 
    /* The cart moves onto the file of the gone rtc. */
    items[0].path = "/abs/rtc.sav";
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0);
 
    /* It moves back, to a file no item had; the rtc comes back new. */
    items[0].path = "/abs/cart.sav";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
 
    /* Two kept ids swap files of different types. */
    items[0].path = "/abs/rtc.sav";
    items[1].path = "/abs/cart.sav";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0 && cur()->items[1].prev == 1);
 
    /* Kept at their own files, a format grown by "+<memory>": no
@@ -1305,7 +1305,7 @@ static void test_kept_move(void)
    items[0].format = "gb:sram+rtc";
    items[1].format = "gb:rtc";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    for (i = 0; i < save_items_state_get_ptr()->num_issues; i++)
       assert(save_items_state_get_ptr()->issues[i].field
             != RETRO_SAVE_FIELD_FORMAT);
@@ -1315,7 +1315,7 @@ static void test_kept_move(void)
    items[1].format = "gb:sram";
    iface_of(&iface, items, 2);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logged_once('W', "TestCore: save item 0 \"cart\" (\"Battery "
          "RAM\"): format = \"gb:rtc\": it was \"gb:sram+rtc\" at this file, and a layout "
          "changes only by a trailing \"+<memory>\"; a copy of the file is "
@@ -1334,10 +1334,10 @@ static void test_kept_move(void)
    items[1].path   = "/abs/rtc.sav";
    items[1].format = "gb:rtc";
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(cur()->items[0].prev == 0 && cur()->items[1].prev == 1);
 
-   save_items_clear();
+   save_items_clear(0);
 }
 
 static void test_header(void)
@@ -1359,9 +1359,9 @@ static void expect_finding(struct retro_save_interface *iface, bool ok,
    char text[1024];
    struct save_items_paths p = plain_paths();
    const save_items_state_t *st = save_items_state_get_ptr();
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(iface, &p) == ok);
+   assert(save_items_register(0, iface, &p) == ok);
    snprintf(text, sizeof(text), "TestCore: %s", line);
    assert(st->num_issues == 1);
    assert(st->issues[0].item == item);
@@ -1374,10 +1374,10 @@ static void expect_finding(struct retro_save_interface *iface, bool ok,
    if (verdict == RETRO_SAVE_VERDICT_LEFT_OUT)
    {
       assert(cur()->items[item].left_out && !cur()->items[item].path);
-      assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM)
+      assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
             || item != 0);
    }
-   save_items_drop_previous();
+   save_items_drop_previous(0);
 }
 
 #define WHO "save item 0 \"x\" (\"Battery RAM\"): "
@@ -1397,12 +1397,12 @@ static void test_rules(void)
 
    items[0] = clean_item("x");
    iface_of(&iface, items, 1);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(logs_at('W') == 0 && logs_at('E') == 0);
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 
    /* Refused. */
    iface_of(&iface, items, 1);
@@ -1476,9 +1476,9 @@ static void test_rules(void)
    items[0].segments     = zero_segs;
    items[0].num_segments = 2;
    iface_of(&iface, items, 1);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(logs_at('W') == 0 && logs_at('E') == 0);
    assert(!cur()->items[0].left_out);
@@ -1535,24 +1535,24 @@ static void test_rules(void)
    items[0].path          = "./slot1/../x.sav";
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   save_items_clear();
+   save_items_clear(0);
    p.savefile_dir = "/Games Inc./saves";
    p.save_root    = "/Games Inc./saves";
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(!strcmp(cur()->items[0].path, "/Games Inc./saves/x.sav"));
    p = plain_paths();
    items[0].root = RETRO_SAVE_ROOT_ABSOLUTE;
    items[0].path = "/Games Inc./x.sav";
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    /* A device, as a console's core names one */
    items[0].path = "sd:/saves/x.sav";
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    /* Relative: under whatever folder RetroArch was started in */
    items[0].path = "saves/x.sav";
@@ -1570,8 +1570,8 @@ static void test_rules(void)
    items[0].path = "/Games Inc./x.sav";
    items[0].root = RETRO_SAVE_ROOT_SYSTEM_DIR;
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    items[0].root = RETRO_SAVE_ROOT_SAVE_DIR;
    items[0].path = "slot1 /x.sav";
@@ -1664,8 +1664,8 @@ static void test_rules(void)
    items[0].write_timing  = RETRO_SAVE_WRITE_UNKNOWN;
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(!strcmp(cur()->items[0].path, "/roms/nes/Game.v1.2.nes"));
    items[0].root          = RETRO_SAVE_ROOT_SAVE_DIR;
@@ -1708,8 +1708,8 @@ static void test_rules(void)
    items[0].path          = "Game.v1.2.srm";
    items[1]               = clean_item("y");
    iface_of(&iface, items, 2);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 1);
    assert(save_items_state_get_ptr()->issues[0].item == 0);
    assert(save_items_state_get_ptr()->issues[0].field
@@ -1921,9 +1921,9 @@ static void test_rules(void)
    /* Nearest valid: the core reports no RTC, so the frontend writes no
     * file there. */
    p.legacy_live[RETRO_MEMORY_RTC] = false;
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(!cur()->items[0].left_out && cur()->items[0].path);
    assert(logs_at('W') + logs_at('E') == 0);
@@ -1953,9 +1953,9 @@ static void test_rules(void)
    /* Nearest valid: it does. */
    items[0].legacy_paths = legacy_srm;
    iface_of(&iface, items, 1);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(logs_at('W') + logs_at('E') == 0);
 
@@ -1968,7 +1968,7 @@ static void test_rules(void)
          RETRO_SAVE_VERDICT_LEFT_OUT, WHO "path = NULL: under "
          "ROOT_FRONTEND it is the extension. See libretro.h, "
          "retro_save_item::path." LEFT_CORE);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 
    /* No save directory: logged, not the core's finding. */
    items[0] = clean_item("x");
@@ -1976,16 +1976,16 @@ static void test_rules(void)
    items[0].path = "x.sav";
    iface_of(&iface, items, 1);
    p.savefile_dir = NULL;
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 1);
    assert(save_items_state_get_ptr()->issues[0].field
          == RETRO_SAVE_FIELD_LEGACY_MEMORY);
    assert(logged_once('W', "TestCore: save item 0 \"x\" has no file: its "
          "directory or content is not known. It is not saved."));
-   assert(!cur()->items[0].left_out && !save_items_take_left_out());
-   save_items_clear();
+   assert(!cur()->items[0].left_out && !save_items_take_left_out(0));
+   save_items_clear(0);
 }
 
 /* Every finding of a set, in item order; each line once per content
@@ -2001,13 +2001,13 @@ static void test_findings(void)
    static char ids[40][8];
 
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues);
-   save_items_clear();
+   save_items_clear(0);
    items[0] = clean_item("x");
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(fi.get_issues(&list) == 0);
 
    items[0].storage = 7;
@@ -2021,7 +2021,7 @@ static void test_findings(void)
    items[2].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 3);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert((n = fi.get_issues(&list)) == 4);
    assert(list[0].item == 0 && list[0].field == RETRO_SAVE_FIELD_STORAGE
          && list[0].verdict == RETRO_SAVE_VERDICT_LEFT_OUT);
@@ -2036,35 +2036,35 @@ static void test_findings(void)
             ? 'W' : 'E', list[i].text));
    assert(logs_at('E') == 2 && logs_at('W') == 2);
    /* Told once per content load, by label, else id. */
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!save_items_take_left_out());
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(0));
 
    /* Again: nothing new logged, the same list. */
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(fi.get_issues(&list) == 4);
    assert(logs_at('E') == 0 && logs_at('W') == 0);
-   assert(!save_items_take_left_out());
-   save_items_drop_previous();
+   assert(!save_items_take_left_out(0));
+   save_items_drop_previous(0);
 
    /* A secondary instance lists none. */
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues(&list) == 0 && !list);
 
    /* A bad item_size stops at one line. */
-   save_items_clear();
+   save_items_clear(0);
    iface_of(&iface, items, 3);
    iface.item_size = 1;
    logs_clear();
-   assert(!save_items_register(&iface, &p));
+   assert(!save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 1);
    assert(logs_at('E') == 1);
 
    /* 40 findings: 32 lines, then the count. */
-   save_items_clear();
+   save_items_clear(0);
    for (i = 0; i < 40; i++)
    {
       snprintf(ids[i], sizeof(ids[i]), "i%u", i);
@@ -2075,11 +2075,11 @@ static void test_findings(void)
    }
    iface_of(&iface, items, 40);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 40);
    assert(logs_at('W') == 33 && logs_at('E') == 0);
    assert(logged_once('W', "TestCore: and 8 more save item findings."));
-   save_items_clear();
+   save_items_clear(0);
    assert(save_items_state_get_ptr()->num_issues == 0);
 }
 
@@ -2088,30 +2088,30 @@ static void test_findings(void)
 static void test_caller(void)
 {
    struct retro_save_frontend_interface fi;
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   save_items_check_caller("TestCore", false);
-   save_items_check_caller("TestCore", false);
+   save_items_check_caller(0, "TestCore", false);
+   save_items_check_caller(0, "TestCore", false);
    assert(logged_once('W', "TestCore: SET_SAVE_INTERFACE came before "
          "GET_SAVE_FRONTEND_INTERFACE, which a core calls first to learn "
          "what this frontend takes. See libretro.h, "
          "GET_SAVE_FRONTEND_INTERFACE."));
-   save_items_check_caller("TestCore", true);
-   save_items_check_caller("TestCore", true);
+   save_items_check_caller(0, "TestCore", true);
+   save_items_check_caller(0, "TestCore", true);
    assert(logged_once('W', "TestCore: SET_SAVE_INTERFACE came from a "
          "thread other than the core's. See libretro.h, SET_SAVE_INTERFACE, "
          "\"Threads\"."));
    assert(num_logs == 2);
 
    /* Nearest valid: GET first, on the core's thread. */
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
-   save_items_check_caller("TestCore", false);
+   save_items_check_caller(0, "TestCore", false);
    assert(num_logs == 0);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* What registered is logged for new and changed items only. */
@@ -2121,25 +2121,25 @@ static void test_summary(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    items[0] = clean_item("x");
    items[1] = clean_item("y");
    items[1].path          = "rtc";
    items[1].legacy_memory = RETRO_MEMORY_RTC;
    iface_of(&iface, items, 2);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 2);
    assert(logged_once('L', "TestCore: save item 0 \"x\" (\"Battery RAM\"): "
          "buffer, 192 bytes in 2 segments, file \"/saves/Game.v1.2.srm\", "
          "replaces SAVE_RAM."));
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 0);
    items[1].path = "rtc2";
    iface_of(&iface, items, 2);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 1);
    assert(logged_once('L', "TestCore: save item 1 \"y\" (\"Battery RAM\"): "
          "buffer, 192 bytes in 2 segments, file "
@@ -2147,7 +2147,7 @@ static void test_summary(void)
    items[1].num_segments = 1;
    iface_of(&iface, items, 2);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 1);
    assert(logged_once('L', "TestCore: save item 1 \"y\" (\"Battery RAM\"): "
          "buffer, 64 bytes in 1 segment, file "
@@ -2158,14 +2158,14 @@ static void test_summary(void)
    items[0].flags |= RETRO_SAVE_FLAG_UNLOAD_WRITES;
    iface_of(&iface, items, 2);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 1);
    assert(logged_once('L', "TestCore: items flagged UNLOAD_WRITES are read "
          "after retro_unload_game returns, so a core keeps them until "
          "retro_deinit. See libretro.h, SET_SAVE_INTERFACE, \"Ordering at "
          "unload\"."));
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('L') == 0);
 
    /* A core-written item's flag asks nothing of the frontend: no line,
@@ -2181,14 +2181,14 @@ static void test_summary(void)
    items[0].path          = "c.bin";
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(logs_at('L') == 1 && logs_at('W') + logs_at('E') == 0);
    assert(logged_once('L', "TestCore: save item 0 \"c\" (\"Battery RAM\"): "
          "core file, file \"/saves/c.bin\"."));
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* The save directory's backups and records folders hold the frontend's
@@ -2237,8 +2237,8 @@ static void test_reserved_folders(void)
       items[0].path          = kept[k];
       items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
       iface_of(&iface, items, 1);
-      save_items_clear();
-      assert(save_items_register(&iface, &p));
+      save_items_clear(0);
+      assert(save_items_register(0, &iface, &p));
       assert(save_items_state_get_ptr()->num_issues == 0);
       assert(!cur()->items[0].left_out);
    }
@@ -2247,11 +2247,11 @@ static void test_reserved_folders(void)
    items[0].path          = "backups/x.sav";
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 0);
    assert(!cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A folder item that holds the save directory leaves out the folders
@@ -2266,7 +2266,7 @@ static void test_reserved_walk(void)
    p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
    p.legacy_live[RETRO_MEMORY_RTC]      = false;
    p.disk_index                         = NULL;
-   save_items_clear();
+   save_items_clear(0);
    items[0] = clean_item("all");
    items[0].storage       = RETRO_SAVE_STORAGE_CORE_FOLDER;
    items[0].segments      = NULL;
@@ -2278,7 +2278,7 @@ static void test_reserved_walk(void)
    items[0].include       = walk_all;
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!cur()->items[0].left_out);
    assert(save_items_path_is_live("/saves/Game.v1.2.srm"));
    assert(save_items_path_is_live("/saves/cards/a.sav"));
@@ -2288,10 +2288,10 @@ static void test_reserved_walk(void)
    assert(!save_items_path_is_live("/saves/system/a.sav"));
    assert(!save_items_path_is_live("/saves/cloud-sync/a.sav"));
    /* Nor does a memory's file there stay with it. */
-   assert(save_items_check_memory(0x101, "/saves/backups/a.sav")
+   assert(save_items_check_memory(0, 0x101, "/saves/backups/a.sav")
          == SAVE_ITEMS_NONE);
-   assert(save_items_check_memory(0x101, "/saves/a.sav") == 0);
-   save_items_clear();
+   assert(save_items_check_memory(0, 0x101, "/saves/a.sav") == 0);
+   save_items_clear(0);
 }
 
 /* A legacy memory that first reports a size after the set: an item at
@@ -2308,8 +2308,8 @@ static void test_memory_late(void)
    p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
 
    /* No set: nothing keeps any file. */
-   save_items_clear();
-   assert(save_items_check_memory(RETRO_MEMORY_SAVE_RAM,
+   save_items_clear(0);
+   assert(save_items_check_memory(0, RETRO_MEMORY_SAVE_RAM,
          "/saves/Game.v1.2.srm") == SAVE_ITEMS_NONE);
 
    /* A frontend-owned item at the .srm name, naming no memory. */
@@ -2319,24 +2319,24 @@ static void test_memory_late(void)
    items[1].path          = "eep";
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(save_items_check_memory(RETRO_MEMORY_RTC,
+   assert(save_items_register(0, &iface, &p));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_check_memory(0, RETRO_MEMORY_RTC,
          "/saves/Game.v1.2.rtc") == SAVE_ITEMS_NONE);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
-   assert(save_items_check_memory(RETRO_MEMORY_SAVE_RAM, "")
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
+   assert(save_items_check_memory(0, RETRO_MEMORY_SAVE_RAM, "")
          == SAVE_ITEMS_NONE);
-   assert(save_items_check_memory(RETRO_MEMORY_SAVE_RAM,
+   assert(save_items_check_memory(0, RETRO_MEMORY_SAVE_RAM,
          "/saves/./Game.v1.2.srm") == 0);
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
    assert(cur()->items[0].path && !cur()->items[0].left_out);
    /* Retired already: nothing more to do. */
-   assert(save_items_check_memory(RETRO_MEMORY_SAVE_RAM,
+   assert(save_items_check_memory(0, RETRO_MEMORY_SAVE_RAM,
          "/saves/Game.v1.2.srm") == SAVE_ITEMS_NONE);
 
    /* A subsystem memory, by the name its session resolved, inside a
     * core folder whose patterns take it. */
-   save_items_clear();
+   save_items_clear(0);
    items[0] = clean_item("cards");
    items[0].storage       = RETRO_SAVE_STORAGE_CORE_FOLDER;
    items[0].segments      = NULL;
@@ -2348,23 +2348,23 @@ static void test_memory_late(void)
    items[0].include       = sav;
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
-   assert(save_items_check_memory(0x101, "/saves/cards/Side B.mcd")
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_check_memory(0, 0x101, "/saves/cards/Side B.mcd")
          == SAVE_ITEMS_NONE);
-   assert(save_items_check_memory(0x101, "/saves/Side B.sav")
+   assert(save_items_check_memory(0, 0x101, "/saves/Side B.sav")
          == SAVE_ITEMS_NONE);
-   assert(!save_items_legacy_retired(0x101));
-   assert(save_items_check_memory(0x101, "/saves/cards/Side B.sav") == 0);
-   assert(save_items_legacy_retired(0x101));
+   assert(!save_items_legacy_retired(0, 0x101));
+   assert(save_items_check_memory(0, 0x101, "/saves/cards/Side B.sav") == 0);
+   assert(save_items_legacy_retired(0, 0x101));
 
    /* A left-out item keeps nothing. */
    items[0].root = 6;
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
-   assert(save_items_check_memory(0x102, "/saves/cards/Side A.sav")
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_check_memory(0, 0x102, "/saves/cards/Side A.sav")
          == SAVE_ITEMS_NONE);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A kept item that turns bad is closed as one that left; what it
@@ -2375,33 +2375,33 @@ static void test_left_out_reregister(void)
    struct retro_save_item items[2];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    items[0] = clean_item("x");
    items[1] = clean_item("y");
    items[1].path          = "rtc";
    items[1].legacy_memory = RETRO_MEMORY_RTC;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    items[0].root = 6;
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   assert(!save_items_take_refusal());
+   assert(save_items_register(0, &iface, &p));
+   assert(!save_items_take_refusal(0));
    assert(cur()->items[0].left_out && cur()->items[0].prev == SAVE_ITEMS_NONE);
    assert(prev()->items[0].next == SAVE_ITEMS_NONE);
    assert(cur()->items[1].prev == 1 && prev()->items[1].next == 1);
-   save_items_drop_previous();
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(save_items_legacy_retired(RETRO_MEMORY_RTC));
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!save_items_take_left_out());
+   save_items_drop_previous(0);
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_RTC));
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(0));
 
    /* A new content load tells it again. */
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
-   assert(save_items_take_left_out());
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   save_items_clear();
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
+   assert(save_items_take_left_out(0));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   save_items_clear(0);
 }
 
 /* Past the room for told ids and logged lines, nothing is told or
@@ -2414,7 +2414,7 @@ static void test_left_out_many(void)
    static char ids[300][8];
    struct save_items_paths p = plain_paths();
 
-   save_items_clear();
+   save_items_clear(0);
    for (i = 0; i < 300; i++)
    {
       snprintf(ids[i], sizeof(ids[i]), "i%u", i);
@@ -2424,17 +2424,17 @@ static void test_left_out_many(void)
    }
    iface_of(&iface, items, 300);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(save_items_state_get_ptr()->num_issues == 300);
    assert(logs_at('E') == 33);
-   while (n < 1000 && save_items_take_left_out())
+   while (n < 1000 && save_items_take_left_out(0))
       n++;
    assert(n > 0 && n <= 300);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(logs_at('W') + logs_at('E') == 0);
-   assert(!save_items_take_left_out());
-   save_items_clear();
+   assert(!save_items_take_left_out(0));
+   save_items_clear(0);
 }
 
 /* Who is told, the order of the list, and what is left out or kept. */
@@ -2463,15 +2463,15 @@ static void test_left_out_cases(void)
          RETRO_SAVE_VERDICT_LEFT_OUT, WHO "root = 6: not an enum "
          "retro_save_root value. See libretro.h, retro_save_item::root."
          LEFT_CORE);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
 
    /* A folder may be the save directory itself, naming its files. */
    items[0].root    = RETRO_SAVE_ROOT_SAVE_DIR;
    items[0].path    = "";
    items[0].include = cards;
    iface_of(&iface, items, 1);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(st->num_issues == 0);
    assert(cur()->items[0].path
          && !strcmp(cur()->items[0].path, "/saves"));
@@ -2483,9 +2483,9 @@ static void test_left_out_cases(void)
    items[1].path          = "cards/y.sav";
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(st->num_issues == 0 && !cur()->items[1].left_out);
    assert(logs_at('W') + logs_at('E') == 0);
 
@@ -2498,8 +2498,8 @@ static void test_left_out_cases(void)
    items[1].label         = NULL;
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    list = st->issues;
    assert(st->num_issues == 2);
    assert(list[0].item == 0 && list[0].field == RETRO_SAVE_FIELD_LEGACY_PATHS);
@@ -2516,8 +2516,8 @@ static void test_left_out_cases(void)
    items[1].path          = "b.sav";
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(st->num_issues == 1 && cur()->items[0].left_out);
 
    /* A NULL id is never printed. */
@@ -2526,11 +2526,11 @@ static void test_left_out_cases(void)
    items[1] = clean_item("y");
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    iface_of(&iface, items, 2);
-   save_items_clear();
-   assert(!save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(!save_items_register(0, &iface, &p));
    assert(st->num_issues == 2 && st->issues[1].item == 1);
    assert(strstr(st->issues[1].text, "the file of item 0 \"\", "));
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A CORE_FOLDER item at @path under @root. */
@@ -2557,9 +2557,9 @@ static void register_counted(const struct retro_save_item *items,
 {
    struct retro_save_interface iface;
    iface_of(&iface, items, n);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, p));
+   assert(save_items_register(0, &iface, p));
    assert(save_items_state_get_ptr()->num_issues == findings);
    assert(logs_at('W') + logs_at('E') == lines);
 }
@@ -2602,8 +2602,8 @@ static void test_folder_patterns(void)
          "of item 0 \"x\", and a file has one writer. " OWNERSHIP LEFT));
    assert(logged_once('E', st->issues[0].text));
    assert(cur()->items[1].left_out && !cur()->items[1].path);
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!save_items_take_left_out());
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(0));
 
    /* One of the listed characters, then any one. */
    items[0].include = listed;
@@ -2624,7 +2624,7 @@ static void test_folder_patterns(void)
    items[0].include = mcd;
    register_counted(items, 2, &p, 0, 0);
    assert(!cur()->items[1].left_out && cur()->items[1].path);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
    items[0].include = NULL;
    items[0].exclude = temps;
    register_counted(items, 2, &p, 0, 0);
@@ -2655,13 +2655,13 @@ static void test_folder_patterns(void)
          "item 0 \"x\", and a file has one writer. " OWNERSHIP LEFT));
    assert(logged_once('E', st->issues[0].text));
    assert(cur()->items[1].left_out && !cur()->items[1].path);
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!save_items_take_left_out());
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(0));
    items[0].include = autos;
    register_counted(items, 2, &p, 1, 1);
    assert(strstr(st->issues[0].text,
          "through \"/saves/cards/y.sav.auto.tmp\""));
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
 
    /* A backslash makes the next character literal, in a list too. */
    items[0].include = escape;
@@ -2675,7 +2675,7 @@ static void test_folder_patterns(void)
    items[1].path    = "cards/xy.sav";
    register_counted(items, 2, &p, 0, 0);
    assert(!cur()->items[1].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* Patterns of many '*' that fail late: the answer comes in time
@@ -2718,10 +2718,10 @@ static void test_folder_match_cost(void)
    items[0].include       = hit_list;
    register_counted(items, 2, &p, 1, 1);
    assert(cur()->items[1].left_out);
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
    /* Seconds, so a loaded machine passes too. */
    assert(difftime(time(NULL), start) < 20);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A folder at the root directory itself names its own files. */
@@ -2745,11 +2745,11 @@ static void test_folder_root(void)
          "root directory itself names its own files, as that directory "
          "also holds files the core does not write. See libretro.h, "
          "retro_save_item::include." LEFT_CORE);
-   assert(!save_items_take_left_out());
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   assert(!save_items_take_left_out(0));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    header_fill_frontend(&fi);
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
          RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    assert(fi.get_issues(&list) == 1 && list == st->issues);
    assert(list[0].item == 0 && list[0].field == RETRO_SAVE_FIELD_INCLUDE
@@ -2791,7 +2791,7 @@ static void test_folder_root(void)
    register_counted(items, 1, &p, 1, 1);
    assert(!cur()->items[0].left_out
          && !strcmp(cur()->items[0].path, "/bios"));
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A folder that holds one of the frontend's savestates. */
@@ -2821,7 +2821,7 @@ static void test_folder_states(void)
          "holds \"/states/Game.v1.2.state\", which the frontend writes "
          "for savestates, and a file has one writer; exclude it. " OWNERSHIP
          LEFT_CORE);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
 
    items[0].include = slot;
    register_counted(items, 1, &p, 1, 1);
@@ -2877,7 +2877,7 @@ static void test_folder_states(void)
          "\"/saves/Game.v1.2.ldci\", which the frontend writes for the "
          "disk index, and a file has one writer; exclude it. " OWNERSHIP
          LEFT_CORE);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
    items[0].include = disk_temp;
    register_counted(items, 1, &p, 1, 1);
    assert(strstr(st->issues[0].text, "\"/saves/Game.v1.2.ldci.tmp\""));
@@ -2900,7 +2900,7 @@ static void test_folder_states(void)
    p.replay         = NULL;
    register_counted(items, 1, &p, 0, 0);
    assert(!cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A folder that holds the frontend's live .srm or .rtc. */
@@ -2924,7 +2924,7 @@ static void test_folder_legacy_files(void)
          "RETRO_MEMORY_SAVE_RAM, which the core reports and no item "
          "replaces, and a file has one writer; exclude it, or name that "
          "memory in legacy_memory. " OWNERSHIP LEFT_CORE);
-   assert(!save_items_take_left_out());
+   assert(!save_items_take_left_out(0));
 
    items[0].include = rtc;
    register_counted(items, 1, &p, 1, 1);
@@ -2945,13 +2945,13 @@ static void test_folder_legacy_files(void)
    items[1].legacy_paths = old_srm;
    register_counted(items, 2, &p, 0, 0);
    assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
-   assert(save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 
    /* The core reports no save RAM. */
    p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
    register_counted(items, 1, &p, 0, 0);
    assert(!cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* Save RAM or RTC the core reports only after the call: checked again,
@@ -2974,7 +2974,7 @@ static void test_legacy_reported_late(void)
    p.legacy_live[RETRO_MEMORY_RTC]      = false;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
 
    /* At the .srm, after a finding of item 1's: listed after it. */
@@ -2986,7 +2986,7 @@ static void test_legacy_reported_late(void)
    register_counted(items, 2, &p, 1, 1);
    assert(cur()->items[0].path && fi.get_path(0, NULL, 0));
    logs_clear();
-   assert(save_items_check_reported(0, ram));
+   assert(save_items_check_reported(0, 0, ram));
    snprintf(text, sizeof(text), "TestCore: " WHO "legacy_memory = "
          "RETRO_SAVE_NO_LEGACY_MEMORY: the file \"/saves/Game.v1.2.srm\" is "
          "where the frontend writes RETRO_MEMORY_SAVE_RAM, which the core "
@@ -3000,16 +3000,16 @@ static void test_legacy_reported_late(void)
    assert(cur()->items[0].left_out && !fi.get_path(0, NULL, 0));
    assert(cur()->items[0].item.legacy_memory
          == RETRO_SAVE_NO_LEGACY_MEMORY);
-   assert(!strcmp(save_items_take_left_out(), "Battery RAM"));
-   assert(!save_items_take_left_out());
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(0));
    /* Once. */
-   assert(!save_items_check_reported(0, ram));
+   assert(!save_items_check_reported(0, 0, ram));
    assert(st->num_issues == 2 && logs_at('W') + logs_at('E') == 1);
 
    /* Not reported at the fill either: kept, and not checked again. */
    register_counted(items, 1, &p, 0, 0);
-   assert(!save_items_check_reported(0, none));
-   assert(!save_items_check_reported(0, ram));
+   assert(!save_items_check_reported(0, 0, none));
+   assert(!save_items_check_reported(0, 0, ram));
    assert(st->num_issues == 0 && logs_at('W') + logs_at('E') == 0);
    assert(!cur()->items[0].left_out && fi.get_path(0, NULL, 0));
 
@@ -3017,9 +3017,9 @@ static void test_legacy_reported_late(void)
    items[0] = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
    items[0].include = rtc;
    register_counted(items, 1, &p, 0, 0);
-   assert(!save_items_check_reported(0, ram));
+   assert(!save_items_check_reported(0, 0, ram));
    register_counted(items, 1, &p, 0, 0);
-   assert(save_items_check_reported(0, clock));
+   assert(save_items_check_reported(0, 0, clock));
    snprintf(text, sizeof(text), "TestCore: " WHO "path = \"\": the folder "
          "holds \"/saves/Game.v1.2.rtc\", where the frontend writes "
          "RETRO_MEMORY_RTC, which the core reports and no item replaces, "
@@ -3028,12 +3028,12 @@ static void test_legacy_reported_late(void)
    assert(st->num_issues == 1 && st->issues[0].field == RETRO_SAVE_FIELD_PATH);
    assert(!strcmp(st->issues[0].text, text));
    assert(logged_once('E', text) && logs_at('W') + logs_at('E') == 1);
-   assert(!fi.get_path(0, NULL, 0) && !save_items_take_left_out());
+   assert(!fi.get_path(0, NULL, 0) && !save_items_take_left_out(0));
 
    /* Only its write temp: named. */
    items[0].include = rtc_tmp;
    register_counted(items, 1, &p, 0, 0);
-   assert(save_items_check_reported(0, clock));
+   assert(save_items_check_reported(0, 0, clock));
    assert(st->num_issues == 1 && strstr(st->issues[0].text,
          "holds \"/saves/Game.v1.2.rtc.tmp\", where the frontend writes "
          "RETRO_MEMORY_RTC"));
@@ -3046,9 +3046,9 @@ static void test_legacy_reported_late(void)
    items[1].legacy_paths  = legacy_srm;
    register_counted(items, 2, &p, 0, 0);
    assert(!cur()->items[0].legacy_unreported);
-   assert(!save_items_check_reported(0, ram));
+   assert(!save_items_check_reported(0, 0, ram));
    assert(st->num_issues == 0 && logs_at('W') + logs_at('E') == 0);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* The first fill's findings take room kept at the call: the list
@@ -3070,7 +3070,7 @@ static void test_issues_late_room(void)
    p.legacy_live[RETRO_MEMORY_RTC]      = false;
    memset(&fi, 0, sizeof(fi));
    fi.interface_version = 1;
-   assert(save_items_get_frontend_interface(&fi,
+   assert(save_items_get_frontend_interface(0, &fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
    items[0] = clean_item("x");
    items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
@@ -3084,7 +3084,7 @@ static void test_issues_late_room(void)
    was = before[0];
    strlcpy(text, before[0].text, sizeof(text));
 
-   assert(save_items_check_reported(0, ram));
+   assert(save_items_check_reported(0, 0, ram));
    assert(before[0].item == was.item && before[0].field == was.field);
    assert(before[0].verdict == was.verdict && before[0].text == was.text);
    assert(!strcmp(before[0].text, text));
@@ -3093,13 +3093,13 @@ static void test_issues_late_room(void)
    assert(after[1].verdict == RETRO_SAVE_VERDICT_LEFT_OUT);
    assert(after[1].field == RETRO_SAVE_FIELD_LEGACY_MEMORY);
 
-   assert(save_items_check_reported(2, both));
+   assert(save_items_check_reported(0, 2, both));
    assert(fi.get_issues(&after) == 3 && after == before);
    assert(after[2].item == 2 && after[2].field == RETRO_SAVE_FIELD_PATH);
    assert(!strcmp(before[0].text, text) && before[1].item == 0);
    assert(strstr(before[1].text, "\"/saves/Game.v1.2.srm\""));
    assert(logs_at('W') + logs_at('E') == 3);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A buffer at @path under @root that replaces no memory. */
@@ -3121,9 +3121,9 @@ static void register_fresh(const struct retro_save_item *items, unsigned n,
 {
    struct retro_save_interface iface;
    iface_of(&iface, items, n);
-   save_items_clear();
+   save_items_clear(0);
    logs_clear();
-   assert(save_items_register(&iface, p));
+   assert(save_items_register(0, &iface, p));
 }
 
 /* A file item at one of the frontend's own files of the content. */
@@ -3187,7 +3187,7 @@ static void test_file_states(void)
    p.savestate   = NULL;
    register_counted(items, 1, &p, 0, 0);
    assert(!cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* Another spelling of an item's file, as the frontend may give it. */
@@ -3206,7 +3206,7 @@ static void test_live_spellings(void)
    assert(save_items_path_is_live("/saves/./Game.v1.2.sav"));
    assert(save_items_path_is_live("/saves//Game.v1.2.sav"));
    assert(!save_items_core_written_live("/saves//Game.v1.2.sav"));
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A finding of the last registration for item @i, with @verdict, whose
@@ -3245,10 +3245,10 @@ static void test_no_file_reregister(void)
    assert(cur()->items[0].left_out);
    items[0].segments = half;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!cur()->items[0].left_out && !cur()->items[0].path);
    assert(!cur()->items[0].tail && !cur()->items[0].tail_size);
-   save_items_drop_previous();
+   save_items_drop_previous(0);
 
    /* Kept without a file, then cut. */
    items[0].segments = segs;
@@ -3256,9 +3256,9 @@ static void test_no_file_reregister(void)
    assert(!cur()->items[0].left_out && !cur()->items[0].path);
    items[0].segments = half;
    iface_of(&iface, items, 1);
-   assert(save_items_register(&iface, &p));
+   assert(save_items_register(0, &iface, &p));
    assert(!cur()->items[0].tail && !cur()->items[0].tail_size);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A save folder on a share or in Android's storage: "scheme://" is the
@@ -3310,7 +3310,7 @@ static void test_scheme_paths(void)
       assert(!cur()->items[0].left_out);
       assert(!strcmp(cur()->items[0].path, tidy[k]));
    }
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* ".." is taken back with the component before it, so each rule meets
@@ -3390,7 +3390,7 @@ static void test_dot_dot(void)
    register_fresh(items, 1, &p);
    assert(!strcmp(cur()->items[0].path, "/saves/x\\..\\a.sav"));
 #endif
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* Wherever its root, an item's file is not in a folder the frontend
@@ -3450,7 +3450,7 @@ static void test_reserved_any_root(void)
    assert(!save_items_path_is_live("/saves/backups/a.sav"));
    assert(!save_items_path_is_live("/saves/System/a.sav"));
    assert(save_items_path_is_live("/saves/TestCore/backups/a.sav"));
-   assert(save_items_check_memory(0x101, "/saves/records/a.sav")
+   assert(save_items_check_memory(0, 0x101, "/saves/records/a.sav")
          == SAVE_ITEMS_NONE);
 
    /* Saves beside the content: its directory is the root. */
@@ -3459,7 +3459,7 @@ static void test_reserved_any_root(void)
    items[0] = buffer_at("x", RETRO_SAVE_ROOT_CONTENT_DIR, "backups/x.sav");
    register_fresh(items, 1, &p);
    assert(cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A folder item holds none of the copies the frontend keeps beside
@@ -3487,9 +3487,9 @@ static void test_reserved_holding(void)
    assert(!save_items_path_is_live("/roms/nes/backups/Game - 2026-11-16 "
          "12-00-00 - 0001-x - f - r.sav"));
    assert(!save_items_path_is_live("/roms/nes/Records/x.sav"));
-   assert(save_items_check_memory(0x101, "/roms/nes/backups/a.sav")
+   assert(save_items_check_memory(0, 0x101, "/roms/nes/backups/a.sav")
          == SAVE_ITEMS_NONE);
-   assert(save_items_check_memory(0x101, "/roms/nes/a.sav") == 0);
+   assert(save_items_check_memory(0, 0x101, "/roms/nes/a.sav") == 0);
 
    /* Saves elsewhere: the content's directory keeps only "backups" */
    p = plain_paths();
@@ -3630,7 +3630,7 @@ static void test_reserved_holding(void)
    p.save_root  = "/";
    register_fresh(items, 1, &p);
    assert(cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A system directory in the save directory's "system" folder: its own
@@ -3699,7 +3699,7 @@ static void test_reserved_system_dir(void)
    items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "system/x.sav");
    register_fresh(items, 1, &p);
    assert(cur()->items[0].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A frontend-owned item's write temps are no other item's file. */
@@ -3756,7 +3756,7 @@ static void test_write_temps(void)
    items[1] = buffer_at("y", RETRO_SAVE_ROOT_SAVE_DIR, "a.sav.bak");
    register_fresh(items, 2, &p);
    assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* An item left out after another was counted on: what it retired is
@@ -3774,7 +3774,7 @@ static void test_given_back(void)
    assert(cur()->items[0].left_out && cur()->items[1].left_out);
    assert(found(1, RETRO_SAVE_VERDICT_LEFT_OUT, "is where the frontend "
          "writes RETRO_MEMORY_SAVE_RAM"));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
 
    /* A chain: the .srm item leans on the .rtc one, which leans on the
     * folder. */
@@ -3786,15 +3786,15 @@ static void test_given_back(void)
    register_fresh(items, 3, &p);
    assert(cur()->items[0].left_out && cur()->items[1].left_out
          && cur()->items[2].left_out);
-   assert(!save_items_legacy_retired(RETRO_MEMORY_SAVE_RAM));
-   assert(!save_items_legacy_retired(RETRO_MEMORY_RTC));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_RTC));
 
    /* Without the memory reported, the first fill checks it. */
    p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
    register_fresh(items, 3, &p);
    assert(!cur()->items[0].left_out && cur()->items[1].left_out);
    assert(cur()->items[0].legacy_unreported == 1 << RETRO_MEMORY_SAVE_RAM);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A cut earlier name is another file, as a cut name is. */
@@ -3812,7 +3812,7 @@ static void test_legacy_cut(void)
    register_fresh(items, 1, &p);
    assert(!strcmp(cur()->items[0].legacy[0], "/saves/old.sav"));
    assert(!cur()->items[0].legacy[1]);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* num_segments past the bound is garbage: never read. */
@@ -3836,7 +3836,7 @@ static void test_segment_bound(void)
    assert(found(0, RETRO_SAVE_VERDICT_LEFT_OUT, "num_segments = 4097: more "
          "than 4096 segments is taken as garbage"));
    assert(!cur()->items[0].item.segments);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A core built before a member was appended: its stride is version 1's
@@ -3857,13 +3857,13 @@ static void test_item_min_size(void)
    iface_of(&iface, items, 2);
    iface.items     = packed;
    iface.item_size = v1;
-   save_items_clear();
-   assert(save_items_register(&iface, &p));
+   save_items_clear(0);
+   assert(save_items_register(0, &iface, &p));
    assert(!strcmp(cur()->items[1].item.id, "y"));
    assert(cur()->items[1].item.num_segments == 2);
    iface.item_size = v1 - 1;
    expect_refused(&iface);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* Other spellings of a root directory are checked as "" is. */
@@ -3913,7 +3913,7 @@ static void test_root_folder_spellings(void)
    assert(found(0, RETRO_SAVE_VERDICT_IGNORED, "it selects every file of "
          "the root directory itself"));
    assert(save_items_state_get_ptr()->num_issues == 1);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* The .srm and .rtc names match as other files do, case aside. */
@@ -3944,7 +3944,7 @@ static void test_legacy_case(void)
    register_fresh(items, 1, &p);
    assert(!cur()->items[0].left_out);
    assert(save_items_state_get_ptr()->num_issues == 0);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 #ifdef _WIN32
@@ -3994,14 +3994,14 @@ static void test_windows_spellings(void)
    items[0] = buffer_at("b", RETRO_SAVE_ROOT_SAVE_DIR, "x/cart.sav");
    items[1] = buffer_at("a", RETRO_SAVE_ROOT_SAVE_DIR, "X/CART.sav");
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    assert(cur()->items[0].left_out && !cur()->items[1].left_out);
 
    save_items_pending(waits, 1);
    assert(save_items_path_or_pending_is_live("c:/SAVES/cards/A.sav"));
    save_items_pending(NULL, 0);
-   save_items_clear();
+   save_items_clear(0);
 }
 #endif
 
@@ -4128,7 +4128,7 @@ static void test_session_names(void)
    items[0].path = "cart.sav";
    register_fresh(items, 1, &p);
    assert(string_is_equal(cur()->items[0].path, "/bios/cart.sav"));
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* The player's names decide who writes a file, in a session too. */
@@ -4156,8 +4156,8 @@ static void test_session_writers(void)
    items[0] = items[1];
    items[1] = items[2];
    iface_of(&iface, items, 2);
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    assert(cur()->items[0].left_out && !cur()->items[1].left_out);
 
    /* One moved there from a file of the same name did not hold it, and
@@ -4167,13 +4167,13 @@ static void test_session_writers(void)
    register_fresh(items, 2, &p);
    assert(!cur()->items[0].left_out && !cur()->items[1].left_out);
    items[0] = buffer_at("a", RETRO_SAVE_ROOT_ABSOLUTE, "/cards/cart.sav");
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    assert(cur()->items[0].left_out && !cur()->items[1].left_out);
    items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
    items[1] = buffer_at("b", RETRO_SAVE_ROOT_SYSTEM_DIR, "cart.sav");
-   assert(save_items_register(&iface, &p));
-   save_items_drop_previous();
+   assert(save_items_register(0, &iface, &p));
+   save_items_drop_previous(0);
    assert(!cur()->items[0].left_out && cur()->items[1].left_out);
 
    /* The core's own file and folder, and the content */
@@ -4226,7 +4226,7 @@ static void test_session_writers(void)
    assert(!cur()->items[0].left_out);
    assert(string_is_equal(path_basename(cur()->items[0].legacy[0]),
          "old.sav") && !cur()->items[0].legacy[1]);
-   save_items_clear();
+   save_items_clear(0);
 }
 
 /* A core's folder leaves out the files a netplay session keeps in the
@@ -4283,8 +4283,468 @@ static void test_session_folder_kept(void)
          "/saves/.netplay/outside/0badf00d/a.sav"));
    assert(!save_items_core_path_is_live(
          "/saves/.netplay/outside/00000001/a.sav"));
-   save_items_clear();
+   save_items_clear(0);
 }
+
+/* A console past the last has no registry. */
+static void test_console_registry(void)
+{
+   assert(save_items_state_get(0) == save_items_state_get_ptr());
+   assert(!save_items_state_get(SAVE_ITEMS_MAX_CONSOLES));
+}
+
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+static const char *const console_srm[] = { "/saves/p1.srm",
+   "/saves/p2.srm", "/saves/p3.srm", "/saves/p4.srm" };
+static const char *const console_dirs[] = { "/saves/player1",
+   "/saves/player2", "/saves/player3", "/saves/player4" };
+static struct retro_save_frontend_interface
+   console_fi[SAVE_ITEMS_MAX_CONSOLES];
+
+static struct save_items_paths console_paths(unsigned k)
+{
+   struct save_items_paths p = plain_paths();
+   p.savefile     = console_srm[k];
+   p.savefile_dir = console_dirs[k];
+   p.save_root    = console_dirs[k];
+   return p;
+}
+
+/* A content load of console @k, cleared before, with @iface. */
+static void console_load(unsigned k, const struct retro_save_interface *iface)
+{
+   struct save_items_paths p = console_paths(k);
+   save_items_loading(k);
+   header_fill_frontend(&console_fi[k]);
+   assert(save_items_get_frontend_interface(k, &console_fi[k],
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(save_items_register(k, iface, &p));
+   save_items_drop_previous(k);
+}
+
+static void consoles_clear(void)
+{
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      save_items_clear(k);
+}
+
+static const save_items_set_t *console_set(unsigned k)
+{
+   return save_items_state_get(k)->current;
+}
+
+/* The path console @k's get_path gives for its item 0; "" for none. */
+static const char *console_path(unsigned k)
+{
+   static char path[64];
+   path[0] = '\0';
+   assert(console_fi[k].get_path(0, path, sizeof(path)) == strlen(path));
+   return path;
+}
+
+/* The callbacks have no context argument: each console's answer from its
+ * own registry, whichever is asked first. */
+static void test_console_callbacks(void)
+{
+   static const unsigned order[] = { 2, 0, 3, 1, 0, 2 };
+   struct retro_save_interface iface;
+   struct retro_save_item items[1];
+   struct retro_save_frontend_interface fi;
+   struct save_items_paths p;
+   const struct retro_save_issue *issues = NULL;
+   unsigned j, k;
+
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      items[0] = clean_item("x");
+      if (k == 2)
+         items[0].scope = 9;
+      iface_of(&iface, items, 1);
+      console_load(k, &iface);
+      assert(console_set(k)->console == k);
+   }
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (j = k + 1; j < SAVE_ITEMS_MAX_CONSOLES; j++)
+      {
+         assert(console_fi[k].get_path   != console_fi[j].get_path);
+         assert(console_fi[k].notify     != console_fi[j].notify);
+         assert(console_fi[k].get_issues != console_fi[j].get_issues);
+      }
+   for (j = 0; j < ARRAY_SIZE(order); j++)
+      assert(!strcmp(console_path(order[j]), console_srm[order[j]]));
+   assert(console_fi[2].get_issues(&issues) == 1);
+   assert(issues[0].field == RETRO_SAVE_FIELD_SCOPE);
+   assert(console_fi[0].get_issues(&issues) == 0);
+   assert(console_fi[1].get_issues(&issues) == 0);
+   assert(console_fi[3].get_issues(&issues) == 0);
+
+   /* Run-ahead's copy reads console 0's paths. */
+   header_fill_frontend(&fi);
+   assert(save_items_get_frontend_interface(0, &fi,
+         RETRO_SAVE_INSTANCE_SECONDARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(fi.get_path == console_fi[0].get_path);
+
+   /* One console's end leaves the others as they were. */
+   p = console_paths(1);
+   assert(save_items_register(1, &iface, &p));
+   assert(save_items_state_get(1)->previous);
+   save_items_clear(1);
+   assert(!console_set(1) && !save_items_state_get(1)->previous);
+   assert(save_items_state_get(1)->unloading);
+   assert(!*console_path(1));
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      if (k != 1)
+      {
+         assert(console_set(k) && !save_items_state_get(k)->unloading);
+         assert(save_items_state_get(k)->asked);
+         assert(!strcmp(console_path(k), console_srm[k]));
+      }
+   assert(console_fi[2].get_issues(&issues) == 1);
+   assert(save_items_path_is_live(console_srm[0]));
+   consoles_clear();
+   assert(!save_items_path_is_live(console_srm[0]));
+}
+
+static unsigned guard_calls;
+static unsigned guard_told[2];
+
+/* Inside a call into console 1's core. */
+static void guard_check(void)
+{
+   guard_calls++;
+   assert(!save_items_can_register(1));
+   assert(save_items_can_register(0));
+   save_items_frontend_event(0, RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+         RETRO_SAVE_COMPRESSION_STANDARD);
+   save_items_frontend_event(1, RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED,
+         RETRO_SAVE_COMPRESSION_CORE);
+}
+
+static size_t RETRO_CALLCONV guard_blob_size(unsigned item)
+{
+   (void)item;
+   guard_check();
+   return 4;
+}
+
+static bool RETRO_CALLCONV guard_blob_save(unsigned item, void *buf,
+      size_t len)
+{
+   (void)item;
+   memset(buf, 0, len);
+   guard_check();
+   return true;
+}
+
+static bool RETRO_CALLCONV guard_blob_load(unsigned item, const void *buf,
+      size_t len)
+{
+   (void)item;
+   (void)buf;
+   (void)len;
+   return true;
+}
+
+static uint64_t RETRO_CALLCONV guard_generation(unsigned item)
+{
+   (void)item;
+   guard_check();
+   return 1;
+}
+
+static bool RETRO_CALLCONV guard_can_snapshot(unsigned item)
+{
+   (void)item;
+   guard_check();
+   return true;
+}
+
+static void RETRO_CALLCONV guard_event0(unsigned event, uint64_t value)
+{
+   (void)event;
+   assert(value == RETRO_SAVE_COMPRESSION_STANDARD);
+   guard_told[0]++;
+}
+
+static void RETRO_CALLCONV guard_event1(unsigned event, uint64_t value)
+{
+   (void)event;
+   assert(value == RETRO_SAVE_COMPRESSION_CORE);
+   guard_told[1]++;
+}
+
+/* A call into one console's core refuses that console's registration and
+ * holds its events; another console's go on. */
+static void test_console_guard(void)
+{
+   struct retro_save_interface iface;
+   struct retro_save_item items[1];
+   unsigned char buf[4];
+
+   items[0] = clean_item("x");
+   iface_of(&iface, items, 1);
+   iface.frontend_event = guard_event0;
+   console_load(0, &iface);
+   items[0].storage   = RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+   items[0].segments  = NULL;
+   items[0].flags     = 0;
+   items[0].base_hash = NULL;
+   iface_of(&iface, items, 1);
+   iface.blob_size      = guard_blob_size;
+   iface.blob_save      = guard_blob_save;
+   iface.blob_load      = guard_blob_load;
+   iface.get_generation = guard_generation;
+   iface.can_snapshot   = guard_can_snapshot;
+   iface.frontend_event = guard_event1;
+   console_load(1, &iface);
+
+   assert(save_items_size(console_set(1), 0) == 4);
+   assert(save_items_copy_out(console_set(1), 0, buf, sizeof(buf)));
+   assert(save_items_generation(console_set(1), 0) == 1);
+   assert(save_items_can_snapshot(console_set(1), 0));
+   assert(guard_calls == 4 && guard_told[0] == 4 && guard_told[1] == 0);
+   assert(save_items_can_register(1));
+   save_items_ran(0);
+   assert(guard_told[0] == 4 && guard_told[1] == 0);
+   save_items_ran(1);
+   assert(guard_told[0] == 4 && guard_told[1] == 1);
+   assert(save_items_state_get(0)->compression
+         == RETRO_SAVE_COMPRESSION_STANDARD);
+   assert(save_items_state_get(1)->compression
+         == RETRO_SAVE_COMPRESSION_CORE);
+   /* The refused registration is a finding of console 1's alone. */
+   assert(save_items_state_get(0)->num_issues == 0);
+   assert(save_items_state_get(1)->num_issues == 1);
+   consoles_clear();
+}
+
+/* Console 1's folder item covers a folder of console 0's save directory
+ * that only console 0 keeps for the frontend: it holds the files there,
+ * so what the frontend writes there is left out, or leaves it out. */
+static void test_console_dirs(void)
+{
+   static const char *const in_records[] = { "records/*", NULL };
+   static const char *const savs[]       = { "records/*.sav", NULL };
+   static const char *const temps[]      = { "records/*.tmp", NULL };
+   static const char srm[]   = "/saves/player1/records/p2.srm";
+   static const char state[] = "/saves/player1/records/p2.state";
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p = console_paths(1);
+
+   items[0] = clean_item("x");
+   iface_of(&iface, items, 1);
+   console_load(0, &iface);
+   assert(!strcmp(save_items_state_get(0)->dirs.save_dir, "/saves/player1"));
+
+   /* A buffer's file, then its write temp. */
+   items[0] = folder_item("all", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/player1");
+   items[0].include = savs;
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves/player1/records/y.sav");
+   iface_of(&iface, items, 2);
+   assert(save_items_register(1, &iface, &p));
+   assert(!console_set(1)->items[0].left_out);
+   assert(console_set(1)->items[1].left_out);
+   save_items_clear(1);
+   items[0].include = temps;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(1, &iface, &p));
+   assert(!console_set(1)->items[0].left_out);
+   assert(console_set(1)->items[1].left_out);
+   save_items_clear(1);
+
+   /* The .srm, reported by the core. */
+   items[0].include = in_records;
+   iface_of(&iface, items, 1);
+   p.savefile                      = srm;
+   p.legacy_live[RETRO_MEMORY_RTC] = false;
+   assert(save_items_register(1, &iface, &p));
+   assert(console_set(1)->items[0].left_out);
+   save_items_clear(1);
+
+   /* The .srm, given back by an item at the savestate's file. */
+   items[1] = buffer_at("y", RETRO_SAVE_ROOT_ABSOLUTE, p.savestate);
+   items[1].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   iface_of(&iface, items, 2);
+   assert(save_items_register(1, &iface, &p));
+   assert(console_set(1)->items[1].left_out);
+   assert(console_set(1)->items[0].left_out);
+   save_items_clear(1);
+
+   /* The savestate. */
+   p           = console_paths(1);
+   p.savestate = state;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(1, &iface, &p));
+   assert(console_set(1)->items[0].left_out);
+   save_items_clear(1);
+
+   /* The folders kept in console 1's own save directory. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves/player2/records/x.sav");
+   iface_of(&iface, items, 1);
+   p = console_paths(1);
+   assert(save_items_register(1, &iface, &p));
+   assert(console_set(1)->items[0].left_out);
+   consoles_clear();
+}
+
+/* What a registration keeps, and what is told once per content load, is
+ * the console's own. */
+static void test_console_state(void)
+{
+   static const bool live[2] = { true, true };
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p;
+   unsigned char image[sizeof(wram) + sizeof(iram) + 4];
+   char who[128];
+   unsigned k;
+
+   /* Directories, whichever console registered last. */
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      items[0] = folder_item("all", RETRO_SAVE_ROOT_ABSOLUTE,
+            console_dirs[k]);
+      items[0].include = folder_all;
+      iface_of(&iface, items, 1);
+      console_load(k, &iface);
+      assert(!console_set(k)->items[0].left_out);
+   }
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      assert(!strcmp(save_items_state_get(k)->dirs.savefile_dir,
+               console_dirs[k]));
+   assert(save_items_check_memory(1, 0x101, "/saves/player2/records/a.sav")
+         == SAVE_ITEMS_NONE);
+   assert(save_items_check_memory(1, 0x101, "/saves/player2/a.sav") == 0);
+
+   /* Retired memories. */
+   assert(save_items_legacy_retired(1, 0x101));
+   assert(!save_items_legacy_retired(0, 0x101));
+   save_items_unretire(0, 0x101);
+   assert(save_items_legacy_retired(1, 0x101));
+   save_items_unretire(1, 0x101);
+   assert(!save_items_legacy_retired(1, 0x101));
+
+   /* One an item left out later had retired: another at its file stays. */
+   consoles_clear();
+   p        = console_paths(1);
+   items[0] = clean_item("x");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(1, &iface, &p));
+   items[0].root = 6;
+   iface_of(&iface, items, 1);
+   assert(save_items_register(1, &iface, &p));
+   assert(console_set(1)->items[0].left_out);
+   assert(save_items_legacy_retired(1, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   items[0] = buffer_at("y", RETRO_SAVE_ROOT_FRONTEND, "srm");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(1, &iface, &p));
+   assert(!console_set(1)->items[0].left_out);
+
+   /* The same finding, and the same left-out item, on two consoles. */
+   items[0] = clean_item("x");
+   items[0].storage = 7;
+   iface_of(&iface, items, 1);
+   consoles_clear();
+   logs_clear();
+   console_load(0, &iface);
+   assert(logs_at('E') == 1);
+   console_load(1, &iface);
+   assert(logs_at('E') == 2);
+   assert(save_items_take_left_out(0) && !save_items_take_left_out(0));
+   assert(save_items_take_left_out(1) && !save_items_take_left_out(1));
+
+   /* The same lines without a finding: no directory for the file, and
+    * the note on items written while unloading. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_SAVE_DIR, "x.sav");
+   items[1] = clean_item("y");
+   items[1].flags |= RETRO_SAVE_FLAG_UNLOAD_WRITES;
+   iface_of(&iface, items, 2);
+   consoles_clear();
+   logs_clear();
+   for (k = 0; k < 2; k++)
+   {
+      p = console_paths(k);
+      p.savefile_dir = NULL;
+      assert(save_items_register(k, &iface, &p));
+      assert(logs_at('W') == k + 1);
+      assert(logs_at('L') == 3 * (k + 1));
+   }
+
+   /* A refusal ends one console's set. */
+   iface_of(&iface, items, 1);
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      console_load(k, &iface);
+   p = console_paths(2);
+   assert(!save_items_register(2, NULL, &p));
+   assert(!console_set(2) && save_items_state_get(2)->dropped);
+   assert(console_set(0) && console_set(1) && console_set(3));
+   assert(!save_items_take_refusal(0));
+   assert(save_items_take_refusal(2) && !save_items_take_refusal(2));
+
+   /* A memory first reported at the fill. */
+   items[0] = buffer_at("x", RETRO_SAVE_ROOT_FRONTEND, "srm");
+   iface_of(&iface, items, 1);
+   for (k = 0; k < 2; k++)
+   {
+      p = console_paths(k);
+      p.legacy_live[RETRO_MEMORY_SAVE_RAM] = false;
+      save_items_clear(k);
+      assert(save_items_register(k, &iface, &p));
+      assert(!console_set(k)->items[0].left_out);
+   }
+   assert(save_items_check_reported(1, 0, live));
+   assert(console_set(1)->items[0].left_out);
+   assert(save_items_state_get(1)->num_issues == 1);
+   assert(!console_set(0)->items[0].left_out);
+   assert(save_items_state_get(0)->num_issues == 0);
+
+   /* Tails, and what the core asked for. */
+   items[0] = clean_item("x");
+   iface_of(&iface, items, 1);
+   iface.legacy_load = test_legacy_load;
+   memset(image, 0, sizeof(image));
+   for (k = 0; k < 2; k++)
+   {
+      save_items_clear(k);
+      console_load(k, &iface);
+      save_items_keep_tail(k, 0, image, sizeof(image));
+      assert(console_set(k)->items[0].tail_size == 4);
+   }
+   save_items_cut_tail(1, 0, 0, 4);
+   assert(console_set(1)->items[0].tail_size == 0);
+   save_items_keep_tail(1, 0, image, sizeof(image));
+   assert(save_items_grow_from_tail(1, 0, sizeof(image) - 8) == 4);
+   assert(console_set(1)->items[0].tail_size == 0);
+   assert(console_set(0)->items[0].tail_size == 4);
+   console_fi[1].features = 0;
+   assert(save_items_get_frontend_interface(1, &console_fi[1],
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(!save_items_can_legacy_load(1) && save_items_can_legacy_load(0));
+
+   /* A line names the core of the set's console. */
+   p      = console_paths(3);
+   p.core = "OtherCore";
+   assert(save_items_register(3, &iface, &p));
+   save_items_who(who, sizeof(who), console_set(3), 0);
+   assert(!strncmp(who, "OtherCore: ", 11));
+   save_items_who(who, sizeof(who), console_set(0), 0);
+   assert(!strncmp(who, "TestCore: ", 10));
+
+   /* A SET before the GET. */
+   consoles_clear();
+   logs_clear();
+   save_items_check_caller(0, "TestCore", false);
+   save_items_check_caller(1, "TestCore", false);
+   save_items_check_caller(1, "TestCore", false);
+   assert(logs_at('W') == 2);
+   consoles_clear();
+}
+#endif
 
 int main(void)
 {
@@ -4345,6 +4805,14 @@ int main(void)
    test_session_names();
    test_session_writers();
    test_session_folder_kept();
-   printf("save_items_test: OK\n");
+   test_console_registry();
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   test_console_callbacks();
+   test_console_guard();
+   test_console_dirs();
+   test_console_state();
+#endif
+   printf("save_items_test: OK (consoles: %u)\n",
+         (unsigned)SAVE_ITEMS_MAX_CONSOLES);
    return 0;
 }

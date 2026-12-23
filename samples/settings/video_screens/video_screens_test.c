@@ -19501,7 +19501,7 @@ static void test_save_file_compression_dropdown(void)
    iface.frontend_event    = compression_frontend_event;
    CHECK(runloop_environment_cb(
             RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &fi));
-   CHECK(save_items_register(&iface, &paths));
+   CHECK(save_items_register(0, &iface, &paths));
    window_display_dropdown(&list, row);
    for (i = 0; i < list.size; i++)
       if (list.list[i].entry_idx == SAVE_FILE_COMPRESSION_CORE)
@@ -19513,7 +19513,7 @@ static void test_save_file_compression_dropdown(void)
    CHECK(settings->uints.save_file_compression == SAVE_FILE_COMPRESSION_CORE);
    CHECK(     compression_told == 1
          && compression_told_value == SAVE_FILE_COMPRESSION_CORE);
-   save_items_clear();
+   save_items_clear(0);
    settings->uints.save_file_compression = was;
    menu_st->driver_ctx                   = NULL;
 }
