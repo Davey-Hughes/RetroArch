@@ -2778,6 +2778,8 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    paths->savefile_dir_is_dir = paths->subsystem
       && path_is_directory(runloop_st->savefile_dir);
    paths->session             = runloop_netplay_dir;
+   for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
+      paths->savefiles[i]      = NULL;
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;

@@ -103,6 +103,9 @@ typedef struct save_item
    /* Left out for a finding: described only, with no path, and it
     * retires no legacy memory. */
    bool left_out;
+   /* Left out for another console's file, which the core may write all
+    * the same. */
+   bool shared;
    /* Bit 1 << memory type: at that memory's .srm or .rtc file, or a
     * folder holding it, which the core did not report at the call. */
    unsigned char legacy_unreported;
@@ -186,6 +189,9 @@ typedef struct save_items_state
    /* A SET without that GET, or off the core's thread, was logged. */
    bool unasked_told;
    bool thread_told;
+   /* From save_items_loading() to save_items_clear(): the frontend may
+    * write the console's .srm and .rtc. */
+   bool in_use;
    /* From retro_unload_game() until the next core is set up: a SET
     * changes nothing, as one from retro_deinit() would outlive the core. */
    bool unloading;
@@ -230,6 +236,9 @@ struct save_items_paths
    const char *replay;
    /* The disk control index; NULL when the frontend keeps none. */
    const char *disk_index;
+   /* By console, the .srm of each other one in the session, which gives
+    * its .rtc as @savefile does; NULL when there is none. */
+   const char *savefiles[SAVE_ITEMS_MAX_CONSOLES];
    bool savefile_dir_is_dir;
    /* savefile_dir is a netplay session's folder, for every file the
     * frontend writes. */
@@ -277,7 +286,9 @@ bool save_items_get_frontend_interface(unsigned console,
 
 /* RETRO_ENVIRONMENT_SET_SAVE_INTERFACE. The old set becomes
  * save_items_state::previous either way. On failure nothing is
- * current, and save_items_state::dropped tells whether a set ended. */
+ * current, and save_items_state::dropped tells whether a set ended. A
+ * primary console's item that may write a file another primary one has
+ * is left out. */
 bool save_items_register(unsigned console,
       const struct retro_save_interface *iface,
       const struct save_items_paths *paths);
@@ -300,6 +311,12 @@ bool save_items_legacy_retired(unsigned console, unsigned memory_type);
  * SAVE_ITEMS_NONE when none, or when the memory was retired already. */
 unsigned save_items_check_memory(unsigned console, unsigned memory_type,
       const char *path);
+
+/* Whether a current item of another primary console has the file @path:
+ * then @owner is that console and @item the item's index there. False
+ * when there is no memory to tell. Main thread; nothing is retired. */
+bool save_items_other_owner(unsigned console, const char *path,
+      unsigned *owner, unsigned *item);
 
 /* A left-out item's last image reached its file: the memory it retired
  * goes back to the frontend's own saving. */
@@ -336,6 +353,11 @@ bool save_items_check(const struct retro_save_interface *iface,
  * the frontend would write, not told of since the content loaded, once
  * each; NULL when none. */
 const char *save_items_take_left_out(unsigned console);
+
+/* Once per content load, the label, else the id, of an item of the
+ * current set that was left out for another console's file and that the
+ * core writes itself, so that both may write it; NULL when none. */
+const char *save_items_take_shared_conflict(unsigned console);
 
 /* False, logged, inside a call save_items_state::callback names: a
  * registration there frees the set its caller reads. */
@@ -434,8 +456,8 @@ bool save_items_path_or_pending_is_live(const char *path);
  * counts. */
 void save_items_pending(const char *const *paths, unsigned num);
 
-/* As save_items_core_path_is_live(), from console 0's registry as it
- * is. Main thread. */
+/* As save_items_core_path_is_live(), from the registries as they are.
+ * Main thread. */
 bool save_items_core_written_live(const char *path);
 
 /* As save_items_core_written_live(), with names that differ by case

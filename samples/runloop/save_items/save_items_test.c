@@ -5328,6 +5328,522 @@ static void test_read_only_registration(void)
    consoles_clear();
 }
 
+/* Console 1, a primary with @mine, registers @a while console 0 holds
+ * @b, or nothing when NULL. True when it was left out, as the finding,
+ * get_path and the notice for its kind of storage say too. */
+static bool loses(const struct retro_save_item *a,
+      const struct retro_save_item *b, const struct save_items_paths *mine)
+{
+   struct retro_save_interface iface;
+   const struct retro_save_issue *issues = NULL;
+   struct save_items_paths p             = first_paths();
+   bool written = a->storage == RETRO_SAVE_STORAGE_FRONTEND_BUFFER
+         || a->storage == RETRO_SAVE_STORAGE_FRONTEND_BLOB;
+   consoles_clear();
+   save_items_loading(0);
+   if (b)
+   {
+      iface_of(&iface, b, 1);
+      assert(save_items_register(0, &iface, &p));
+      save_items_drop_previous(0);
+      assert(console_set(0)->items[0].path);
+   }
+   save_items_loading(1);
+   header_fill_frontend(&console_fi[1]);
+   assert(save_items_get_frontend_interface(1, &console_fi[1],
+         RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF));
+   iface_of(&iface, a, 1);
+   assert(save_items_register(1, &iface, mine));
+   save_items_drop_previous(1);
+   assert(!b || console_set(0)->items[0].path);
+   if (!console_set(1)->items[0].left_out)
+   {
+      assert(*console_path(1));
+      assert(!save_items_state_get(1)->num_issues);
+      assert(!save_items_take_left_out(1));
+      assert(!save_items_take_shared_conflict(1));
+      return false;
+   }
+   assert(!*console_path(1));
+   assert(console_fi[1].get_issues(&issues) == 1);
+   assert(issues[0].item == 0);
+   assert(issues[0].verdict == RETRO_SAVE_VERDICT_LEFT_OUT);
+   assert(strstr(issues[0].text, " of Player 1, and a file has one writer"));
+   assert(strstr(issues[0].text, OWNERSHIP));
+   assert(!strstr(issues[0].text, "the core may still write it") == written);
+   if (written)
+   {
+      assert(!save_items_take_shared_conflict(1));
+      assert(!strcmp(save_items_take_left_out(1), "Battery RAM"));
+      assert(!save_items_take_left_out(1));
+   }
+   else
+   {
+      assert(!save_items_take_left_out(1));
+      assert(!strcmp(save_items_take_shared_conflict(1), "Battery RAM"));
+      assert(!save_items_take_shared_conflict(1));
+   }
+   return true;
+}
+
+/* As loses(), both in the system directory, by storage and path. */
+static bool meets(unsigned a, const char *a_path, unsigned b,
+      const char *b_path)
+{
+   struct save_items_paths mine = console_paths(1);
+   struct retro_save_item first = stored_at(a, RETRO_SAVE_ROOT_SYSTEM_DIR,
+         a_path);
+   struct retro_save_item other = stored_at(b, RETRO_SAVE_ROOT_SYSTEM_DIR,
+         b_path);
+   if (a == RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      first.segments = segs;
+   if (b == RETRO_SAVE_STORAGE_FRONTEND_BUFFER)
+      other.segments = segs;
+   return loses(&first, &other, &mine);
+}
+
+/* Two primary consoles never have one file: the later registration goes
+ * without, whoever would write it. */
+static void test_console_ownership(void)
+{
+   static const char *const mcd[]   = { "*.mcd", NULL };
+   static const char *const card[]  = { "card_*.mcd", NULL };
+   static const char *const sub[]   = { "player2/*", NULL };
+   static const char *const tmp[]   = { "*.tmp", NULL };
+   static const char *const old_x[] = { "gone.sav", "X.sav", NULL };
+   static const char *const old_c[] = { "cards/x.mcd", NULL };
+   static const char line[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
+         ": path = \"/bios/x.sav\": the file of \"y\" of Player 1, and a "
+         "file has one writer. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"Ownership\"." LEFT;
+   static const unsigned kinds[] = { RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
+      RETRO_SAVE_STORAGE_FRONTEND_BLOB, RETRO_SAVE_STORAGE_CORE_FILE };
+   const unsigned buffer = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   const unsigned file   = RETRO_SAVE_STORAGE_CORE_FILE;
+   const unsigned folder = RETRO_SAVE_STORAGE_CORE_FOLDER;
+   unsigned i, j;
+   struct retro_save_item a, b;
+   struct save_items_paths mine = console_paths(1);
+
+   /* One file, whoever writes it for either; and one folder. */
+   for (i = 0; i < ARRAY_SIZE(kinds); i++)
+      for (j = 0; j < ARRAY_SIZE(kinds); j++)
+      {
+         assert(meets(kinds[i], "x.sav", kinds[j], "x.sav"));
+         assert(meets(kinds[i], "a/../X.sav", kinds[j], "x.sav"));
+         assert(!meets(kinds[i], "x.sav", kinds[j], "y.sav"));
+      }
+   assert(meets(folder, "cards", folder, "Cards"));
+   assert(meets(file, "cards", folder, "cards"));
+   a = stored_at(RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         NULL);
+   assert(loses(&a, &a, &mine));
+   mine.content = "/roms/gb/Other.gb";
+   assert(!loses(&a, &a, &mine));
+   mine = console_paths(1);
+   a    = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   b    = buffer_at("y", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   logs_clear();
+   assert(loses(&a, &b, &mine));
+   assert(logged_once('E', line));
+   /* One that only describes a file neither takes it nor has it. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned none = i ? RETRO_SAVE_STORAGE_EXTERNAL
+            : RETRO_SAVE_STORAGE_NOT_PERSISTED;
+      assert(!meets(buffer, "x.sav", none, "x.sav"));
+      assert(!meets(none, "x.sav", file, "x.sav"));
+   }
+   /* A path that leads out of its root, registered late. */
+   a = stored_at(file, RETRO_SAVE_ROOT_SAVE_DIR, "/cards/x.mcd");
+   assert(loses(&a, &a, &mine));
+   b = stored_at(file, RETRO_SAVE_ROOT_SAVE_DIR, "shared.mcd");
+   a = stored_at(file, RETRO_SAVE_ROOT_SAVE_DIR, "../shared.mcd");
+   assert(loses(&a, &b, &mine));
+
+   /* A file in the folder of the other, either way round. */
+   assert(meets(buffer, "cards/x.mcd", folder, "cards"));
+   assert(meets(file, "Cards/a/x.mcd", folder, "cards"));
+   assert(!meets(buffer, "cards2/x.mcd", folder, "cards"));
+   assert(meets(folder, "cards", buffer, "cards/x.mcd"));
+   assert(meets(folder, "cards", file, "cards/a/x.mcd"));
+   assert(!meets(folder, "cards", file, "cards2/x.mcd"));
+   a = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards/x.sav");
+   b = folder_item("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards");
+   b.include = mcd;
+   assert(!loses(&a, &b, &mine));
+   assert(!loses(&b, &a, &mine));
+   a.path = "cards/x.mcd";
+   assert(loses(&a, &b, &mine));
+   assert(loses(&b, &a, &mine));
+   b.exclude = folder_all;
+   assert(!loses(&a, &b, &mine));
+   assert(!loses(&b, &a, &mine));
+   /* The folders kept for the frontend are those of the folder's
+    * console: "records" in /saves, and in /saves/player2. */
+   a = stored_at(file, RETRO_SAVE_ROOT_ABSOLUTE, "/saves/records/x.mcd");
+   b = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   b.include = mcd;
+   assert(!loses(&a, &b, &mine));
+   a.path = "/saves/record/x.mcd";
+   assert(loses(&a, &b, &mine));
+   a.path = "/saves/player2/records/x.mcd";
+   assert(!loses(&b, &a, &mine));
+   a.path = "/saves/player2/record/x.mcd";
+   assert(loses(&b, &a, &mine));
+
+   /* A folder in the folder of the other, by the outer one's patterns. */
+   a         = folder_item("x", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   b         = a;
+   a.include = card;
+   b.include = mcd;
+   assert(loses(&a, &b, &mine));
+   b.exclude = sub;
+   assert(!loses(&a, &b, &mine));
+   b.include = card;
+   b.exclude = NULL;
+   assert(!loses(&a, &b, &mine));
+   b.root    = RETRO_SAVE_ROOT_ABSOLUTE;
+   b.path    = "/saves/player2/cards";
+   assert(!loses(&a, &b, &mine));
+   a.include = mcd;
+   assert(loses(&a, &b, &mine));
+
+   /* The write temps of the frontend's files, either way round. */
+   assert(meets(buffer, "x.sav", file, "x.sav.tmp"));
+   assert(meets(buffer, "x.sav", file, "x.sav.auto.tmp"));
+   assert(meets(file, "x.sav.tmp", buffer, "x.sav"));
+   assert(meets(file, "x.sav.auto.tmp", buffer, "x.sav"));
+   assert(!meets(file, "x.sav.tmp", file, "x.sav"));
+   assert(!meets(file, "x.sav", file, "x.sav.tmp"));
+   a = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards/x.sav");
+   b = folder_item("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards");
+   b.include = tmp;
+   assert(loses(&a, &b, &mine));
+   assert(loses(&b, &a, &mine));
+
+   /* An earlier name that is a file of the other's; the other's earlier
+    * names are its own business. */
+   a = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "new.sav");
+   b = buffer_at("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "x.sav");
+   assert(!loses(&a, &b, &mine));
+   a.legacy_paths = old_x;
+   assert(loses(&a, &b, &mine));
+   assert(save_items_state_get(1)->issues[0].field
+         == RETRO_SAVE_FIELD_LEGACY_PATHS);
+   assert(!loses(&b, &a, &mine));
+   b = folder_item("x", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards");
+   assert(!loses(&a, &b, &mine));
+   a.legacy_paths = old_c;
+   assert(loses(&a, &b, &mine));
+   consoles_clear();
+}
+
+/* Whether console 1 loses item @it, at @path from the root, to the .srm
+ * or .rtc of console 0, which has registered nothing. */
+static bool loses_legacy(struct retro_save_item it, const char *path)
+{
+   struct save_items_paths mine = console_paths(1);
+   it.root           = RETRO_SAVE_ROOT_ABSOLUTE;
+   it.path           = path;
+   mine.savefiles[0] = "/saves/cards/../p1.srm";
+   mine.savefiles[1] = mine.savefile;
+   return loses(&it, NULL, &mine);
+}
+
+/* The .srm and .rtc of another console are its own from its load to its
+ * unload, unless an item of it took their memory over. */
+static void test_console_legacy(void)
+{
+   static const char *const srm[]  = { "p1.srm", NULL };
+   static const char *const rtc[]  = { "p1.rtc.auto.tmp", NULL };
+   static const char *const none[] = { "p1.sav", NULL };
+   static const char *const old[]  = { "/saves/p1.srm", NULL };
+   static const char line[] = "TestCore: save item 0 \"x\" (\"Battery RAM\")"
+         ": path = \"/saves/p1.srm\": the file of \"RETRO_MEMORY_SAVE_RAM\" "
+         "of Player 1, and a file has one writer. See libretro.h, "
+         "SET_SAVE_INTERFACE, \"Ownership\"." LEFT;
+   struct retro_save_interface iface;
+   struct retro_save_item items[2];
+   struct save_items_paths p    = first_paths();
+   struct save_items_paths mine = console_paths(1);
+   struct retro_save_item it    = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE,
+         "x");
+   struct retro_save_item dir   = folder_item("x", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves");
+   unsigned i;
+
+   logs_clear();
+   assert(loses_legacy(it, "/saves/p1.srm"));
+   assert(logged_once('E', line));
+   assert(loses_legacy(it, "/saves/P1.rtc"));
+   assert(loses_legacy(it, "/saves/p1.srm.tmp"));
+   assert(loses_legacy(it, "/saves/p1.rtc.auto.tmp"));
+   assert(!loses_legacy(it, "/saves/p1.sav"));
+   assert(loses_legacy(stored_at(RETRO_SAVE_STORAGE_CORE_FILE, 0, NULL),
+         "/saves/p1.srm"));
+   dir.include = srm;
+   assert(loses_legacy(dir, "/saves"));
+   dir.include = rtc;
+   assert(loses_legacy(dir, "/saves"));
+   dir.include = none;
+   assert(!loses_legacy(dir, "/saves"));
+   /* Read once, and written by console 0 alone. */
+   it.legacy_paths = old;
+   assert(!loses_legacy(it, "/saves/p2.sav"));
+   it.legacy_paths = NULL;
+   /* A --save name can be a write temp. */
+   mine.savefiles[0] = "/saves/p1.tmp";
+   it.path           = "/saves/p1";
+   assert(loses(&it, NULL, &mine));
+   mine.savefiles[0] = "/saves/p1.srm";
+
+   /* Not before its load nor after its unload, and not a read-only
+    * one's. */
+   it.path = "/saves/p1.srm";
+   iface_of(&iface, &it, 1);
+   consoles_clear();
+   assert(save_items_register(1, &iface, &mine));
+   assert(!console_set(1)->items[0].left_out);
+   save_items_clear(1);
+   save_items_loading(0);
+   save_items_unloading(0);
+   for (i = 0; i < 2; i++)
+   {
+      assert(save_items_register(1, &iface, &mine));
+      assert(console_set(1)->items[0].left_out);
+   }
+   save_items_clear(0);
+   assert(save_items_register(1, &iface, &mine));
+   assert(!console_set(1)->items[0].left_out);
+   consoles_clear();
+   save_items_loading(1);
+   header_fill_frontend(&console_fi[1]);
+   assert(save_items_get_frontend_interface(1, &console_fi[1],
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   mine              = console_paths(2);
+   mine.savefiles[1] = "/saves/p1.srm";
+   assert(save_items_register(2, &iface, &mine));
+   assert(!console_set(2)->items[0].left_out);
+
+   /* An item of console 0 replaces the memory of its .srm, whatever file
+    * it keeps: only its .rtc is left. */
+   consoles_clear();
+   items[0]               = buffer_at("a", RETRO_SAVE_ROOT_FRONTEND, "sav");
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   iface_of(&iface, items, 1);
+   save_items_loading(0);
+   assert(save_items_register(0, &iface, &p));
+   items[0]          = it;
+   items[1]          = buffer_at("y", RETRO_SAVE_ROOT_ABSOLUTE,
+         "/saves/p1.rtc");
+   mine              = console_paths(1);
+   mine.savefiles[0] = "/saves/p1.srm";
+   iface_of(&iface, items, 2);
+   save_items_loading(1);
+   assert(save_items_register(1, &iface, &mine));
+   assert(!console_set(1)->items[0].left_out);
+   assert(console_set(1)->items[1].left_out);
+   consoles_clear();
+}
+
+/* Who keeps a path over several registrations, and what a console that
+ * goes without gets back. */
+static void test_console_precedence(void)
+{
+   static const char *const srm[] = { "p2.srm", NULL };
+   static const char *const old[] = { "old.sav", NULL };
+   static const char line[] = "TestCore: save item 1 \"b\" (\"Battery RAM\")"
+         ": path = \"/bios/b.sav\": the file of \"b\" of Player 2, and a "
+         "file has one writer. See libretro.h, SET_SAVE_INTERFACE, "
+         "\"Ownership\"." LEFT;
+   struct retro_save_interface iface;
+   struct retro_save_item items[3];
+   struct save_items_paths p    = first_paths();
+   struct save_items_paths mine = console_paths(1);
+   unsigned i;
+
+   /* Console 1 has "b" first, and keeps it when either registers again.
+    * Console 0 gets it once it is free. */
+   consoles_clear();
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "a.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_SYSTEM_DIR, "b.sav");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(0, &iface, &p));
+   iface_of(&iface, &items[1], 1);
+   assert(save_items_register(1, &iface, &mine));
+   logs_clear();
+   iface_of(&iface, items, 2);
+   for (i = 0; i < 2; i++)
+   {
+      assert(save_items_register(0, &iface, &p));
+      assert(!console_set(0)->items[0].left_out);
+      assert(console_set(0)->items[1].left_out);
+      iface_of(&iface, &items[1], 1);
+      assert(save_items_register(1, &iface, &mine));
+      assert(!console_set(1)->items[0].left_out);
+      assert(!save_items_state_get(1)->num_issues);
+      iface_of(&iface, items, 2);
+   }
+   assert(logged_once('E', line));
+   assert(!strcmp(save_items_take_left_out(0), "Battery RAM"));
+   assert(!save_items_take_left_out(1));
+   save_items_clear(1);
+   assert(save_items_register(0, &iface, &p));
+   assert(!console_set(0)->items[1].left_out);
+   assert(!save_items_state_get(0)->num_issues);
+
+   /* Both lost by a later console: one notice for the files its core
+    * writes, once per load. */
+   items[0]    = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "a.sav");
+   items[1]    = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+         RETRO_SAVE_ROOT_SYSTEM_DIR, "b.sav");
+   items[1].id = "b";
+   items[0].label = items[1].label = NULL;
+   mine        = console_paths(3);
+   for (i = 0; i < 2; i++)
+   {
+      save_items_loading(3);
+      assert(save_items_register(3, &iface, &mine));
+      assert(!strcmp(save_items_take_shared_conflict(3), "x"));
+      assert(!save_items_take_shared_conflict(3));
+      assert(save_items_register(3, &iface, &mine));
+      assert(console_set(3)->items[1].shared);
+      assert(!save_items_take_shared_conflict(3));
+      assert(!save_items_take_shared_conflict(0));
+   }
+
+   /* What the other console has later does not take a file back: its .srm
+    * and .rtc once it is loaded, or an item at an earlier name. */
+   consoles_clear();
+   items[0]         = folder_item("a", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   items[0].include = srm;
+   items[1]         = buffer_at("b", RETRO_SAVE_ROOT_SAVE_DIR, "p2.rtc");
+   save_items_loading(0);
+   iface_of(&iface, items, 1);
+   assert(save_items_register(0, &iface, &p));
+   save_items_loading(1);
+   p.savefiles[1]   = console_srm[1];
+   for (i = 1; i < 3; i++)
+   {
+      iface_of(&iface, items, i);
+      assert(save_items_register(0, &iface, &p));
+      assert(!console_set(0)->items[0].left_out);
+      assert(save_items_state_get(0)->num_issues == i - 1);
+   }
+   assert(console_set(0)->items[1].left_out);
+   save_items_clear(0);
+   save_items_loading(0);
+   assert(save_items_register(0, &iface, &p));
+   assert(console_set(0)->items[0].left_out);
+   p                = first_paths();
+   consoles_clear();
+   items[0]              = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR,
+         "a.sav");
+   items[0].legacy_paths = old;
+   items[1]              = buffer_at("b", RETRO_SAVE_ROOT_SYSTEM_DIR,
+         "old.sav");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(0, &iface, &p));
+   mine                  = console_paths(1);
+   iface_of(&iface, &items[1], 1);
+   assert(save_items_register(1, &iface, &mine));
+   assert(!console_set(1)->items[0].left_out);
+   items[1]              = items[0];
+   items[1].id           = "c";
+   items[1].path         = "c.sav";
+   iface_of(&iface, items, 2);
+   assert(save_items_register(0, &iface, &p));
+   assert(!console_set(0)->items[0].left_out);
+   assert(console_set(0)->items[1].left_out);
+
+   /* The memory an item would have replaced is saved as before, so its
+    * file is not for another item either. */
+   consoles_clear();
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "a.sav");
+   iface_of(&iface, items, 1);
+   assert(save_items_register(0, &iface, &p));
+   mine     = console_paths(1);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   items[1] = buffer_at("srm", RETRO_SAVE_ROOT_FRONTEND, "srm");
+   items[2] = buffer_at("sav", RETRO_SAVE_ROOT_FRONTEND, "sav");
+   iface_of(&iface, items, 3);
+   assert(save_items_register(1, &iface, &mine));
+   assert(console_set(1)->items[0].left_out);
+   assert(console_set(1)->items[1].left_out);
+   assert(!console_set(1)->items[2].left_out);
+   assert(!save_items_legacy_retired(1, RETRO_MEMORY_SAVE_RAM));
+
+   /* One finding an item, whatever else it would lose to. */
+   consoles_clear();
+   items[0] = buffer_at("a", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards/a.sav");
+   items[1] = buffer_at("b", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards/b.sav");
+   iface_of(&iface, items, 2);
+   assert(save_items_register(0, &iface, &p));
+   items[0] = folder_item("all", RETRO_SAVE_ROOT_SYSTEM_DIR, "cards");
+   items[2] = items[1];
+   items[2].id      = "c";
+   iface_of(&iface, items, 3);
+   assert(save_items_register(1, &iface, &mine));
+   assert(console_set(1)->items[0].left_out);
+   assert(console_set(1)->items[1].left_out);
+   assert(console_set(1)->items[2].left_out);
+   assert(save_items_state_get(1)->num_issues == 3);
+   consoles_clear();
+}
+
+/* Whose item has a file, for one about to be written for console 1. */
+static void test_other_owner(void)
+{
+   static const char *const mcd[] = { "*.mcd", NULL };
+   struct retro_save_interface iface;
+   struct retro_save_item items[4];
+   struct save_items_paths p = first_paths();
+   unsigned owner            = 9;
+   unsigned item             = 9;
+
+   consoles_clear();
+   assert(!save_items_other_owner(1, "/saves/p1.sav", &owner, &item));
+   items[0]         = stored_at(RETRO_SAVE_STORAGE_EXTERNAL,
+         RETRO_SAVE_ROOT_FRONTEND, "ext");
+   items[1]         = folder_item("cards", RETRO_SAVE_ROOT_SAVE_DIR, "");
+   items[1].include = mcd;
+   items[2]         = buffer_at("sav", RETRO_SAVE_ROOT_FRONTEND, "sav");
+   items[3]         = buffer_at("out", RETRO_SAVE_ROOT_SAVE_DIR, "p1.sav");
+   iface_of(&iface, items, 4);
+   assert(save_items_register(0, &iface, &p));
+   assert(console_set(0)->items[3].left_out);
+   assert(save_items_other_owner(1, "/saves/p1.sav", &owner, &item));
+   assert(owner == 0 && item == 2);
+   assert(save_items_other_owner(1, "/saves//a/../P1.sav", &owner, &item));
+   assert(save_items_other_owner(1, "/saves/player2/p2.mcd", &owner, &item));
+   assert(owner == 0 && item == 1);
+   owner = item = 9;
+   assert(!save_items_other_owner(0, "/saves/p1.sav", &owner, &item));
+   assert(!save_items_other_owner(1, "/saves/p1.ext", &owner, &item));
+   assert(!save_items_other_owner(1, "/saves/p2.srm", &owner, &item));
+   assert(!save_items_other_owner(1, "/saves/records/x.mcd", &owner, &item));
+   assert(!save_items_other_owner(1, "", &owner, &item));
+   assert(!save_items_other_owner(1, NULL, &owner, &item));
+   assert(owner == 9 && item == 9);
+
+   /* Of any console, but not of a read-only one. It retires nothing. */
+   console_load(2, &iface);
+   assert(save_items_other_owner(0, "/saves/p3.sav", &owner, &item));
+   assert(owner == 2 && item == 2);
+   assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
+   assert(!save_items_state_get(0)->num_retired);
+   assert(!save_items_state_get(2)->num_retired);
+   save_items_loading(2);
+   header_fill_frontend(&console_fi[2]);
+   assert(save_items_get_frontend_interface(2, &console_fi[2],
+         RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
+   assert(console_set(2)->items[2].path);
+   assert(!save_items_other_owner(0, "/saves/p3.sav", &owner, &item));
+   consoles_clear();
+}
+
 /* The files that count as live are every primary console's, each tested
  * against its own directories, and none of a read-only one's. */
 static void test_console_live(void)
@@ -5365,6 +5881,19 @@ static void test_console_live(void)
    assert(!save_items_core_path_is_live("/saves/p2.sav"));
    assert(!save_items_path_is_live("/saves/player1/records/a.json"));
    assert(!save_items_path_is_live("/saves/player2/records/a.json"));
+   /* As the registries are now, with names apart by case where the
+    * filesystem keeps them so. */
+   assert(save_items_core_written_live("/saves/player1/a.mcd"));
+   assert(save_items_core_written_live("/saves/player2/a.mcd"));
+   assert(save_items_core_written_live("/Saves/player2/a.mcd"));
+   assert(!save_items_core_written_live("/saves/player2/records/a.json"));
+   assert(!save_items_core_written_live("/saves/player3/a.mcd"));
+   assert(!save_items_core_written_live("/saves/p2.sav"));
+   assert(save_items_core_written_file("/saves/player2/a.mcd"));
+   assert(!save_items_core_written_file("/saves/player3/a.mcd"));
+#if !defined(_WIN32) && !defined(__APPLE__)
+   assert(!save_items_core_written_file("/Saves/player2/a.mcd"));
+#endif
 
    /* The files of the pending list, whichever console they were of. */
    assert(!save_items_path_or_pending_is_live(pending[0]));
@@ -5482,6 +6011,10 @@ int main(void)
    test_decide_instance();
    test_instance_latch();
    test_read_only_registration();
+   test_console_ownership();
+   test_console_legacy();
+   test_console_precedence();
+   test_other_owner();
    test_console_live();
 #endif
    printf("save_items_test: OK (consoles: %u)\n",

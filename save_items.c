@@ -1644,7 +1644,7 @@ static bool save_items_folder_reaches(const save_item_t *f,
    const char *rest;
    const char *const *p;
    char *name = buf + 2 * PATH_MAX_LENGTH;
-   if (string_is_equal_noncase(dir, f->path))
+   if (save_items_path_equal(dir, f->path))
       return true;
    if (!(rest = save_items_rest(dir, f->path)))
       return false;
@@ -1698,7 +1698,7 @@ static const char *save_items_meets(const save_items_dirs_t *da,
 {
    bool fa = a->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
    bool fb = b->item.storage == RETRO_SAVE_STORAGE_CORE_FOLDER;
-   if (string_is_equal_noncase(a->path, b->path))
+   if (save_items_path_equal(a->path, b->path))
       return fa ? "the folder of" : "the file of";
    if (fa && fb)
    {
@@ -2148,6 +2148,135 @@ static void save_items_check_frontend_files(save_items_check_t *c,
       it->left_out = true;
    }
    free(names);
+   free(buf);
+}
+
+/* What item @a is to item @b of another console, as save_items_meets()
+ * says, or when the frontend's write temps of either are the other's
+ * file. @buf holds four PATH_MAX_LENGTH parts. */
+static const char *save_items_takes(const save_items_dirs_t *da,
+      const save_item_t *a, const save_items_dirs_t *db,
+      const save_item_t *b, char *buf)
+{
+   const char *temps[3];
+   char *temp      = buf + 3 * PATH_MAX_LENGTH;
+   const char *why = save_items_meets(da, a, db, b, buf);
+   if (why)
+      return why;
+   temps[0] = ".tmp";
+   temps[1] = autosave_tmp_suffix(a->path);
+   temps[2] = NULL;
+   if (     save_items_frontend_owned(a)
+         && save_items_holds_ends(db, b, temp,
+            strlcpy(temp, a->path, PATH_MAX_LENGTH), temps, buf))
+      return "its write temp is a file of";
+   temps[1] = autosave_tmp_suffix(b->path);
+   if (     save_items_frontend_owned(b)
+         && save_items_holds_ends(da, a, temp,
+            strlcpy(temp, b->path, PATH_MAX_LENGTH), temps, buf))
+      return "it takes the write temp of";
+   return NULL;
+}
+
+/* Leaves out item @i, @why naming @b of console @owner. */
+static void save_items_leave_other(save_items_check_t *c,
+      save_items_set_t *set, unsigned i, unsigned owner,
+      const save_item_t *b, unsigned field, const char *name,
+      const char *why)
+{
+   save_item_t *a = &set->items[i];
+   a->shared      = !save_items_frontend_writes(a->item.storage);
+   save_items_find(c, i, &a->item, field, RETRO_SAVE_VERDICT_LEFT_OUT,
+         "SET_SAVE_INTERFACE, \"Ownership\"",
+         "\"%s\": %s \"%s\" of Player %u, and a file has one writer%s",
+         name, why, save_items_id(&b->item), owner + 1, a->shared
+         ? "; the core may still write it" : "");
+   a->left_out    = true;
+}
+
+/* Whether an item of @cur has a file of @b, as save_items_takes()
+ * says. */
+static bool save_items_had(const save_items_dirs_t *dirs,
+      const save_items_set_t *cur, const save_items_dirs_t *db,
+      const save_item_t *b, char *buf)
+{
+   unsigned i;
+   for (i = 0; cur && i < cur->num_items; i++)
+      if (     save_items_written(&cur->items[i])
+            && save_items_takes(dirs, &cur->items[i], db, b, buf))
+         return true;
+   return false;
+}
+
+/* Leaves out an item that may write a file another primary console has,
+ * its .srm and .rtc included, or that lists the file of another's item
+ * among its earlier names. Whoever had a file first keeps it: another's
+ * items gave way to those of @cur when they were registered, and its
+ * .srm and .rtc do here. */
+static void save_items_check_consoles(save_items_check_t *c,
+      save_items_set_t *set, const save_items_set_t *cur,
+      const struct save_items_paths *paths)
+{
+   unsigned i, j, k, n;
+   save_item_t legacy[2];
+   struct save_items_paths theirs = *paths;
+   char *buf = (char*)malloc(4 * PATH_MAX_LENGTH);
+   const char *session = paths->session
+      ? c->st->dirs.savefile_dir : NULL;
+   memset(legacy, 0, sizeof(legacy));
+   legacy[RETRO_MEMORY_SAVE_RAM].item.id = "RETRO_MEMORY_SAVE_RAM";
+   legacy[RETRO_MEMORY_RTC].item.id      = "RETRO_MEMORY_RTC";
+   legacy[0].item.storage = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   legacy[1].item.storage = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   for (j = 0; buf && j < SAVE_ITEMS_MAX_CONSOLES; j++)
+   {
+      char *names                  = NULL;
+      const save_items_state_t *st = &save_items_st[j];
+      const save_items_set_t *held = st->current;
+      if (     j == set->console
+            || st->instance == RETRO_SAVE_INSTANCE_READ_ONLY)
+         continue;
+      theirs.savefile = paths->savefiles[j];
+      if (st->in_use)
+         names        = save_items_legacy_names(&theirs);
+      for (k = 0; k < 2; k++)
+      {
+         legacy[k].path = names ? names + k * PATH_MAX_LENGTH : NULL;
+         if (     names
+               && (   save_items_legacy_retired(j, k)
+                   || save_items_had(&c->st->dirs, cur, &st->dirs,
+                      &legacy[k], buf)))
+            legacy[k].path = NULL;
+      }
+      for (i = 0; i < set->num_items; i++)
+      {
+         const char *why;
+         const save_item_t *a = &set->items[i];
+         for (k = 0; held && k < held->num_items
+               && save_items_written(a); k++)
+         {
+            const save_item_t *b = &held->items[k];
+            if (!save_items_written(b))
+               continue;
+            if ((why = save_items_takes(&c->st->dirs, a, &st->dirs, b, buf)))
+               save_items_leave_other(c, set, i, j, b,
+                     RETRO_SAVE_FIELD_PATH, a->path, why);
+            for (n = 0; !a->left_out && a->legacy && a->legacy[n]
+                  && !save_items_held(set, i, cur, session); n++)
+               if (save_items_has_file(&st->dirs, b, a->legacy[n], buf))
+                  save_items_leave_other(c, set, i, j, b,
+                        RETRO_SAVE_FIELD_LEGACY_PATHS, a->legacy[n],
+                        "an earlier name is a file of");
+         }
+         for (k = 0; k < 2 && save_items_written(a); k++)
+            if (     legacy[k].path
+                  && (why = save_items_takes(&c->st->dirs, a, &st->dirs,
+                        &legacy[k], buf)))
+               save_items_leave_other(c, set, i, j, &legacy[k],
+                     RETRO_SAVE_FIELD_PATH, a->path, why);
+      }
+      free(names);
+   }
    free(buf);
 }
 
@@ -2949,7 +3078,7 @@ static const char *save_items_shared(const save_items_state_t *st,
       {
          unsigned k;
          save_items_tidy_path(buf);
-         if (string_is_equal_noncase(buf, it->path))
+         if (save_items_path_equal(buf, it->path))
             return "is at the same path for both";
          mine.path = buf + 3 * PATH_MAX_LENGTH;
          strlcpy(mine.path, buf, PATH_MAX_LENGTH);
@@ -2963,7 +3092,7 @@ static const char *save_items_shared(const save_items_state_t *st,
       }
    }
    if (     it->item.storage == RETRO_SAVE_STORAGE_IN_CONTENT
-         && string_is_equal_noncase(save_items_tidied(buf,
+         && save_items_path_equal(save_items_tidied(buf,
                paths->content), it->path))
       return "is the content file of both";
    if (     names
@@ -3156,6 +3285,8 @@ bool save_items_register(unsigned console,
    save_items_check_files(&c, set, cur, paths);
    save_items_check_legacy(&c, set, paths);
    save_items_check_frontend_files(&c, set, paths);
+   if (st->instance != RETRO_SAVE_INSTANCE_READ_ONLY)
+      save_items_check_consoles(&c, set, cur, paths);
    save_items_check_given_back(&c, set, paths);
    if (paths->session)
       save_items_enter_session(&c, set, st->dirs.savefile_dir);
@@ -3371,6 +3502,38 @@ unsigned save_items_check_memory(unsigned console, unsigned memory_type,
    return held;
 }
 
+bool save_items_other_owner(unsigned console, const char *path,
+      unsigned *owner, unsigned *item)
+{
+   unsigned i, j;
+   char *buf;
+   bool held = false;
+   if (     string_is_empty(path)
+         || !(buf = (char*)malloc(3 * PATH_MAX_LENGTH)))
+      return false;
+   strlcpy(buf, path, PATH_MAX_LENGTH);
+   save_items_tidy_path(buf);
+   for (j = 0; !held && j < SAVE_ITEMS_MAX_CONSOLES; j++)
+   {
+      const save_items_state_t *st = &save_items_st[j];
+      const save_items_set_t *set  = st->current;
+      if (     j == console || !set
+            || st->instance == RETRO_SAVE_INSTANCE_READ_ONLY)
+         continue;
+      for (i = 0; !held && i < set->num_items; i++)
+         if (     save_items_written(&set->items[i])
+               && save_items_has_file(&st->dirs, &set->items[i], buf,
+                  buf + PATH_MAX_LENGTH))
+         {
+            held   = true;
+            *owner = j;
+            *item  = i;
+         }
+   }
+   free(buf);
+   return held;
+}
+
 void save_items_unretire(unsigned console, unsigned memory_type)
 {
    unsigned i;
@@ -3475,6 +3638,24 @@ const char *save_items_take_left_out(unsigned console)
    return NULL;
 }
 
+const char *save_items_take_shared_conflict(unsigned console)
+{
+   unsigned i;
+   save_items_state_t *st      = &save_items_st[console];
+   const save_items_set_t *set = st->current;
+   if (st->shared_conflict_notified)
+      return NULL;
+   for (i = 0; set && i < set->num_items; i++)
+   {
+      const struct retro_save_item *item = &set->items[i].item;
+      if (!set->items[i].shared)
+         continue;
+      st->shared_conflict_notified = true;
+      return item->label ? item->label : item->id;
+   }
+   return NULL;
+}
+
 bool save_items_can_register(unsigned console)
 {
    save_items_check_t c;
@@ -3521,6 +3702,7 @@ static void save_items_reset_instance(save_items_state_t *st)
 void save_items_loading(unsigned console)
 {
    save_items_st[console].unloading = false;
+   save_items_st[console].in_use    = true;
    save_items_reset_instance(&save_items_st[console]);
 }
 
@@ -3553,6 +3735,7 @@ void save_items_clear(unsigned console)
    st->unasked_told  = false;
    st->thread_told   = false;
    st->unloading     = true;
+   st->in_use        = false;
    save_items_reset_instance(st);
    free(st->core);
    st->core          = NULL;
@@ -3924,10 +4107,17 @@ static bool save_items_view_live(const char *path, bool core_only,
 
 static bool save_items_set_live(const char *path, bool exact)
 {
-   const save_items_state_t *st = &save_items_st[0];
-   const save_items_set_t *set  = st->current;
-   return set && save_items_live(set->items, set->num_items, &st->dirs,
-         path, true, exact);
+   unsigned k;
+   bool live = false;
+   for (k = 0; !live && k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      const save_items_state_t *st = &save_items_st[k];
+      const save_items_set_t *set  = st->current;
+      live = set && st->instance != RETRO_SAVE_INSTANCE_READ_ONLY
+         && save_items_live(set->items, set->num_items, &st->dirs, path,
+            true, exact);
+   }
+   return live;
 }
 
 bool save_items_path_is_live(const char *path)

@@ -10908,6 +10908,30 @@ static void test_decide_no_memory(void)
    save_items_clear(1);
    relaunch();
 }
+
+/* A file counts as another console's only when that can be told. */
+static void test_owner_no_memory(void)
+{
+   struct retro_save_item items[1];
+   unsigned owner     = 9;
+   unsigned item      = 9;
+
+   start();
+   set_savefile_dir   = DIR_S;
+   items[0]           = buffer_item("a", "a.sav");
+   items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
+   register_items(items, 1);
+   CHECK(save_items_other_owner(1, DIR_S "/a.sav", &owner, &item)
+         && owner == 0 && item == 0, "owner_no_memory: console 0's");
+   CHECK(!save_items_other_owner(1, DIR_S "/b.sav", &owner, &item),
+         "owner_no_memory: nobody's");
+   fail_malloc_size   = 3 * PATH_MAX_LENGTH;
+   CHECK(!save_items_other_owner(1, DIR_S "/a.sav", &owner, &item)
+         && !save_items_other_owner(1, DIR_S "/b.sav", &owner, &item),
+         "owner_no_memory: a guess");
+   fail_malloc_size   = 0;
+   relaunch();
+}
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -34559,6 +34583,7 @@ int main(void)
    test_ownership_patterns();
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_decide_no_memory();
+   test_owner_no_memory();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
