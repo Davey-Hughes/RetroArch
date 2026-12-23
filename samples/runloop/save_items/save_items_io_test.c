@@ -11546,7 +11546,8 @@ static void test_core_took_no_move(void)
 
 /* An image the game never changed, with no file or the file it was
  * loaded from: nothing is lost when another console's core takes the
- * file while the saves are held. */
+ * file while the saves are held. One a blob refused in between goes to
+ * a recovery file, in place of the copy it owed. */
 static void test_console_core_takes_untouched(void)
 {
    static const unsigned char core[6] = {5, 5, 5, 5, 5, 5};
@@ -11554,7 +11555,7 @@ static void test_console_core_takes_untouched(void)
    unsigned pass;
    struct retro_save_item items[1];
 
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
    {
       start();
       runloop_st.flags         |= RUNLOOP_FLAG_USE_SRAM;
@@ -11567,6 +11568,13 @@ static void test_console_core_takes_untouched(void)
       event_save_items_fill(false);
       register_items(NULL, 0);
       CHECK(save_item_num_orphans == 1, "core_takes_untouched: no image");
+      if (pass == 2)
+      {
+         items[0]               = blob_item("b", card2_path);
+         blob_refuse            = true;
+         load_console_one(items, 1);
+         blob_refuse            = false;
+      }
       runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC;
       items[0]                  = core_item("b", card2_path);
       load_console_one(items, 1);
@@ -11574,10 +11582,15 @@ static void test_console_core_takes_untouched(void)
       put(card2_path, core, sizeof(core));
       notice_num                = 0;
       save_files();
-      CHECK(!save_item_num_orphans && !notice_num
-            && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0), pass
-            ? "core_takes_untouched: the loaded image kept, or a notice"
-            : "core_takes_untouched: an image of no file kept, or a notice");
+      if (pass == 2)
+         CHECK(!save_item_num_orphans
+               && holding(BACKUPS, saved, sizeof(saved)) == 1,
+               "core_takes_untouched: the refused save in no copy");
+      else
+         CHECK(!save_item_num_orphans && !notice_num
+               && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0), pass
+               ? "core_takes_untouched: the loaded image kept, or a notice"
+               : "core_takes_untouched: an image of no file kept, or a notice");
       runloop_st.flags         &= ~RUNLOOP_FLAG_USE_SRAM;
    }
    relaunch();
