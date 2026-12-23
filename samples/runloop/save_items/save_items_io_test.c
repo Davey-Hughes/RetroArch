@@ -10977,23 +10977,30 @@ static void test_live_off_thread(void)
 }
 
 #if SAVE_ITEMS_MAX_CONSOLES > 1
+static retro_atomic_int_t live_looks  = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t live_misses = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* Cloud sync's thread: console 0's file is live at every look, and
  * read-only console 2's at none. */
 static void live_consoles_reader(void *data)
 {
+   int looks = 0;
    (void)data;
    while (!retro_atomic_load_acquire_int(&live_reader_stop))
+   {
       if (     !save_items_path_is_live(a_sav)
             || save_items_path_is_live(b_sav))
          retro_atomic_store_release_int(&live_misses, 1);
+      retro_atomic_store_release_int(&live_looks, ++looks);
+   }
 }
 
 /* The other consoles of a session register and unload while cloud sync
- * asks for console 0's file on its own thread. */
+ * asks for console 0's file on its own thread. The rounds go on until a
+ * look began and ended during them. */
 static void test_live_consoles_off_thread(void)
 {
+   int first;
    unsigned k, n;
    sthread_t *t;
    struct retro_save_item items[3];
@@ -11004,10 +11011,15 @@ static void test_live_consoles_off_thread(void)
    items[2] = buffer_item("c", b_sav);
    register_items(items, 1);
    retro_atomic_store_release_int(&live_reader_stop, 0);
+   retro_atomic_store_release_int(&live_looks, 0);
    retro_atomic_store_release_int(&live_misses, 0);
    t = sthread_create(live_consoles_reader, NULL);
    CHECK(t != NULL, "live_consoles: no thread");
-   for (n = 0; t && n < 1000; n++)
+   while (t && !retro_atomic_load_acquire_int(&live_looks))
+      retro_sleep(1);
+   first = retro_atomic_load_acquire_int(&live_looks);
+   for (n = 0; t && (n < 1000
+            || retro_atomic_load_acquire_int(&live_looks) < first + 2); n++)
       for (k = 1; k < 3; k++)
       {
          struct save_items_paths paths;
