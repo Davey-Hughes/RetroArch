@@ -1324,7 +1324,7 @@ static void test_load_prefix_and_cut(void)
    put(srm_path, longer, sizeof(longer));
    register_items(items, 1);
    CHECK(!event_load_save_files(true), "prefix: loaded with loading off");
-   CHECK(wram[0] == 0 && save_item_files.files[0].taken_up,
+   CHECK(wram[0] == 0 && save_item_files[0].files[0].taken_up,
          "prefix: not taken up as it was");
 }
 
@@ -1576,7 +1576,7 @@ static void test_port_move_tail(void)
    it = &save_items_state_get_ptr()->current->items[0];
    CHECK(it->tail_size == 4 && !memcmp(it->tail, file + 12, 4),
          "port_tail: the tail not carried");
-   CHECK(save_item_files.files[0].taken_up, "port_tail: record dropped");
+   CHECK(save_item_files[0].files[0].taken_up, "port_tail: record dropped");
    memcpy(want, file, sizeof(want));
    wram[0] = want[0] = 1;
    CHECK(save_files() && saved(cart_path) == 1
@@ -1651,7 +1651,7 @@ static void test_flag_change_tail(void)
          memset(iram, 0xee, sizeof(iram));
          items[0].num_segments = 2;
          register_items(items, 1);
-         CHECK(save_item_files.files[0].grow_from == 8,
+         CHECK(save_item_files[0].files[0].grow_from == 8,
                "flag_tail: no grow pending");
       }
       memcpy(want, file, sizeof(want));
@@ -1662,7 +1662,7 @@ static void test_flag_change_tail(void)
          items[0].id = "srm2";
       items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
-      CHECK(save_item_files.num_orphans == 1, "flag_tail: no orphan");
+      CHECK(save_item_files[0].num_orphans == 1, "flag_tail: no orphan");
       if (pass == 1)
          event_save_items_fill(false);
       CHECK(save_files() && holds(srm_path, want, 16),
@@ -1693,7 +1693,7 @@ static void test_close_no_memory_tail(void)
    fail_callocs = true;
    register_items(items, 1);
    fail_callocs = false;
-   CHECK(!save_item_files.num && save_item_files.num_orphans == 1,
+   CHECK(!save_item_files[0].num && save_item_files[0].num_orphans == 1,
          "close_no_memory: no orphan");
    CHECK(notice_num == 1 && errors() == 1, "close_no_memory: not shown");
    CHECK(save_files() && holds(srm_path, want, 16),
@@ -1725,7 +1725,7 @@ static void test_cut_no_memory_tail(void)
    register_items(items, 1);
    fail_malloc_size = 0;
    CHECK(errors() == 1 && logged('E', "cut by"), "cut_tail: no error");
-   CHECK(save_item_files.num_orphans == 1, "cut_tail: no orphan");
+   CHECK(save_item_files[0].num_orphans == 1, "cut_tail: no orphan");
    CHECK(save_files() && holds(srm_path, want, 20),
          "cut_tail: the orphan lost the end");
    event_save_items_fill(false);
@@ -1765,8 +1765,8 @@ static void test_cut_no_memory_kept(void)
       register_items(items, 1);
       fail_malloc_size = 0;
       CHECK(errors() == 1 && logged('E', "cut by"), "cut_kept: no error");
-      CHECK(     save_item_files.files[0].taken_up
-            && !save_item_files.num_orphans, "cut_kept: record dropped");
+      CHECK(     save_item_files[0].files[0].taken_up
+            && !save_item_files[0].num_orphans, "cut_kept: record dropped");
       CHECK(save_files() == !(pass & 1), "cut_kept: save result");
       if (pass & 1)
       {
@@ -1819,13 +1819,13 @@ static void test_reshape(void)
    memset(iram, 0xee, sizeof(iram));
    items[0].num_segments = 2;
    register_items(items, 1);
-   CHECK(iram[0] == 0xee && save_item_files.files[0].grow_from == 8,
+   CHECK(iram[0] == 0xee && save_item_files[0].files[0].grow_from == 8,
          "reshape: grown inside the call");
    event_save_items_fill(false);
    it = &save_items_state_get_ptr()->current->items[0];
    CHECK(!memcmp(iram, file + 8, 4) && it->tail_size == 4,
          "reshape: the grow not filled from the tail");
-   CHECK(!save_item_files.files[0].grow_from, "reshape: grow left");
+   CHECK(!save_item_files[0].files[0].grow_from, "reshape: grow left");
    CHECK(save_files() && !saved(srm_path), "reshape: grow rewrote");
 }
 
@@ -1934,7 +1934,7 @@ static void test_save_files_pending_grow(void)
    memset(iram, 0xee, sizeof(iram));
    items[0].num_segments = 2;
    register_items(items, 1);
-   CHECK(save_item_files.files[0].grow_from == 8,
+   CHECK(save_item_files[0].files[0].grow_from == 8,
          "pending_grow: no grow");
    wram[0] = 0x99;
    CHECK(save_files() && holds(srm_path, want, 16),
@@ -1973,11 +1973,11 @@ static void test_untouched_pending_grow(void)
    seg.size        = 6;
    items[0].format = "t:a+b";
    register_items(items, 1);
-   CHECK(     save_item_files.files[0].grow_from == 2
+   CHECK(     save_item_files[0].files[0].grow_from == 2
          && save_items_size(save_items_state_get_ptr()->current, 0) == 8,
          "untouched_grow: no grow as long as the load");
    CHECK(save_files() && exists(srm_path), "untouched_grow: not written");
-   CHECK(!save_item_files.files[0].grow_from, "untouched_grow: not filled");
+   CHECK(!save_item_files[0].files[0].grow_from, "untouched_grow: not filled");
 }
 
 /* No memory to keep a file's end: the file is copied before the first
@@ -2045,7 +2045,7 @@ static void test_close_pending_grow(void)
       memset(iram, 0xee, sizeof(iram));
       items[0].num_segments = 2;
       register_items(items, 1);
-      CHECK(save_item_files.files[0].grow_from == 8, "close_grow: no grow");
+      CHECK(save_item_files[0].files[0].grow_from == 8, "close_grow: no grow");
       wram[0] = 0x99;
       register_items(NULL, 0);
       CHECK(save_files(), "close_grow: not written");
@@ -2092,7 +2092,7 @@ static void test_reshapes_before_fill(void)
       }
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(!save_item_files.files[0].grow_from, "reshapes: grow left");
+      CHECK(!save_item_files[0].files[0].grow_from, "reshapes: grow left");
       CHECK(save_files() && !saved(srm_path) && holds(srm_path, file, 16),
             "reshapes: the file changed");
    }
@@ -2204,9 +2204,9 @@ static void test_loaded(void)
    register_items(items, 1);
    CHECK(!event_load_save_files(false), "loaded: empty file loaded");
    CHECK(loaded_calls == 1 && wram[0] == 0x11, "loaded: empty file read");
-   CHECK(     save_item_files.files[0].initial
-         && save_item_files.files[0].initial_size == 12
-         && save_item_files.files[0].initial_crc
+   CHECK(     save_item_files[0].files[0].initial
+         && save_item_files[0].files[0].initial_size == 12
+         && save_item_files[0].files[0].initial_crc
             == encoding_crc32(0, image(), 12),
          "loaded: empty file not taken up as it was");
 }
@@ -2231,9 +2231,9 @@ static void test_port_move(void)
    items[0].id   = "tpak2";
    items[0].port = 2;
    register_items(items, 1);
-   CHECK(     save_item_files.files[0].taken_up
-         && !save_item_files.fill_pending
-         && !save_item_files.num_orphans, "port_move: record not carried");
+   CHECK(     save_item_files[0].files[0].taken_up
+         && !save_item_files[0].fill_pending
+         && !save_item_files[0].num_orphans, "port_move: record not carried");
    event_save_items_fill(false);
    CHECK(loaded_calls == 1 && !memcmp(image(), want, sizeof(want)),
          "port_move: filled again");
@@ -2341,11 +2341,11 @@ static void test_blob_leaves(void)
             "blob_leaves: not saved during the call");
       CHECK(!save_items_state_get_ptr()->current->num_items,
             "blob_leaves: a set left");
-      CHECK(save_item_files.num_orphans == 1
+      CHECK(save_item_files[0].num_orphans == 1
             && holds(flash_path, "abcdef", 6), "blob_leaves: no orphan");
       CHECK(rereg_refusals == pass && errors() == pass,
             "blob_leaves: refusals");
-      CHECK(save_files() && !save_item_files.num_orphans
+      CHECK(save_files() && !save_item_files[0].num_orphans
             && holds(flash_path, "zbcdef", 6) && !exists(b_path),
             "blob_leaves: the last image not written");
       CHECK(!copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
@@ -2375,7 +2375,7 @@ static void test_blob_load_drops(void)
       rereg_n         = pass;
       register_items(items, 1);
       event_load_save_files(false);
-      CHECK(!blob_reregister && !save_item_files.num_orphans
+      CHECK(!blob_reregister && !save_item_files[0].num_orphans
             && holds(flash_path, "abcdef", 6), "load_drops: saved");
       if (pass)
          CHECK(!memcmp(card, "abcdef", 6), "load_drops: not filled");
@@ -2428,20 +2428,20 @@ static void test_given_back_saved(void)
    memcpy(last, iram, sizeof(last));
    memset(legacy_ram, 9, sizeof(legacy_ram));
    register_items(NULL, 0);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "given_back_saved: no last image kept");
    /* Killed here. */
    CHECK(holds(srm_path, older, sizeof(older)),
          "given_back_saved: the file changed at the leave");
    event_flush_kept_save_files(true, false);
-   CHECK(     save_item_files.num_orphans == 0
+   CHECK(     save_item_files[0].num_orphans == 0
          && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
          "given_back_saved: save RAM flushed before the last image");
    for (k = 0; k < 3; k++)
    {
       memset(legacy_ram, 9 + k, sizeof(legacy_ram));
       save_files();
-      CHECK(save_item_files.num_orphans == 0,
+      CHECK(save_item_files[0].num_orphans == 0,
             "given_back_saved: the last image still waits");
       CHECK(holds(srm_path, legacy_ram, sizeof(legacy_ram)),
             "given_back_saved: save RAM not written");
@@ -2572,11 +2572,11 @@ static void test_left_out_item_gives_back(void)
    memcpy(last, image(), sizeof(last));
    items[0].path = NULL;
    register_items(items, 1);
-   CHECK(save_item_files.num_orphans == 1
+   CHECK(save_item_files[0].num_orphans == 1
          && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "gives_back: given back before the last image is written");
    event_flush_kept_save_files(true, false);
-   CHECK(save_item_files.num_orphans == 0,
+   CHECK(save_item_files[0].num_orphans == 0,
          "gives_back: the last image not flushed first");
    CHECK(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "gives_back: save RAM still retired");
@@ -2662,7 +2662,7 @@ static void test_left_out_no_image(void)
       items[0].path = NULL;
       register_items(items, pass == 4 ? 2 : 1);
       blob_fail_save = false;
-      CHECK(!save_item_files.num_orphans && !st->current->items[0].path,
+      CHECK(!save_item_files[0].num_orphans && !st->current->items[0].path,
             "left_out_no_image: an image kept");
       CHECK(     logged('E', msg_hash_to_str(MSG_FAILED_TO_SAVE_SRAM))
                == (pass < 2 || pass == 3)
@@ -2952,7 +2952,7 @@ static void test_left_out_taken_copies_srm(void)
    items[1]       = blob_item("y", srm_path);
    register_items(items, 2);
    event_save_items_fill(false);
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "left_out_taken: the image not taken, or save RAM kept");
    memset(legacy_ram, 9, sizeof(legacy_ram));
@@ -3140,7 +3140,7 @@ static void test_given_back_item_returns(void)
    register_items(NULL, 0);
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(!save_item_files.num_orphans && wram[0] == 2,
+   CHECK(!save_item_files[0].num_orphans && wram[0] == 2,
          "given_back_returns: the waiting image not taken");
    wram[0] = 3;
    save_files();
@@ -3421,7 +3421,7 @@ static void test_legacy_load(void)
          && legacy_last_len == 16 && wram[0] == 0x33 && loaded_calls == 1,
          "legacy_load: not converted");
    CHECK(     !save_items_state_get_ptr()->current->items[0].tail_size
-         && save_item_files.files[0].initial,
+         && save_item_files[0].files[0].initial,
          "legacy_load: a tail, or not taken up first");
    CHECK(logged('I', "Converted") == 1, "legacy_load: not logged");
    CHECK(save_files() && holds(srm_path, image(), 12)
@@ -3866,7 +3866,7 @@ static void test_left_out_back(void)
    register_items(items, 1);
    CHECK(     st->num_issues == 1
          && st->issues[0].verdict == RETRO_SAVE_VERDICT_LEFT_OUT
-         && save_item_files.num_orphans == 2,
+         && save_item_files[0].num_orphans == 2,
          "left_out_back: not left out");
    wram[0]       = 3;
    items[0].path = srm_path;
@@ -3877,7 +3877,7 @@ static void test_left_out_back(void)
    /* Killed here: the file as last written. */
    CHECK(holds(srm_path, older, sizeof(older)),
          "left_out_back: the file changed at the fill");
-   CHECK(     save_files() && !save_item_files.num_orphans
+   CHECK(     save_files() && !save_item_files[0].num_orphans
          && holds(srm_path, newest, sizeof(newest)) && !exists(card_path),
          "left_out_back: the last image not written");
    CHECK(saved(srm_path) == 2, "left_out_back: written twice");
@@ -3900,10 +3900,10 @@ static void test_orphans(void)
    wram[0] = 3;
    memcpy(want, image(), sizeof(want));
    register_items(NULL, 0);
-   CHECK(save_item_files.num_orphans == 1 && !exists(a_sav),
+   CHECK(save_item_files[0].num_orphans == 1 && !exists(a_sav),
          "orphans: not kept");
    wram[0] = 4;
-   CHECK(     save_files() && !save_item_files.num_orphans
+   CHECK(     save_files() && !save_item_files[0].num_orphans
          && holds(a_sav, want, sizeof(want)),
          "orphans: the last image not written");
 
@@ -3911,7 +3911,7 @@ static void test_orphans(void)
    register_items(items, 1);
    wram[0] = 5;
    register_items(NULL, 0);
-   CHECK(!save_item_files.num_orphans, "orphans: an unfilled item kept");
+   CHECK(!save_item_files[0].num_orphans, "orphans: an unfilled item kept");
    CHECK(     !save_files()
          && !event_save_files_held() && !event_save_files_in_memory()
          && !exists(a_sav), "orphans: an unfilled item written");
@@ -3950,7 +3950,7 @@ static void test_orphan_core_folder(void)
    core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    w = logged('W', "");
    register_items(core, 1);
-   CHECK(     !save_item_files.num_orphans && holds(file, "zBCDEF", 6)
+   CHECK(     !save_item_files[0].num_orphans && holds(file, "zBCDEF", 6)
          && logged('W', "") == w,
          "orphan_core_folder: the last image not in the core's file");
    put(file, "CORE!!!", 7);
@@ -4005,7 +4005,7 @@ static void test_orphan_core_other_case(void)
       core[0].include       = pass ? inc : NULL;
       core[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
       register_items(core, 1);
-      CHECK(     save_item_files.num_orphans == 1
+      CHECK(     save_item_files[0].num_orphans == 1
             && !logged('W', "core-owned"),
             "orphan_other_case: the image dropped");
       save_files();
@@ -4064,7 +4064,7 @@ static void test_orphan_core_after_close(void)
       event_load_save_files(false);
       card[0] = 'z';
       register_items(NULL, 0);
-      CHECK(save_item_files.num_orphans == 1,
+      CHECK(save_item_files[0].num_orphans == 1,
             "orphan_core_after: no last image waiting");
       memset(&core[0], 0, sizeof(core[0]));
       core[0].id            = "core";
@@ -4083,7 +4083,7 @@ static void test_orphan_core_after_close(void)
          put(file, "CORE!!!", 7);
       save_files();
       runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
-      CHECK(!save_item_files.num_orphans,
+      CHECK(!save_item_files[0].num_orphans,
             "orphan_core_after: the image still waits");
       if (taken)
          CHECK(holds(file, "CORE!!!", 7) && !logged('W', "core-owned"),
@@ -4117,7 +4117,7 @@ static void test_orphan_core_after_close(void)
       wram[0]       = 1;
       items[0].path = NULL;
       register_items(items, 1);
-      CHECK(     save_item_files.num_orphans == 1
+      CHECK(     save_item_files[0].num_orphans == 1
             && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "orphan_core_after: the left-out image not waiting");
       memset(&core[0], 0, sizeof(core[0]));
@@ -4163,14 +4163,14 @@ static void test_late_fill(void)
    items[1] = card_item("card", card_path);
    register_items(items, 2);
    CHECK(     event_save_items_fill_pending()
-         && !save_item_files.files[1].taken_up,
+         && !save_item_files[0].files[1].taken_up,
          "late_fill: filled inside the call");
    CHECK(     save_files() && !saved(card_path)
          && holds(card_path, saved6, sizeof(saved6)),
          "late_fill: written before its fill");
    event_save_items_fill(false);
    CHECK(     !event_save_items_fill_pending()
-         && save_item_files.files[1].taken_up
+         && save_item_files[0].files[1].taken_up
          && !memcmp(card, saved6, sizeof(card)),
          "late_fill: not filled");
    CHECK(save_files() && !saved(card_path),
@@ -4215,7 +4215,7 @@ static void test_orphan_no_memory(void)
    fail_save_reallocs = true;
    register_items(NULL, 0);
    fail_save_reallocs = false;
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && holding(BACKUPS, image(), 12) == 1
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
          "orphan_no_memory: not recovered");
@@ -4246,17 +4246,17 @@ static void test_orphan_waits_for_copy(void)
    memcpy(want, image(), sizeof(want));
    register_items(NULL, 0);
    CHECK(     !event_save_files(true, false, false, false, NULL, NULL)
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && holds(blk_srm, other, sizeof(other)),
          "orphan_waits: dropped inside a frame");
    block_copies(true);
    CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && holds(blk_srm, other, sizeof(other)) && recovered() == 1
          && holding("cfg/recovery", want, sizeof(want)) == 1,
          "orphan_waits: dropped at an unsynced save");
    block_copies(false);
-   CHECK(     save_files() && !save_item_files.num_orphans
+   CHECK(     save_files() && !save_item_files[0].num_orphans
          && holds(blk_srm, want, sizeof(want))
          && holding(BLK "/backups", other, sizeof(other)) == 1,
          "orphan_waits: not written once copied");
@@ -4292,7 +4292,7 @@ static void test_orphan_recovered_unwritten(void)
          event_flush_save_files(true, false,
                1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
       block_copies(false);
-      CHECK(     !save_item_files.num_orphans
+      CHECK(     !save_item_files[0].num_orphans
             && holds(blk_srm, other, sizeof(other))
             && holding("cfg/recovery", want, sizeof(want)) == 1,
             pass ? "orphan_recovered: not recovered at a synced save"
@@ -4338,7 +4338,7 @@ static void test_orphan_held_file_kept(void)
          event_flush_kept_save_files(true, false);
       else
          save_files();
-      CHECK(     !save_item_files.num_orphans
+      CHECK(     !save_item_files[0].num_orphans
             && holding("cfg/recovery", want, sizeof(want)) == 1,
             "orphan_held: the image not held as the orphan went");
       register_items(items, 1);
@@ -4384,14 +4384,14 @@ static void test_orphan_failed_gives_back(void)
       if (pass)
       {
          event_save_files(true, false, false, true, NULL, NULL);
-         CHECK(     save_item_files.num_orphans == 1
+         CHECK(     save_item_files[0].num_orphans == 1
                && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
                "failed_gives_back: given back while the image waits");
       }
       memset(legacy_ram, 9, sizeof(legacy_ram));
       save_files();
       block_copies(false);
-      CHECK(     !save_item_files.num_orphans
+      CHECK(     !save_item_files[0].num_orphans
             && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "failed_gives_back: save RAM still retired");
       CHECK(holds(blk_srm, other, sizeof(other)),
@@ -4544,7 +4544,7 @@ static void test_orphan_no_file_waits(void)
       {
          item_left_no_file(style, want);
          save_by(how);
-         no_file_check(save_item_files.num_orphans == 1, style, how,
+         no_file_check(save_item_files[0].num_orphans == 1, style, how,
                "the image dropped");
          no_file_check(!image_files(want, sizeof(want)), style, how,
                "the image in a file");
@@ -4558,7 +4558,7 @@ static void test_orphan_no_file_waits(void)
          memset(legacy_ram, 0x7a, sizeof(legacy_ram));
          save_files();
          save_files();
-         no_file_check(!save_item_files.num_orphans, style, how,
+         no_file_check(!save_item_files[0].num_orphans, style, how,
                "still waiting");
          no_file_check(image_files(want, sizeof(want)) >= 1, style, how,
                "the image lost");
@@ -4622,13 +4622,13 @@ static void test_orphan_no_file_told(void)
       CHECK(     notices(MSG_SAVE_WRITE_FAILED) == 1
             && !notices(MSG_SAVE_BACKUP_FAILED),
             "no_file_told: told at each retry");
-      CHECK(save_item_files.num_orphans == 1, "no_file_told: dropped");
+      CHECK(save_item_files[0].num_orphans == 1, "no_file_told: dropped");
       save_files();
       CHECK(notices(MSG_SAVE_WRITE_FAILED) == 2,
             "no_file_told: a failed save not told");
       no_file_takes(style, false);
       event_flush_kept_save_files(true, false);
-      CHECK(     !save_item_files.num_orphans
+      CHECK(     !save_item_files[0].num_orphans
             && holds(blk_srm, want, sizeof(want)),
             "no_file_told: a kept flush did not land it");
    }
@@ -4656,7 +4656,7 @@ static void test_orphan_no_file_one_image(void)
       register_items(NULL, 0);
       no_file_takes(2, true);
       save_files();
-      CHECK(save_item_files.num_orphans == 1, "one_image: older dropped");
+      CHECK(save_item_files[0].num_orphans == 1, "one_image: older dropped");
       /* A core refusing the waiting image plays on from its own */
       register_items(items, 1);
       memcpy(blob_state, "new!", 4);
@@ -4665,18 +4665,18 @@ static void test_orphan_no_file_one_image(void)
       event_save_items_fill(false);
       blob_refuse = false;
       register_items(NULL, 0);
-      CHECK(save_item_files.num_orphans == 2, "one_image: no second image");
+      CHECK(save_item_files[0].num_orphans == 2, "one_image: no second image");
       before = notices(MSG_SAVE_WRITE_FAILED);
       if (pass == 0)
       {
          save_files();
-         CHECK(save_item_files.num_orphans == 2,
+         CHECK(save_item_files[0].num_orphans == 2,
                "one_image: the newer dropped for the refused image");
          CHECK(notices(MSG_SAVE_WRITE_FAILED) == before + 2,
                "one_image: not told");
          no_file_takes(2, false);
          save_files();
-         CHECK(     !save_item_files.num_orphans
+         CHECK(     !save_item_files[0].num_orphans
                && holds(blk_srm, "new!", 4)
                && image_files("old!", 4) == 1,
                "one_image: the newer not landed last");
@@ -4687,7 +4687,7 @@ static void test_orphan_no_file_one_image(void)
          filestream_delete("cfg/recovery");
          save_files();
          block_write(blk_srm, false);
-         CHECK(     !save_item_files.num_orphans
+         CHECK(     !save_item_files[0].num_orphans
                && image_files("old!", 4) == 1
                && image_files("new!", 4) == 1,
                "one_image: not both recovered");
@@ -4696,7 +4696,7 @@ static void test_orphan_no_file_one_image(void)
       {
          no_file_takes(2, false);
          save_files();
-         CHECK(     !save_item_files.num_orphans
+         CHECK(     !save_item_files[0].num_orphans
                && holds(blk_srm, "new!", 4),
                "one_image: the newer did not land last");
       }
@@ -4726,14 +4726,14 @@ static void test_orphan_no_file_one_image(void)
    blob_refuse   = false;
    items[0].path = NULL;
    register_items(items, 1);
-   CHECK(save_item_files.num_orphans == 2, "one_image: no second retired");
+   CHECK(save_item_files[0].num_orphans == 2, "one_image: no second retired");
    save_files();
-   CHECK(     save_item_files.num_orphans == 2
+   CHECK(     save_item_files[0].num_orphans == 2
          && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: given back while the images wait");
    no_file_takes(2, false);
    save_files();
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM)
          && image_files("new!", 4) == 1,
          "one_image: not given back once both landed");
@@ -4760,13 +4760,13 @@ static void test_orphan_no_file_one_image(void)
    blob_refuse = false;
    register_items(NULL, 0);
    save_files();
-   CHECK(     save_item_files.num_orphans == 2
+   CHECK(     save_item_files[0].num_orphans == 2
          && holds(blk_srm, "abcd", 4),
          "one_image: the newer landed before the older");
    fail_writes_of(NULL);
    no_file_takes(0, false);
    save_files();
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && holds(blk_srm, "new!", 4),
          "one_image: the refused image landed over the newer");
 
@@ -4804,16 +4804,16 @@ static void test_orphan_no_file_one_image(void)
                == before + SAVE_ITEM_WAITING_MAX + 2,
                "one_image: the oldest let go untold");
    }
-   CHECK(     save_item_files.num_orphans == SAVE_ITEM_WAITING_MAX
-         && !memcmp(save_item_files.orphans[0].data, "img1", 4)
-         && !memcmp(save_item_files.orphans[SAVE_ITEM_WAITING_MAX - 1].data,
+   CHECK(     save_item_files[0].num_orphans == SAVE_ITEM_WAITING_MAX
+         && !memcmp(save_item_files[0].orphans[0].data, "img1", 4)
+         && !memcmp(save_item_files[0].orphans[SAVE_ITEM_WAITING_MAX - 1].data,
             "img4", 4),
          "one_image: not the newest images kept");
    CHECK(save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: given back while newer images wait");
    no_file_takes(2, false);
    save_files();
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && image_files("img4", 4) == 1
          && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "one_image: the newest lost");
@@ -4838,11 +4838,11 @@ static void test_orphan_no_file_one_image(void)
    memcpy(newest, image(), sizeof(newest));
    register_items(NULL, 0);
    save_files();
-   CHECK(save_item_files.num_orphans == 2,
+   CHECK(save_item_files[0].num_orphans == 2,
          "one_image: a copy-only image cost the newer its place");
    no_file_takes(0, false);
    save_files();
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && holds(blk_srm, newest, sizeof(newest))
          && holding(BLK "/backups", first, sizeof(first)) == 1,
          "one_image: the newer or the older type's copy lost");
@@ -4931,7 +4931,7 @@ static void test_waiting_taken_core_owned(void)
    card[0]       = 7;
    items[0].path = NULL;
    register_items(items, 1);
-   CHECK(     save_item_files.num_orphans == 1
+   CHECK(     save_item_files[0].num_orphans == 1
          && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "waiting_core: no image waits");
    items[0] = card_item("card", card_path);
@@ -4944,7 +4944,7 @@ static void test_waiting_taken_core_owned(void)
    items[1].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
    register_items(items, 2);
    event_save_items_fill(false);
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
          "waiting_core: save RAM given back with the core's file");
    put(srm_path, "CORE!!!", 7);
@@ -4976,12 +4976,12 @@ static void test_orphan_lands_after_given_back(void)
    memset(legacy_ram, 9, sizeof(legacy_ram));
    path_mkdir(card_path);
    event_save_files(true, false, false, true, NULL, NULL);
-   CHECK(     save_item_files.num_orphans == 1
+   CHECK(     save_item_files[0].num_orphans == 1
          && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
          "lands_after: save RAM did not write before the image");
    path_rmdir(card_path);
    event_save_files(true, false, false, true, NULL, NULL);
-   CHECK(!save_item_files.num_orphans && holds(card_path, card, sizeof(card)),
+   CHECK(!save_item_files[0].num_orphans && holds(card_path, card, sizeof(card)),
          "lands_after: the image did not land");
    legacy_ram[0] ^= 1;
    event_save_files(true, false, false, true, NULL, NULL);
@@ -5025,7 +5025,7 @@ static void test_final_write(void)
    CHECK(holds(srm_path, before, 12),
          "final_write: not the image before the unload");
    event_save_items_deinit();
-   CHECK(!save_item_files.num && !save_item_files.files,
+   CHECK(!save_item_files[0].num && !save_item_files[0].files,
          "final_write: records kept after the close");
 
    start();
@@ -5080,7 +5080,7 @@ static void test_final_write(void)
    wram[0] = 6;
    event_save_items_unloading(true, false);
    event_save_items_final(true, false, false);
-   CHECK(     !save_item_files.files[0].autosave
+   CHECK(     !save_item_files[0].files[0].autosave
          && !autosave_state.num_retired && holds(srm_path, image(), 12),
          "final_write: written beside its worker");
    event_save_items_deinit();
@@ -5104,7 +5104,7 @@ static void test_final_write(void)
    event_save_items_unloading(true, false);
    event_save_items_final(true, false, false);
    block_copies(false);
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && holds(blk_srm, other, sizeof(other))
          && holding("cfg/recovery", want, sizeof(want)) == 1,
          "final_write: a departed item's image dropped");
@@ -5122,7 +5122,7 @@ static void test_final_write(void)
    wram[0] = 9;
    register_items(NULL, 0);
    event_save_items_final(true, false, false);
-   CHECK(holds(srm_path, before, 12) && !save_item_files.num_orphans,
+   CHECK(holds(srm_path, before, 12) && !save_item_files[0].num_orphans,
          "final_write: an item left inside the unload not written");
    event_save_items_deinit();
 }
@@ -5265,16 +5265,16 @@ static void test_final_write_saves_off_departed(void)
                "final_write_saves_off_departed: left before the first "
                "frame, recovered");
       else if (pass == 1)
-         CHECK(     recovered() == 1 && !save_item_files.num_orphans
-               && !(save_item_files.files[0].file->rec_flags
+         CHECK(     recovered() == 1 && !save_item_files[0].num_orphans
+               && !(save_item_files[0].files[0].file->rec_flags
                   & SAVE_FILE_REC_UNSYNCED)
                && holding("cfg/recovery", want, sizeof(want)) == 1,
                "final_write_saves_off_departed: a SET inside the unload "
                "changed what was recovered");
       else
          CHECK(     recovered() == 1
-               && save_item_files.num_orphans == 1
-               && !(save_item_files.orphans[0].file->rec_flags
+               && save_item_files[0].num_orphans == 1
+               && !(save_item_files[0].orphans[0].file->rec_flags
                   & SAVE_FILE_REC_UNSYNCED)
                && holding("cfg/recovery", want, sizeof(card)) == 1,
                "final_write_saves_off_departed: the last image not "
@@ -5318,7 +5318,7 @@ static void test_final_write_saves_off_no_frame(void)
       else
          CHECK(     recovered() == 1
                && holding("cfg/recovery", want, sizeof(want)) == 1
-               && !(save_item_files.files[0].file->rec_flags
+               && !(save_item_files[0].files[0].file->rec_flags
                   & SAVE_FILE_REC_UNSYNCED),
                pass ? "final_write_saves_off_no_frame: a frame's change "
                       "not recovered"
@@ -5441,7 +5441,7 @@ static void test_set_in_unload(void)
       switch (pass)
       {
          case 0:
-            CHECK(holds(srm_path, before, 12) && !save_item_files.num_orphans,
+            CHECK(holds(srm_path, before, 12) && !save_item_files[0].num_orphans,
                   "set_in_unload: not the image before the unload");
             break;
          case 1:
@@ -6265,7 +6265,7 @@ static void test_close_unfilled(void)
    items[1] = card_item("card", card_path);
    register_items(items, 2);
    register_items(items, 1);
-   CHECK(!save_item_files.num_orphans, "close_unfilled: removed, kept");
+   CHECK(!save_item_files[0].num_orphans, "close_unfilled: removed, kept");
    CHECK(     save_files() && !saved(card_path)
          && holds(card_path, saved6, sizeof(saved6)),
          "close_unfilled: removed, written");
@@ -6274,7 +6274,7 @@ static void test_close_unfilled(void)
    twice[0] = buffer_item("a", a_sav);
    twice[1] = card_item("a", b_sav);
    register_refused(twice, 2);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "close_unfilled: the filled item not kept");
    CHECK(     save_files() && !saved(card_path)
          && holds(card_path, saved6, sizeof(saved6)),
@@ -6394,7 +6394,7 @@ static void test_waiting_refused(void)
       wram[1] = 0x44;
       memcpy(a, image(), sizeof(a));
       register_items(NULL, 0);
-      CHECK(save_item_files.num_orphans == 1, "waiting_refused: no orphan");
+      CHECK(save_item_files[0].num_orphans == 1, "waiting_refused: no orphan");
       items[1] = blob_item("b", sav_path);
       register_items(items + 1, 1);
       memcpy(blob_state, "keep", 4);
@@ -6411,7 +6411,7 @@ static void test_waiting_refused(void)
             "waiting_refused: taken");
       blob_refuse = false;
       CHECK(     save_files() && holds(sav_path, "keep", 4)
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "waiting_refused: the blob not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
             && holding(BACKUPS, a, sizeof(a)) == 1,
@@ -6439,9 +6439,9 @@ static void test_waiting_refused(void)
    rereg_n         = 1;
    event_save_items_fill(false);
    blob_refuse     = false;
-   CHECK(save_item_files.num_orphans == 2, "waiting_refused: card not kept");
+   CHECK(save_item_files[0].num_orphans == 2, "waiting_refused: card not kept");
    CHECK(     save_files() && holds(sav_path, "keep", 4)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "waiting_refused: moved, the blob not written");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
          && holding(BACKUPS, a, sizeof(a)) == 1
@@ -6479,7 +6479,7 @@ static void test_refused_kept(void)
    register_items(items + 1, 1);
    event_save_items_fill(false);
    CHECK(     save_files() && holds(sav_path, "keep", 4)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "refused_kept: the blob not written");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, newest,
                sizeof(newest)) == 1
@@ -6514,7 +6514,7 @@ static void test_waiting_untouched(void)
       register_items(NULL, 0);
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(!save_item_files.num_orphans,
+      CHECK(!save_item_files[0].num_orphans,
             "waiting_untouched: the waiting image not taken");
 #ifdef HAVE_THREADS
       if (pass)
@@ -6570,7 +6570,7 @@ static void test_type_change_waiting(void)
    items[0].id     = "b";
    items[0].format = "core:b";
    register_items(items, 1);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "type_change_waiting: no last image");
    event_save_items_fill(false);
    CHECK(!memcmp(image(), want, sizeof(want)),
@@ -6578,10 +6578,10 @@ static void test_type_change_waiting(void)
    wram[2] = 9;
    CHECK(     !event_save_files(true, false, false, false, NULL, NULL)
          && holds(sav_path, file, sizeof(file))
-         && save_item_files.num_orphans == 1,
+         && save_item_files[0].num_orphans == 1,
          "type_change_waiting: written before its copy");
    CHECK(     save_files() && holds(sav_path, image(), 12)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "type_change_waiting: not written");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
          && holding(BACKUPS, want, sizeof(want)) == 1,
@@ -6632,7 +6632,7 @@ static void test_type_change_registered_again(void)
       blob_reregister = false;
       wram[2]         = 9;
       CHECK(     save_files() && holds(sav_path, image(), 12)
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "type_registered_again: not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
             && holding(BACKUPS, want, sizeof(want)) == 1,
@@ -6723,7 +6723,7 @@ static void test_type_back(void)
          CHECK(save_files(), "type_back: the save before the fill");
       event_save_items_fill(false);
       wram[2] = 9;
-      CHECK(     save_files() && !save_item_files.num_orphans,
+      CHECK(     save_files() && !save_item_files[0].num_orphans,
             "type_back: not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
                   == (back ? 0u : 1u)
@@ -6892,13 +6892,13 @@ static void test_type_change_nowhere(void)
             "type_nowhere: written before its copy");
       CHECK(holds(blk_srm, file, sizeof(file)),
             "type_nowhere: written before its copy");
-      CHECK(     save_item_files.num_orphans == 1 && !recovered()
+      CHECK(     save_item_files[0].num_orphans == 1 && !recovered()
             && notices(MSG_SAVE_WRITE_FAILED),
             "type_nowhere: the old image dropped");
       save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
       block_copies(false);
       CHECK(     save_files() && holds(blk_srm, image(), 12)
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "type_nowhere: not written once it can be");
       CHECK(     copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
             && holding(BLK "/backups", want, sizeof(want)) == 1,
@@ -6938,20 +6938,20 @@ static void test_type_change_nowhere_gone(void)
    /* Copied by a job: the first failure replies saved */
    CHECK(     event_save_files(true, false, false, true, NULL, NULL)
          && !event_save_files_in_memory() && !event_save_files_held()
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && holds(blk_srm, file, sizeof(file)),
          "type_nowhere_gone: replied in memory before its job ran");
    jobs_done();
 #else
    CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
          && event_save_files_in_memory() && !event_save_files_held()
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && holds(blk_srm, file, sizeof(file)),
          "type_nowhere_gone: replied saved, or not in memory");
 #endif
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    block_copies(false);
-   CHECK(     save_files() && !save_item_files.num_orphans
+   CHECK(     save_files() && !save_item_files[0].num_orphans
          && copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
          && holding(BLK "/backups", want, sizeof(want)) == 1,
          "type_nowhere_gone: the copy is not the last image");
@@ -6987,7 +6987,7 @@ static void test_type_change_empty_between(void)
             "empty_between: not filled from the last image");
       wram[2] = 9;
       CHECK(     save_files() && holds(sav_path, image(), 12)
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "empty_between: not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
                   == (pass ? 0u : 1u)
@@ -7047,7 +7047,7 @@ static void trec_check(const char *name, unsigned want, const void *copy,
    snprintf(msg, sizeof(msg), "type_record: %s: %u copies, %u notices",
          name, made, told);
    CHECK(     made == want && told == want && !errors() && !recovered()
-         && !save_item_files.num_orphans, msg);
+         && !save_item_files[0].num_orphans, msg);
    if (copy)
    {
       snprintf(msg, sizeof(msg), "type_record: %s: the copy", name);
@@ -7932,7 +7932,7 @@ static void test_type_record_debt_behind_image(void)
    items[0] = trec_item("b", "core:b", 0);
    register_items(items, 1);
    event_save_items_fill(true);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "type_record: the image no longer waits");
    items[0] = trec_item("b", "core:a", 0);
    register_items(items, 1);
@@ -8197,7 +8197,7 @@ static void test_refused_twice(void)
    register_items(items + 1, 1);
    event_save_items_fill(false);
    CHECK(     save_files() && holds(sav_path, "more", 4)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "refused_twice: the blob not written");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 2
          && holding(BACKUPS, a, sizeof(a)) == 1
@@ -8298,7 +8298,7 @@ static void test_type_change_blob_gone(void)
       memcpy(b, blob_state, sizeof(b));
       register_items(NULL, 0);
       save_files();
-      CHECK(!save_item_files.num_orphans, "blob_gone: an image waits");
+      CHECK(!save_item_files[0].num_orphans, "blob_gone: an image waits");
       if (!pass)
          CHECK(     holds(path, b, sizeof(b))
                && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
@@ -8345,7 +8345,7 @@ static void test_type_change_no_memory(void)
          && copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 1
          && holds(srm_path, image(), 12),
          "type_no_memory: the copy is not the waiting image");
-   CHECK(     !save_item_files.num_orphans && !errors()
+   CHECK(     !save_item_files[0].num_orphans && !errors()
          && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1,
          "type_no_memory: not shown once");
 }
@@ -8422,7 +8422,7 @@ static void test_orphan_no_memory_type_change(void)
       CHECK(holding(rec, last, sizeof(last)) == 1,
             "orphan_no_memory_type: the leaving image lost");
       save_files();
-      CHECK(!save_item_files.num_orphans && holds(path, zero, sizeof(zero)),
+      CHECK(!save_item_files[0].num_orphans && holds(path, zero, sizeof(zero)),
             "orphan_no_memory_type: the file written");
       if (!pass)
          CHECK(     holding(BACKUPS, want, sizeof(want)) == 1
@@ -8464,7 +8464,7 @@ static void test_kept_move_type_change(void)
    memcpy(want_card, card, sizeof(want_card));
    items[0].path = card_path;
    register_items(items, 1);
-   CHECK(save_item_files.num_orphans == 2,
+   CHECK(save_item_files[0].num_orphans == 2,
          "kept_move: no last images");
    event_save_items_fill(false);
    CHECK(!memcmp(wram, want_card, sizeof(want_card)),
@@ -8513,8 +8513,8 @@ static void test_kept_move_type_change(void)
    items[0].format = "core:a+rtc";
    items[1].format = "core:c+rtc";
    register_items(items, 2);
-   CHECK(     save_item_files.files[0].taken_up
-         && save_item_files.files[1].taken_up,
+   CHECK(     save_item_files[0].files[0].taken_up
+         && save_item_files[0].files[1].taken_up,
          "kept_move: a grown format not carried");
    items[0].format = "core:b";
    register_items(items, 2);
@@ -9235,7 +9235,7 @@ static void test_departing_blob_order(void)
          periodic = start_autosave(false);
          if (periodic)
          {
-            autosave_t *sibling = save_item_files.files[1].autosave;
+            autosave_t *sibling = save_item_files[0].files[1].autosave;
             CHECK(sibling, "blob_order: no sibling worker");
             if (sibling)
             {
@@ -9511,7 +9511,7 @@ static void test_item_use_landed_saving(void)
    landed           = event_save_files_landed();
    fail_malloc_size = 0;
    CHECK(!landed && notices(MSG_SAVE_WRITE_FAILED) == before
-         && !save_item_files.files[0].aside_told,
+         && !save_item_files[0].files[0].aside_told,
          "use_landed_saving: no memory for the check told a failed save");
    CHECK(event_save_files_landed(),
          "use_landed_saving: not landed with memory again");
@@ -9729,7 +9729,7 @@ static void test_core_takes_waiting(void)
       register_items(items, 1);
       CHECK(holds(card2_path, last, sizeof(last)),
             "core_takes: not the newest in the file for the core to read");
-      CHECK(!save_item_files.num_orphans && !logged('W', "core-owned"),
+      CHECK(!save_item_files[0].num_orphans && !logged('W', "core-owned"),
             "core_takes: the image still waits, or was dropped");
       put(card2_path, core_save, sizeof(core_save));
       register_items(NULL, 0);
@@ -9777,7 +9777,7 @@ static void test_core_takes_unwritten(void)
       save_files();
       save_files();
       CHECK(     holds(card2_path, core_save, sizeof(core_save))
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "core_takes_unwritten: over the core's save, or still waiting");
       CHECK(     kept_files() == 1
             && holding(BACKUPS, last, sizeof(last))
@@ -9816,7 +9816,7 @@ static void test_core_takes_untouched(void)
       put(card2_path, core_save, sizeof(core_save));
       save_files();
       CHECK(     holds(card2_path, core_save, sizeof(core_save))
-            && !save_item_files.num_orphans && !kept_files() && !notice_num,
+            && !save_item_files[0].num_orphans && !kept_files() && !notice_num,
             "core_takes_untouched: a needless file or notice");
       runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
    }
@@ -9881,7 +9881,7 @@ static void test_core_takes_refused(void)
       items[0]    = core_item("c", taken_as);
       register_items(items, 1);
       CHECK(     holds(card2_path, last, sizeof(last))
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "core_takes_refused: not in the file for the core to read");
       CHECK(pass != 2 || (retro_atomic_load_acquire_int(
                   &save_file_at(card2_path)->owed)
@@ -9931,7 +9931,7 @@ static void test_core_takes_recovery_fails(void)
          "core_takes_no_recovery: the newer image not written");
    save_files();
    CHECK(     holds(card2_path, card, sizeof(card))
-         && !save_item_files.num_orphans
+         && !save_item_files[0].num_orphans
          && holding(BACKUPS, last, sizeof(last))
             + holding("cfg/recovery", last, sizeof(last)) == 1,
          "core_takes_no_recovery: the replaced image not recovered later");
@@ -10086,7 +10086,7 @@ static void test_core_takes_in_blob_load(void)
    CHECK(     blob_len == sizeof(last)
          && !memcmp(blob_state, last, sizeof(last))
          && holds(card2_path, last, sizeof(last))
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "core_takes_blob: not read whole, or not in its file");
    runloop_st.flags &= ~RUNLOOP_FLAG_USE_SRAM;
    relaunch();
@@ -10201,7 +10201,7 @@ static void test_ownership(void)
    event_load_save_files(false);
    wram[0] = 1;
    register_items(NULL, 0);
-   CHECK(     save_item_files.num_orphans == 1
+   CHECK(     save_item_files[0].num_orphans == 1
          && content_savefile_is_live(srm_upper),
          "ownership: a departed item's file not owned");
    runloop_st.save_load_hold = SAVE_LOAD_HOLD_DISCOVERY;
@@ -10441,7 +10441,7 @@ static void test_fill_waits_for_hold(void)
    register_items(items, 1);
    for (k = 0; k < 5; k++)
       event_save_items_fill(false);
-   CHECK(     !wram[0] && !save_item_files.files[0].taken_up
+   CHECK(     !wram[0] && !save_item_files[0].files[0].taken_up
          && !loaded_calls, "fill_waits_for_hold: filled while held");
    CHECK(!save_files() && holds(srm_path, file, sizeof(file)),
          "fill_waits_for_hold: written while held");
@@ -10680,7 +10680,7 @@ static void test_saves_off_untouched_beside(void)
    items[0].format = "core:b";
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "saves_off_untouched: no orphan");
    wram[1] ^= 0x5a;
    for (r = 0; r < 5; r++)
@@ -10981,20 +10981,20 @@ static void test_live_off_thread(void)
    for (n = 0; t && n < 2000; n++)
    {
       register_items(items + (n & 1), 1);
-      save_item_orphan_add(&gone, 0, &r, malloc(1), 1, 0,
+      save_item_orphan_add(0, &gone, 0, &r, malloc(1), 1, 0,
             RETRO_SAVE_NO_LEGACY_MEMORY, false);
-      save_item_orphans_free();
+      save_item_orphans_free(0);
    }
    retro_atomic_store_release_int(&live_reader_stop, 1);
    if (t)
       sthread_join(t);
    register_items(items, 1);
    CHECK(content_savefile_is_live(f), "live_off_thread: the folder's file");
-   save_item_orphan_add(&gone, 0, &r, malloc(1), 1, 0,
+   save_item_orphan_add(0, &gone, 0, &r, malloc(1), 1, 0,
          RETRO_SAVE_NO_LEGACY_MEMORY, false);
    CHECK(content_savefile_is_live(card2_path),
          "live_off_thread: an orphan's file");
-   save_item_orphans_free();
+   save_item_orphans_free(0);
    CHECK(!content_savefile_is_live(card2_path),
          "live_off_thread: the orphan written");
    relaunch();
@@ -11108,7 +11108,7 @@ static void test_live_while_leaving(void)
    register_items(NULL, 0);
    live_at_register_path  = NULL;
    CHECK(live_at_register, "live_while_leaving: not live at the publish");
-   CHECK(     save_item_files.num_orphans == 1
+   CHECK(     save_item_files[0].num_orphans == 1
          && content_savefile_is_live(a_sav),
          "live_while_leaving: the orphan's file");
 #ifdef HAVE_THREADS
@@ -11125,7 +11125,7 @@ static void test_live_while_leaving(void)
       register_items(taken_back, 1);
       event_save_items_fill(false);
    }
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && content_savefile_is_live(a_sav),
          "live_while_leaving: taken back");
 #else
@@ -11149,7 +11149,7 @@ static void test_saves_off_live_synced(void)
    event_seed_recovered_save_files();
    card[0] = 5;
    event_recover_save_files(false);
-   f = save_item_files.files[0].file;
+   f = save_item_files[0].files[0].file;
    CHECK(f && (f->rec_flags & SAVE_FILE_REC_UNSYNCED),
          "saves_off_live_synced: no unsynced recovery file");
    event_recover_save_files(true);
@@ -11188,10 +11188,10 @@ static void test_saves_off_departed(void)
    event_seed_recovered_save_files();
    card[0] = 5;
    register_items(NULL, 0);
-   CHECK(save_item_files.num_orphans == 1, "saves_off_dep: no orphan");
+   CHECK(save_item_files[0].num_orphans == 1, "saves_off_dep: no orphan");
    event_recover_save_files(false);
    event_recover_save_files(true);
-   CHECK(!(save_item_files.orphans[0].file->rec_flags
+   CHECK(!(save_item_files[0].orphans[0].file->rec_flags
             & SAVE_FILE_REC_UNSYNCED),
          "saves_off_dep: the recovery file not synced");
    event_recover_save_files(true);
@@ -11243,8 +11243,8 @@ static void test_saves_off_departed(void)
    items[0].format = "core:b";
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(     save_item_files.num_orphans == 1
-         && save_item_files.orphans[0].copy_only,
+   CHECK(     save_item_files[0].num_orphans == 1
+         && save_item_files[0].orphans[0].copy_only,
          "saves_off_dep: no copy-only orphan");
    wram[1] = 2;
    memcpy(live, image(), sizeof(live));
@@ -12370,7 +12370,7 @@ static autosave_t *start_autosave(bool compress)
 {
    autosave_t *h;
    CHECK(autosave_start(compress, 1), "autosave_start");
-   if (!(h = save_item_files.files ? save_item_files.files[0].autosave
+   if (!(h = save_item_files[0].files ? save_item_files[0].files[0].autosave
                                    : NULL))
    {
       CHECK(0, "no item worker");
@@ -12655,7 +12655,7 @@ static void test_items_held_two_checks(void)
    event_load_save_files(false);
    if (!(h0 = start_autosave(false)))
       return;
-   if (!(h1 = save_item_files.files[1].autosave))
+   if (!(h1 = save_item_files[0].files[1].autosave))
    {
       CHECK(0, "items_held_two_checks: no second worker");
       autosave_deinit();
@@ -13063,14 +13063,14 @@ static autosave_t *settle_start(unsigned flags, unsigned interval)
    worker_rename(srm_path, 0);
    retro_atomic_store_release_int(&renames_counted, 1);
    CHECK(autosave_start(false, interval), "settle: autosave_start");
-   if (!save_item_files.files || !save_item_files.files[0].autosave)
+   if (!save_item_files[0].files || !save_item_files[0].files[0].autosave)
    {
       CHECK(0, "settle: no item worker");
       fake_clock = false;
       return NULL;
    }
-   wait_requested(save_item_files.files[0].autosave);
-   return save_item_files.files[0].autosave;
+   wait_requested(save_item_files[0].files[0].autosave);
+   return save_item_files[0].files[0].autosave;
 }
 
 /* The worker's writes */
@@ -13295,7 +13295,7 @@ static void test_settle_cap_backup(void)
          retro_atomic_store_release_int(&h->snapshot_requested, 0);
          retro_eventcount_notify(&h->ec);
          autosave_deinit();
-         if (     !save_item_files.files[0].stopped
+         if (     !save_item_files[0].files[0].stopped
                || !(h = start_autosave(false)))
          {
             CHECK(0, "settle_cap_backup: no stopped image, or no restart");
@@ -13411,8 +13411,8 @@ static void test_settle_cap_backup_torn(void)
    retro_atomic_store_release_int(&h->snapshot_requested, 0);
    retro_eventcount_notify(&h->ec);
    autosave_deinit();
-   if (     !save_item_files.files[0].stopped
-         || save_item_files.files[0].settled
+   if (     !save_item_files[0].files[0].stopped
+         || save_item_files[0].files[0].settled
          || !(h = start_autosave(false)))
    {
       CHECK(0, "settle_cap_backup_torn: no stopped image over a torn "
@@ -13457,11 +13457,11 @@ static void test_settle_stopped_resized(void)
    segs[0].size          = sizeof(wram);
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].stopped != NULL
+   CHECK(save_item_files[0].files[0].stopped != NULL
          && save_items_state_get_ptr()->current->items[0].tail_size
             > sizeof(done), "settle_stopped_resized: no image, or no tail");
    CHECK(autosave_start(false, 1), "settle_stopped_resized: autosave_start");
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       CHECK(0, "settle_stopped_resized: not started");
       settle_end();
@@ -13614,7 +13614,7 @@ static void test_settle_cap_backup_next_wait(void)
       {
          CHECK(autosave_start(false, 1),
                "settle_cap_backup_next_wait: restart");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
          {
             settle_end();
             return;
@@ -13716,7 +13716,7 @@ static void test_settle_cap_torn_save_restart(void)
       }
       CHECK(holds(srm_path, t1b, 12), "settle_cap_torn_save_restart: saved");
       CHECK(autosave_start(false, 1), "settle_cap_torn_save_restart: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -13749,7 +13749,7 @@ static void test_settle_restart_from_off(void)
          return;
       autosave_deinit_carry();
       CHECK(autosave_start(false, 1), "settle_restart_from_off: load");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -13762,7 +13762,7 @@ static void test_settle_restart_from_off(void)
          runloop_st.core_frames += 20 * AUTOSAVE_SETTLE_FRAMES;
       autosave_deinit_carry();
       CHECK(autosave_start(false, 1), "settle_restart_from_off: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -13849,7 +13849,7 @@ static void test_settle_cap_orphan(void)
          register_items(items, 1);
          event_save_items_fill(false);
          CHECK(autosave_start(false, 1), "settle_cap_orphan: restart");
-         if ((h = save_item_files.files[0].autosave))
+         if ((h = save_item_files[0].files[0].autosave))
          {
             wait_requested(h);
             settle_change(0x65);
@@ -13920,7 +13920,7 @@ static void test_settle_restart_torn_file(void)
    memcpy(f1, image(), sizeof(f1));
    autosave_deinit_carry();
    CHECK(autosave_start(false, 1), "settle_restart_torn_file: restart");
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       settle_end();
       return;
@@ -13962,7 +13962,7 @@ static void test_settle_restart_on_missed(void)
       {
          autosave_deinit_carry();
          CHECK(autosave_start(false, 1), "settle_restart_on_missed: load");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
          {
             settle_end();
             return;
@@ -13983,7 +13983,7 @@ static void test_settle_restart_on_missed(void)
          autosave_deinit_carry();
          CHECK(autosave_start(false, 1),
                "settle_restart_on_missed: start from off");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
          {
             settle_end();
             return;
@@ -13994,7 +13994,7 @@ static void test_settle_restart_on_missed(void)
       w = writes();
       autosave_deinit_carry();
       CHECK(autosave_start(false, 1), "settle_restart_on_missed: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -14049,7 +14049,7 @@ static void test_settle_cap_replaced_outside(void)
       register_items(items, 1);
       event_save_items_fill(false);
       autosave_check();
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          CHECK(0, "settle_cap_replaced_outside: no writer");
          settle_end();
@@ -14366,14 +14366,14 @@ static void test_start_after_empty(void)
    register_items(items, 1);
    event_load_save_files(false);
    CHECK(autosave_start(false, 1), "start_empty: autosave_start");
-   CHECK(!save_item_files.files[0].autosave, "start_empty: an empty worker");
+   CHECK(!save_item_files[0].files[0].autosave, "start_empty: an empty worker");
    memcpy(blob_state, "data", 4);
    blob_len = 4;
    register_items(items, 1);
-   CHECK(!core_calls_in_set && !save_item_files.files[0].autosave,
+   CHECK(!core_calls_in_set && !save_item_files[0].files[0].autosave,
          "start_empty: started inside the call");
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave != NULL,
+   CHECK(save_item_files[0].files[0].autosave != NULL,
          "start_empty: not started at the frame start");
    autosave_deinit();
 }
@@ -14397,7 +14397,7 @@ static void test_start_retry(void)
       blob_fail_save = true;
       saves          = blob_saves;
       CHECK(autosave_start(false, 1), "start_retry: autosave_start");
-      CHECK(     !save_item_files.files[0].autosave
+      CHECK(     !save_item_files[0].files[0].autosave
             && blob_saves == saves + 1, "start_retry: not tried once");
       CHECK(logged('W', msg_hash_to_str(MSG_AUTOSAVE_FAILED)) == 1,
             "start_retry: not logged once");
@@ -14411,10 +14411,10 @@ static void test_start_retry(void)
             "start_retry: not tried once the generation moved");
       blob_fail_save = false;
       register_items(items, 1);
-      CHECK(!core_calls_in_set && !save_item_files.files[0].autosave,
+      CHECK(!core_calls_in_set && !save_item_files[0].files[0].autosave,
             "start_retry: started inside the call");
       event_save_items_fill(false);
-      CHECK(save_item_files.files[0].autosave != NULL,
+      CHECK(save_item_files[0].files[0].autosave != NULL,
             "start_retry: not tried after the registration");
       autosave_deinit();
    }
@@ -14444,7 +14444,7 @@ static void test_empty_retry(void)
       /* 2 s of frames at 60 fps are 120: a 1 s interval is 60. */
       video_st.av_info.timing.fps = 60.0;
       CHECK(autosave_start(false, 1), "empty_retry: autosave_start");
-      CHECK(!save_item_files.files[0].autosave, "empty_retry: a worker");
+      CHECK(!save_item_files[0].files[0].autosave, "empty_retry: a worker");
       sizes = blob_sizes;
       for (i = 0; i < 3; i++)
          event_save_items_fill(false);
@@ -14468,7 +14468,7 @@ static void test_empty_retry(void)
       generation++;
       runloop_st.core_frames += 60;
       event_save_items_fill(false);
-      CHECK(save_item_files.files[0].autosave != NULL,
+      CHECK(save_item_files[0].files[0].autosave != NULL,
             "empty_retry: not started once it has bytes");
       autosave_deinit();
    }
@@ -14496,12 +14496,12 @@ static void test_start_retry_settings(void)
       CHECK(blob_saves == saves + 1, "retry_settings: not tried again");
       event_save_items_fill(false);
       CHECK(     blob_saves == saves + 1
-            && !save_item_files.files[0].autosave,
+            && !save_item_files[0].files[0].autosave,
             "retry_settings: tried at the frame start");
       blob_fail_save = false;
       autosave_deinit();
       CHECK(autosave_start(false, 1), "retry_settings: autosave_start");
-      CHECK(save_item_files.files[0].autosave != NULL,
+      CHECK(save_item_files[0].files[0].autosave != NULL,
             "retry_settings: not started");
       autosave_deinit();
    }
@@ -14537,7 +14537,7 @@ static void test_start_late_unwritten(void)
       blob_fail_save = pass >= 3;
       video_st.av_info.timing.fps = 60.0;
       CHECK(autosave_start(false, 1), "start_late: autosave_start");
-      CHECK(!save_item_files.files[0].autosave, "start_late: a worker");
+      CHECK(!save_item_files[0].files[0].autosave, "start_late: a worker");
       blob_refuse    = false;
       blob_fail_save = false;
       if (pass < 4)
@@ -14555,7 +14555,7 @@ static void test_start_late_unwritten(void)
          CHECK(autosave_start(false, 2), "start_late: autosave_start");
       }
       event_save_items_fill(false);
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          CHECK(0, "start_late: not started");
          return;
@@ -14664,7 +14664,7 @@ static void test_item_writer_retired_at_set(void)
    memcpy(newer, image(), sizeof(newer));
    register_items(NULL, 0);
    CHECK(     autosave_state.num_retired == 1
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "retired_at_set: the last image not given to its writer");
    CHECK(     !save_files()
          && !event_save_files_held() && !event_save_files_in_memory()
@@ -14712,7 +14712,7 @@ static void test_item_closed_while_replaced(void)
       fill_bytes(chosen, sizeof(chosen), 0x40);
       put(srm_path, chosen, sizeof(chosen));
       register_items(NULL, 0);
-      CHECK(save_item_files.num_orphans == 1,
+      CHECK(save_item_files[0].num_orphans == 1,
             "closed_replaced: the last image not held back");
       retired_gone();
       CHECK(!event_save_files_landed(),
@@ -15496,7 +15496,7 @@ static void test_writer_item_moves(void)
          autosave_unlock();
       }
       register_items(moved, 2);
-      CHECK(h == save_item_files.files[1].autosave && h->item == 1,
+      CHECK(h == save_item_files[0].files[1].autosave && h->item == 1,
             "writer_moves: the writer not with its item");
       /* A copy is dropped at the quit, a flush is not */
       wait_requested(h);
@@ -15540,7 +15540,7 @@ static void test_settle_cap_backup_took_image(void)
    worker_rename(srm_path, 0);
    retro_atomic_store_release_int(&renames_counted, 1);
    CHECK(autosave_start(false, 1), "settle_cap_backup_took_image: restart");
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       settle_end();
       return;
@@ -15591,7 +15591,7 @@ static void test_settle_handed_finished(void)
    worker_rename(srm_path, 0);
    retro_atomic_store_release_int(&renames_counted, 1);
    CHECK(autosave_start(false, 1), "settle_handed_finished: restart");
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       settle_end();
       return;
@@ -15714,7 +15714,7 @@ static void test_refused_final_progress(void)
    memcpy(blob_state, "prog", 4);
    retired_release();
    event_save_items_fill(false);
-   h = save_item_files.files ? save_item_files.files[0].autosave : NULL;
+   h = save_item_files[0].files ? save_item_files[0].files[0].autosave : NULL;
    CHECK(h != NULL, "refused_final_progress: no worker");
    if (h)
    {
@@ -15765,7 +15765,7 @@ static void test_refused_landed_progress(void)
    memcpy(blob_state, "prog", 4);
    retired_gone();
    event_save_items_fill(false);
-   h = save_item_files.files ? save_item_files.files[0].autosave : NULL;
+   h = save_item_files[0].files ? save_item_files[0].files[0].autosave : NULL;
    CHECK(h != NULL, "refused_landed_progress: no worker");
    if (h)
    {
@@ -15841,7 +15841,7 @@ static void test_worker_cut_stays_owed(void)
       autosave_unlock();
       wait_rename_held();
       owed = retro_atomic_load_acquire_int(
-            &save_item_files.files[0].file->owed);
+            &save_item_files[0].files[0].file->owed);
       CHECK(owed & (1 << SAVE_BACKUP_CUT),
             "worker_cut_stays_owed: not owed during the write");
       wram[1] = 2;
@@ -16025,7 +16025,7 @@ static void test_retire_without_join(void)
    CHECK(!retro_atomic_load_acquire_int(&retire_timed_out),
          "retire_without_join: the SET waited for the worker");
    CHECK(     autosave_state.num_retired == 1
-         && !save_item_files.num_orphans
+         && !save_item_files[0].num_orphans
          && !retro_atomic_load_acquire_int(&h->exited),
          "retire_without_join: not retired with its last image");
    retro_atomic_store_release_int(&worker_rename_mode, 0);
@@ -16060,7 +16060,7 @@ static void test_retire_no_memory(void)
    fail_malloc_size   = 0;
    fail_save_reallocs = false;
    CHECK(     autosave_state.num_retired == 1
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "retire_no_memory: not retired with its last image");
    CHECK(wait_puts(1) && holds(srm_path, image(), 12),
          "retire_no_memory: the last image lost");
@@ -16073,10 +16073,10 @@ static void test_retire_no_memory(void)
    fail_save_reallocs = true;
    CHECK(autosave_start(false, 1), "retire_no_memory: autosave_start");
    fail_save_reallocs = false;
-   CHECK(!save_item_files.files[0].autosave,
+   CHECK(!save_item_files[0].files[0].autosave,
          "retire_no_memory: started with no room to retire it");
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave != NULL,
+   CHECK(save_item_files[0].files[0].autosave != NULL,
          "retire_no_memory: not started at the next frame start");
    autosave_deinit();
 }
@@ -16099,12 +16099,12 @@ static void test_retired_then_new_item(void)
       autosave_check();
       event_save_items_fill(false);
    }
-   CHECK(!save_item_files.files[0].autosave, "retired_then_new: two writers");
+   CHECK(!save_item_files[0].files[0].autosave, "retired_then_new: two writers");
    retired_release();
    CHECK(holds(srm_path, last, 12) && !saved(srm_path),
          "retired_then_new: the last image not written by its writer");
    event_save_items_fill(false);
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       CHECK(0, "retired_then_new: no new worker");
       autosave_deinit();
@@ -16286,7 +16286,7 @@ static void test_explicit_save_orphan_retired(void)
    wram[0] = 2;
    memcpy(newer, image(), sizeof(newer));
    register_items(NULL, 0);
-   CHECK(save_item_files.num_orphans == 1,
+   CHECK(save_item_files[0].num_orphans == 1,
          "explicit_orphan_retired: no image waiting");
    CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
          && event_save_files_in_memory() && !event_save_files_held()
@@ -16330,7 +16330,7 @@ static void test_left_out_back_retired(void)
    register_items(items, 1);
    CHECK(     st->num_issues == 1
          && st->issues[0].verdict == RETRO_SAVE_VERDICT_LEFT_OUT
-         && !save_item_files.num_orphans
+         && !save_item_files[0].num_orphans
          && autosave_state.num_retired == 1,
          "left_out_back_retired: not left out to its writer");
    wait_rename_held();
@@ -16426,7 +16426,7 @@ static void test_waiting_image(void)
    register_items(items, 1);
    event_save_items_fill(false);
    CHECK(     !memcmp(image(), want, sizeof(want))
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "waiting_image: not filled from the orphan");
    worker_rename(srm_path, 0);
    if (!(h = start_autosave(false)))
@@ -16659,14 +16659,14 @@ static void test_two_type_changes_retired(void)
       items[0].format = "core:c";
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(     save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].copy_only,
+      CHECK(     save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].copy_only,
             "two_changes_retired: the middle image not kept to copy");
       wram[3] = 5;
       if (!pass)
       {
          CHECK(     !save_files() && event_save_files_in_memory()
-               && save_item_files.num_orphans == 1
+               && save_item_files[0].num_orphans == 1
                && autosave_state.num_retired == 1,
                "two_changes_retired: copied or written beside the writer");
          writer_ended(h);
@@ -16674,7 +16674,7 @@ static void test_two_type_changes_retired(void)
       autosave_deinit();
       CHECK(holds(sav_path, a1, sizeof(a1)),
             "two_changes_retired: the oldest type's last image not written");
-      CHECK(     save_files() && !save_item_files.num_orphans
+      CHECK(     save_files() && !save_item_files[0].num_orphans
             && holds(sav_path, image(), 12),
             "two_changes_retired: newest not written");
       CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2
@@ -16719,7 +16719,7 @@ static void test_flag_change_tail_worker(void)
       items[0].flags = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(items, 1);
       CHECK(     autosave_state.num_retired == 1
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "flag_tail_worker: no last image for its writer");
       if (pass)
       {
@@ -16912,7 +16912,7 @@ static void test_retired_copy_passes(void)
    event_save_items_fill(false);
    CHECK(!memcmp(image(), ext, 12),
          "retired_copy_passes: not filled from the file");
-   CHECK(!save_item_files.files[0].autosave,
+   CHECK(!save_item_files[0].files[0].autosave,
          "retired_copy_passes: a worker beside the retired writer");
    wram[1] = 2;
    memcpy(want, image(), 12);
@@ -16925,7 +16925,7 @@ static void test_retired_copy_passes(void)
    autosave_check();
    CHECK(!autosave_state.num_retired, "retired_copy_passes: not reaped");
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave != NULL,
+   CHECK(save_item_files[0].files[0].autosave != NULL,
          "retired_copy_passes: no worker once reaped");
    block_copies(false);
    wram[2] = want[2] = 3;
@@ -17176,7 +17176,7 @@ static void test_ownership_retired(void)
    wram[0] = 1;
    register_items(NULL, 0);
    wait_rename_held();
-   CHECK(     !save_item_files.num_orphans
+   CHECK(     !save_item_files[0].num_orphans
          && autosave_state.num_retired == 1
          && content_savefile_is_live(srm_path),
          "ownership_retired: a retired writer's file not owned");
@@ -17185,6 +17185,98 @@ static void test_ownership_retired(void)
          "ownership_retired: owned once its writer is freed");
    autosave_deinit();
 }
+
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+/* Console 1's @items registered, and filled as at a load */
+static void load_console_one(const struct retro_save_item *items,
+      unsigned n)
+{
+   struct save_items_paths paths;
+   struct retro_save_interface iface;
+   struct retro_save_frontend_interface fi;
+   struct save_item_files *con = &save_item_files[1];
+   memset(&paths, 0, sizeof(paths));
+   memset(&iface, 0, sizeof(iface));
+   memset(&fi, 0, sizeof(fi));
+   iface.interface_version = 1;
+   iface.num_items         = n;
+   iface.item_size         = sizeof(struct retro_save_item);
+   iface.items             = items;
+   fi.interface_version    = 1;
+   save_items_loading(1);
+   CHECK(     save_items_get_frontend_interface(1, &fi,
+               RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF)
+         && save_items_register(1, &iface, &paths),
+         "console_one: registration refused");
+   con->files = (struct save_item_file*)calloc(n, sizeof(*con->files));
+   con->num   = con->files ? n : 0;
+   content_load_items(1, false);
+}
+
+static void retire_all(void)
+{
+   unsigned i, k;
+   for (k = 0; k < 2; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+         autosave_item_retire(&save_item_files[k].files[i]);
+}
+
+/* The retired list has room for every console's live writers, after
+ * another console's start, a copy job and another console's close. */
+static void test_retired_room_consoles(void)
+{
+   unsigned char saved[sizeof(card)];
+   struct retro_save_item items[2], other[2];
+   struct save_item_files *con = &save_item_files[1];
+
+   start();
+   fill_bytes(saved, sizeof(saved), 0x40);
+   put(card2_path, saved, sizeof(saved));
+   items[0] = buffer_item("a", a_sav);
+   items[1] = card_item("b", b_sav);
+   other[0] = buffer_item("a", card_path);
+   other[1] = card_item("b", card2_path);
+   register_items(items, 2);
+   event_load_save_files(false);
+   load_console_one(other, 2);
+   CHECK(     !memcmp(card, saved, sizeof(saved)) && con->files[1].settled
+         && !save_item_files[0].files[1].settled,
+         "retired_room: console 1's file not read into its own item");
+   CHECK(autosave_start(false, 1), "retired_room: autosave_start");
+   autosave_items_start(1, false);
+   CHECK(     save_item_files[0].files[1].autosave
+         && save_item_files[0].files[1].autosave->console == 0
+         && con->files[0].autosave && con->files[1].autosave
+         && con->files[1].autosave->console == 1
+         && con->files[1].autosave->item == 1, "retired_room: no writers");
+   CHECK(autosave_state.retired_cap >= 4,
+         "retired_room: another console's start");
+   retire_all();
+   autosave_items_free(false);
+
+   autosave_items_start(1, false);
+   CHECK(autosave_start_job(save_file_at(a_sav), a_sav, calloc(1, 4), 4, 0,
+            0, 0, 0, false, true, 0, SAVE_ITEMS_NONE, false, false, false,
+            NULL) != NULL, "retired_room: no job");
+   CHECK(autosave_state.retired_cap >= 3, "retired_room: a copy job");
+   retire_all();
+   autosave_items_free(false);
+
+   autosave_items_start(1, false);
+   autosave_items_free(false);
+   CHECK(autosave_state.retired_cap >= 2,
+         "retired_room: another console's close");
+   retire_all();
+   CHECK(autosave_state.num_retired == 2, "retired_room: not retired");
+   autosave_items_free(false);
+   CHECK(!autosave_state.retired && !autosave_state.retired_cap,
+         "retired_room: kept with no writer left");
+   free(con->files);
+   memset(con, 0, sizeof(*con));
+   save_items_clear(1);
+   relaunch();
+}
+#endif
 
 /* A twelve-byte item at the .srm in save RAM's place, written once by
  * its worker (@older), then gone from the set while that worker is
@@ -17426,7 +17518,7 @@ static void test_given_back_autosave(void)
    /* The item back in its place */
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave && !memcmp(image(), was, 12),
+   CHECK(save_item_files[0].files[0].autosave && !memcmp(image(), was, 12),
          "given_back_autosave: the item not back");
    legacy_ram[0] = 7;
    capture(r);
@@ -17582,7 +17674,7 @@ static void test_given_back_reinit(void)
          memcpy(last, image(), 12);
          register_items(NULL, 0);
          memset(legacy_ram, 9, sizeof(legacy_ram));
-         CHECK(save_item_files.num_orphans == 1,
+         CHECK(save_item_files[0].num_orphans == 1,
                "given_back_reinit: the last image not waiting");
       }
       if (pass == 1)
@@ -17606,7 +17698,7 @@ static void test_given_back_reinit(void)
          CHECK(holds(srm_path, older, 12),
                "given_back_reinit: save RAM written before the waiting image");
          save_files();
-         CHECK(     !save_item_files.num_orphans
+         CHECK(     !save_item_files[0].num_orphans
                && holds(srm_path, legacy_ram, 12),
                "given_back_reinit: not written at the save of the files");
          autosave_check();
@@ -17884,8 +17976,8 @@ static void test_left_out_no_memory_worker_keeps_held(void)
    memcpy(blob_state, v4, sizeof(v4));
    blob_len = sizeof(v4);
    save_unsynced();
-   if (save_item_files.files[0].autosave)
-      wait_worker_done(save_item_files.files[0].autosave);
+   if (save_item_files[0].files[0].autosave)
+      wait_worker_done(save_item_files[0].files[0].autosave);
    CHECK(holding("cfg/recovery", v3, sizeof(v3)) == 1,
          "no_memory_worker_held: the next item replaced the held image");
    CHECK(holding("cfg/recovery", v4, sizeof(v4)) == 1,
@@ -19287,7 +19379,7 @@ static autosave_t *wait_item_worker(void)
 {
    unsigned i;
    autosave_t *h = NULL;
-   for (i = 0; !(h = save_item_files.files[0].autosave) && i < 5000; i++)
+   for (i = 0; !(h = save_item_files[0].files[0].autosave) && i < 5000; i++)
    {
       autosave_check();
       event_save_items_fill(false);
@@ -19491,7 +19583,7 @@ static bool periodic_sync_wrong_tail;
 static void periodic_sync_publish(void)
 {
    copy_rename(false);
-   wait_worker_done(save_item_files.files[0].autosave);
+   wait_worker_done(save_item_files[0].files[0].autosave);
    CHECK(holds(srm_path, periodic_sync_primary, periodic_sync_primary_len),
          "periodic_sync: worker did not publish D before the receipt");
    if (periodic_sync_wrong_tail)
@@ -19652,8 +19744,8 @@ static void test_periodic_retired_sync(void)
       register_items(&item, 1);
       event_save_items_fill(false);
       CHECK(save_file_writer(srm_path) == h && autosave_quitting(h)
-            && save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].job == h
+            && save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].job == h
             && retro_atomic_load_acquire_int(&h->copy_pending),
             "retired_sync: expected the active loan on the retired writer");
       memcpy(wram, periodic_sync_image, sizeof(wram));
@@ -19742,10 +19834,10 @@ static void test_periodic_closed_predecessor(void)
             && retro_atomic_load_acquire_int(&h->final_state)
                   == AUTOSAVE_FLUSH_CLOSED
             && retro_atomic_load_acquire_int(&h->copy_pending)
-            && save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].job == h
-            && save_item_files.orphans[0].len == len
-            && !memcmp(save_item_files.orphans[0].data, departing_blob, len),
+            && save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].job == h
+            && save_item_files[0].orphans[0].len == len
+            && !memcmp(save_item_files[0].orphans[0].data, departing_blob, len),
             "closed_predecessor: expected a closed writer with exact B still loaned");
       memcpy(wram, requested, sizeof(wram));
       memcpy(iram, requested + sizeof(wram), sizeof(iram));
@@ -19767,10 +19859,10 @@ static void test_periodic_closed_predecessor(void)
       CHECK(save_file_writer(srm_path) == h
             && retro_atomic_load_acquire_int(&h->final_state)
                   == AUTOSAVE_FLUSH_CLOSED
-            && save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].job == h
-            && save_item_files.orphans[0].len == len
-            && !memcmp(save_item_files.orphans[0].data, departing_blob, len),
+            && save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].job == h
+            && save_item_files[0].orphans[0].len == len
+            && !memcmp(save_item_files[0].orphans[0].data, departing_blob, len),
             "closed_predecessor: first save changed the closed slot or reaped the loan");
       CHECK(holds(srm_path, primary, len) && !periodic_takeover_puts
             && !periodic_takeover_copies()
@@ -19805,8 +19897,8 @@ static void test_periodic_closed_predecessor(void)
       periodic_refuse_recovery = false;
       fail_writes_of(NULL);
       autosave_check();
-      CHECK(!save_file_writer(srm_path) && save_item_files.num_orphans == 1
-            && !save_item_files.orphans[0].job,
+      CHECK(!save_file_writer(srm_path) && save_item_files[0].num_orphans == 1
+            && !save_item_files[0].orphans[0].job,
             "closed_predecessor: normal check did not return the loan");
       memcpy(wram, periodic_sync_image, sizeof(wram));
       memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
@@ -19843,16 +19935,16 @@ static void test_periodic_two_predecessors(void)
       item.flags  = RETRO_SAVE_FLAG_RAW_ONLY;
       register_items(&item, 1);
       event_save_items_fill(false);
-      f = save_item_files.files[0].file;
+      f = save_item_files[0].files[0].file;
       CHECK(f && !(retro_atomic_load_acquire_int(&f->flags)
                   & SAVE_FILE_RECORD_OWES)
-            && save_item_files.num_orphans == 2
-            && save_item_files.orphans[0].copy_only
-            && save_item_files.orphans[1].copy_only
-            && !save_item_files.orphans[0].owe_after
-            && !save_item_files.orphans[1].owe_after
-            && !memcmp(save_item_files.orphans[0].data, departing_blob, len)
-            && !memcmp(save_item_files.orphans[1].data, successor_buffer, len),
+            && save_item_files[0].num_orphans == 2
+            && save_item_files[0].orphans[0].copy_only
+            && save_item_files[0].orphans[1].copy_only
+            && !save_item_files[0].orphans[0].owe_after
+            && !save_item_files[0].orphans[1].owe_after
+            && !memcmp(save_item_files[0].orphans[0].data, departing_blob, len)
+            && !memcmp(save_item_files[0].orphans[1].data, successor_buffer, len),
             "two_predecessors: expected exact B and C without seeded debt");
       memcpy(wram, periodic_sync_image, sizeof(wram));
       memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
@@ -19922,7 +20014,7 @@ static void test_periodic_cancelled_claim_final(void)
    item.format = "core:first";
    register_items(&item, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave == h && !h->file->type_owed
+   CHECK(save_item_files[0].files[0].autosave == h && !h->file->type_owed
          && (retro_atomic_load_acquire_int(&h->final_state)
                & AUTOSAVE_FLUSH_COPY_ONLY),
          "cancelled_claim: return to held type did not retain the loan");
@@ -20131,14 +20223,14 @@ static void test_type_change_left_again(void)
       register_items(NULL, 0);
       retired_gone();
       CHECK(     holds(path, file, sizeof(file))
-            && save_item_files.num_orphans == (pass < 2 ? 1u : 2u)
+            && save_item_files[0].num_orphans == (pass < 2 ? 1u : 2u)
             && !notices(MSG_SAVE_WRITE_FAILED),
             "type_left_again: the last image not kept");
       if (pass < 2)
       {
          CHECK(     !event_save_files(true, false, false, true, NULL, NULL)
                && holds(path, file, sizeof(file))
-               && save_item_files.num_orphans == 1,
+               && save_item_files[0].num_orphans == 1,
                "type_left_again: replied saved");
          CHECK(     recovered() == pass
                && holding("cfg/recovery", last, sizeof(last)) == pass,
@@ -20148,7 +20240,7 @@ static void test_type_change_left_again(void)
          block_copies(false);
       }
       CHECK(     save_files() && holds(path, last, sizeof(last))
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "type_left_again: not written once it can be");
       CHECK(     copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
             && holding(dir, pass < 2 ? file : want, sizeof(file)) == 1,
@@ -20293,7 +20385,7 @@ static void test_waiting_refused_worker(void)
       autosave_check();
       event_save_items_fill(false);
    }
-   CHECK(     !save_item_files.files[0].autosave
+   CHECK(     !save_item_files[0].files[0].autosave
          && holds(sav_path, old, sizeof(old)),
          "waiting_refused_worker: a worker beside the waiting image");
    CHECK(save_files() && holds(sav_path, "keep", 4),
@@ -20302,7 +20394,7 @@ static void test_waiting_refused_worker(void)
          && holding(BACKUPS, a, sizeof(a)) == 1,
          "waiting_refused_worker: the copy is not the waiting image");
    event_save_items_fill(false);
-   CHECK(save_item_files.files[0].autosave != NULL,
+   CHECK(save_item_files[0].files[0].autosave != NULL,
          "waiting_refused_worker: no worker once it is written");
    CHECK(     notices(MSG_SAVE_FILE_UNREADABLE) == 1 && !recovered()
          && !errors(), "waiting_refused_worker: not shown once");
@@ -20340,7 +20432,7 @@ static void test_tail_written_back_worker(void)
    register_items(items, 1);
    retired_gone();
    CHECK(     holds(srm_path, want, 16)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "tail_back_worker: the last image dropped the end");
    CHECK(     !save_files()
          && !event_save_files_held() && !event_save_files_in_memory()
@@ -20383,9 +20475,9 @@ static void test_cut_no_memory_kept_worker(void)
       fail_malloc_size = size - 8;
       register_items(items, 1);
       fail_malloc_size = 0;
-      CHECK(     save_item_files.files[0].autosave == h
+      CHECK(     save_item_files[0].files[0].autosave == h
             && !autosave_state.num_retired
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "cut_kept_worker: the worker retired");
       capture(h);
       capture(h);
@@ -20436,19 +20528,19 @@ static void test_close_pending_grow_worker(void)
       memset(iram, 0xee, sizeof(iram));
       items[0].num_segments = 2;
       register_items(items, 1);
-      CHECK(save_item_files.files[0].grow_from == 8,
+      CHECK(save_item_files[0].files[0].grow_from == 8,
             "close_grow_worker: no grow");
       wram[0] = 0x99;
       register_items(NULL, 0);
       /* Its 12 bytes and the 8 it keeps past them do not fit the room
        * kept at its worker's start: an orphan, written once the writer
        * has ended. */
-      CHECK(     save_item_files.num_orphans == 1
+      CHECK(     save_item_files[0].num_orphans == 1
             && !save_files() && event_save_files_in_memory()
             && holds(srm_path, file, 16),
             "close_grow_worker: written beside its writer");
       retired_gone();
-      CHECK(save_files() && !save_item_files.num_orphans,
+      CHECK(save_files() && !save_item_files[0].num_orphans,
             "close_grow_worker: not written");
       if (pass)
          CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, newest, sizeof(newest))
@@ -20484,9 +20576,9 @@ static void test_port_move_worker(void)
    items[0].id   = "tpak2";
    items[0].port = 2;
    register_items(items, 1);
-   CHECK(     save_item_files.files[0].autosave == h
+   CHECK(     save_item_files[0].files[0].autosave == h
          && !autosave_state.num_retired
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "port_move_worker: its writer retired");
    event_save_items_fill(false);
    CHECK(loaded_calls == 1 && !memcmp(image(), want, sizeof(want)),
@@ -20654,7 +20746,7 @@ static void test_blob_leaves_worker(void)
          worker_rename(flash_path, 2);
       saves = blob_saves;
       register_items(NULL, 0);
-      CHECK(     blob_saves == saves + 1 && !save_item_files.num_orphans
+      CHECK(     blob_saves == saves + 1 && !save_item_files[0].num_orphans
             && autosave_state.num_retired == 1,
             "blob_leaves_worker: no last image for its writer");
       if (pass)
@@ -21729,7 +21821,7 @@ static void test_flush_both_out_torn(void)
       CHECK(holds(srm_path, newest, 12),
             "both_out_torn: not the newest image expected written");
       /* As save_item_keeps() asks it while the game is saving */
-      CHECK(     save_item_file_settled(&save_item_files.files[0])
+      CHECK(     save_item_file_settled(&save_item_files[0].files[0])
             == (pass != 1),
             "both_out_torn: the newest image not settled as written");
       CHECK(     pass
@@ -21802,7 +21894,7 @@ static void test_flush_kept_torn(void)
    worker_rename(NULL, 0);
    CHECK(wait_puts(2) && holds(srm_path, second, 12),
          "kept_torn: not the kept image written");
-   CHECK(save_item_file_settled(&save_item_files.files[0]),
+   CHECK(save_item_file_settled(&save_item_files[0].files[0]),
          "kept_torn: the kept image not settled as written");
    wait_flushed(h);
    CHECK(holding("cfg/recovery", third, 12) == 1 && recovered() == 1,
@@ -22610,7 +22702,7 @@ static void test_flush_aside_lent(void)
    wait_rename_held();
    wram[0] = 3;
    event_flush_kept_save_files(true, false);
-   save_file_owe_bits(save_item_files.files[0].file, bsl);
+   save_file_owe_bits(save_item_files[0].files[0].file, bsl);
    snapshot_ready = false;
    wram[0]        = 4;
    memcpy(torn, image(), sizeof(torn));
@@ -22668,7 +22760,7 @@ static void test_flush_aside_lent_no_name(void)
    wait_rename_held();
    wram[0] = 3;
    event_flush_kept_save_files(true, false);
-   save_file_owe_bits(save_item_files.files[0].file, bsl);
+   save_file_owe_bits(save_item_files[0].files[0].file, bsl);
    snapshot_ready = false;
    wram[0]        = 4;
    memcpy(torn, image(), sizeof(torn));
@@ -23367,7 +23459,7 @@ static void test_snapshot_close_newest(void)
                "snapshot_close_newest: written after a flush on false");
          CHECK(     pass
                || (retro_atomic_load_acquire_int(
-                     &save_item_files.files[0].file->owed)
+                     &save_item_files[0].files[0].file->owed)
                   & (1 << SAVE_BACKUP_BEFORE_STATE_LOAD)),
                "snapshot_close_newest: the finished save's copy not owed");
          /* A settled copy after it: kept again */
@@ -23428,7 +23520,7 @@ static void test_snapshot_close_copy_failed(void)
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_start(false, 1), "snapshot_close_copy_failed: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       blob_state[0] = 'X';
@@ -23488,7 +23580,7 @@ static void test_autosave_stopped_kept(void)
          event_save_files(true, false, false, true, NULL, NULL);
       }
       CHECK(autosave_start(false, 1), "autosave_stopped: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       blob_state[0] = 'X';
@@ -23649,7 +23741,7 @@ static void test_stopped_grown(void)
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_start(false, 1), "stopped_grown: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       memset(wram, 2, sizeof(wram));
@@ -23660,13 +23752,13 @@ static void test_stopped_grown(void)
       capture(h);
       autosave_deinit();
       CHECK(     holds(srm_path, f0, sizeof(f0))
-            && save_item_files.files[0].stopped,
+            && save_item_files[0].files[0].stopped,
             "stopped_grown: no stopped copy");
       h = NULL;
       if (pass)
       {
          CHECK(autosave_start(false, 1), "stopped_grown: restart");
-         if ((h = save_item_files.files[0].autosave))
+         if ((h = save_item_files[0].files[0].autosave))
             wait_requested(h);
       }
       else
@@ -23722,7 +23814,7 @@ static void test_stopped_grown_saving(void)
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_start(false, 1), "stopped_saving: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       memset(wram, 2, sizeof(wram));
@@ -23730,7 +23822,7 @@ static void test_stopped_grown_saving(void)
       runloop_st.core_frames += 30;
       capture(h);
       autosave_deinit();
-      CHECK(save_item_files.files[0].stopped, "stopped_saving: no copy");
+      CHECK(save_item_files[0].files[0].stopped, "stopped_saving: no copy");
       n0 = notice_num;
       h  = NULL;
       if (pass < 3)
@@ -23738,7 +23830,7 @@ static void test_stopped_grown_saving(void)
       if (pass != 3)
       {
          CHECK(autosave_start(false, 1), "stopped_saving: restart");
-         if ((h = save_item_files.files[0].autosave))
+         if ((h = save_item_files[0].files[0].autosave))
             wait_requested(h);
       }
       else
@@ -23804,7 +23896,7 @@ static void test_stopped_leave_saving(void)
       retro_eventcount_notify(&h->ec);
       autosave_deinit();
       CHECK(     holds(srm_path, a, 12)
-            && save_item_files.files[0].stopped,
+            && save_item_files[0].files[0].stopped,
             "stopped_leave: no stopped copy");
       snapshot_ready = false;
       wram[1]        = 2;
@@ -24702,7 +24794,7 @@ static void test_item_aside_after_lent(void)
    autosave_t *h = hold_own_copy(false);
    if (!h)
       return;
-   r       = &save_item_files.files[0];
+   r       = &save_item_files[0].files[0];
    wram[1] = 2;
    memcpy(y, image(), sizeof(y));
    CHECK(     event_save_files(true, false, false, true, NULL, NULL)
@@ -24909,7 +25001,7 @@ static void test_state_load_lent_untouched(void)
    register_items(items, 1);
    event_load_save_files(false);
    CHECK(autosave_start(false, 1), "state_load_lent: autosave_start");
-   if (!(h = save_item_files.files ? save_item_files.files[0].autosave
+   if (!(h = save_item_files[0].files ? save_item_files[0].files[0].autosave
                                    : NULL))
    {
       CHECK(0, "state_load_lent: no item worker");
@@ -25337,7 +25429,7 @@ static void test_snapshot_close_handed_retired(void)
          "close_handed_retired: written beside its writer");
    retired_release();
    CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
-         && !save_item_files.files[0].autosave,
+         && !save_item_files[0].files[0].autosave,
          "close_handed_retired: not handed over");
    snapshot_ready = false;
    wram[0]        = 4;
@@ -25395,7 +25487,7 @@ static void test_snapshot_close_refused_retired(void)
       memcpy(mid, image(), sizeof(mid));
       retired_release();
       CHECK(     holds(srm_path, newer, 12) && !saved(srm_path)
-            && !save_item_files.files[0].autosave,
+            && !save_item_files[0].files[0].autosave,
             "close_refused_retired: the second hand taken");
       autosave_deinit();
       close_items();
@@ -25460,7 +25552,7 @@ static void test_state_load_after_retired(void)
    memcpy(loaded, image(), sizeof(loaded));
    retired_release();
    CHECK(     holds(srm_path, refused, 12) && !saved(srm_path)
-         && !save_item_files.files[0].autosave,
+         && !save_item_files[0].files[0].autosave,
          "state_load_after: the load's image not written after the last");
    autosave_deinit();
    close_items();
@@ -25794,7 +25886,7 @@ static void test_state_load_saving(void)
       {
          CHECK(autosave_start(false, 1),
                "state_load_saving: autosave_start");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
             break;
          wait_requested(h);
          if (pass == 1)
@@ -25819,7 +25911,7 @@ static void test_state_load_saving(void)
          if (pass == 2)
          {
             CHECK(autosave_start(false, 1), "state_load_saving: restart");
-            h = save_item_files.files[0].autosave;
+            h = save_item_files[0].files[0].autosave;
          }
       }
 #endif
@@ -25887,7 +25979,7 @@ static void test_state_load_saving_puts_back(void)
       {
          CHECK(autosave_start(false, 1),
                "saving_puts_back: autosave_start");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
             break;
          wait_requested(h);
          if (kind == 1)
@@ -25912,7 +26004,7 @@ static void test_state_load_saving_puts_back(void)
          if (kind == 2)
          {
             CHECK(autosave_start(false, 1), "saving_puts_back: restart");
-            h = save_item_files.files[0].autosave;
+            h = save_item_files[0].files[0].autosave;
          }
       }
 #endif
@@ -25962,7 +26054,7 @@ static void test_state_load_saving_kept_flush(void)
    register_items(items, 1);
    event_load_save_files(false);
    CHECK(autosave_start(false, 1), "saving_kept_flush: autosave_start");
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
       return;
    wait_requested(h);
    memcpy(blob_state, "Xbcdef", 6);
@@ -26242,7 +26334,7 @@ static void test_close_aside_saved_worker(void)
       if (pass == 1)
       {
          if (     !autosave_start(false, 1)
-               || !(h = save_item_files.files[0].autosave))
+               || !(h = save_item_files[0].files[0].autosave))
          {
             CHECK(0, "close_aside_saved_worker: no worker");
             fake_clock = false;
@@ -26253,7 +26345,7 @@ static void test_close_aside_saved_worker(void)
          runloop_st.core_frames += 30;
          capture(h);
          autosave_deinit();
-         CHECK(save_item_files.files[0].stopped != NULL,
+         CHECK(save_item_files[0].files[0].stopped != NULL,
                "close_aside_saved_worker: no stopped copy");
          core_frames(3, 60.0);
          snapshot_ready = false;
@@ -26528,7 +26620,7 @@ static void test_compression_matrix(void)
             other[0] = buffer_item("other", sav_path);
             register_items(other, 1);
             event_save_items_fill(false);
-            CHECK(save_item_files.num_orphans == 1, "matrix: no orphan");
+            CHECK(save_item_files[0].num_orphans == 1, "matrix: no orphan");
          }
          CHECK(content_save_items(mode, true, false, true, false, false, 0),
                "matrix: the save failed");
@@ -26594,7 +26686,7 @@ static void test_compression_entries(void)
             autosave_t *r;
             CHECK(autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1),
                   "entries: autosave_start");
-            if (     !(h = save_item_files.files[0].autosave)
+            if (     !(h = save_item_files[0].files[0].autosave)
                   || !(r = autosave_state.list[0]))
             {
                CHECK(0, "entries: no workers");
@@ -26667,7 +26759,7 @@ static void test_compression_apply(void)
             && !autosave_state.restart
             && autosave_state.compression
                == RETRO_SAVE_COMPRESSION_STANDARD
-            && save_item_files.files[0].autosave,
+            && save_item_files[0].files[0].autosave,
             "apply: autosave not started again in the new mode, or the "
             "core not told");
       autosave_deinit();
@@ -26878,7 +26970,7 @@ static void test_compression_setting_on(void)
          other[0] = buffer_item("other", sav_path);
          register_items(other, 1);
          event_save_items_fill(false);
-         CHECK(save_item_files.num_orphans == 1, "setting_on: no orphan");
+         CHECK(save_item_files[0].num_orphans == 1, "setting_on: no orphan");
       }
       else
       {
@@ -27707,14 +27799,14 @@ static void test_copy_job_then_worker(void)
    copy_rename(true);
    CHECK(save_files_now() && one_job(), "job_then_worker: no job");
    wait_copy_held();
-   CHECK(     autosave_start(false, 1) && save_item_files.files
-         && !save_item_files.files[0].autosave,
+   CHECK(     autosave_start(false, 1) && save_item_files[0].files
+         && !save_item_files[0].files[0].autosave,
          "job_then_worker: a worker beside the job");
    copy_rename(false);
    sthread_join(autosave_state.retired[0]->thread);
    autosave_state.retired[0]->thread = NULL;
    event_save_items_fill(false);
-   h = save_item_files.files[0].autosave;
+   h = save_item_files[0].files[0].autosave;
    CHECK(!autosave_state.num_retired && h,
          "job_then_worker: no worker once the job ended");
    if (!h)
@@ -27753,14 +27845,14 @@ static void test_start_beside_job(void)
    wait_copy_held();
    wram[0] = 0x31;
    CHECK(autosave_apply(0, 1), "start_beside_job: no autosave");
-   CHECK(!save_item_files.files[0].autosave,
+   CHECK(!save_item_files[0].files[0].autosave,
          "start_beside_job: a second writer");
    copy_rename(false);
    for (i = 0; i < 5000 && !h; i++)
    {
       event_save_items_fill(false);
       autosave_check();
-      h = save_item_files.files[0].autosave;
+      h = save_item_files[0].files[0].autosave;
       retro_sleep(1);
    }
    if (!h)
@@ -27812,7 +27904,7 @@ static void test_worker_held(void)
          return;
       if (n == 2)
       {
-         if (!(h2 = save_item_files.files[1].autosave))
+         if (!(h2 = save_item_files[0].files[1].autosave))
          {
             CHECK(0, "worker_held: no second worker");
             autosave_deinit();
@@ -28046,8 +28138,8 @@ static void test_type_change_job_borrow(void)
       CHECK(     save_files_now() && !event_save_files_in_memory()
             && one_job(), "type_job_borrow: no job, or not saved");
       h = one_job() ? autosave_state.retired[0] : NULL;
-      CHECK(     save_item_files.num_orphans == 1 && h
-            && h->copy == save_item_files.orphans[0].data,
+      CHECK(     save_item_files[0].num_orphans == 1 && h
+            && h->copy == save_item_files[0].orphans[0].data,
             "type_job_borrow: the image not borrowed from its orphan");
       if (pass == 3)
       {
@@ -28065,14 +28157,14 @@ static void test_type_change_job_borrow(void)
       {
          wait_copy_held();
          CHECK(     save_files_now() && !event_save_files_in_memory()
-               && save_item_files.num_orphans == 1,
+               && save_item_files[0].num_orphans == 1,
                "type_job_borrow: its own copy counted as a wait");
          copy_rename(false);
       }
       jobs_done();
       if (pass == 1)
       {
-         CHECK(     save_item_files.num_orphans == 1 && !recovered()
+         CHECK(     save_item_files[0].num_orphans == 1 && !recovered()
                && notices(MSG_SAVE_WRITE_FAILED),
                "type_job_borrow: not kept in memory");
          CHECK(     !save_files_now() && event_save_files_in_memory()
@@ -28085,7 +28177,7 @@ static void test_type_change_job_borrow(void)
          save_files_now();
          jobs_done();
       }
-      CHECK(     !save_item_files.num_orphans
+      CHECK(     !save_item_files[0].num_orphans
             && holds(path, file, sizeof(file))
             && copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
                == (pass == 2 ? 0u : 1u)
@@ -28141,7 +28233,7 @@ static void test_handed_aside(void)
       }
       wram[0] = 0x31;
       CHECK(save_files(), "handed_aside: the synced save failed");
-      r = &save_item_files.files[0];
+      r = &save_item_files[0].files[0];
       /* A job's: and the hand's lent file */
       CHECK(     r->handed_rec
             && holding("cfg/recovery", image(), 12) == 1u + (pass < 3),
@@ -28330,13 +28422,13 @@ static void test_type_job_gives_back(void)
       event_save_items_fill(false);
       blob_len = 0;
       register_items(items, 2);
-      CHECK(     save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].copy_only
+      CHECK(     save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].copy_only
             && save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
             "gives_back_job: no type change's image keeping save RAM");
       save_files_now();
       CHECK(     autosave_state.num_retired == 2
-            &&    save_item_files.orphans[0].job
+            &&    save_item_files[0].orphans[0].job
                == autosave_state.retired[1],
             "gives_back_job: no copy job after the card's");
       copy_rename(false);
@@ -28345,7 +28437,7 @@ static void test_type_job_gives_back(void)
          autosave_deinit();
       else
          event_save_items_fill(false);
-      CHECK(     !autosave_state.num_retired && !save_item_files.num_orphans
+      CHECK(     !autosave_state.num_retired && !save_item_files[0].num_orphans
             && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
             && holding(BACKUPS, want, sizeof(want)) == 1
             && !save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM),
@@ -28377,7 +28469,7 @@ static void test_handed_aside_unsynced(void)
    wait_copy_held();
    wram[0] = 0x31;
    CHECK(save_files(), "aside_unsynced: the synced save failed");
-   r = &save_item_files.files[0];
+   r = &save_item_files[0].files[0];
    /* And the hand's lent file */
    CHECK(     r->handed_rec && holding("cfg/recovery", image(), 12) == 2,
          "aside_unsynced: not set aside on return");
@@ -28427,15 +28519,15 @@ static void test_type_change_while_job_runs(void)
    items[0].format = "core:b";
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(     save_item_files.num_orphans == 1
-         && save_item_files.orphans[0].copy_only,
+   CHECK(     save_item_files[0].num_orphans == 1
+         && save_item_files[0].orphans[0].copy_only,
          "job_type_change: no old type's image");
    wram[2] = 9;
    CHECK(save_files_now() && one_job(), "job_type_change: the save");
-   CHECK(     save_item_files.num_orphans == 1
-         && save_item_files.orphans[0].job == autosave_state.retired[0]
+   CHECK(     save_item_files[0].num_orphans == 1
+         && save_item_files[0].orphans[0].job == autosave_state.retired[0]
          && autosave_state.retired[0]->copy
-            == save_item_files.orphans[0].data,
+            == save_item_files[0].orphans[0].data,
          "job_type_change: the old image not lent to the job");
    CHECK(holds(srm_path, file, sizeof(file)),
          "job_type_change: written before its copies");
@@ -28472,15 +28564,15 @@ static void test_orphan_while_job_runs(void)
    items[0] = card_item("card", card_path);
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.num_orphans == 1, "orphan_job: no orphan");
+   CHECK(save_item_files[0].num_orphans == 1, "orphan_job: no orphan");
    CHECK(     !save_files_now() && event_save_files_in_memory()
-         && save_item_files.num_orphans == 1 && one_job(),
+         && save_item_files[0].num_orphans == 1 && one_job(),
          "orphan_job: written beside the job");
    CHECK(holds(srm_path, file, sizeof(file)),
          "orphan_job: written before the copy");
    copy_rename(false);
    jobs_done();
-   CHECK(save_files_now() && !save_item_files.num_orphans,
+   CHECK(save_files_now() && !save_item_files[0].num_orphans,
          "orphan_job: still waiting");
    CHECK(     holds(srm_path, last, sizeof(last))
          && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
@@ -28598,7 +28690,7 @@ static void test_type_changes_each_told(void)
    event_save_items_fill(false);
    wram[4] = 0x48;
    CHECK(     !save_files_now() && event_save_files_in_memory()
-         && one_job() && save_item_files.num_orphans == 2,
+         && one_job() && save_item_files[0].num_orphans == 2,
          "each_told: the second old image not waiting");
    retro_atomic_store_release_int(&thread_start_hold, 0);
    jobs_done();
@@ -28611,7 +28703,7 @@ static void test_type_changes_each_told(void)
    CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 2
          && holding(BACKUPS, b_last, sizeof(b_last)) == 1
          && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 2
-         && !save_item_files.num_orphans && !recovered(),
+         && !save_item_files[0].num_orphans && !recovered(),
          "each_told: the second copy not made or named once");
 }
 
@@ -28964,21 +29056,21 @@ static void test_refused_lent_to_job(void)
    register_items(NULL, 0);
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(     save_item_files.num_orphans == 1
-         && save_item_files.orphans[0].copy_only
-         && save_item_files.orphans[0].copy_reason
+   CHECK(     save_item_files[0].num_orphans == 1
+         && save_item_files[0].orphans[0].copy_only
+         && save_item_files[0].orphans[0].copy_reason
             == SAVE_BACKUP_UNREADABLE,
          "refused_job: no refused image");
    save_files_now();
-   CHECK(     save_item_files.num_orphans == 1 && one_job()
-         && save_item_files.orphans[0].job == autosave_state.retired[0],
+   CHECK(     save_item_files[0].num_orphans == 1 && one_job()
+         && save_item_files[0].orphans[0].job == autosave_state.retired[0],
          "refused_job: not lent to the job");
    copy_rename(false);
    jobs_done();
    CHECK(     copies(BACKUPS, SAVE_BACKUP_UNREADABLE, NULL, 0) == 1
          && holding(BACKUPS, a, sizeof(a)) == 1
          && !copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0)
-         && !save_item_files.num_orphans,
+         && !save_item_files[0].num_orphans,
          "refused_job: not copied as unreadable");
 }
 
@@ -29004,14 +29096,14 @@ static void test_copy_job_after_written(void)
    items[1].format = "core:b";
    register_items(items + 1, 1);
    event_save_items_fill(false);
-   CHECK(     save_item_files.num_orphans == 2
-         && !save_item_files.orphans[0].copy_only
-         && save_item_files.orphans[1].copy_only,
+   CHECK(     save_item_files[0].num_orphans == 2
+         && !save_item_files[0].orphans[0].copy_only
+         && save_item_files[0].orphans[1].copy_only,
          "job_after_written: not a last image, then a copy");
    held_start_fn = NULL;
    retro_atomic_store_release_int(&thread_start_hold, 1);
    CHECK(     save_files_now() && one_job()
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && holds(a_sav, last, sizeof(last)),
          "job_after_written: not written, or no job");
    CHECK(!content_savefile_is_live(a_sav),
@@ -29044,7 +29136,7 @@ static void test_ownership_copy_job(void)
    wait_copy_held();
    blob_len = 0;
    register_items(NULL, 0);
-   CHECK(     !save_item_files.num_orphans && one_job()
+   CHECK(     !save_item_files[0].num_orphans && one_job()
          && content_savefile_is_live(srm_path),
          "ownership_job: a job's file not owned");
    copy_rename(false);
@@ -29167,7 +29259,7 @@ static void test_orphan_job_fails_handed(void)
    items[0] = card_item("card", card_path);
    register_items(items, 1);
    event_save_items_fill(false);
-   CHECK(save_item_files.num_orphans == 2, "orphan_fails: no orphans");
+   CHECK(save_item_files[0].num_orphans == 2, "orphan_fails: no orphans");
    block_copies(true);
    held_start_fn = NULL;
    retro_atomic_store_release_int(&thread_start_hold, 1);
@@ -29179,13 +29271,13 @@ static void test_orphan_job_fails_handed(void)
    jobs_done();
    CHECK(     holds(blk_srm, file, sizeof(file)) && recovered() == 1
          && holding("cfg/recovery", old, sizeof(old)) == 1
-         && save_item_files.num_orphans == 1,
+         && save_item_files[0].num_orphans == 1,
          "orphan_fails: the old image not recovered, or the last lost");
-   CHECK(     !save_files_now() && save_item_files.num_orphans == 1
+   CHECK(     !save_files_now() && save_item_files[0].num_orphans == 1
          && holds(blk_srm, file, sizeof(file)),
          "orphan_fails: the last image written uncopied, or dropped");
    block_copies(false);
-   CHECK(save_files_now() && !save_item_files.num_orphans,
+   CHECK(save_files_now() && !save_item_files[0].num_orphans,
          "orphan_fails: the last image still waits");
    CHECK(     holds(blk_srm, last, sizeof(last))
          && copies(BLK "/backups", SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
@@ -29353,14 +29445,14 @@ static void test_two_type_changes_while_retired_writes(void)
       items[0].format = "core:c";
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(     save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].copy_only,
+      CHECK(     save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].copy_only,
             "two_changes: the middle image not kept to copy");
       wram[3] = 5;
       if (!(pass & 1))
       {
          CHECK(     !save_files_now() && event_save_files_in_memory()
-               && save_item_files.num_orphans == 1
+               && save_item_files[0].num_orphans == 1
                && autosave_state.num_retired == 1,
                "two_changes: copied or written beside the writer");
          writer_ended(h);
@@ -29376,8 +29468,8 @@ static void test_two_type_changes_while_retired_writes(void)
       else
          retro_atomic_store_release_int(&thread_start_hold, 1);
       CHECK(     save_files_now() && one_job()
-            && save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].job
+            && save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].job
                == autosave_state.retired[0]
             && (!(pass & 2) || holds(sav_path, image(), 12)),
             "two_changes: no job, or none after a closed one");
@@ -29441,8 +29533,8 @@ static void test_worker_copy_fails(void)
       items[0] = buffer_item("b", path);
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(     save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].copy_only,
+      CHECK(     save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].copy_only,
             "worker_copy_fails: no old image to copy");
       if (!(h = start_autosave(false)))
          return;
@@ -29451,7 +29543,7 @@ static void test_worker_copy_fails(void)
       wram[1] ^= 0xff;
       save_files_now();
       CHECK(     !autosave_state.num_retired
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "worker_copy_fails: a job beside the worker, or not copied");
       if (!pass)
       {
@@ -29573,8 +29665,8 @@ static void test_copy_lent_while_job_writes(void)
    event_save_items_fill(false);
    wram[2] = 9;
    CHECK(     !save_files_now() && event_save_files_in_memory()
-         && save_item_files.num_orphans == 1
-         && !save_item_files.orphans[0].job && one_job(),
+         && save_item_files[0].num_orphans == 1
+         && !save_item_files[0].orphans[0].job && one_job(),
          "lent_writing: lent to a job writing its last");
    retro_atomic_store_release_int(&worker_rename_mode, 0);
    jobs_done();
@@ -29586,7 +29678,7 @@ static void test_copy_lent_while_job_writes(void)
          && holding(BACKUPS, file, sizeof(file)) == 1
          && copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
          && holding(BACKUPS, old, sizeof(old)) == 1
-         && !save_item_files.num_orphans && !recovered(),
+         && !save_item_files[0].num_orphans && !recovered(),
          "lent_writing: the old image lost, or not copied");
 }
 
@@ -29680,14 +29772,14 @@ static void test_handed_twice_keeps_copy(void)
    event_save_items_fill(false);
    wram[2] = 9;
    CHECK(     save_files_now() && one_job()
-         && save_item_files.num_orphans == 1
-         && save_item_files.orphans[0].job == autosave_state.retired[0]
+         && save_item_files[0].num_orphans == 1
+         && save_item_files[0].orphans[0].job == autosave_state.retired[0]
          && autosave_state.retired[0]->copy
-            == save_item_files.orphans[0].data,
+            == save_item_files[0].orphans[0].data,
          "handed_twice: the old image not lent");
    wram[3] = 0x55;
    CHECK(     save_files_now() && one_job()
-         && save_item_files.num_orphans == 1,
+         && save_item_files[0].num_orphans == 1,
          "handed_twice: the second save");
    CHECK(     holds(srm_path, file, sizeof(file)) && recovered() == 1
          && holding("cfg/recovery", image(), 12) == 1,
@@ -29700,7 +29792,7 @@ static void test_handed_twice_keeps_copy(void)
          && holding(BACKUPS, file, sizeof(file)) == 1
          && holding(BACKUPS, old, sizeof(old)) == 1
          && notices(MSG_SAVE_ITEM_TYPE_CHANGED) == 1
-         && !save_item_files.num_orphans && !recovered() && !errors(),
+         && !save_item_files[0].num_orphans && !recovered() && !errors(),
          "handed_twice: the lent copy lost, or a copy named twice");
 }
 
@@ -29842,9 +29934,9 @@ static void test_carried_orphan(void)
       items[0] = card_item("card", card_path);
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(save_item_files.num_orphans == 1, "carried_orphan: no orphan");
+      CHECK(save_item_files[0].num_orphans == 1, "carried_orphan: no orphan");
       CHECK(     !save_files_now() && event_save_files_in_memory()
-            && save_item_files.num_orphans == 1
+            && save_item_files[0].num_orphans == 1
             && autosave_state.num_retired == 1,
             "carried_orphan: written beside the writer");
       writer_ended(h);
@@ -29854,14 +29946,14 @@ static void test_carried_orphan(void)
       if (pass)
       {
          block_copies(true);
-         CHECK(     !save_files_now() && save_item_files.num_orphans == 1
+         CHECK(     !save_files_now() && save_item_files[0].num_orphans == 1
                && holds(path, want, sizeof(want)) && recovered() == 1
                && holding("cfg/recovery", last, sizeof(last)) == 1
                && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
                "carried_orphan: written uncopied, not held, or dropped");
          block_copies(false);
       }
-      CHECK(save_files_now() && !save_item_files.num_orphans,
+      CHECK(save_files_now() && !save_item_files[0].num_orphans,
             "carried_orphan: still waiting");
       CHECK(     holds(path, last, sizeof(last))
             && copies(dir, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
@@ -29911,7 +30003,7 @@ static void test_core_encodes_new_worker(void)
    register_items(items, 1);
    event_load_save_files(false);
    CHECK(     autosave_start(RETRO_SAVE_COMPRESSION_CORE, 1)
-         && (h = save_item_files.files[0].autosave),
+         && (h = save_item_files[0].files[0].autosave),
          "core_encodes_worker: no worker");
    if (!autosave_state.list)
       return;
@@ -29921,7 +30013,7 @@ static void test_core_encodes_new_worker(void)
          "core_encodes_worker: the worker kept");
    retired_gone();
    event_save_items_fill(false);
-   if (!(h = save_item_files.files[0].autosave))
+   if (!(h = save_item_files[0].files[0].autosave))
    {
       CHECK(0, "core_encodes_worker: no new worker");
       autosave_deinit();
@@ -29970,10 +30062,10 @@ static void test_compression_restart_locked(void)
    autosave_lock();
    autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
    CHECK(     autosave_state.restart && !restarted()
-         && save_item_files.files[0].autosave == h,
+         && save_item_files[0].files[0].autosave == h,
          "restart_locked: restarted inside the scope");
    autosave_unlock();
-   CHECK(restarted() && save_item_files.files[0].autosave,
+   CHECK(restarted() && save_item_files[0].files[0].autosave,
          "restart_locked: not restarted once the scope ended");
    /* Not into later lanes, when that check failed */
    autosave_state.restart = false;
@@ -29999,12 +30091,12 @@ static void test_compression_restart_held(void)
    runloop_st.save_load_hold = SAVE_LOAD_HOLD_REPLACED;
    autosave_unlock();
    CHECK(     autosave_state.restart && autosave_state.list
-         && save_item_files.files[0].autosave == h,
+         && save_item_files[0].files[0].autosave == h,
          "restart_held: restarted while held");
    runloop_st.save_load_hold = 0;
    autosave_check();
    CHECK(     restarted() && autosave_state.list
-         && save_item_files.files[0].autosave,
+         && save_item_files[0].files[0].autosave,
          "restart_held: not restarted once the hold ended");
    autosave_state.restart = false;
    autosave_deinit();
@@ -30052,7 +30144,7 @@ static void test_compression_restart(void)
          event_load_save_files(false);
          if (!(h = start_autosave(false)))
             return;
-         if (     !(b = save_item_files.files[1].autosave)
+         if (     !(b = save_item_files[0].files[1].autosave)
                || !(c = autosave_state.list[0]))
          {
             CHECK(0, "restart: no other workers");
@@ -30147,7 +30239,7 @@ static void test_compression_restart(void)
       }
       CHECK(restarted(), "restart: not restarted once the writer ended");
       if (     !restarted()
-            || !(h = save_item_files.files[0].autosave))
+            || !(h = save_item_files[0].files[0].autosave))
       {
          CHECK(!restarted(), "restart: no worker after the restart");
          retro_atomic_store_release_int(&restart_lane_done, 1);
@@ -30235,7 +30327,7 @@ static void test_compression_carried(void)
          }
          CHECK(restarted(), "carried: not restarted once the flush landed");
          /* Its successor's first check, so a rewrite is counted */
-         if (restarted() && (h = save_item_files.files[0].autosave))
+         if (restarted() && (h = save_item_files[0].files[0].autosave))
          {
             wait_requested(h);
             h->interval = 0;
@@ -30403,7 +30495,7 @@ static void test_restart_unwritten(void)
          autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
       if (kind != 2)
       {
-         h = save_item_files.files[0].autosave;
+         h = save_item_files[0].files[0].autosave;
          c = autosave_state.list[0];
          if (autosave_state.restart || !h || !c)
          {
@@ -30483,7 +30575,7 @@ static void test_restart_untouched(void)
       worker_rename(srm_path, 0);
       retro_atomic_store_release_int(&renames_counted, 1);
       CHECK(autosave_start(false, 1), what);
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          CHECK(0, what);
          settle_end();
@@ -30519,7 +30611,7 @@ static void test_restart_untouched(void)
       w = writes();
       autosave_deinit_carry();
       CHECK(autosave_start(false, 1), what);
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          CHECK(0, what);
          settle_end();
@@ -30566,7 +30658,7 @@ static void test_restart_changed_back(void)
       event_load_save_files(false);
       worker_rename(srm_path, pass == 2);
       CHECK(autosave_start(false, 1), "restart_changed_back: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -30593,7 +30685,7 @@ static void test_restart_changed_back(void)
       autosave_deinit_carry();
       worker_rename(srm_path, 0);
       CHECK(autosave_start(false, 1), "restart_changed_back: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
       {
          settle_end();
          return;
@@ -30643,7 +30735,7 @@ static void test_restart_untouched_recovery(void)
       CHECK(notices(MSG_SAVE_RECOVERY_NEWER) == 1,
             "untouched_recovery: not told at the first start");
       CHECK(autosave_start(false, 1), "untouched_recovery: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       if (pass)
@@ -30651,7 +30743,7 @@ static void test_restart_untouched_recovery(void)
       capture(h);
       autosave_deinit_carry();
       CHECK(autosave_start(false, 1), "untouched_recovery: restart");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       settle_cap_rounds(h, 4);
@@ -30690,7 +30782,7 @@ static void test_restart_untouched_saving(void)
       register_items(items, 1);
       event_load_save_files(false);
       CHECK(autosave_start(false, 1), "untouched_saving: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       capture(h);
@@ -30735,7 +30827,7 @@ static void test_restart_not_held_saving(void)
       event_load_save_files(false);
       worker_rename(srm_path, 1);
       CHECK(autosave_start(false, 1), "not_held_saving: autosave_start");
-      if (!(h = save_item_files.files[0].autosave))
+      if (!(h = save_item_files[0].files[0].autosave))
          break;
       wait_requested(h);
       wram[0] = 0x51;
@@ -30745,7 +30837,7 @@ static void test_restart_not_held_saving(void)
          capture(h);
          autosave_deinit_carry();
          CHECK(autosave_start(false, 1), "not_held_saving: restart");
-         if (!(h = save_item_files.files[0].autosave))
+         if (!(h = save_item_files[0].files[0].autosave))
             break;
          wait_requested(h);
          settle_cap_rounds(h, 2);
@@ -30810,7 +30902,7 @@ static void test_restart_taken_up(void)
       n = retro_atomic_load_acquire_int(&srm_renames);
       autosave_restart(RETRO_SAVE_COMPRESSION_OFF, autosave_state.interval);
       if (     autosave_state.restart
-            || !(h = save_item_files.files[0].autosave))
+            || !(h = save_item_files[0].files[0].autosave))
       {
          CHECK(0, "taken_up: not started again");
          autosave_state.restart = false;
@@ -30868,7 +30960,7 @@ static void test_restart_replaced(void)
       event_save_items_deinit();
       return;
    }
-   wait_requested(save_item_files.files[0].autosave);
+   wait_requested(save_item_files[0].files[0].autosave);
    wait_requested(now);
    autosave_restart(RETRO_SAVE_COMPRESSION_STANDARD, autosave_state.interval);
    CHECK(     autosave_state.restart && autosave_state.list[0] == now,
@@ -30937,7 +31029,7 @@ static void test_restart_snapshot_slot(void)
    }
    retro_atomic_store_release_int(&restart_lane_done, 1);
    sthread_join(t);
-   if (autosave_state.restart || !(h = save_item_files.files[0].autosave))
+   if (autosave_state.restart || !(h = save_item_files[0].files[0].autosave))
    {
       CHECK(0, "restart_snapshot: not started again");
       autosave_state.restart = false;
@@ -31101,7 +31193,7 @@ static void test_enable_unwritten(void)
             "enable: the load's start");
       if (on_at_load)
       {
-         h = save_item_files.files[0].autosave;
+         h = save_item_files[0].files[0].autosave;
          c = autosave_state.list[0];
          if (!h || !c)
          {
@@ -31152,7 +31244,7 @@ static void test_enable_unwritten(void)
       else if (!load_start)
          CHECK(autosave_apply(RETRO_SAVE_COMPRESSION_OFF, 1),
                "enable: not started");
-      h = save_item_files.files[0].autosave;
+      h = save_item_files[0].files[0].autosave;
       c = autosave_state.list[0];
       if (!h || !c)
       {
@@ -31264,7 +31356,7 @@ static void test_interval_restart(void)
          retro_sleep(1);
          autosave_check();
       }
-      h = save_item_files.files[0].autosave;
+      h = save_item_files[0].files[0].autosave;
       CHECK(     !autosave_state.restart && autosave_state.interval == want
             && (pass ? !h : h && h->interval == want),
             "interval: not restarted at the new interval");
@@ -31811,8 +31903,8 @@ static void test_menu_flush_not_set_aside(void)
       }
       wram[0] = 0x51;
       event_flush_kept_save_files(true, false);
-      CHECK(     !save_item_files.files[0].aside_handed
-            && !save_item_files.files[0].handed_rec
+      CHECK(     !save_item_files[0].files[0].aside_handed
+            && !save_item_files[0].files[0].handed_rec
             && holding("cfg/recovery", image(), 12) == (pass ? 0u : 1u),
             pass ? "menu_not_aside: set aside behind the worker's copy"
                  : "menu_not_aside: set aside beside the job");
@@ -31846,7 +31938,7 @@ static void test_close_job_refused(void)
    wram[0] = 0x51;
    memcpy(refused, image(), sizeof(refused));
    CHECK(     !save_files_now() && event_save_files_in_memory()
-         && one_job() && save_item_files.files[0].stopped
+         && one_job() && save_item_files[0].files[0].stopped
          && !holds(srm_path, put_by_job, 12),
          "job_refused: written beside its job, or not kept");
    snapshot_ready = false;
@@ -31906,8 +31998,8 @@ static void test_close_orphan_and_record_owe_copy(void)
       items[0].format = "core:b";
       register_items(items, 1);
       event_save_items_fill(false);
-      CHECK(     save_item_files.num_orphans == 1
-            && save_item_files.orphans[0].copy_only,
+      CHECK(     save_item_files[0].num_orphans == 1
+            && save_item_files[0].orphans[0].copy_only,
             "close_orphan: no old type's image");
       memset(wram, 0, sizeof(wram));
       memset(iram, 0, sizeof(iram));
@@ -31918,7 +32010,7 @@ static void test_close_orphan_and_record_owe_copy(void)
       retro_atomic_store_release_int(&thread_start_hold, 1);
       autosave_deinit();
       CHECK(!autosave_state.num_retired, "close_orphan: a job not joined");
-      CHECK(     save_files() && !save_item_files.num_orphans
+      CHECK(     save_files() && !save_item_files[0].num_orphans
             && !autosave_state.num_retired,
             "close_orphan: a job at the close, or the old image left");
       retro_atomic_store_release_int(&thread_start_hold, 0);
@@ -31984,7 +32076,7 @@ static void test_given_back_close(void)
    copy_rename(false);
    sthread_join(t);
    jobs_done();
-   CHECK(holds(srm_path, legacy_ram, 12) && !save_item_files.num_orphans,
+   CHECK(holds(srm_path, legacy_ram, 12) && !save_item_files[0].num_orphans,
          "given_back_close: save RAM or the last image left for later");
    CHECK(     copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0) == 2
          && copies(BACKUPS, SAVE_BACKUP_BLANKED, NULL, 0) == 1
@@ -32182,7 +32274,7 @@ static void test_worker_lent_held(void)
          return;
       if (n == 2)
       {
-         if (!(h2 = save_item_files.files[1].autosave))
+         if (!(h2 = save_item_files[0].files[1].autosave))
          {
             CHECK(0, "worker_lent_held: no second worker");
             autosave_deinit();
@@ -32255,15 +32347,15 @@ static void test_job_file_owned(void)
    /* A save meanwhile: the departed image waits behind the job */
    CHECK(     !save_files_copy_held(&main) && !main
          && event_save_files_in_memory() && !event_save_files_held()
-         && save_item_files.num_orphans == 1 && one_job(),
+         && save_item_files[0].num_orphans == 1 && one_job(),
          "job_owned: a save meanwhile not false, or not said only in memory");
    copy_rename(false);
    jobs_done();
    CHECK(     !autosave_state.num_retired
-         && save_item_files.num_orphans == 1
+         && save_item_files[0].num_orphans == 1
          && content_savefile_is_live(srm_path),
          "job_owned: not owned once the job is freed, its image unsaved");
-   CHECK(     save_files_now() && !save_item_files.num_orphans
+   CHECK(     save_files_now() && !save_item_files[0].num_orphans
          && !content_savefile_is_live(srm_path),
          "job_owned: owned once the departed image is written");
    CHECK(     holds(srm_path, image(), 12)
@@ -33365,7 +33457,7 @@ static void test_link_unwritten(void)
       save_files();
       save_files();
       CHECK(     holds(a_sav, played, sizeof(played))
-            && !save_item_files.num_orphans,
+            && !save_item_files[0].num_orphans,
             "link_unwritten: over the card's save, or still waiting");
       CHECK(     kept_files() == 1
             && holding(BACKUPS, newest, sizeof(newest))
@@ -34318,7 +34410,7 @@ static void test_names_resolved(void)
    CHECK(!resolves, "names_resolved: with nothing waiting");
    items[0].path = b_sav;
    register_items(items, 2);
-   CHECK(resolves == 2 && save_item_files.num_orphans == 1,
+   CHECK(resolves == 2 && save_item_files[0].num_orphans == 1,
          "names_resolved: not once for the card and its new name");
    resolves = 0;
    register_items(items, 2);
@@ -34727,6 +34819,9 @@ int main(void)
    test_retired_take_refused();
    test_given_back_unsized_worker();
    test_ownership_retired();
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   test_retired_room_consoles();
+#endif
    test_given_back_held();
    test_explicit_save_given_back();
    test_explicit_save_late_memory();

@@ -683,15 +683,15 @@ static bool smc_host_writer_held(const char *path)
 
 static bool smc_host_binding_kept(const char *path)
 {
-   const struct save_item_file *item = save_item_files.files;
-   return save_item_files.num == 1 && item && item->taken_up && item->file
+   const struct save_item_file *item = save_item_files[0].files;
+   return save_item_files[0].num == 1 && item && item->taken_up && item->file
       && !strcmp(item->file->path, path);
 }
 
 static bool smc_host_slot_matches(unsigned slot, const char *path)
 {
    const struct save_item_file *item;
-   if (slot >= save_item_files.num)
+   if (slot >= save_item_files[0].num)
    {
 #ifdef HAVE_THREADS
       if (!*path && run.autosave && slot < run.num_prior_slots)
@@ -714,7 +714,7 @@ static bool smc_host_slot_matches(unsigned slot, const char *path)
 #endif
       return !*path;
    }
-   item = &save_item_files.files[slot];
+   item = &save_item_files[0].files[slot];
    if (!*path)
       return !item->taken_up && !item->file;
    if (!item->taken_up || !item->file || strcmp(item->file->path, path))
@@ -799,10 +799,10 @@ static bool host_environ(unsigned cmd, void *data)
          if (run.autosave)
          {
             unsigned i;
-            run.num_prior_slots = save_item_files.num < ARRAY_SIZE(run.prior_workers)
-               ? save_item_files.num : ARRAY_SIZE(run.prior_workers);
+            run.num_prior_slots = save_item_files[0].num < ARRAY_SIZE(run.prior_workers)
+               ? save_item_files[0].num : ARRAY_SIZE(run.prior_workers);
             for (i = 0; i < run.num_prior_slots; i++)
-               run.prior_workers[i] = (uintptr_t)save_item_files.files[i].autosave;
+               run.prior_workers[i] = (uintptr_t)save_item_files[0].files[i].autosave;
          }
 #endif
          if (index < HOST_CONTRACTS)
@@ -938,8 +938,8 @@ static void host_close(bool save)
    if (run.check_torn_after_join && !run.restarting)
    {
       run.check_torn_after_join = false;
-      if (save_item_files.num != 1
-            || !save_file_holds_torn(save_item_files.files[0].file))
+      if (save_item_files[0].num != 1
+            || !save_file_holds_torn(save_item_files[0].files[0].file))
          host_fail("snapshot_cap: expected save_file_holds_torn after worker join");
       run.torn_checked = true;
    }
@@ -1389,8 +1389,8 @@ static void smc_host_kill(void)
 static void host_check_start_alloc(bool published, bool inactive)
 {
    const struct smc_item *item = smc_by_reg(0);
-   const struct save_item_file *file = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   const struct save_item_file *file = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    bool arrays = host_start_arrays();
    bool active = published || !arrays;
    unsigned threads = published ? 1 : 0;
@@ -1432,8 +1432,8 @@ static void host_check_worker_start(bool published)
 {
    unsigned attempts = published ? 2 : 1;
    unsigned warnings = host_start_arrays() ? 0 : 1;
-   autosave_t *writer = save_item_files.num == 1
-      ? save_item_files.files[0].autosave : NULL;
+   autosave_t *writer = save_item_files[0].num == 1
+      ? save_item_files[0].files[0].autosave : NULL;
    if (run.start_alloc)
       host_check_start_alloc(published, false);
    disk_lock();
@@ -1448,7 +1448,7 @@ static void host_check_worker_start(bool published)
             run.worker_warnings, warnings);
    else if (!published)
    {
-      if (save_item_files.num != 1 || writer || autosave_state.num_retired
+      if (save_item_files[0].num != 1 || writer || autosave_state.num_retired
             || disk_mtime != run.worker_mtime)
          host_fail("worker-start: writer or disk change after failed start");
       host_check_disk(HOST_RETRY);
@@ -1482,7 +1482,7 @@ static void host_check_worker_inactive(void)
    }
    host_check_start_alloc(false, true);
    disk_lock();
-   if (save_item_files.num != 1 || save_item_files.files[0].autosave
+   if (save_item_files[0].num != 1 || save_item_files[0].files[0].autosave
          || autosave_state.num_retired || disk_mtime != run.worker_mtime)
       host_fail("worker-start: writer or disk change before explicit reapply");
    host_check_disk(HOST_RETRY);
@@ -1548,8 +1548,8 @@ static bool host_wait_worker_idle(autosave_t *h, retro_time_t timeout_us)
 
 static void host_check_worker_recovered(void)
 {
-   autosave_t *writer = save_item_files.num == 1
-      ? save_item_files.files[0].autosave : NULL;
+   autosave_t *writer = save_item_files[0].num == 1
+      ? save_item_files[0].files[0].autosave : NULL;
    unsigned i;
    disk_lock();
    if (!run.worker_write_faulted || run.wanted_faults <= 0
@@ -1593,8 +1593,8 @@ static void host_check_worker_recovered(void)
 
 static void host_check_generation_skipped(void)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    const struct smc_item *it = smc_by_reg(0);
    unsigned gen_calls, i;
@@ -1637,8 +1637,8 @@ static void host_check_generation_skipped(void)
 
 static void host_check_generation_stuck(void)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    const struct smc_item *it = smc_by_reg(0);
    if (!run.gen_skipped_checked || !r || !h || !it)
@@ -1679,8 +1679,8 @@ static void host_check_generation_stuck(void)
 
 static void host_check_generation_published(void)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    disk_lock();
    if (!run.gen_stuck_checked || !r || !h || !h->thread)
@@ -1725,8 +1725,8 @@ static bool host_expected_gen(uint64_t counter, uint64_t *out)
 
 static void host_check_generation_init(void)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    const struct smc_item *it = smc_by_reg(0);
    uint64_t expected_u64;
@@ -1756,8 +1756,8 @@ static void host_check_generation_init(void)
 
 static void host_check_generation_step(unsigned gen, bool final_step)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    const struct smc_item *it = smc_by_reg(0);
    struct host_image img;
@@ -1910,8 +1910,8 @@ static void host_check_generation_step(unsigned gen, bool final_step)
 
 static void host_check_snapshot_cap(void)
 {
-   struct save_item_file *r = save_item_files.num == 1
-      ? &save_item_files.files[0] : NULL;
+   struct save_item_file *r = save_item_files[0].num == 1
+      ? &save_item_files[0].files[0] : NULL;
    autosave_t *h = r ? r->autosave : NULL;
    const struct smc_item *it = smc_by_reg(0);
    unsigned elapsed, remaining, i;
@@ -2104,7 +2104,7 @@ static void host_check_portmove_state(const char *tag, unsigned want_port,
    const save_items_set_t *set = save_items_state_get_ptr()->current;
    const struct smc_item *it_a = smc_by_reg(0);
    const struct smc_item *it_b = smc_by_reg(1);
-   if (!set || set->num_items != 2 || save_item_files.num != 2 || !it_a || !it_b)
+   if (!set || set->num_items != 2 || save_item_files[0].num != 2 || !it_a || !it_b)
    {
       host_fail("%s: requires two live items", tag);
       return;
@@ -2120,22 +2120,22 @@ static void host_check_portmove_state(const char *tag, unsigned want_port,
       return;
    }
    if (smc.cb_calls[SMC_CB_LOADED] != 2
-         || save_item_files.num_orphans
-         || !save_item_files.files[0].taken_up
-         || !save_item_files.files[1].taken_up)
+         || save_item_files[0].num_orphans
+         || !save_item_files[0].files[0].taken_up
+         || !save_item_files[0].files[1].taken_up)
    {
       host_fail("%s: loaded=%u orphans=%u taken_up=%d/%d",
             tag, smc.cb_calls[SMC_CB_LOADED],
-            (unsigned)save_item_files.num_orphans,
-            save_item_files.files[0].taken_up,
-            save_item_files.files[1].taken_up);
+            (unsigned)save_item_files[0].num_orphans,
+            save_item_files[0].files[0].taken_up,
+            save_item_files[0].files[1].taken_up);
       return;
    }
 #ifdef HAVE_THREADS
    if (run.autosave)
    {
-      autosave_t *ha = save_item_files.files[0].autosave;
-      autosave_t *hb = save_item_files.files[1].autosave;
+      autosave_t *ha = save_item_files[0].files[0].autosave;
+      autosave_t *hb = save_item_files[0].files[1].autosave;
       if (!ha || !hb || (uintptr_t)ha != run.portmove_workers[0]
             || (uintptr_t)hb != run.portmove_workers[1]
             || autosave_state.num_retired)
@@ -2163,10 +2163,10 @@ static void host_check_portmove_init(void)
 #ifdef HAVE_THREADS
    if (run.autosave)
    {
-      autosave_t *ha = save_item_files.num == 2
-         ? save_item_files.files[0].autosave : NULL;
-      autosave_t *hb = save_item_files.num == 2
-         ? save_item_files.files[1].autosave : NULL;
+      autosave_t *ha = save_item_files[0].num == 2
+         ? save_item_files[0].files[0].autosave : NULL;
+      autosave_t *hb = save_item_files[0].num == 2
+         ? save_item_files[0].files[1].autosave : NULL;
       if (!ha || !ha->thread || !hb || !hb->thread)
       {
          host_fail("portmove_init: missing live workers");
@@ -2230,8 +2230,8 @@ static void host_check_portmove_worker(void)
 #ifdef HAVE_THREADS
    if (run.autosave)
    {
-      autosave_t *ha = save_item_files.files[0].autosave;
-      autosave_t *hb = save_item_files.files[1].autosave;
+      autosave_t *ha = save_item_files[0].files[0].autosave;
+      autosave_t *hb = save_item_files[0].files[1].autosave;
       unsigned i;
       if (!host_wait_worker_idle(ha, 2000000)
             || !host_wait_worker_idle(hb, 2000000))
@@ -2553,10 +2553,10 @@ static void host_burst_verify_flushes(autosave_t *ha, autosave_t *hb)
 
 static void host_check_burst_cadence(void)
 {
-   autosave_t *ha = save_item_files.num == 2
-      ? save_item_files.files[0].autosave : NULL;
-   autosave_t *hb = save_item_files.num == 2
-      ? save_item_files.files[1].autosave : NULL;
+   autosave_t *ha = save_item_files[0].num == 2
+      ? save_item_files[0].files[0].autosave : NULL;
+   autosave_t *hb = save_item_files[0].num == 2
+      ? save_item_files[0].files[1].autosave : NULL;
    const struct smc_item *it_a = smc_by_reg(0);
    const struct smc_item *it_b = smc_by_reg(1);
    unsigned fps = smc.fps;
