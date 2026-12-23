@@ -264,6 +264,9 @@ static size_t legacy_size;
 static bool no_ram;
 static bool late_rtc;
 static void memory_asked(bool data);
+/* Console 1's save RAM */
+static unsigned char legacy_ram1[16];
+static size_t legacy_size1;
 
 /* Each call into the core named as runloop.c names it */
 bool core_get_memory(retro_ctx_memory_info_t *info)
@@ -283,6 +286,11 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
       memory_asked(true);
    info->data = ram ? legacy_ram : rtc ? rtc_ram : NULL;
    *callback  = was;
+   if (info->id == RUNLOOP_CONSOLE_MEMORY(1, RETRO_MEMORY_SAVE_RAM))
+   {
+      info->data = legacy_ram1;
+      info->size = legacy_size1;
+   }
    return true;
 }
 
@@ -795,16 +803,16 @@ static struct retro_save_item blob_item(const char *id, const char *path)
 
 /* As runloop.c's SET_SAVE_INTERFACE case does it; false when refused
  * before anything changed. With @tell, the left-out items are taken. */
-static bool set_items(const struct retro_save_item *items, unsigned n,
-      bool tell)
+static bool set_console_items(unsigned console,
+      const struct retro_save_item *items, unsigned n, bool tell)
 {
    struct retro_save_interface iface;
    struct retro_save_frontend_interface fi;
    struct save_items_paths paths;
-   if (!save_items_can_register(0))
+   if (!save_items_can_register(console))
       return false;
    /* Inside retro_unload_game(): changes nothing (libretro.h) */
-   if (save_items_state_get_ptr()->unloading)
+   if (save_items_state_get(console)->unloading)
       return true;
    memset(&iface, 0, sizeof(iface));
    memset(&paths, 0, sizeof(paths));
@@ -832,18 +840,25 @@ static bool set_items(const struct retro_save_item *items, unsigned n,
    memset(&fi, 0, sizeof(fi));
    fi.interface_version    = 1;
    fi.features             = RETRO_SAVE_FEATURE_LEGACY_LOAD;
-   CHECK(save_items_get_frontend_interface(0, &fi,
+   CHECK(save_items_get_frontend_interface(console, &fi,
             RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF), "the frontend interface");
    in_set                  = true;
-   CHECK(save_items_register(0, &iface, &paths), "registration refused");
+   CHECK(save_items_register(console, &iface, &paths),
+         "registration refused");
    if (live_at_register_path)
       live_at_register = content_savefile_is_live(live_at_register_path);
-   while (tell && save_items_take_left_out(0))
+   while (tell && save_items_take_left_out(console))
       ;
-   event_save_items_registered();
-   save_items_drop_previous(0);
+   event_save_items_registered_console(console);
+   save_items_drop_previous(console);
    in_set                  = false;
    return true;
+}
+
+static bool set_items(const struct retro_save_item *items, unsigned n,
+      bool tell)
+{
+   return set_console_items(0, items, n, tell);
 }
 
 static void register_items(const struct retro_save_item *items,
@@ -852,22 +867,57 @@ static void register_items(const struct retro_save_item *items,
    CHECK(set_items(items, n, true), "cannot register");
 }
 
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+static void register_console_one(const struct retro_save_item *items,
+      unsigned n)
+{
+   CHECK(set_console_items(1, items, n, true),
+         "console_one: cannot register");
+}
+
+/* Console 1's @items registered, and filled as at a load */
+static void load_console_one(const struct retro_save_item *items,
+      unsigned n)
+{
+   save_items_loading(1);
+   register_console_one(items, n);
+   content_load_items(1, false);
+}
+
+/* Console 1's save RAM, @size bytes, at @path beside the slots there */
+static void slot_console_one(const char *path, size_t size)
+{
+   union string_list_elem_attr attr;
+   attr.i       = RUNLOOP_CONSOLE_MEMORY(1, RETRO_MEMORY_SAVE_RAM);
+   string_list_append(task_save_files, path, attr);
+   legacy_size1 = size;
+}
+#endif
+
 /* A content load with an empty save file list: lanes that need the
  * .srm and .rtc add them. */
 static void relaunch(void)
 {
+   unsigned k;
 #ifdef HAVE_THREADS
    /* As the frontend's close: writers and copy jobs end first */
    autosave_deinit();
 #endif
    event_save_items_deinit();
    save_items_clear(0);
+   for (k = 1; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      event_save_items_deinit_console(k);
+      save_items_clear(k);
+   }
    path_deinit_savefile();
    save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
    memset(wram, 0, sizeof(wram));
    memset(iram, 0, sizeof(iram));
    memset(legacy_ram, 0, sizeof(legacy_ram));
+   memset(legacy_ram1, 0, sizeof(legacy_ram1));
    legacy_size    = sizeof(legacy_ram);
+   legacy_size1   = 0;
    no_ram         = false;
    late_rtc       = false;
    set_savefile   = NULL;
@@ -10932,6 +10982,141 @@ static void test_owner_no_memory(void)
    fail_malloc_size   = 0;
    relaunch();
 }
+
+/* An item of console 1 in its save RAM's place is held against console
+ * 1's memory and slot, never console 0's. */
+static void test_console_one_memory(void)
+{
+   unsigned char old[6];
+   char want[PATH_MAX_LENGTH + 128];
+   struct retro_save_item items[1];
+
+   start();
+   fill_bytes(old, sizeof(old), 0x21);
+   path_init_savefile_rtc(srm_path);
+   slot_console_one(b_sav, 5);
+   put(srm_path, old, sizeof(old));
+   put(b_sav, old, sizeof(old));
+   register_items(NULL, 0);
+   items[0]               = card_item("b", card2_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   load_console_one(items, 1);
+   event_load_save_files(false);
+   snprintf(want, sizeof(want), "legacy_paths = NULL: \"%s\", where the "
+         "frontend saved this memory before, is not among them", b_sav);
+   CHECK(     logged('W', want) == 1
+         && logged('W', "saved this memory before") == 1,
+         "console_one_memory: its old file not named, or another's");
+   CHECK(logged('W', "legacy_memory = 0: that memory is 5 bytes and the "
+            "item 6") == 1, "console_one_memory: not its memory's size");
+   CHECK(!legacy_ram1[0] && legacy_ram[0] == old[0],
+         "console_one_memory: the replaced slot loaded");
+   CHECK(     save_item_slot_held(2) && !save_item_slot_waits(2)
+         && !save_item_slot_held(0),
+         "console_one_memory: the replaced slot not held");
+   CHECK(!save_item_legacy_written(b_sav) && save_item_legacy_written(srm_path),
+         "console_one_memory: a replaced slot counts as written");
+   save_file_get(2)->rec_flags |= SAVE_FILE_REC_RAN;
+   legacy_ram1[0] = 9;
+   event_recover_save_files(true);
+   CHECK(!recovered(), "console_one_memory: the replaced slot recovered");
+   save_files();
+   CHECK(holds(b_sav, old, sizeof(old)),
+         "console_one_memory: the replaced slot written");
+   register_console_one(NULL, 0);
+   CHECK(!save_item_slot_held(2), "console_one_memory: not given back");
+   save_files();
+   CHECK(holds(b_sav, legacy_ram1, 5),
+         "console_one_memory: given back, not written");
+
+   /* Reported only once an item has its file */
+   start();
+   slot_console_one(b_sav, 5);
+   register_items(NULL, 0);
+   items[0] = card_item("b", b_sav);
+   load_console_one(items, 1);
+   event_load_save_files(false);
+   CHECK(     save_item_slot_held(0)
+         && logged('W', "\"b\" keeps") == 1,
+         "console_one_memory: a late memory written over its item");
+
+   /* Reported, though the item that has its file says nothing of it */
+   start();
+   legacy_size  = 0;
+   put(b_sav, old, sizeof(old));
+   slot_console_one(b_sav, sizeof(old));
+   register_items(NULL, 0);
+   set_savefile = b_sav;
+   load_console_one(items, 1);
+   event_load_save_files(false);
+   CHECK(save_items_state_get(1)->current->items[0].left_out,
+         "console_one_memory: an item in a live memory's file kept");
+   legacy_ram1[0] ^= 1;
+   save_files();
+   CHECK(copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1,
+         "console_one_memory: its file not copied");
+   relaunch();
+}
+
+/* Console 1's records come and go with its own set: console 0's item
+ * and its image waiting for a save stay. */
+static void test_console_one_records(void)
+{
+   unsigned char left[12];
+   struct retro_save_item items[1], other[1];
+
+   start();
+   use_can_snapshot = true;
+   items[0] = buffer_item("a", a_sav);
+   other[0] = card_item("b", card2_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   wram[0]  = 1;
+   memcpy(left, image(), sizeof(left));
+   items[0] = buffer_item("c", b_sav);
+   register_items(items, 1);
+   event_save_items_fill(false);
+   load_console_one(other, 1);
+   CHECK(     save_item_files[0].num == 1 && save_item_files[1].num == 1
+         && save_item_num_orphans == 1,
+         "console_one_records: console 0's changed");
+   CHECK(     save_file_not_listed(card2_path)
+         && !save_file_not_listed(b_sav),
+         "console_one_records: listed in Save Backups");
+   CHECK(save_file_of_item(save_item_files[1].files[0].file),
+         "console_one_records: its file no item's");
+   event_flush_kept_save_files(true, false);
+   CHECK(     holds(a_sav, left, sizeof(left)) && !save_item_num_orphans
+         && event_save_files_landed(), "console_one_records: not landed");
+   snapshot_ready = false;
+   card[0]        = 7;
+   CHECK(!event_save_files_landed(),
+         "console_one_records: an image in no file landed");
+   put(card2_path, card, sizeof(card));
+   CHECK(event_save_files_landed(),
+         "console_one_records: the image its file holds did not land");
+   snapshot_ready = true;
+   card[0]        = 8;
+   register_console_one(NULL, 0);
+   wram[0]        = 2;
+   register_items(NULL, 0);
+   CHECK(save_item_num_orphans == 2 && !save_item_files[1].num,
+         "console_one_records: the last images not waiting");
+   load_console_one(other, 1);
+   register_items(items, 1);
+   event_save_items_deinit_console(1);
+   CHECK(     !save_item_files[1].files && !save_item_files[1].loaded
+         && save_item_files[0].num == 1 && save_item_files[0].files
+         && save_item_num_orphans == 1
+         && save_item_orphans[0].console == 0,
+         "console_one_records: more than console 1's freed");
+   save_items_clear(1);
+   load_console_one(other, 1);
+   path_deinit_savefile();
+   CHECK(!save_item_files[1].files[0].file && !save_item_files[0].files[0].file,
+         "console_one_records: its item names a freed file");
+   relaunch();
+}
 #endif
 
 static struct retro_save_item taken_back[1];
@@ -17187,32 +17372,6 @@ static void test_ownership_retired(void)
 }
 
 #if SAVE_ITEMS_MAX_CONSOLES > 1
-/* Console 1's @items registered, and filled as at a load */
-static void load_console_one(const struct retro_save_item *items,
-      unsigned n)
-{
-   struct save_items_paths paths;
-   struct retro_save_interface iface;
-   struct retro_save_frontend_interface fi;
-   struct save_item_files *con = &save_item_files[1];
-   memset(&paths, 0, sizeof(paths));
-   memset(&iface, 0, sizeof(iface));
-   memset(&fi, 0, sizeof(fi));
-   iface.interface_version = 1;
-   iface.num_items         = n;
-   iface.item_size         = sizeof(struct retro_save_item);
-   iface.items             = items;
-   fi.interface_version    = 1;
-   save_items_loading(1);
-   CHECK(     save_items_get_frontend_interface(1, &fi,
-               RETRO_SAVE_INSTANCE_PRIMARY, RETRO_SAVE_COMPRESSION_OFF)
-         && save_items_register(1, &iface, &paths),
-         "console_one: registration refused");
-   con->files = (struct save_item_file*)calloc(n, sizeof(*con->files));
-   con->num   = con->files ? n : 0;
-   content_load_items(1, false);
-}
-
 static void retire_all(void)
 {
    unsigned i, k;
@@ -17222,7 +17381,7 @@ static void retire_all(void)
 }
 
 /* The retired list has room for every console's live writers, after
- * another console's start, a copy job and another console's close. */
+ * another console's start and a copy job, and their stop ends them all. */
 static void test_retired_room_consoles(void)
 {
    unsigned char saved[sizeof(card)];
@@ -17264,16 +17423,141 @@ static void test_retired_room_consoles(void)
 
    autosave_items_start(1, false);
    autosave_items_free(false);
-   CHECK(autosave_state.retired_cap >= 2,
-         "retired_room: another console's close");
-   retire_all();
-   CHECK(autosave_state.num_retired == 2, "retired_room: not retired");
-   autosave_items_free(false);
-   CHECK(!autosave_state.retired && !autosave_state.retired_cap,
-         "retired_room: kept with no writer left");
-   free(con->files);
-   memset(con, 0, sizeof(*con));
-   save_items_clear(1);
+   CHECK(     !con->files[0].autosave && !con->files[1].autosave
+         && !autosave_state.retired && !autosave_state.retired_cap,
+         "retired_room: another console's writers not stopped");
+   relaunch();
+}
+
+/* Console 1's writer is found by its file, copies and writes at the
+ * checks, and counts as writing. */
+static void test_console_one_writer(void)
+{
+   static const unsigned char cut[6] = {9, 9, 9, 9, 9, 9};
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   items[0] = card_item("b", card2_path);
+   load_console_one(items, 1);
+   CHECK(autosave_start(false, 1), "console_one_writer: autosave_start");
+   autosave_items_start(1, false);
+   if (!(h = save_item_files[1].files[0].autosave))
+   {
+      CHECK(0, "console_one_writer: no writer");
+      return;
+   }
+   wait_requested(h);
+   h->interval = 0;
+   CHECK(save_item_worker_at(card2_path),
+         "console_one_writer: not found by its path");
+   card[0]     = 7;
+   capture(h);
+   CHECK(holds(card2_path, card, sizeof(card)),
+         "console_one_writer: its item not copied at a check");
+   put(card2_path, cut, sizeof(cut));
+   content_savefile_cut(card2_path);
+   capture(h);
+   CHECK(holds(card2_path, card, sizeof(card)),
+         "console_one_writer: a file cut short not written again");
+   worker_rename(card2_path, 2);
+   card[1]     = 8;
+   autosave_lock();
+   autosave_unlock();
+   wait_rename_held();
+   CHECK(autosave_items_writing(), "console_one_writer: not writing");
+   worker_rename(NULL, 0);
+   wait_worker_done(h);
+   relaunch();
+}
+
+/* Console 0's item takes the file whose writer console 1's item left
+ * writing: a put-back whose image that writer borrows no longer names
+ * it once it is freed, and its write ends the recovery file the item
+ * owes. */
+static void test_console_one_retired(void)
+{
+   const int bsl = 1 << SAVE_BACKUP_BEFORE_STATE_LOAD;
+   struct retro_save_item items[1];
+   unsigned char last[6];
+   autosave_t *h;
+
+   start();
+   register_items(NULL, 0);
+   event_load_save_files(false);
+   items[0] = card_item("b", card2_path);
+   load_console_one(items, 1);
+   CHECK(autosave_start(false, 1), "console_one_retired: autosave_start");
+   autosave_items_start(1, false);
+   if (!(h = save_item_files[1].files[0].autosave))
+   {
+      CHECK(0, "console_one_retired: no writer");
+      return;
+   }
+   wait_requested(h);
+   worker_rename(card2_path, 2);
+   card[0] = 7;
+   register_console_one(NULL, 0);
+   wait_rename_held();
+   register_items(items, 1);
+   event_save_items_fill(false);
+   CHECK(card[0] == 7, "console_one_retired: not filled from its image");
+   card[1] = 8;
+   memcpy(last, card, sizeof(last));
+   event_save_items_back_begin(true);
+   event_flush_save_items(true, false, bsl);
+   event_save_items_back_take();
+   CHECK(     autosave_state.num_retired == 1
+         && save_item_backs[0].items[0].job == h,
+         "console_one_retired: the put-back not lent to the writer");
+   save_item_files[0].files[0].aside_handed = true;
+   save_item_files[0].files[0].aside_owed   = true;
+   retired_release();
+   CHECK(!save_item_backs[0].items[0].job,
+         "console_one_retired: the put-back names a freed writer");
+   CHECK(!save_item_files[0].files[0].aside_owed,
+         "console_one_retired: written, still owed a recovery file");
+   card[1] = 0;
+   event_save_items_back_put(true);
+   CHECK(!memcmp(card, last, sizeof(last)) && holds(card2_path, last, 6),
+         "console_one_retired: not put back, or not written");
+   relaunch();
+}
+
+/* Console 1's save RAM, kept by an item that moved while the file it
+ * left is still written: no recovery file for the memory. */
+static void test_console_one_given_back(void)
+{
+   struct retro_save_item items[1];
+   autosave_t *h;
+
+   start();
+   slot_console_one(card2_path, sizeof(card));
+   register_items(NULL, 0);
+   items[0]               = card_item("b", card2_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   load_console_one(items, 1);
+   event_load_save_files(false);
+   CHECK(autosave_start(false, 1), "console_one_given: autosave_start");
+   autosave_items_start(1, false);
+   if (!(h = save_item_files[1].files[0].autosave))
+   {
+      CHECK(0, "console_one_given: no writer");
+      return;
+   }
+   wait_requested(h);
+   worker_rename(card2_path, 2);
+   card[0]        = 7;
+   items[0].path  = flash_path;
+   register_console_one(items, 1);
+   wait_rename_held();
+   legacy_ram1[0] = 9;
+   save_file_recover_given_back(0, 0);
+   CHECK(!copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0),
+         "console_one_given: a kept memory recovered");
+   retired_release();
    relaunch();
 }
 #endif
@@ -34676,6 +34960,8 @@ int main(void)
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_decide_no_memory();
    test_owner_no_memory();
+   test_console_one_memory();
+   test_console_one_records();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
@@ -34821,6 +35107,9 @@ int main(void)
    test_ownership_retired();
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_retired_room_consoles();
+   test_console_one_writer();
+   test_console_one_retired();
+   test_console_one_given_back();
 #endif
    test_given_back_held();
    test_explicit_save_given_back();

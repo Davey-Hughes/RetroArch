@@ -751,8 +751,9 @@ bool event_save_files_held(void);
 bool event_save_files_in_memory(void);
 
 /* After each registration of save items, and a refused one that ended
- * the set before */
+ * the set before. Without _console, here and below: console 0's */
 void event_save_items_registered(void);
+void event_save_items_registered_console(unsigned console);
 
 /* At each frame start: items added or grown since are filled. True
  * when a fill wrote into an item. */
@@ -777,6 +778,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
 
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);
+void event_save_items_deinit_console(unsigned console);
 
 void path_init_savefile_rtc(const char *savefile_path);
 

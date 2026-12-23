@@ -1930,10 +1930,19 @@ static bool save_file_notice_shows_dir(enum msg_hash_enums msg)
 static bool save_file_not_listed(const char *path)
 {
    size_t i;
+   unsigned k;
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
             && string_is_equal(task_save_files->elems[i].data, path))
          return true;
+   for (k = 1; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      const save_items_set_t *set = save_items_state_get(k)->current;
+      for (i = 0; set && i < set->num_items; i++)
+         if (     save_items_frontend_owned(&set->items[i])
+               && string_is_equal(set->items[i].path, path))
+            return true;
+   }
    return false;
 }
 
@@ -5189,14 +5198,15 @@ static bool save_item_refused_owed(const struct save_item_orphan *o,
 /* path_deinit_savefile() frees the files' states. */
 static void save_item_files_unlink(void)
 {
-   unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   for (i = 0; i < con->num; i++)
-   {
-      con->files[i].file       = NULL;
-      con->files[i].slot       = 0;
-      con->files[i].slot_known = false;
-   }
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+      {
+         struct save_item_file *r = &save_item_files[k].files[i];
+         r->file       = NULL;
+         r->slot       = 0;
+         r->slot_known = false;
+      }
    for (i = 0; i < save_item_num_orphans; i++)
    {
       save_item_orphans[i].file = NULL;
@@ -5347,11 +5357,11 @@ static void save_item_aside_tell(const save_items_set_t *set, unsigned i)
          r->aside_place, false, true);
 }
 
-void event_save_items_deinit(void)
+void event_save_items_deinit_console(unsigned console)
 {
    unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   struct save_item_files *con = &save_item_files[console];
+   const save_items_set_t *set = save_items_state_get(console)->current;
    for (i = 0; i < con->num; i++)
    {
       if (set)
@@ -5365,8 +5375,13 @@ void event_save_items_deinit(void)
       free(con->files[i].handed_rec);
    }
    free(con->files);
-   save_item_orphans_free(0);
+   save_item_orphans_free(console);
    memset(con, 0, sizeof(*con));
+}
+
+void event_save_items_deinit(void)
+{
+   event_save_items_deinit_console(0);
 }
 
 /* Item @i's bytes, @len of them; NULL with no memory or when the core
@@ -5438,12 +5453,14 @@ static bool save_file_open(const char *path)
 /* An item's live worker writes @path. */
 static bool save_item_worker_at(const char *path)
 {
-   unsigned i;
-   const struct save_item_files *con = &save_item_files[0];
-   for (i = 0; i < con->num; i++)
-      if (     con->files[i].autosave
-            && SAVE_PATH_EQUAL(con->files[i].autosave->path, path))
-         return true;
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+      {
+         const autosave_t *h = save_item_files[k].files[i].autosave;
+         if (h && SAVE_PATH_EQUAL(h->path, path))
+            return true;
+      }
    return false;
 }
 #endif
@@ -5779,7 +5796,7 @@ static bool save_item_legacy_written(const char *path)
       retro_ctx_memory_info_t mem;
       unsigned type = task_save_files->elems[k].attr.i;
       if (     !SAVE_PATH_EQUAL(task_save_files->elems[k].data, path)
-            || save_items_legacy_retired(0, type))
+            || save_memory_retired(type))
          continue;
       mem.id   = type;
       mem.data = NULL;
@@ -5854,7 +5871,8 @@ static void save_item_check_old_file(const save_items_set_t *set,
    {
       const char *old = task_save_files->elems[k].data;
       if (     (unsigned)task_save_files->elems[k].attr.i
-               != it->item.legacy_memory
+               != RUNLOOP_CONSOLE_MEMORY(set->console,
+                  it->item.legacy_memory)
             || SAVE_PATH_EQUAL(old, it->path)
             || !path_is_valid(old))
          continue;
@@ -6184,7 +6202,8 @@ static void save_item_check_memory_size(const save_items_set_t *set,
          || it->item.legacy_memory == RETRO_SAVE_NO_LEGACY_MEMORY)
       return;
    len      = save_items_size(set, i) - it->tail_size;
-   mem.id   = it->item.legacy_memory;
+   mem.id   = RUNLOOP_CONSOLE_MEMORY(set->console,
+         it->item.legacy_memory);
    mem.data = NULL;
    mem.size = 0;
    core_get_memory(&mem);
@@ -6225,7 +6244,7 @@ static void content_check_items_reported(unsigned console, bool at_load)
       for (t = 0; !asked && t < 2; t++)
       {
          retro_ctx_memory_info_t mem;
-         mem.id   = t;
+         mem.id   = RUNLOOP_CONSOLE_MEMORY(console, t);
          mem.data = NULL;
          mem.size = 0;
          live[t]  = core_get_memory(&mem) && mem.data && mem.size;
@@ -6239,7 +6258,8 @@ static void content_check_items_reported(unsigned console, bool at_load)
       for (t = 0; at_load && task_save_files && t < 2; t++)
          for (k = 0; live[t] && (bits & (1 << t))
                && k < task_save_files->size; k++)
-            if (     (unsigned)task_save_files->elems[k].attr.i == t
+            if (     (unsigned)task_save_files->elems[k].attr.i
+                     == RUNLOOP_CONSOLE_MEMORY(console, t)
                   && path_is_valid(task_save_files->elems[k].data))
                save_file_owe(save_file_get(k), SAVE_BACKUP_CORE_CHANGED);
    }
@@ -7561,12 +7581,14 @@ static void save_item_orphan_remove(unsigned i)
 /* Main thread: the put-backs that hold copy job @h's @image keep it */
 static void autosave_backs_keep(autosave_t *h, const void *image)
 {
-   unsigned i;
-   struct save_item_backs *backs = &save_item_backs[h->console];
-   for (i = 0; i < backs->num; i++)
-      if (     backs->items[i].job == h
-            && backs->items[i].owned == image)
-         backs->items[i].job = NULL;
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_backs[k].num; i++)
+      {
+         struct save_item_back *b = &save_item_backs[k].items[i];
+         if (b->job == h && b->owned == image)
+            b->job = NULL;
+      }
 }
 
 /* Main thread: copy job @h writes over its last image while a put-back
@@ -8082,35 +8104,35 @@ static void autosave_item_copy_next(autosave_t *h, bool start)
  * it has ended, its notices shown. */
 static void autosave_items_check(void)
 {
-   unsigned i;
-   struct save_item_files *con = &save_item_files[0];
+   unsigned i, k;
    /* Files held at one check share one notice, as a save's do */
    save_files_rec_begin();
-   for (i = 0; i < con->num; i++)
-   {
-      autosave_t *h = con->files[i].autosave;
-      if (!h)
-         continue;
-      save_file_settle_held(h->file);
-      save_file_check_notices(h->file, h->path, false);
-      save_item_show_type(h->file, h->path, false);
-      if (     autosave_state.restart
-            || (runloop_state_get_ptr()->save_load_hold
-               & SAVE_LOAD_HOLD_REPLACED)
-            || !retro_atomic_load_acquire_int(&h->snapshot_requested)
-            || autosave_flush_waiting(h))
-         continue;
-      if (h->copy_check)
-         autosave_item_copy_next(h, false);
-      if (!autosave_fill_item(h))
-         continue;
-      h->snapshot_gen    = retro_atomic_load_relaxed_int(&h->main_gen);
-      h->snapshot_era    = save_file_era(h->file);
-      h->snapshot_frames = runloop_state_get_ptr()->core_frames;
-      h->snapshot_fps    = video_state_get_ptr()->av_info.timing.fps;
-      retro_atomic_store_release_int(&h->snapshot_requested, 0);
-      retro_eventcount_notify(&h->ec);
-   }
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+      {
+         autosave_t *h = save_item_files[k].files[i].autosave;
+         if (!h)
+            continue;
+         save_file_settle_held(h->file);
+         save_file_check_notices(h->file, h->path, false);
+         save_item_show_type(h->file, h->path, false);
+         if (     autosave_state.restart
+               || (runloop_state_get_ptr()->save_load_hold
+                  & SAVE_LOAD_HOLD_REPLACED)
+               || !retro_atomic_load_acquire_int(&h->snapshot_requested)
+               || autosave_flush_waiting(h))
+            continue;
+         if (h->copy_check)
+            autosave_item_copy_next(h, false);
+         if (!autosave_fill_item(h))
+            continue;
+         h->snapshot_gen    = retro_atomic_load_relaxed_int(&h->main_gen);
+         h->snapshot_era    = save_file_era(h->file);
+         h->snapshot_frames = runloop_state_get_ptr()->core_frames;
+         h->snapshot_fps    = video_state_get_ptr()->av_info.timing.fps;
+         retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         retro_eventcount_notify(&h->ec);
+      }
    autosave_retired_reap(false);
    save_files_rec_end();
 }
@@ -8119,23 +8141,24 @@ static void autosave_items_check(void)
  * not told. With @retire they go, when nothing more can need them. */
 static void autosave_retired_aside(const autosave_t *h, bool retire)
 {
-   unsigned i;
-   struct save_item_files *con = &save_item_files[h->console];
+   unsigned i, k;
    if (     !h->file || h->job_held
          || retro_atomic_load_acquire_int(&h->failed))
       return;
    retire = retire && h->final_kept && !h->later && !save_files_unsynced
          && !save_item_waiting(h->path);
-   for (i = 0; i < con->num; i++)
-   {
-      struct save_item_file *r = &con->files[i];
-      if (r->file != h->file || r->hand_refused)
-         continue;
-      if (r->aside_handed)
-         r->aside_owed = false;
-      if (retire)
-         save_item_aside_retire(r);
-   }
+   /* Its file may be another console's item's by now */
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+      {
+         struct save_item_file *r = &save_item_files[k].files[i];
+         if (r->file != h->file || r->hand_refused)
+            continue;
+         if (r->aside_handed)
+            r->aside_owed = false;
+         if (retire)
+            save_item_aside_retire(r);
+      }
 }
 
 /* Frees the retired writers and copy jobs that have ended; with
@@ -8465,15 +8488,17 @@ static void autosave_item_stop(autosave_t *h, struct save_item_file *r)
  * ones are freed first. */
 static bool autosave_items_writing(void)
 {
-   unsigned i;
-   const struct save_item_files *con = &save_item_files[0];
+   unsigned i, k;
    autosave_retired_reap(false);
    if (autosave_state.num_retired)
       return true;
-   for (i = 0; i < con->num; i++)
-      if (     con->files[i].autosave
-            && autosave_writing(con->files[i].autosave))
-         return true;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+      {
+         autosave_t *h = save_item_files[k].files[i].autosave;
+         if (h && autosave_writing(h))
+            return true;
+      }
    return false;
 }
 
@@ -8481,15 +8506,15 @@ static bool autosave_items_writing(void)
  * each file held is kept, as autosave_free() keeps a slot's. */
 static void autosave_items_free(bool carry)
 {
-   unsigned i;
-   struct save_item_files *con = &save_item_files[0];
+   unsigned i, k;
    unsigned num = autosave_state.num_retired;
-   for (i = 0; i < con->num; i++)
-   {
-      struct save_item_file *r = &con->files[i];
-      autosave_t *h            = r->autosave;
-      if (h)
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
       {
+         struct save_item_file *r = &save_item_files[k].files[i];
+         autosave_t *h            = r->autosave;
+         if (!h)
+            continue;
          autosave_item_stop(h, r);
          /* Joined: as save_item_aside_tell() for a live worker */
          if (     r->aside_handed && !autosave_flush_waiting(h)
@@ -8506,9 +8531,8 @@ static void autosave_items_free(bool carry)
                   (const uint8_t*)h->buffer, r->carry_size) : 0;
          }
          autosave_item_free(h);
+         r->autosave = NULL;
       }
-      con->files[i].autosave = NULL;
-   }
    /* Each off the list first: its free may look the list up */
    while (autosave_state.num_retired)
    {
@@ -8522,13 +8546,9 @@ static void autosave_items_free(bool carry)
       autosave_retired_aside(h, false);
       autosave_item_free(h);
    }
-   /* Another console's live writers keep their room */
-   if (!autosave_items_live())
-   {
-      free(autosave_state.retired);
-      autosave_state.retired     = NULL;
-      autosave_state.retired_cap = 0;
-   }
+   free(autosave_state.retired);
+   autosave_state.retired     = NULL;
+   autosave_state.retired_cap = 0;
    if (num)
       save_item_pending_publish();
 }
@@ -9138,7 +9158,7 @@ static void save_item_slots_end(void)
    {
       autosave_t *h = autosave_state.list[i];
       if (     !h
-            || !(   save_items_legacy_retired(0, h->type)
+            || !(   save_memory_retired(h->type)
                  || save_items_path_is_live(h->path)
                  || save_item_slot_linked(i)))
          continue;
@@ -9171,11 +9191,11 @@ static void save_item_files_copy_refused(const save_items_set_t *set,
                ~(1 << SAVE_BACKUP_UNREADABLE));
 }
 
-void event_save_items_registered(void)
+void event_save_items_registered_console(unsigned console)
 {
    unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   save_items_state_t *st       = save_items_state_get_ptr();
+   struct save_item_files *con  = &save_item_files[console];
+   save_items_state_t *st       = save_items_state_get(console);
    const save_items_set_t *set  = st->current;
    const save_items_set_t *old  = st->previous;
    struct save_item_file *files = NULL;
@@ -9271,8 +9291,9 @@ void event_save_items_registered(void)
       else
          save_file_type_seed(&set->items[i]);
 
-   /* An item's file new since the load: its record, as at the load */
-   for (i = 0; con->loaded && i < con->num; i++)
+   /* An item's file new since the load: its record, as at the load,
+    * which names console 0's game */
+   for (i = 0; !console && con->loaded && i < con->num; i++)
       if (save_items_frontend_owned(&set->items[i]))
          save_file_record_init(save_file_at(set->items[i].path));
 
@@ -9286,12 +9307,17 @@ void event_save_items_registered(void)
          con->fill_pending = true;
 }
 
+void event_save_items_registered(void)
+{
+   event_save_items_registered_console(0);
+}
+
 /* An item replaces slot @i's memory or has its file by another name, or
  * one that left still writes the file or has an image waiting for it */
 static bool save_item_slot_taken(unsigned i)
 {
    const char *path = task_save_files->elems[i].data;
-   return   save_items_legacy_retired(0, task_save_files->elems[i].attr.i)
+   return   save_memory_retired(task_save_files->elems[i].attr.i)
          || save_item_slot_linked(i)
          || save_file_open(path)
          || save_item_waiting(path);
@@ -9305,22 +9331,26 @@ static bool save_item_slot_held(unsigned i)
    unsigned held;
    retro_ctx_memory_info_t mem;
    unsigned type    = task_save_files->elems[i].attr.i;
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(type);
    const char *path = task_save_files->elems[i].data;
    if (save_item_slot_taken(i))
       return true;
-   if (     !save_item_files[0].loaded || save_item_files[0].fill_pending
-         || !save_items_state_get_ptr()->current)
+   if (     console >= SAVE_ITEMS_MAX_CONSOLES
+         || !save_item_files[console].loaded
+         || save_item_files[console].fill_pending
+         || !save_items_state_get(console)->current)
       return false;
    mem.id   = type;
    mem.data = NULL;
    mem.size = 0;
    if (     !core_get_memory(&mem) || !mem.data || !mem.size
-         || (held = save_items_check_memory(0, type, path)) == SAVE_ITEMS_NONE)
+         || (held = save_items_check_memory(console,
+               RUNLOOP_MEMORY_TYPE(type), path)) == SAVE_ITEMS_NONE)
       return false;
    {
       char who[256];
-      save_items_who(who, sizeof(who), save_items_state_get_ptr()->current,
-            held);
+      save_items_who(who, sizeof(who),
+            save_items_state_get(console)->current, held);
       RARCH_WARN("[SRAM] %s keeps \"%s\": memory %u, reported only now, "
             "is not written there.\n", who, path,
             RUNLOOP_MEMORY_TYPE(type));
@@ -9332,12 +9362,16 @@ static bool save_item_slot_held(unsigned i)
 static bool save_item_slot_memory(unsigned i, retro_ctx_memory_info_t *mem)
 {
    unsigned j;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   mem->id   = task_save_files->elems[i].attr.i;
+   unsigned id                 = task_save_files->elems[i].attr.i;
+   unsigned console            = RUNLOOP_MEMORY_CONSOLE(id);
+   const save_items_set_t *set = console < SAVE_ITEMS_MAX_CONSOLES
+      ? save_items_state_get(console)->current : NULL;
+   mem->id   = id;
    mem->data = NULL;
    mem->size = 0;
    for (j = 0; set && j < set->num_items; j++)
-      if (set->items[j].item.legacy_memory == mem->id)
+      if (RUNLOOP_CONSOLE_MEMORY(console,
+               set->items[j].item.legacy_memory) == id)
          return false;
    return core_get_memory(mem) && mem->data && mem->size;
 }
@@ -9457,7 +9491,7 @@ static void save_file_recover_given_back(unsigned i, int bits)
    const char *path = task_save_files->elems[i].data;
    autosave_t *w    = save_file_writer(path);
 
-   if (!w || save_items_legacy_retired(0, task_save_files->elems[i].attr.i))
+   if (!w || save_memory_retired(task_save_files->elems[i].attr.i))
       return;
    mem.id   = task_save_files->elems[i].attr.i;
    mem.data = NULL;
@@ -9556,30 +9590,16 @@ void event_flush_kept_save_files(bool is_sram_used, unsigned compression)
    save_files_flush(is_sram_used, compression, 0, true);
 }
 
-bool event_save_files_landed(void)
+static bool content_items_landed(unsigned console)
 {
    unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   /* The last image of an item that left waits for its file */
-   for (i = 0; i < save_item_num_orphans; i++)
-      if (     save_item_orphans[i].data
+   struct save_item_files *con = &save_item_files[console];
+   const save_items_set_t *set = save_items_state_get(console)->current;
 #ifdef HAVE_THREADS
-            /* Lent to its file's worker, which says so itself */
-            && !save_item_orphans[i].job
-#endif
-            )
-         return false;
-#ifdef HAVE_THREADS
-   for (i = 0; i < autosave_state.num; i++)
-      if (autosave_missed(autosave_state.list[i]))
-         return false;
    for (i = 0; i < con->num; i++)
       if (autosave_missed(con->files[i].autosave))
          return false;
 #endif
-   if (save_files_missed)
-      return false;
    /* Mid-save the flush kept what the file holds, not the image now */
    for (i = 0; set && i < con->num; i++)
    {
@@ -9607,6 +9627,31 @@ bool event_save_files_landed(void)
       if (!holds)
          return false;
    }
+   return true;
+}
+
+bool event_save_files_landed(void)
+{
+   unsigned i;
+   if (save_files_missed)
+      return false;
+   /* The last image of an item that left waits for its file */
+   for (i = 0; i < save_item_num_orphans; i++)
+      if (     save_item_orphans[i].data
+#ifdef HAVE_THREADS
+            /* Lent to its file's worker, which says so itself */
+            && !save_item_orphans[i].job
+#endif
+            )
+         return false;
+#ifdef HAVE_THREADS
+   for (i = 0; i < autosave_state.num; i++)
+      if (autosave_missed(autosave_state.list[i]))
+         return false;
+#endif
+   for (i = 0; i < SAVE_ITEMS_MAX_CONSOLES; i++)
+      if (!content_items_landed(i))
+         return false;
    return true;
 }
 
@@ -9970,7 +10015,7 @@ void event_recover_save_files(bool sync)
       struct save_file *f = save_file_get(i);
       /* Before the first frame nothing has run */
       if (     f && (f->rec_flags & SAVE_FILE_REC_RAN)
-            && !save_items_legacy_retired(0, task_save_files->elems[i].attr.i)
+            && !save_memory_retired(task_save_files->elems[i].attr.i)
             && content_get_memory(&mem_info, &ram, i))
          save_file_recover_slot(f, task_save_files->elems[i].data,
                mem_info.data, mem_info.size, sync);
@@ -10536,11 +10581,11 @@ static void save_file_record_init(struct save_file *f)
 /* An item reads @f, its own file */
 static bool save_file_of_item(const struct save_file *f)
 {
-   unsigned i;
-   const struct save_item_files *con = &save_item_files[0];
-   for (i = 0; f && i < con->num; i++)
-      if (con->files[i].file == f)
-         return true;
+   unsigned i, k;
+   for (k = 0; f && k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+         if (save_item_files[k].files[i].file == f)
+            return true;
    return false;
 }
 
@@ -10689,7 +10734,7 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
       if (path_is_valid(path))
          save_file_owe(f, SAVE_BACKUP_NOT_LOADED);
    }
-   else if (save_items_legacy_retired(0, task_save_files->elems[i].attr.i))
+   else if (save_memory_retired(task_save_files->elems[i].attr.i))
       return false;
    else if (   !save_file_of_item(f)
             || content_get_memory(&mem_info, &ram, i))
@@ -10853,8 +10898,7 @@ void content_savefile_set_replacing(const char *path)
 void content_savefile_cut(const char *path)
 {
 #ifdef HAVE_THREADS
-   unsigned i;
-   struct save_item_files *con = &save_item_files[0];
+   unsigned i, k;
 #endif
    struct save_file *f = save_file_at(path);
    if (!f)
@@ -10865,9 +10909,10 @@ void content_savefile_cut(const char *path)
    for (i = 0; i < autosave_state.num; i++)
       if (autosave_state.list[i] && autosave_state.list[i]->file == f)
          autosave_main_write_handle(autosave_state.list[i]);
-   for (i = 0; i < con->num; i++)
-      if (con->files[i].file == f)
-         autosave_main_write_handle(con->files[i].autosave);
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      for (i = 0; i < save_item_files[k].num; i++)
+         if (save_item_files[k].files[i].file == f)
+            autosave_main_write_handle(save_item_files[k].files[i].autosave);
 #endif
 }
 
