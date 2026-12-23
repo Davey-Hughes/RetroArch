@@ -3641,6 +3641,7 @@ static void autosave_start_added(void)
 static bool autosave_start(unsigned compression,
       unsigned autosave_interval)
 {
+   unsigned k;
    autosave_t **list          = NULL;
    unsigned char *waits       = NULL;
 
@@ -3668,7 +3669,8 @@ static bool autosave_start(unsigned compression,
    autosave_state.compression = compression;
 
    autosave_start_slots(0);
-   autosave_items_start(0, true);
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      autosave_items_start(k, true);
    autosave_carry_drop();
    return true;
 }
@@ -6277,7 +6279,9 @@ static void content_check_items_reported(unsigned console, bool at_load)
 }
 
 static void save_items_seed_late(unsigned console);
+static void save_item_slots_link(const save_items_set_t *set);
 static void save_file_record_init(struct save_file *f);
+static void save_file_sweep(const char *path);
 
 /* Fills each frontend-owned item not filled yet from its file, or
  * takes it up as it is with loading off, then tells the core. */
@@ -6400,10 +6404,23 @@ static bool content_fill_items_all(unsigned console,
 static bool content_load_items(unsigned console,
       bool is_sram_load_disabled)
 {
+   unsigned i;
    bool ret;
    struct save_item_files *con = &save_item_files[console];
+   const save_items_set_t *set = save_items_state_get(console)->current;
    if (con->loaded)
       return false;
+   /* The list may be made after the registration */
+   save_item_slots_link(set);
+   /* The .srm or .rtc may be a core item's file, its temps the core's */
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
+      if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
+               == console
+            && !save_items_core_written_live(task_save_files->elems[i].data))
+         save_file_sweep(task_save_files->elems[i].data);
+   for (i = 0; set && i < set->num_items; i++)
+      if (save_items_frontend_owned(&set->items[i]))
+         save_file_sweep(set->items[i].path);
    con->loaded  = true;
    con->loading = true;
    content_check_items_reported(console, true);
@@ -6414,8 +6431,8 @@ static bool content_load_items(unsigned console,
 
 bool event_save_items_fill(bool is_sram_load_disabled)
 {
+   unsigned k;
    bool ret = false;
-   struct save_item_files *con = &save_item_files[0];
 #ifdef HAVE_THREADS
    /* With autosave off, no check frees the copy jobs. */
    if (!autosave_state.interval)
@@ -6423,49 +6440,65 @@ bool event_save_items_fill(bool is_sram_load_disabled)
 #endif
    if (runloop_state_get_ptr()->save_load_hold)
       return false;
-   if (con->fill_pending)
-      ret = content_fill_items_all(0, is_sram_load_disabled);
-   if (con->grow_filled)
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      con->grow_filled = false;
-      ret              = true;
-   }
+      struct save_item_files *con = &save_item_files[k];
+      if (     con->fill_pending
+            && content_fill_items_all(k, is_sram_load_disabled))
+         ret = true;
+      if (con->grow_filled)
+      {
+         con->grow_filled = false;
+         ret              = true;
+      }
 #ifdef HAVE_THREADS
-   /* Also an item empty when filled, or changed since its start failed */
-   autosave_items_start(0, false);
+      /* Also an item empty when filled, or changed since its start
+       * failed */
+      autosave_items_start(k, false);
 #endif
+   }
    return ret;
 }
 
 bool event_save_items_fill_pending(void)
 {
-   return save_item_files[0].fill_pending;
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      if (save_item_files[k].fill_pending)
+         return true;
+   return false;
 }
 
 bool event_save_items_loaded(void)
 {
-   unsigned i;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   for (i = 0; save_item_files[0].loaded && set && i < set->num_items; i++)
-      if (save_items_frontend_owned(&set->items[i]))
-         return true;
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      const save_items_set_t *set = save_items_state_get(k)->current;
+      for (i = 0; save_item_files[k].loaded && set && i < set->num_items; i++)
+         if (save_items_frontend_owned(&set->items[i]))
+            return true;
+   }
    return false;
 }
 
 void event_save_items_ran(void)
 {
-   unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   save_items_ran(0);
-   /* Told and set aside again after a frame */
-   for (i = 0; set && i < con->num; i++)
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      save_item_aside_tell(set, i);
-      con->files[i].kept_told   = false;
-      con->files[i].aside_told  = false;
-      con->files[i].lost_told   = false;
-      con->files[i].aside_taken = false;
+      struct save_item_files *con = &save_item_files[k];
+      const save_items_set_t *set = save_items_state_get(k)->current;
+      save_items_ran(k);
+      /* Told and set aside again after a frame */
+      for (i = 0; set && i < con->num; i++)
+      {
+         save_item_aside_tell(set, i);
+         con->files[i].kept_told   = false;
+         con->files[i].aside_told  = false;
+         con->files[i].lost_told   = false;
+         con->files[i].aside_taken = false;
+      }
    }
 }
 
@@ -7842,15 +7875,14 @@ static bool content_save_orphans(unsigned compression, bool sync,
    return ret;
 }
 
-/* Writes the orphans, then every frontend-owned item that has been
- * filled: one still waiting for its fill would overwrite its file. */
+/* Writes the orphans, then every console's frontend-owned items that
+ * have been filled: one still waiting for its fill would overwrite its
+ * file. */
 static bool content_save_items_any(unsigned compression, bool sync,
       bool rewrite, bool copy, bool flush, bool kept, int owed, bool *any)
 {
-   unsigned i;
+   unsigned i, k;
    bool ret;
-   const struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
 
    save_files_rec_begin();
    if (any)
@@ -7865,16 +7897,21 @@ static bool content_save_items_any(unsigned compression, bool sync,
       }
    ret = content_save_orphans(compression, sync, rewrite, copy, flush,
          kept, false);
-   for (i = 0; set && i < con->num; i++)
-      if (     con->files[i].taken_up
-            && save_items_frontend_owned(&set->items[i]))
-      {
-         if (any)
-            *any = true;
-         if (!content_save_item_file(set, i, compression, sync, rewrite,
-               copy, flush, kept, owed))
-            ret = false;
-      }
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      const struct save_item_files *con = &save_item_files[k];
+      const save_items_set_t *set       = save_items_state_get(k)->current;
+      for (i = 0; set && i < con->num; i++)
+         if (     con->files[i].taken_up
+               && save_items_frontend_owned(&set->items[i]))
+         {
+            if (any)
+               *any = true;
+            if (!content_save_item_file(set, i, compression, sync, rewrite,
+                  copy, flush, kept, owed))
+               ret = false;
+         }
+   }
    save_files_rec_end();
    return ret;
 }
@@ -8518,37 +8555,42 @@ static bool autosave_items_writing(void)
    return false;
 }
 
-/* At autosave_deinit(): every item writer, joined. With @carry, what
- * each file held is kept, as autosave_free() keeps a slot's. */
-static void autosave_items_free(bool carry)
+/* The writers of @console's items, joined. With @carry, what each file
+ * held is kept, as autosave_free() keeps a slot's. */
+static void autosave_console_stop(unsigned console, bool carry)
 {
-   unsigned i, k;
-   unsigned num = autosave_state.num_retired;
-   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
-      for (i = 0; i < save_item_files[k].num; i++)
+   unsigned i;
+   for (i = 0; i < save_item_files[console].num; i++)
+   {
+      struct save_item_file *r = &save_item_files[console].files[i];
+      autosave_t *h            = r->autosave;
+      if (!h)
+         continue;
+      autosave_item_stop(h, r);
+      /* Joined: as save_item_aside_tell() for a live worker */
+      if (     r->aside_handed && !autosave_flush_waiting(h)
+            && !retro_atomic_load_acquire_int(&h->failed))
+         r->aside_owed = false;
+      if (carry)
       {
-         struct save_item_file *r = &save_item_files[k].files[i];
-         autosave_t *h            = r->autosave;
-         if (!h)
-            continue;
-         autosave_item_stop(h, r);
-         /* Joined: as save_item_aside_tell() for a live worker */
-         if (     r->aside_handed && !autosave_flush_waiting(h)
-               && !retro_atomic_load_acquire_int(&h->failed))
-            r->aside_owed = false;
-         if (carry)
-         {
-            r->carried    = true;
-            r->carry_size =    !h->unwritten
-                            &&    h->put_gen
-                               == retro_atomic_load_acquire_int(&h->main_gen)
-                          ? h->bufsize : 0;
-            r->carry_crc  = r->carry_size ? encoding_crc32(0,
-                  (const uint8_t*)h->buffer, r->carry_size) : 0;
-         }
-         autosave_item_free(h);
-         r->autosave = NULL;
+         r->carried    = true;
+         r->carry_size =    !h->unwritten
+                         &&    h->put_gen
+                            == retro_atomic_load_acquire_int(&h->main_gen)
+                       ? h->bufsize : 0;
+         r->carry_crc  = r->carry_size ? encoding_crc32(0,
+               (const uint8_t*)h->buffer, r->carry_size) : 0;
       }
+      autosave_item_free(h);
+      r->autosave = NULL;
+   }
+}
+
+/* The retired writers and copy jobs, joined: each is on its way to its
+ * end. The list keeps its room for the writers still live. */
+static void autosave_retired_join(void)
+{
+   unsigned num = autosave_state.num_retired;
    /* Each off the list first: its free may look the list up */
    while (autosave_state.num_retired)
    {
@@ -8562,11 +8604,20 @@ static void autosave_items_free(bool carry)
       autosave_retired_aside(h, false);
       autosave_item_free(h);
    }
+   if (num)
+      save_item_pending_publish();
+}
+
+/* At autosave_deinit(): every item writer, joined */
+static void autosave_items_free(bool carry)
+{
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      autosave_console_stop(k, carry);
+   autosave_retired_join();
    free(autosave_state.retired);
    autosave_state.retired     = NULL;
    autosave_state.retired_cap = 0;
-   if (num)
-      save_item_pending_publish();
 }
 #endif
 
@@ -9118,9 +9169,10 @@ static void save_item_files_land(const save_items_set_t *set, char **to)
 static void save_item_slots_link(const save_items_set_t *set)
 {
    unsigned i, k;
-   struct save_item_files *con = &save_item_files[set ? set->console : 0];
-   if (!task_save_files || !task_save_files->size)
+   struct save_item_files *con;
+   if (!set || !task_save_files || !task_save_files->size)
       return;
+   con = &save_item_files[set->console];
    for (i = 0; i < con->num; i++)
    {
       struct save_item_file *r = &con->files[i];
@@ -9454,9 +9506,7 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    cheat_manager_save_game_specific_cheats(path_cheat_database,
          path_cheat_user);
 #endif
-   if (     !task_save_files
-         || !is_sram_used
-         || runloop_state_get_ptr()->save_load_hold)
+   if (!is_sram_used || runloop_state_get_ptr()->save_load_hold)
       return false;
    if (sync)
       save_files_unsynced = false;
@@ -9464,7 +9514,7 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    if (!content_save_items_any(compression, sync, rewrite, copy, false, false,
             0, &any))
       ret = false;
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       if (save_item_slot_held(i))
       {
@@ -9489,7 +9539,7 @@ bool event_save_files(bool is_sram_used, unsigned compression, bool sync,
    save_files_rec_end();
    if (sync)
    {
-      for (i = 0; i < task_save_files->size; i++)
+      for (i = 0; task_save_files && i < task_save_files->size; i++)
          save_file_keep_recovery(i);
       save_file_records_close();
    }
@@ -9535,13 +9585,13 @@ static void save_files_flush(bool is_sram_used, unsigned compression,
       autosave_state.kept_flushes++;
 #endif
    }
-   if (!task_save_files || !is_sram_used)
+   if (!is_sram_used)
       return;
    save_files_rec_begin();
    /* Every item, departed ones first: never over a newer write */
    missed = !content_save_items(compression, kept, false, true, !kept, kept,
          owed);
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       int bits;
 #ifdef HAVE_THREADS
@@ -9673,7 +9723,7 @@ bool event_save_files_landed(void)
 
 void event_save_files_compression(unsigned compression)
 {
-   const save_items_state_t *items = save_items_state_get_ptr();
+   unsigned k;
 #ifdef HAVE_THREADS
    /* The mode autosave runs in, or is to restart in */
    if (compression != (autosave_state.restart
@@ -9682,18 +9732,21 @@ void event_save_files_compression(unsigned compression)
       autosave_restart(compression, autosave_state.restart
             ? autosave_state.restart_interval : autosave_state.interval);
 #endif
-   /* A held event is older: this one replaces it */
-   if (     !items->asked || items->event_pending
-         || compression != items->compression)
-      save_items_frontend_event(0,
-            RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED, compression);
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      const save_items_state_t *items = save_items_state_get(k);
+      /* A held event is older: this one replaces it */
+      if (     !items->asked || items->event_pending
+            || compression != items->compression)
+         save_items_frontend_event(k,
+               RETRO_SAVE_FRONTEND_EVENT_COMPRESSION_CHANGED, compression);
+   }
 }
 
 void event_flush_save_items(bool is_sram_used, unsigned compression,
       int owed)
 {
-   if (     task_save_files && is_sram_used
-         && !runloop_state_get_ptr()->save_load_hold)
+   if (is_sram_used && !runloop_state_get_ptr()->save_load_hold)
       content_save_items(compression, false, false, true, true, false,
             owed);
 }
@@ -9724,39 +9777,42 @@ static void save_item_backs_free(unsigned console)
 
 void event_save_items_back_begin(bool game)
 {
-   unsigned i;
-   struct save_item_backs *backs     = &save_item_backs[0];
-   const struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   save_item_backs_free(0);
-   if (     !set || !con->num
-         || !(backs->items = (struct save_item_back*)calloc(con->num,
-               sizeof(*backs->items))))
-      return;
-   backs->num           = con->num;
-   backs->registrations = con->registrations;
-   backs->armed         = true;
-   for (i = 0; i < con->num; i++)
-      backs->items[i].want =
-            con->files[i].taken_up
-         && !con->files[i].grow_from
-         && save_items_frontend_owned(&set->items[i])
-         && save_item_puts_back(&set->items[i], game);
+   unsigned i, k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      struct save_item_backs *backs     = &save_item_backs[k];
+      const struct save_item_files *con = &save_item_files[k];
+      const save_items_set_t *set       = save_items_state_get(k)->current;
+      save_item_backs_free(k);
+      if (     !set || !con->num
+            || !(backs->items = (struct save_item_back*)calloc(con->num,
+                  sizeof(*backs->items))))
+         continue;
+      backs->num           = con->num;
+      backs->registrations = con->registrations;
+      backs->armed         = true;
+      for (i = 0; i < con->num; i++)
+         backs->items[i].want =
+               con->files[i].taken_up
+            && !con->files[i].grow_from
+            && save_items_frontend_owned(&set->items[i])
+            && save_item_puts_back(&set->items[i], game);
+   }
 }
 
-void event_save_items_back_take(void)
+static void save_item_backs_take(unsigned console)
 {
    unsigned i;
-   struct save_item_backs *backs = &save_item_backs[0];
+   struct save_item_backs *backs = &save_item_backs[console];
    const save_items_set_t *set;
    backs->armed = false;
    for (i = 0; i < backs->num; i++)
    {
       struct save_item_back *b = &backs->items[i];
-      if (     !(set = save_items_state_get_ptr()->current)
-            || backs->registrations != save_item_files[0].registrations)
+      if (     !(set = save_items_state_get(console)->current)
+            || backs->registrations != save_item_files[console].registrations)
       {
-         save_item_backs_free(0);
+         save_item_backs_free(console);
          return;
       }
       if (!b->want || b->data)
@@ -9769,36 +9825,48 @@ void event_save_items_back_take(void)
    }
 }
 
-void event_save_items_back_put(bool loaded)
+void event_save_items_back_take(void)
+{
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      save_item_backs_take(k);
+}
+
+static void save_item_backs_put(unsigned console)
 {
    unsigned i;
-   struct save_item_backs *backs = &save_item_backs[0];
+   struct save_item_backs *backs = &save_item_backs[console];
    const save_items_set_t *set;
-   if (!loaded)
-   {
-      save_item_backs_free(0);
-      return;
-   }
    for (i = 0; i < backs->num; i++)
    {
       struct save_item_back *b = &backs->items[i];
-      if (     !(set = save_items_state_get_ptr()->current)
-            || backs->registrations != save_item_files[0].registrations)
+      if (     !(set = save_items_state_get(console)->current)
+            || backs->registrations != save_item_files[console].registrations)
          break;
       if (b->data && !save_items_copy_in(set, i, b->data, b->len))
          b->data = NULL;
    }
    for (i = 0; i < backs->num; i++)
       if (     backs->items[i].data
-            && backs->registrations == save_item_files[0].registrations
-            && (set = save_items_state_get_ptr()->current)
+            && backs->registrations == save_item_files[console].registrations
+            && (set = save_items_state_get(console)->current)
             && i < set->num_items && set->iface.loaded)
       {
-         CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), 0);
+         CORE_SESSION_CONSOLE_ENTER(runloop_state_get_ptr(), console);
          set->iface.loaded(i);
-         CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), 0);
+         CORE_SESSION_CONSOLE_LEAVE(runloop_state_get_ptr(), console);
       }
-   save_item_backs_free(0);
+}
+
+void event_save_items_back_put(bool loaded)
+{
+   unsigned k;
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      if (loaded)
+         save_item_backs_put(k);
+      save_item_backs_free(k);
+   }
 }
 
 /* Saves off: the checksum of what ran first, NULL for a core that
@@ -9922,12 +9990,8 @@ static void save_items_seed_late(unsigned console)
 
 void event_seed_recovered_save_files(void)
 {
-   unsigned i;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   if (!task_save_files)
-      return;
-   save_item_files[0].rec_seeded = true;
-   for (i = 0; i < task_save_files->size; i++)
+   unsigned i, k;
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       struct ram_type ram;
       retro_ctx_memory_info_t mem_info;
@@ -9939,14 +10003,20 @@ void event_seed_recovered_save_files(void)
       else
          save_file_seed_slot(f, NULL, 0);
    }
-   for (i = 0; set && i < save_item_files[0].num; i++)
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      size_t len;
-      uint32_t crc;
-      struct save_file *f = save_item_rec_file(set, i);
-      if (!f)
-         continue;
-      save_file_seed_rec(f, save_item_crc(set, i, &len, &crc) ? &crc : NULL);
+      const save_items_set_t *set = save_items_state_get(k)->current;
+      save_item_files[k].rec_seeded = true;
+      for (i = 0; set && i < save_item_files[k].num; i++)
+      {
+         size_t len;
+         uint32_t crc;
+         struct save_file *f = save_item_rec_file(set, i);
+         if (!f)
+            continue;
+         save_file_seed_rec(f,
+               save_item_crc(set, i, &len, &crc) ? &crc : NULL);
+      }
    }
 }
 
@@ -10022,13 +10092,12 @@ static bool save_item_rec_unchanged(const save_items_set_t *set,
 
 void event_recover_save_files(bool sync)
 {
-   unsigned i;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   if (!task_save_files || runloop_state_get_ptr()->save_load_hold)
+   unsigned i, k;
+   if (runloop_state_get_ptr()->save_load_hold)
       return;
    /* First: the newest recovery file of a path is its live image */
    save_item_orphans_recover(sync);
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       struct ram_type ram;
       retro_ctx_memory_info_t mem_info;
@@ -10040,17 +10109,21 @@ void event_recover_save_files(bool sync)
          save_file_recover_slot(f, task_save_files->elems[i].data,
                mem_info.data, mem_info.size, sync);
    }
-   for (i = 0; set && i < save_item_files[0].num; i++)
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      size_t len;
-      void *image;
-      struct save_file *f = save_item_rec_file(set, i);
-      if (     !f || !(f->rec_flags & SAVE_FILE_REC_RAN)
-            || save_item_rec_unchanged(set, i, f, sync)
-            || !(image = save_item_image(set, i, &len)))
-         continue;
-      save_file_recover_away(f, set->items[i].path, image, len, sync);
-      free(image);
+      const save_items_set_t *set = save_items_state_get(k)->current;
+      for (i = 0; set && i < save_item_files[k].num; i++)
+      {
+         size_t len;
+         void *image;
+         struct save_file *f = save_item_rec_file(set, i);
+         if (     !f || !(f->rec_flags & SAVE_FILE_REC_RAN)
+               || save_item_rec_unchanged(set, i, f, sync)
+               || !(image = save_item_image(set, i, &len)))
+            continue;
+         save_file_recover_away(f, set->items[i].path, image, len, sync);
+         free(image);
+      }
    }
 }
 
@@ -10073,13 +10146,14 @@ static void save_item_seed_unload(struct save_file *f,
 /* Just before retro_unload_game(): each frontend-owned item's image
  * for the final write, as the core may free its buffers while
  * unloading. One flagged UNLOAD_WRITES is taken after it instead. */
-void event_save_items_unloading(bool is_sram_used, bool saves_off)
+void event_save_items_unloading_console(unsigned console,
+      bool is_sram_used, bool saves_off)
 {
    unsigned i;
-   struct save_item_files *con = &save_item_files[0];
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
-   save_items_unloading(0);
-   if (     !task_save_files || !(is_sram_used || saves_off)
+   struct save_item_files *con = &save_item_files[console];
+   const save_items_set_t *set = save_items_state_get(console)->current;
+   save_items_unloading(console);
+   if (     !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)
       return;
    for (i = 0; set && i < con->num; i++)
@@ -10119,11 +10193,13 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    }
    /* Memory no item names, at an item's file, which the core and the item
     * may still write: compared with it after that */
-   for (i = 0; set && i < task_save_files->size; i++)
+   for (i = 0; set && task_save_files && i < task_save_files->size; i++)
    {
       retro_ctx_memory_info_t mem;
       struct save_file *f = save_file_get(i);
-      if (     !(   save_item_slot_linked(i)
+      if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
+                  != console
+            || !(   save_item_slot_linked(i)
                  || save_items_path_is_live(task_save_files->elems[i].data))
             || !save_item_slot_changed(i, &mem))
          continue;
@@ -10137,26 +10213,41 @@ void event_save_items_unloading(bool is_sram_used, bool saves_off)
    }
 }
 
-/* After retro_unload_game(): the session's last write, synced, the
- * workers stopped first. Nothing while held; a recovery file for each
- * image while saves are off. */
-void event_save_items_final(bool is_sram_used, unsigned compression,
-      bool saves_off)
+void event_save_items_unloading(bool is_sram_used, bool saves_off)
+{
+   event_save_items_unloading_console(0, is_sram_used, saves_off);
+}
+
+/* After retro_unload_game(): @console's last write, synced, its workers
+ * stopped first. Nothing while held; a recovery file for each image
+ * while saves are off. Console 0 unloads last: what the session shares
+ * stays open for it. */
+void event_save_items_final_console(unsigned console, bool is_sram_used,
+      unsigned compression, bool saves_off)
 {
    unsigned i;
-   struct save_item_files *con = &save_item_files[0];
+   struct save_item_files *con = &save_item_files[console];
    bool rewrite                = save_files_unsynced;
-   const save_items_set_t *set = save_items_state_get_ptr()->current;
+   const save_items_set_t *set = save_items_state_get(console)->current;
 #ifdef HAVE_THREADS
-   autosave_items_free(false);
+   if (console)
+   {
+      /* Also the retired of the consoles below: an image of this one
+       * waiting behind theirs is dropped at its deinit */
+      autosave_console_stop(console, false);
+      autosave_retired_join();
+   }
+   else
+      autosave_items_free(false);
 #endif
-   if (     !task_save_files || !(is_sram_used || saves_off)
+   if (     !(is_sram_used || saves_off)
          || runloop_state_get_ptr()->save_load_hold)
       return;
    save_files_rec_begin();
    if (is_sram_used)
    {
-      save_files_unsynced = false;
+      if (!console)
+         save_files_unsynced = false;
       content_save_orphans(compression, true, rewrite, true, false, false,
             false);
    }
@@ -10233,7 +10324,7 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
          free(data);
       }
    }
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
    {
       struct save_file *f = save_file_get(i);
       void *data          = f ? f->unload : NULL;
@@ -10250,7 +10341,14 @@ void event_save_items_final(bool is_sram_used, unsigned compression,
       free(data);
    }
    save_files_rec_end();
-   save_file_records_close();
+   if (!console)
+      save_file_records_close();
+}
+
+void event_save_items_final(bool is_sram_used, unsigned compression,
+      bool saves_off)
+{
+   event_save_items_final_console(0, is_sram_used, compression, saves_off);
 }
 
 bool event_save_files_recovered(void)
@@ -10765,7 +10863,7 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
 
 bool event_load_save_files(bool is_sram_load_disabled)
 {
-   unsigned i;
+   unsigned i, k;
    struct save_file *f;
    struct save_file *g;
    bool ret     = false;
@@ -10776,8 +10874,6 @@ bool event_load_save_files(bool is_sram_load_disabled)
    if (!save_item_files[0].loaded)
       autosave_state.load_started = false;
 #endif
-   if (!task_save_files)
-      return false;
 
    /* The recovery folders and core are set now, maybe not at the
     * registration */
@@ -10789,33 +10885,30 @@ bool event_load_save_files(bool is_sram_load_disabled)
    if (!save_item_files[0].loaded)
    {
       const save_items_set_t *set = save_items_state_get_ptr()->current;
-      /* The list may be made after the registration */
-      save_item_slots_link(set);
       /* A record names console 0's game: a session's others get none */
-      for (i = 0; i < task_save_files->size; i++)
+      for (i = 0; task_save_files && i < task_save_files->size; i++)
          if (!RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i))
             save_file_record_init(save_file_get(i));
       for (i = 0; set && i < set->num_items; i++)
          if (save_items_frontend_owned(&set->items[i]))
             save_file_record_init(save_file_at(set->items[i].path));
-      /* The .srm or .rtc may be a core item's file, its temps the core's */
-      for (i = 0; i < task_save_files->size; i++)
-         if (!save_items_core_written_live(task_save_files->elems[i].data))
-            save_file_sweep(task_save_files->elems[i].data);
-      for (i = 0; set && i < set->num_items; i++)
-         if (save_items_frontend_owned(&set->items[i]))
-            save_file_sweep(set->items[i].path);
    }
 
-   ret = content_load_items(0, is_sram_load_disabled);
+   /* Also a later console's whose own load found the saves held. One
+    * not up yet, with neither slots nor items, is left for that load. */
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+      if (     (     !k || savefile_count_console(k)
+                  || save_items_state_get(k)->current)
+            && content_load_items(k, is_sram_load_disabled))
+         ret = true;
 
    /* Report a successful load operation if
     * any type of RAM file is found and
     * processed correctly */
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; task_save_files && i < task_save_files->size; i++)
       ret |= content_load_slot(i, is_sram_load_disabled);
    /* Not at a LOAD_FILES: what it leaves in memory may be played */
-   for (i = 0; content && i < task_save_files->size; i++)
+   for (i = 0; content && task_save_files && i < task_save_files->size; i++)
    {
       retro_ctx_memory_info_t mem;
       mem.id   = task_save_files->elems[i].attr.i;
@@ -11075,19 +11168,17 @@ bool event_load_save_files_console(unsigned console,
       bool is_sram_load_disabled)
 {
    unsigned i;
-   bool ret = false;
+   bool ret;
 
    /* event_load_save_files() loads them once nothing holds the saves */
    if (runloop_state_get_ptr()->save_load_hold & SAVE_LOAD_HOLD_PENDING)
       return false;
 
-   /* Its content's load: nothing has read or written its files yet */
+   ret = console < SAVE_ITEMS_MAX_CONSOLES
+      && content_load_items(console, is_sram_load_disabled);
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i) == console)
-      {
-         save_file_sweep(task_save_files->elems[i].data);
          ret |= content_load_slot(i, is_sram_load_disabled);
-      }
 
    return ret;
 }

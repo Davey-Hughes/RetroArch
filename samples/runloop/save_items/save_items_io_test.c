@@ -11687,6 +11687,516 @@ static void test_console_core_takes_untouched(void)
    relaunch();
 }
 
+/* Console 0's item, then console 1's, each loaded as its content's load
+ * does it */
+static void load_consoles(void)
+{
+   struct retro_save_item items[1];
+   items[0] = buffer_item("a", a_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0] = card_item("b", card2_path);
+   save_items_loading(1);
+   register_console_one(items, 1);
+   event_load_save_files_console(1, false);
+}
+
+/* Console @k unloads, and its core reuses what its item saves from:
+ * saves on, or off with recovery files */
+static void close_console(unsigned k, bool on)
+{
+   event_save_items_unloading_console(k, on, !on);
+   if (k)
+      memset(card, 0xee, sizeof(card));
+   else
+   {
+      memset(wram, 0xee, sizeof(wram));
+      memset(iram, 0xee, sizeof(iram));
+   }
+   event_save_items_final_console(k, on, RETRO_SAVE_COMPRESSION_OFF, !on);
+   event_save_items_deinit_console(k);
+   save_items_clear(k);
+}
+
+static bool consoles_hold(const char *path0, const char *path1)
+{
+   return holds(path0, image(), 12) && holds(path1, card, sizeof(card));
+}
+
+/* Each console's item is read, saved, flushed and autosaved with its
+ * own file. Console 1 unloads first, and what the session shares stays
+ * open for console 0. The next session reads both. */
+static void test_consoles_session(void)
+{
+   unsigned char a[12], b[6];
+
+   start();
+   fill_bytes(a, sizeof(a), 0x10);
+   fill_bytes(b, sizeof(b), 0x50);
+   put(a_sav, a, sizeof(a));
+   put(card2_path, b, sizeof(b));
+   load_consoles();
+   CHECK(     !memcmp(image(), a, sizeof(a)) && !memcmp(card, b, sizeof(b))
+         && loaded_calls == 2, "consoles_session: a console's file not read");
+   save_item_files[1].files[0].kept_told = true;
+   event_save_items_ran();
+   CHECK(!save_item_files[1].files[0].kept_told,
+         "consoles_session: a frame not seen for console 1");
+   wram[0] = 1;
+   card[0] = 1;
+   CHECK(save_files() && consoles_hold(a_sav, card2_path),
+         "consoles_session: a console's item not saved");
+   wram[0] = 2;
+   card[0] = 2;
+   event_flush_save_files(true, false, 0);
+   CHECK(consoles_hold(a_sav, card2_path),
+         "consoles_session: a console's item not flushed");
+   wram[0] = 3;
+   card[0] = 3;
+   event_flush_save_items(true, false, 0);
+   CHECK(consoles_hold(a_sav, card2_path),
+         "consoles_session: a console's item not flushed before a state");
+#ifdef HAVE_THREADS
+   {
+      unsigned k;
+      CHECK(autosave_start(false, 1), "consoles_session: autosave_start");
+      for (k = 0; k < 2; k++)
+      {
+         autosave_t *h = save_item_files[k].files[0].autosave;
+         if (!h)
+         {
+            CHECK(0, "consoles_session: a console's item has no writer");
+            return;
+         }
+         wait_requested(h);
+         h->interval = 0;
+      }
+      wram[0] = 4;
+      card[0] = 4;
+      for (k = 0; k < 2; k++)
+         capture(save_item_files[k].files[0].autosave);
+      CHECK(consoles_hold(a_sav, card2_path),
+            "consoles_session: a console's item not autosaved");
+      /* As core_session_unload() before the consoles */
+      autosave_deinit();
+   }
+#endif
+   wram[0]             = 5;
+   card[0]             = 5;
+   memcpy(b, card, sizeof(b));
+   save_files_unsynced = true;
+   close_console(1, true);
+   CHECK(holds(card2_path, b, sizeof(b)),
+         "consoles_session: console 1's last image lost");
+   CHECK(save_files_unsynced,
+         "consoles_session: console 0's last write owes no rewrite");
+   wram[0]             = 6;
+   memcpy(a, image(), sizeof(a));
+   close_console(0, true);
+   CHECK(holds(a_sav, a, sizeof(a)) && !save_files_unsynced,
+         "consoles_session: console 0's last image lost");
+   relaunch();
+   load_consoles();
+   CHECK(!memcmp(image(), a, sizeof(a)) && !memcmp(card, b, sizeof(b)),
+         "consoles_session: a second session read other images");
+   relaunch();
+}
+
+/* Console 0's record is closed by its own final write only, and console
+ * 1's file has none. */
+static void test_consoles_record(void)
+{
+   static char record_path[PATH_MAX_LENGTH];
+   struct save_records_session session;
+
+   start();
+   memset(&session, 0, sizeof(session));
+   session.core_name    = "IOCore";
+   session.core_version = "1";
+   session.content_path = "/content/game.bin";
+   session.content_size = -1;
+   CHECK(save_backups_record_path(record_path, sizeof(record_path), a_sav),
+         "consoles_record: no record path");
+   filestream_delete(record_path);
+   event_save_records_session(&session);
+   load_consoles();
+   CHECK(     save_item_files[0].files[0].file->record_path
+         && !save_item_files[1].files[0].file->record_path,
+         "consoles_record: not console 0's alone");
+   wram[0] = 1;
+   event_flush_save_files(true, false, 0);
+   close_console(1, true);
+   CHECK(!exists(record_path), "consoles_record: closed for console 0");
+   close_console(0, true);
+   CHECK(exists(record_path), "consoles_record: not written at the close");
+   filestream_delete(record_path);
+   session.off = true;
+   event_save_records_session(&session);
+   relaunch();
+}
+
+/* Console 0's core was refused: console 1's item is saved all the
+ * same. */
+static void test_consoles_refused(void)
+{
+   unsigned char b[6];
+   struct retro_save_interface iface;
+   struct save_items_paths paths;
+   struct retro_save_item items[1];
+
+   start();
+   memset(&iface, 0, sizeof(iface));
+   memset(&paths, 0, sizeof(paths));
+   fill_bytes(b, sizeof(b), 0x50);
+   put(card2_path, b, sizeof(b));
+   CHECK(!save_items_register(0, &iface, &paths)
+         && !save_items_state_get(0)->current, "consoles_refused: taken");
+   event_save_items_registered();
+   save_items_drop_previous(0);
+   event_load_save_files(false);
+   items[0] = card_item("b", card2_path);
+   save_items_loading(1);
+   register_console_one(items, 1);
+   CHECK(     event_load_save_files_console(1, false)
+         && !memcmp(card, b, sizeof(b)) && event_save_items_loaded(),
+         "consoles_refused: console 1's file not read");
+   card[0] = 1;
+   CHECK(save_files() && holds(card2_path, card, sizeof(card)),
+         "consoles_refused: console 1's item not saved");
+   card[0] = 2;
+   event_flush_save_files(true, false, 0);
+   CHECK(holds(card2_path, card, sizeof(card)),
+         "consoles_refused: console 1's item not flushed");
+   card[0] = 3;
+   memcpy(b, card, sizeof(b));
+   close_console(1, true);
+   close_console(0, true);
+   CHECK(holds(card2_path, b, sizeof(b)),
+         "consoles_refused: console 1's last image lost");
+   relaunch();
+}
+
+/* No .srm or .rtc is listed at all: the items need none. Pass 1: saves
+ * off. */
+static void test_consoles_no_slots(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char a[12], b[6];
+      start();
+      path_deinit_savefile();
+      CHECK(!task_save_files, "consoles_no_slots: a list");
+      fill_bytes(a, sizeof(a), 0x10);
+      fill_bytes(b, sizeof(b), 0x50);
+      put(a_sav, a, sizeof(a));
+      put(card2_path, b, sizeof(b));
+      load_consoles();
+      CHECK(!memcmp(image(), a, sizeof(a)) && !memcmp(card, b, sizeof(b)),
+            "consoles_no_slots: a console's file not read");
+      if (pass)
+         event_seed_recovered_save_files();
+      wram[0] = 1;
+      card[0] = 1;
+      if (pass)
+      {
+         event_recover_save_files(true);
+         CHECK(     holding("cfg/recovery", image(), 12) == 1
+               && holding("cfg/recovery", card, sizeof(card)) == 1,
+               "consoles_no_slots: a console's item not recovered");
+      }
+      else
+      {
+         CHECK(save_files() && consoles_hold(a_sav, card2_path),
+               "consoles_no_slots: a console's item not saved");
+         wram[0] = 2;
+         card[0] = 2;
+         event_flush_save_files(true, false, 0);
+         CHECK(consoles_hold(a_sav, card2_path),
+               "consoles_no_slots: a console's item not flushed");
+         wram[0] = 3;
+         card[0] = 3;
+         event_flush_save_items(true, false, 0);
+         CHECK(consoles_hold(a_sav, card2_path),
+               "consoles_no_slots: not flushed before a state");
+      }
+      wram[0] = 4;
+      card[0] = 4;
+      memcpy(a, image(), sizeof(a));
+      memcpy(b, card, sizeof(b));
+      close_console(1, !pass);
+      close_console(0, !pass);
+      if (pass)
+         CHECK(     holding("cfg/recovery", a, sizeof(a)) == 1
+               && holding("cfg/recovery", b, sizeof(b)) == 1,
+               "consoles_no_slots: a last image not recovered");
+      else
+         CHECK(holds(a_sav, a, sizeof(a)) && holds(card2_path, b, sizeof(b)),
+               "consoles_no_slots: a last image lost");
+   }
+   relaunch();
+}
+
+/* Saves off: both consoles' images go to recovery files, a last one
+ * once at the unload, and neither file is written. */
+static void test_consoles_saves_off(void)
+{
+   unsigned char a[12], b[6];
+
+   start();
+   load_consoles();
+   event_seed_recovered_save_files();
+   event_recover_save_files(true);
+   CHECK(!recovered(), "consoles_saves_off: untouched images recovered");
+   wram[0] = 1;
+   card[0] = 1;
+   event_recover_save_files(true);
+   CHECK(     recovered() == 2 && holding("cfg/recovery", image(), 12) == 1
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "consoles_saves_off: a console's image not recovered");
+   wram[0] = 2;
+   card[0] = 2;
+   memcpy(a, image(), sizeof(a));
+   memcpy(b, card, sizeof(b));
+   close_console(1, false);
+   CHECK(holding("cfg/recovery", b, sizeof(b)) == 1,
+         "consoles_saves_off: console 1's last image not recovered");
+   close_console(0, false);
+   CHECK(     holding("cfg/recovery", a, sizeof(a)) == 1
+         && !exists(a_sav) && !exists(card2_path),
+         "consoles_saves_off: console 0's last image lost, or one written");
+   relaunch();
+}
+
+/* Console 1's core registers after its load, and again with one item
+ * more: each is filled at the next frame, then saved. */
+static void test_console_one_late_set(void)
+{
+   static const unsigned char late[4] = {1, 2, 3, 4};
+   unsigned char b[6];
+   struct retro_save_item items[2];
+
+   start();
+   fill_bytes(b, sizeof(b), 0x50);
+   put(card2_path, b, sizeof(b));
+   put(b_sav, late, sizeof(late));
+   items[0] = buffer_item("a", a_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(!save_item_files[1].loaded,
+         "late_set: a console not up yet counts as loaded");
+#ifdef HAVE_THREADS
+   CHECK(autosave_start(false, 1), "late_set: autosave_start");
+#endif
+   save_items_loading(1);
+   event_load_save_files_console(1, false);
+   items[0] = card_item("b", card2_path);
+   items[1] = blob_item("c", b_sav);
+   register_console_one(items, 1);
+   CHECK(event_save_items_fill_pending() && !card[0],
+         "late_set: filled inside the call");
+   CHECK(     event_save_items_fill(false) && !memcmp(card, b, sizeof(b))
+         && !event_save_items_fill_pending(), "late_set: not filled");
+   register_console_one(items, 2);
+   CHECK(     event_save_items_fill(false) && blob_len == sizeof(late)
+         && !memcmp(blob_state, late, sizeof(late)),
+         "late_set: the item more not filled");
+#ifdef HAVE_THREADS
+   CHECK(     save_item_files[1].files[0].autosave
+         && save_item_files[1].files[1].autosave, "late_set: no writers");
+   autosave_deinit();
+#endif
+   card[0]       = 7;
+   blob_state[0] = 7;
+   CHECK(     save_files() && holds(card2_path, card, sizeof(card))
+         && holds(b_sav, blob_state, sizeof(late)), "late_set: not saved");
+   relaunch();
+}
+
+/* The saves are held at the start (pass 0): console 1's load reads
+ * nothing, and the first load after it reads both consoles'. Pass 1:
+ * console 1's own load reads them. Either sweeps its temps. */
+static void test_consoles_held_start(void)
+{
+   unsigned pass;
+   int64_t now       = (int64_t)time(NULL);
+   int64_t was       = save_session_start;
+   char tmp[PATH_MAX_LENGTH];
+   strlcpy(tmp, card2_path, sizeof(tmp));
+   strlcat(tmp, ".tmp", sizeof(tmp));
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char a[12], b[6], c[5];
+      struct retro_save_item items[1];
+      start();
+      save_session_start = now;
+      fill_bytes(a, sizeof(a), 0x10);
+      fill_bytes(b, sizeof(b), 0x50);
+      fill_bytes(c, sizeof(c), 0x70);
+      put(a_sav, a, sizeof(a));
+      put(card2_path, b, sizeof(b));
+      put(b_sav, c, sizeof(c));
+      put(tmp, c, sizeof(c));
+      CHECK(path_set_mtime(tmp, now - 60), "held_start: cannot age a temp");
+      if (!pass)
+         runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+            | SAVE_LOAD_HOLD_PENDING;
+      items[0] = buffer_item("a", a_sav);
+      register_items(items, 1);
+      if (pass)
+         event_load_save_files(false);
+      slot_console_one(b_sav, sizeof(c));
+      items[0] = card_item("b", card2_path);
+      save_items_loading(1);
+      register_console_one(items, 1);
+      CHECK(event_load_save_files_console(1, false) == (pass != 0),
+            "held_start: console 1's own load");
+      if (!pass)
+      {
+         CHECK(     !save_item_files[1].loaded && !card[0] && !legacy_ram1[0]
+               && exists(tmp), "held_start: read while held");
+         runloop_st.save_load_hold = 0;
+         CHECK(event_load_save_files(false), "held_start: nothing read");
+      }
+      CHECK(     !memcmp(image(), a, sizeof(a))
+            && !memcmp(card, b, sizeof(b))
+            && !memcmp(legacy_ram1, c, sizeof(c)),
+            "held_start: a console's saves not read");
+      CHECK(!exists(tmp), "held_start: console 1's temp left");
+      card[0]        = 1;
+      legacy_ram1[0] = 1;
+      CHECK(     save_files() && holds(card2_path, card, sizeof(card))
+            && holds(b_sav, legacy_ram1, sizeof(c)),
+            "held_start: console 1's not saved");
+   }
+   save_session_start = was;
+
+   /* Held, and no items yet: one registered later is filled */
+   start();
+   put(card2_path, legacy_ram1, 4);
+   runloop_st.save_load_hold = SAVE_LOAD_HOLD_CLOUD_SYNC
+      | SAVE_LOAD_HOLD_PENDING;
+   slot_console_one(b_sav, 5);
+   event_load_save_files_console(1, false);
+   runloop_st.save_load_hold = 0;
+   event_load_save_files(false);
+   CHECK(save_item_files[1].loaded,
+         "held_start: a console without items not loaded");
+   relaunch();
+}
+
+/* A state load puts back both consoles' items, saved before it or not.
+ * Console 0's core registers again before the images are taken (pass 1)
+ * or before they are put back (2), or has no items (3): console 1's are
+ * put back all the same. */
+static void test_consoles_state_load(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 4; pass++)
+   {
+      unsigned char a[12], b[6];
+      struct retro_save_item items[1];
+      start();
+      load_consoles();
+      if (pass == 3)
+         register_items(NULL, 0);
+      items[0]     = buffer_item("a", a_sav);
+      wram[0]      = 1;
+      card[0]      = 2;
+      memcpy(a, image(), sizeof(a));
+      memcpy(b, card, sizeof(b));
+      event_save_items_back_begin(true);
+      event_flush_save_items(!(pass & 1), false, 0);
+      if (pass == 1)
+         register_items(items, 1);
+      event_save_items_back_take();
+      if (pass == 2)
+         register_items(items, 1);
+      /* retro_unserialize() */
+      memset(wram, 0xee, sizeof(wram));
+      memset(iram, 0xee, sizeof(iram));
+      memset(card, 0xee, sizeof(card));
+      loaded_calls = 0;
+      event_save_items_back_put(true);
+      CHECK(!memcmp(card, b, sizeof(b)), pass
+            ? "consoles_state: console 0's core kept console 1's from it"
+            : "consoles_state: console 1's item not put back");
+      CHECK(pass || !memcmp(image(), a, sizeof(a)),
+            "consoles_state: console 0's item not put back");
+      CHECK(loaded_calls == (pass ? 1 : 2),
+            "consoles_state: a core not told, or one told too often");
+      event_save_items_back_begin(true);
+      event_save_items_back_take();
+      memset(card, 0xee, sizeof(card));
+      event_save_items_back_put(false);
+      CHECK(!save_item_backs[1].num && card[0] == 0xee,
+            "consoles_state: put back though the load failed");
+   }
+   relaunch();
+}
+
+/* One console's write fails: the other's item is written, at a save, a
+ * flush, the last write, and with the failed one an image that waits. */
+static void test_consoles_write_fails(void)
+{
+   enum { SAVE = 0, FLUSH, CLOSE, WAITING, ROUTES };
+   unsigned route;
+   for (route = SAVE; route < ROUTES; route++)
+   {
+      unsigned char a[12], b[6];
+      start();
+      load_consoles();
+      wram[0] = 1;
+      card[0] = 1;
+      memcpy(a, image(), sizeof(a));
+      memcpy(b, card, sizeof(b));
+      refuse_rename(route == CLOSE ? card2_path : a_sav);
+      if (route == FLUSH)
+         event_flush_save_files(true, false, 0);
+      else if (route == CLOSE)
+      {
+         close_console(1, true);
+         close_console(0, true);
+      }
+      else
+      {
+         if (route == WAITING)
+            register_items(NULL, 0);
+         CHECK(!save_files(), "consoles_write_fails: not reported");
+      }
+      if (route == CLOSE)
+         CHECK(     holds(a_sav, a, sizeof(a)) && !exists(card2_path)
+               && holding(BACKUPS, b, sizeof(b)) == 1,
+               "consoles_write_fails: console 1's kept console 0's last "
+               "image from its file");
+      else
+         CHECK(!exists(a_sav) && holds(card2_path, b, sizeof(b)),
+               route == SAVE ? "consoles_write_fails: console 1's not saved"
+               : route == FLUSH
+               ? "consoles_write_fails: console 1's not flushed"
+               : "consoles_write_fails: console 1's not saved behind an "
+                 "image that waits");
+      refuse_rename(NULL);
+   }
+   relaunch();
+}
+
+/* A compression setting reaches both consoles' cores, once. */
+static void test_consoles_compression(void)
+{
+   start();
+   use_frontend_event = true;
+   load_consoles();
+   events_heard       = 0;
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(     events_heard == 2 && (console_heard[0] & (1 << CALLED_EVENT))
+         && (console_heard[1] & (1 << CALLED_EVENT)),
+         "consoles_compression: a core not told");
+   event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
+   CHECK(events_heard == 2, "consoles_compression: told again");
+   relaunch();
+}
+
 /* A recovery file of a file console 1 had or has: the notice names the
  * folder, as Save Backups lists console 0's files only. */
 static void test_core_took_notice(void)
@@ -18132,6 +18642,57 @@ static void test_console_one_retired(void)
    event_save_items_back_put(true);
    CHECK(!memcmp(card, last, sizeof(last)) && holds(card2_path, last, 6),
          "console_one_retired: not put back, or not written");
+   relaunch();
+}
+
+/* Console 1's last image waits behind the writer console 0's item left at
+ * its file. Its final write ends that writer and lands; console 0's other
+ * item keeps its own, and room to leave it. */
+static void test_console_one_final_waits(void)
+{
+   struct retro_save_item items[2];
+   unsigned char last[6], all[12];
+   autosave_t *h;
+
+   start();
+   items[0] = buffer_item("a", a_sav);
+   items[1] = card_item("b", card2_path);
+   register_items(items, 2);
+   event_load_save_files(false);
+   CHECK(autosave_start(false, 1), "final_waits: autosave_start");
+   if (     !(h = save_item_files[0].files[0].autosave)
+         || !save_item_files[0].files[1].autosave)
+   {
+      CHECK(0, "final_waits: no writers");
+      return;
+   }
+   wait_requested(h);
+   h->interval = 0;
+   wait_requested(save_item_files[0].files[1].autosave);
+   worker_rename(card2_path, 2);
+   card[0]     = 7;
+   register_items(items, 1);
+   wait_rename_held();
+   load_console_one(items + 1, 1);
+   CHECK(card[0] == 7 && autosave_state.num_retired == 1,
+         "final_waits: not filled from the image on its way");
+   card[1]     = 8;
+   memcpy(last, card, sizeof(last));
+   worker_rename(NULL, 0);
+   close_console(1, true);
+   CHECK(holds(card2_path, last, sizeof(last)) && !save_item_num_orphans,
+         "final_waits: dropped behind console 0's writer");
+   CHECK(     save_item_files[0].files[0].autosave == h
+         && !autosave_state.num_retired && autosave_state.retired_cap,
+         "final_waits: console 0's writer stopped, or no room to retire it");
+   wram[0]     = 9;
+   capture(h);
+   CHECK(holds(a_sav, image(), 12), "final_waits: console 0's writer idle");
+   wram[0]     = 10;
+   memcpy(all, image(), sizeof(all));
+   close_console(0, true);
+   CHECK(holds(a_sav, all, sizeof(all)), "final_waits: console 0's lost");
+   CHECK(!autosave_state.retired, "final_waits: the list kept at the end");
    relaunch();
 }
 
@@ -35860,6 +36421,16 @@ int main(void)
    test_core_took_no_move();
    test_console_core_takes_untouched();
    test_core_took_notice();
+   test_consoles_session();
+   test_consoles_record();
+   test_consoles_refused();
+   test_consoles_no_slots();
+   test_consoles_saves_off();
+   test_console_one_late_set();
+   test_consoles_held_start();
+   test_consoles_state_load();
+   test_consoles_write_fails();
+   test_consoles_compression();
 #endif
 #ifdef HAVE_THREADS
    test_live_off_thread();
@@ -36007,6 +36578,7 @@ int main(void)
    test_retired_room_consoles();
    test_console_one_writer();
    test_console_one_retired();
+   test_console_one_final_waits();
    test_console_one_given_back();
    test_console_core_takes_from_writer();
    test_core_takes_after_writer();

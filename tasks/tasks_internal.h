@@ -667,7 +667,9 @@ bool save_file_matches(const char *path, const void *data, size_t len);
 bool save_files_path_equal(const char *a, const char *b);
 
 /* Once a content load, it first sweeps leftover temps of each save
- * and item file, and of their copies. */
+ * and item file, and of their copies. A session's later consoles are
+ * loaded by event_load_save_files_console(), or here once the saves that
+ * were held then are let go. */
 bool event_load_save_files(bool is_sram_load_disabled);
 
 /* When this process first loaded content (seconds, as path_get_mtime());
@@ -751,7 +753,8 @@ bool event_save_files_held(void);
 bool event_save_files_in_memory(void);
 
 /* After each registration of save items, and a refused one that ended
- * the set before. Without _console, here and below: console 0's */
+ * the set before. The functions here and below that have a _console
+ * form are console 0's without it; the others are every console's. */
 void event_save_items_registered(void);
 void event_save_items_registered_console(unsigned console);
 
@@ -762,7 +765,7 @@ bool event_save_items_fill(bool is_sram_load_disabled);
 /* An item waits for that fill */
 bool event_save_items_fill_pending(void);
 
-/* The content load filled the core's save items; a LOAD_FILES later
+/* The content load filled a console's save items; a LOAD_FILES later
  * does not fill them again. */
 bool event_save_items_loaded(void);
 
@@ -771,10 +774,15 @@ void event_save_items_ran(void);
 
 /* Just before retro_unload_game() */
 void event_save_items_unloading(bool is_sram_used, bool saves_off);
+void event_save_items_unloading_console(unsigned console,
+      bool is_sram_used, bool saves_off);
 
-/* After retro_unload_game(), before event_save_items_deinit() */
+/* After retro_unload_game(), before event_save_items_deinit(). A
+ * session's consoles unload from the last to console 0. */
 void event_save_items_final(bool is_sram_used, unsigned compression,
       bool saves_off);
+void event_save_items_final_console(unsigned console, bool is_sram_used,
+      unsigned compression, bool saves_off);
 
 /* At content unload, before the set is cleared */
 void event_save_items_deinit(void);
