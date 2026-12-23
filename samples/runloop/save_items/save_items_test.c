@@ -4938,7 +4938,8 @@ static void test_decide_instance(void)
    assert(folder_shares("", "*.mcd", "*/", "/saves/player2"));
    assert(!folder_shares("", "*.mcd", "player2/*", "/saves/player2"));
    assert(!folder_shares("", "*.mcd", "PLAY*", "/saves/player2"));
-   assert(!folder_shares("", "*.mcd", "Player2", "/saves/player2"));
+   /* The name of a file, not of what the folder holds. */
+   assert(folder_shares("", "*.mcd", "player2", "/saves/player2"));
    assert(folder_shares("", "a/player2/*", NULL, "/saves/a\\player2"));
    assert(!folder_shares("", "*.mcd", NULL, NULL));
    assert(folder_shares("GC", NULL, NULL, "/saves/GC/player2"));

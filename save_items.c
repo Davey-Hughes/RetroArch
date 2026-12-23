@@ -1634,8 +1634,8 @@ static bool save_items_pattern_reaches(const char *p, const char *s)
 /* Folder item @f may hold files of folder @dir: @dir is its own, or is
  * inside it where its patterns may select a file. In doubt it may: an
  * include pattern counts from its first wildcard on, and an exclude one
- * only when it names @dir or covers everything in it. @buf holds three
- * PATH_MAX_LENGTH parts. */
+ * only when it covers everything in @dir: one that is @dir's name is a
+ * file's. @buf holds three PATH_MAX_LENGTH parts. */
 static bool save_items_folder_reaches(const save_item_t *f,
       const char *dir, char *buf)
 {
@@ -1648,13 +1648,10 @@ static bool save_items_folder_reaches(const save_item_t *f,
    if (!(rest = save_items_rest(dir, f->path)))
       return false;
    strlcpy(name, rest, PATH_MAX_LENGTH);
+   strlcat(name, "/", PATH_MAX_LENGTH);
    for (s = name; *s; s++)
       if (*s == '\\')
          *s = '/';
-   for (p = f->item.exclude; p && *p; p++)
-      if (string_is_equal_noncase(*p, name))
-         return false;
-   strlcat(name, "/", PATH_MAX_LENGTH);
    for (p = f->item.exclude; p && *p; p++)
    {
       const char *one[2];
