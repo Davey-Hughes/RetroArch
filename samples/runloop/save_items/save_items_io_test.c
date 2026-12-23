@@ -958,9 +958,12 @@ static void relaunch(void)
 #endif
    event_save_items_deinit();
    save_items_clear(0);
+   /* The frontend ends a session's consoles only */
    for (k = 1; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      event_save_items_deinit_console(k);
+      const save_items_state_t *st = save_items_state_get(k);
+      if (st->in_use || st->current || save_item_files[k].loaded)
+         event_save_items_deinit_console(k);
       save_items_clear(k);
    }
    path_deinit_savefile();
@@ -12452,6 +12455,31 @@ static void test_slot_recovered_state_load(void)
             && holding(BACKUPS, legacy_ram1, 5) == 1,
             "slot_state_load: not the state's memory alone at the close");
    }
+   relaunch();
+}
+
+/* One console plays with saves off, then a session starts: console 1 has
+ * run no frame when it loads, or when it closes. */
+static void test_consoles_after_saves_off(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0] = buffer_item("a", a_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   event_seed_recovered_save_files();
+   relaunch();
+   register_items(items, 1);
+   event_load_save_files(false);
+   items[0] = blob_item("b", card2_path);
+   load_console_one(items, 1);
+   CHECK(blob_saves == 1,
+         "after_saves_off: console 1's image taken for a first frame's");
+   blob_len      = 4;
+   blob_state[0] = 1;
+   close_console(1, false);
+   CHECK(!recovered(), "after_saves_off: recovered before its first frame");
    relaunch();
 }
 
@@ -36709,6 +36737,7 @@ int main(void)
    test_slot_recovered_close();
    test_slot_recovered_refused();
    test_slot_recovered_state_load();
+   test_consoles_after_saves_off();
    test_consoles_compression();
 #endif
 #ifdef HAVE_THREADS

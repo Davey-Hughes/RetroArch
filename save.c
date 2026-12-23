@@ -10109,8 +10109,10 @@ void event_seed_recovered_save_files(void)
    }
    for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
-      const save_items_set_t *set = save_items_state_get(k)->current;
-      save_item_files[k].rec_seeded = true;
+      const save_items_state_t *st = save_items_state_get(k);
+      const save_items_set_t *set  = st->current;
+      /* Its deinit clears it: no other console gets one */
+      save_item_files[k].rec_seeded = !k || st->in_use;
       for (i = 0; set && i < save_item_files[k].num; i++)
       {
          size_t len;
