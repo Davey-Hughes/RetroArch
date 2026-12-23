@@ -517,6 +517,9 @@ struct save_file
    size_t unload_size;
    void *unload;
    unsigned rec_flags;          /* enum save_file_rec_flags */
+   /* Main thread. The other console whose item has it: asked for its
+    * one slot. */
+   save_items_owner_t owner;
    char *path;                  /* main thread */
    struct save_file *next;      /* main thread */
    /* Main thread. The type the file holds; while type_owed, the type
@@ -900,6 +903,7 @@ static struct save_file *save_file_at(const char *path)
    f->loaded_size = 0;
    f->unload      = NULL;
    f->rec_flags   = 0;
+   memset(&f->owner, 0, sizeof(f->owner));
    memset(&f->type_held, 0, sizeof(f->type_held));
    memset(&f->type_claim, 0, sizeof(f->type_claim));
    f->type_owed   = false;
@@ -9393,20 +9397,23 @@ static bool save_item_slot_taken(unsigned i)
  * were filled, at a file an item keeps, is retired here (one writer). */
 static bool save_item_slot_held(unsigned i)
 {
-   unsigned held, owner;
+   unsigned held;
    retro_ctx_memory_info_t mem;
-   unsigned type    = task_save_files->elems[i].attr.i;
-   unsigned console = RUNLOOP_MEMORY_CONSOLE(type);
-   const char *path = task_save_files->elems[i].data;
-   if (save_item_slot_taken(i))
+   save_items_owner_t asked;
+   unsigned type       = task_save_files->elems[i].attr.i;
+   unsigned console    = RUNLOOP_MEMORY_CONSOLE(type);
+   const char *path    = task_save_files->elems[i].data;
+   struct save_file *f = save_file_get(i);
+   if (save_memory_retired(type) || save_item_slot_linked(i))
       return true;
    mem.id   = type;
    mem.data = NULL;
    mem.size = 0;
-   if (save_items_other_owner(console, path, &owner, &held))
+   if (!f)
+      memset(&asked, 0, sizeof(asked));
+   if (save_items_other_owner(console, path, f ? &f->owner : &asked))
    {
-      struct save_file *f = save_file_get(i);
-      if (     f
+      if (     f && f->owner.item != SAVE_ITEMS_NONE
             && !(retro_atomic_load_acquire_int(&f->flags)
                & SAVE_FILE_OWNER_TOLD)
             && core_get_memory(&mem) && mem.data && mem.size)
@@ -9414,13 +9421,16 @@ static bool save_item_slot_held(unsigned i)
          char who[256];
          retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_OWNER_TOLD);
          save_items_who(who, sizeof(who),
-               save_items_state_get(owner)->current, held);
+               save_items_state_get(f->owner.console)->current,
+               f->owner.item);
          RARCH_WARN("[SRAM] %s has \"%s\": console %u's memory %u is not "
                "written there.\n", who, path, console + 1,
                RUNLOOP_MEMORY_TYPE(type));
       }
       return true;
    }
+   if (save_file_open(path) || save_item_waiting(path))
+      return true;
    if (     console >= SAVE_ITEMS_MAX_CONSOLES
          || !save_item_files[console].loaded
          || save_item_files[console].fill_pending

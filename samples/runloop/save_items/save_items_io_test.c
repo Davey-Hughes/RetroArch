@@ -22,6 +22,7 @@
  * these are set. */
 static size_t fail_malloc_size;
 static unsigned fail_malloc_after;
+static unsigned failed_mallocs;
 static bool fail_callocs;
 static bool fail_save_reallocs;
 static bool fail_items_reallocs;
@@ -33,7 +34,10 @@ static void *io_test_malloc(size_t len)
    if (fail_malloc_size && len == fail_malloc_size)
    {
       if (!fail_malloc_after)
+      {
+         failed_mallocs++;
          return NULL;
+      }
       fail_malloc_after--;
    }
    return malloc(len);
@@ -11012,27 +11016,47 @@ static void test_decide_no_memory(void)
    relaunch();
 }
 
-/* A file counts as another console's only when that can be told. */
+/* With no memory to tell, a file may be another console's: no console is
+ * named, and it is asked again. */
 static void test_owner_no_memory(void)
 {
+   save_items_owner_t a, b;
    struct retro_save_item items[1];
-   unsigned owner     = 9;
-   unsigned item      = 9;
 
    start();
+   memset(&a, 0, sizeof(a));
+   memset(&b, 0, sizeof(b));
    set_savefile_dir   = DIR_S;
    items[0]           = buffer_item("a", "a.sav");
    items[0].root      = RETRO_SAVE_ROOT_SAVE_DIR;
    register_items(items, 1);
-   CHECK(save_items_other_owner(1, DIR_S "/a.sav", &owner, &item)
-         && owner == 0 && item == 0, "owner_no_memory: console 0's");
-   CHECK(!save_items_other_owner(1, DIR_S "/b.sav", &owner, &item),
-         "owner_no_memory: nobody's");
    fail_malloc_size   = 3 * PATH_MAX_LENGTH;
-   CHECK(!save_items_other_owner(1, DIR_S "/a.sav", &owner, &item)
-         && !save_items_other_owner(1, DIR_S "/b.sav", &owner, &item),
-         "owner_no_memory: a guess");
+   CHECK(     save_items_other_owner(1, DIR_S "/a.sav", &a)
+         && save_items_other_owner(1, DIR_S "/b.sav", &b),
+         "owner_no_memory: counts as nobody's");
+   CHECK(a.item == SAVE_ITEMS_NONE && b.item == SAVE_ITEMS_NONE,
+         "owner_no_memory: an owner named");
    fail_malloc_size   = 0;
+   CHECK(     save_items_other_owner(1, DIR_S "/a.sav", &a)
+         && a.console == 0 && a.item == 0, "owner_no_memory: console 0's");
+   CHECK(!save_items_other_owner(1, DIR_S "/b.sav", &b),
+         "owner_no_memory: nobody's");
+
+   start();
+   items[0]           = card_item("a", b_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   slot_console_one(b_sav, 5);
+   event_load_save_files_console(1, false);
+   card[0]            = 7;
+   legacy_ram1[0]     = 9;
+   fail_malloc_size   = 3 * PATH_MAX_LENGTH;
+   save_files();
+   fail_malloc_size   = 0;
+   CHECK(holds(b_sav, card, sizeof(card)),
+         "owner_no_memory: saved over another console's file");
+   CHECK(!logged('W', "is not written there"),
+         "owner_no_memory: a console named in the log");
    relaunch();
 }
 
@@ -12250,6 +12274,49 @@ static void test_slot_another_owns(void)
    save_files();
    CHECK(holds(b_sav, legacy_ram1, 5),
          "slot_another_owns: the memory not given its file back");
+   relaunch();
+}
+
+/* Whether another console's item has the file is asked again only once a
+ * console's items change: no check of the autosave looks at a path. */
+static void test_slot_owner_changes(void)
+{
+   struct retro_save_item items[1];
+
+   start();
+   items[0]       = card_item("a", b_sav);
+   slot_console_one(b_sav, 5);
+   event_load_save_files_console(1, false);
+   legacy_ram1[0] = 9;
+   CHECK(save_files() && holds(b_sav, legacy_ram1, 5),
+         "slot_owner_changes: nobody's, not saved");
+   register_items(items, 1);
+   CHECK(save_item_slot_held(0),
+         "slot_owner_changes: a registration not seen");
+#ifdef HAVE_THREADS
+   CHECK(autosave_start(false, 1), "slot_owner_changes: autosave_start");
+   fail_malloc_size = 3 * PATH_MAX_LENGTH;
+   failed_mallocs   = 0;
+   autosave_check();
+   autosave_check();
+   CHECK(!failed_mallocs, "slot_owner_changes: asked at each check");
+   fail_malloc_size = 0;
+   event_save_items_fill(false);
+   register_items(NULL, 0);
+   autosave_check();
+   CHECK(autosave_state.list[0],
+         "slot_owner_changes: not autosaved once given its file");
+   autosave_deinit();
+#else
+   register_items(NULL, 0);
+#endif
+   CHECK(!save_item_slot_held(0), "slot_owner_changes: not given back");
+   register_items(items, 1);
+   CHECK(save_item_slot_held(0), "slot_owner_changes: not taken again");
+   event_save_items_deinit();
+   save_items_clear(0);
+   CHECK(!save_item_slot_held(0),
+         "slot_owner_changes: the end of a console not seen");
    relaunch();
 }
 
@@ -36503,6 +36570,7 @@ int main(void)
    test_consoles_state_load();
    test_consoles_write_fails();
    test_slot_another_owns();
+   test_slot_owner_changes();
    test_consoles_compression();
 #endif
 #ifdef HAVE_THREADS

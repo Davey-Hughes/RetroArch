@@ -5793,6 +5793,14 @@ static void test_console_precedence(void)
    consoles_clear();
 }
 
+/* Asks as for a file never asked about */
+static bool other_owner(unsigned console, const char *path,
+      save_items_owner_t *owner)
+{
+   memset(owner, 0, sizeof(*owner));
+   return save_items_other_owner(console, path, owner);
+}
+
 /* Whose item has a file, for one about to be written for console 1. */
 static void test_other_owner(void)
 {
@@ -5800,11 +5808,10 @@ static void test_other_owner(void)
    struct retro_save_interface iface;
    struct retro_save_item items[4];
    struct save_items_paths p = first_paths();
-   unsigned owner            = 9;
-   unsigned item             = 9;
+   save_items_owner_t owner;
 
    consoles_clear();
-   assert(!save_items_other_owner(1, "/saves/p1.sav", &owner, &item));
+   assert(!other_owner(1, "/saves/p1.sav", &owner));
    items[0]         = stored_at(RETRO_SAVE_STORAGE_EXTERNAL,
          RETRO_SAVE_ROOT_FRONTEND, "ext");
    items[1]         = folder_item("cards", RETRO_SAVE_ROOT_SAVE_DIR, "");
@@ -5814,24 +5821,24 @@ static void test_other_owner(void)
    iface_of(&iface, items, 4);
    assert(save_items_register(0, &iface, &p));
    assert(console_set(0)->items[3].left_out);
-   assert(save_items_other_owner(1, "/saves/p1.sav", &owner, &item));
-   assert(owner == 0 && item == 2);
-   assert(save_items_other_owner(1, "/saves//a/../P1.sav", &owner, &item));
-   assert(save_items_other_owner(1, "/saves/player2/p2.mcd", &owner, &item));
-   assert(owner == 0 && item == 1);
-   owner = item = 9;
-   assert(!save_items_other_owner(0, "/saves/p1.sav", &owner, &item));
-   assert(!save_items_other_owner(1, "/saves/p1.ext", &owner, &item));
-   assert(!save_items_other_owner(1, "/saves/p2.srm", &owner, &item));
-   assert(!save_items_other_owner(1, "/saves/records/x.mcd", &owner, &item));
-   assert(!save_items_other_owner(1, "", &owner, &item));
-   assert(!save_items_other_owner(1, NULL, &owner, &item));
-   assert(owner == 9 && item == 9);
+   /* Asked before the registration too */
+   assert(save_items_other_owner(1, "/saves/p1.sav", &owner));
+   assert(owner.console == 0 && owner.item == 2);
+   assert(other_owner(1, "/saves//a/../P1.sav", &owner));
+   assert(other_owner(1, "/saves/player2/p2.mcd", &owner));
+   assert(owner.console == 0 && owner.item == 1);
+   assert(!other_owner(0, "/saves/p1.sav", &owner));
+   assert(!other_owner(1, "/saves/p1.ext", &owner));
+   assert(!other_owner(1, "/saves/p2.srm", &owner));
+   assert(!other_owner(1, "/saves/records/x.mcd", &owner));
+   assert(!other_owner(1, "", &owner));
+   assert(!other_owner(1, NULL, &owner));
+   assert(owner.item == SAVE_ITEMS_NONE);
 
    /* Of any console, but not of a read-only one. It retires nothing. */
    console_load(2, &iface);
-   assert(save_items_other_owner(0, "/saves/p3.sav", &owner, &item));
-   assert(owner == 2 && item == 2);
+   assert(other_owner(0, "/saves/p3.sav", &owner));
+   assert(owner.console == 2 && owner.item == 2);
    assert(!save_items_legacy_retired(0, RETRO_MEMORY_SAVE_RAM));
    assert(!save_items_state_get(0)->num_retired);
    assert(!save_items_state_get(2)->num_retired);
@@ -5840,8 +5847,11 @@ static void test_other_owner(void)
    assert(save_items_get_frontend_interface(2, &console_fi[2],
          RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF));
    assert(console_set(2)->items[2].path);
-   assert(!save_items_other_owner(0, "/saves/p3.sav", &owner, &item));
+   assert(!save_items_other_owner(0, "/saves/p3.sav", &owner));
+   save_items_loading(2);
+   assert(save_items_other_owner(0, "/saves/p3.sav", &owner));
    consoles_clear();
+   assert(!save_items_other_owner(0, "/saves/p3.sav", &owner));
 }
 
 /* The files that count as live are every primary console's, each tested

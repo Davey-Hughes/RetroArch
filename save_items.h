@@ -312,11 +312,22 @@ bool save_items_legacy_retired(unsigned console, unsigned memory_type);
 unsigned save_items_check_memory(unsigned console, unsigned memory_type,
       const char *path);
 
-/* Whether a current item of another primary console has the file @path:
- * then @owner is that console and @item the item's index there. False
- * when there is no memory to tell. Main thread; nothing is retired. */
+/* save_items_other_owner()'s last answer for a file, zeroed before the
+ * first: it stands until a console's items change. */
+typedef struct
+{
+   unsigned asked;    /* save_items_changes then */
+   unsigned console;  /* the owner */
+   unsigned item;     /* its item's index, SAVE_ITEMS_NONE when none is
+                       * known */
+} save_items_owner_t;
+
+/* Whether a current item of a primary console other than @console, the
+ * same at each call with @owner, has the file @path. Also true, with no
+ * item, when there is no memory to tell. Main thread; nothing is
+ * retired. */
 bool save_items_other_owner(unsigned console, const char *path,
-      unsigned *owner, unsigned *item);
+      save_items_owner_t *owner);
 
 /* A left-out item's last image reached its file: the memory it retired
  * goes back to the frontend's own saving. */

@@ -72,6 +72,9 @@ static save_items_view_t save_items_all;
 /* Readers inside a view, and the views replaced but not yet freed */
 static retro_atomic_int_t save_items_readers;
 static save_items_view_t *save_items_dead;
+/* Counts, from 1, the views published, as any change of a console's items
+ * publishes one, and the instances reset. Main thread. */
+static unsigned save_items_changes = 1;
 /* save_items_pending()'s files; unknown when they could not be listed */
 static const char *const *save_items_pending_files;
 static bool save_items_pending_unknown;
@@ -353,6 +356,7 @@ static void save_items_publish(void)
       v = &save_items_all;
    }
    retro_atomic_store_release_size(&save_items_published, (size_t)v);
+   save_items_changes++;
    if (old && old != &save_items_all)
    {
       old->next       = save_items_dead;
@@ -3505,40 +3509,43 @@ unsigned save_items_check_memory(unsigned console, unsigned memory_type,
 }
 
 bool save_items_other_owner(unsigned console, const char *path,
-      unsigned *owner, unsigned *item)
+      save_items_owner_t *owner)
 {
    unsigned i, j;
    char *buf = NULL;
-   bool held = false;
+   if (owner->asked == save_items_changes)
+      return owner->item != SAVE_ITEMS_NONE;
+   owner->asked = 0;
+   owner->item  = SAVE_ITEMS_NONE;
    if (string_is_empty(path))
       return false;
-   for (j = 0; !held && j < SAVE_ITEMS_MAX_CONSOLES; j++)
+   for (j = 0; owner->item == SAVE_ITEMS_NONE && j < SAVE_ITEMS_MAX_CONSOLES;
+         j++)
    {
       const save_items_state_t *st = &save_items_st[j];
       const save_items_set_t *set  = st->current;
       if (     j == console || !set
             || st->instance == RETRO_SAVE_INSTANCE_READ_ONLY)
          continue;
-      /* Asked at each copy of a slot: only a session's need the memory */
       if (!buf)
       {
          if (!(buf = (char*)malloc(3 * PATH_MAX_LENGTH)))
-            return false;
+            return true;
          strlcpy(buf, path, PATH_MAX_LENGTH);
          save_items_tidy_path(buf);
       }
-      for (i = 0; !held && i < set->num_items; i++)
+      for (i = 0; owner->item == SAVE_ITEMS_NONE && i < set->num_items; i++)
          if (     save_items_written(&set->items[i])
                && save_items_has_file(&st->dirs, &set->items[i], buf,
                   buf + PATH_MAX_LENGTH))
          {
-            held   = true;
-            *owner = j;
-            *item  = i;
+            owner->console = j;
+            owner->item    = i;
          }
    }
    free(buf);
-   return held;
+   owner->asked = save_items_changes;
+   return owner->item != SAVE_ITEMS_NONE;
 }
 
 void save_items_unretire(unsigned console, unsigned memory_type)
@@ -3704,6 +3711,7 @@ static void save_items_reset_instance(save_items_state_t *st)
    st->instance_set             = false;
    st->read_only_notified       = false;
    st->shared_conflict_notified = false;
+   save_items_changes++;
 }
 
 void save_items_loading(unsigned console)
