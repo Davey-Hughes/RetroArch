@@ -2242,8 +2242,9 @@ CONSOLE_MEMORY(1)
 CONSOLE_MEMORY(2)
 
 /* What names the save items of each console of a session: its ROM as
- * given, its own .srm and folder, the other consoles' .srm, and what its
- * own core reports, the core not being loaded yet at its first SET */
+ * given, its own .srm and folder, the other consoles' .srm, and, at a
+ * SET, what its own core reports, the core not being loaded yet at its
+ * first one. At a GET no core is asked: it may not be set up yet. */
 static void test_console_item_paths(void)
 {
    enum { DIFFERENT = 0, SAME, NO_FOLDER, ROWS };
@@ -2259,7 +2260,7 @@ static void test_console_item_paths(void)
    static struct subsystem_paths subsystem;
    const char *member = session_roms[1];
    const char *other  = session_roms[2];
-   unsigned row, j, k;
+   unsigned row, j, k, set;
 
    for (row = 0; row < ROWS; row++)
    {
@@ -2293,10 +2294,11 @@ static void test_console_item_paths(void)
       runloop_state.consoles[2].core.retro_get_memory_data = memory_data2;
 
       for (k = 0; k < 3; k++)
+      for (set = 0; set < 2; set++)
       {
          memset(memory_asked, 0, sizeof(memory_asked));
          memset(&p, 0xff, sizeof(p));
-         runloop_save_items_paths(&runloop_state, k, &p);
+         runloop_save_items_paths(&runloop_state, k, set != 0, &p);
          CHECK_CONSOLE(p.savefile && !strcmp(p.savefile, srm[row][k]),
                "item paths: not its own .srm");
          CHECK_CONSOLE(p.savefile_dir && !strcmp(p.savefile_dir, dirs[k]),
@@ -2309,12 +2311,15 @@ static void test_console_item_paths(void)
                   :    p.savefiles[j]
                     && !strcmp(p.savefiles[j], srm[row][j]),
                   "item paths: not the other consoles' .srm");
-         CHECK_CONSOLE(     p.legacy_live[RETRO_MEMORY_SAVE_RAM] == (k != 1)
-                         && p.legacy_live[RETRO_MEMORY_RTC] == (k != 0),
+         CHECK_CONSOLE(     p.legacy_live[RETRO_MEMORY_SAVE_RAM]
+                            == (set && k != 1)
+                         && p.legacy_live[RETRO_MEMORY_RTC]
+                            == (set && k != 0),
                "item paths: not what its core reports");
          for (j = 0; j < 3; j++)
-            CHECK_CONSOLE(memory_asked[j] == (j == k ? 3u : 0u),
-                  "item paths: another console's core asked");
+            CHECK_CONSOLE(memory_asked[j] == (set && j == k ? 3u : 0u),
+                  set ? "item paths: another console's core asked"
+                      : "item paths: a core asked at a GET");
          CHECK_CONSOLE(     !p.subsystem == (k != 0)
                          && !p.disk_index == (k != 0)
                          && p.savefile_dir_is_dir
@@ -2333,7 +2338,7 @@ static void test_console_item_paths(void)
       /* No name when a console's could not be made */
       free(runloop_state.consoles[2].savefile_dir);
       runloop_state.consoles[2].savefile_dir = NULL;
-      runloop_save_items_paths(&runloop_state, 2, &p);
+      runloop_save_items_paths(&runloop_state, 2, true, &p);
       CHECK_CONSOLE(!p.savefile_dir, "item paths: a folder never made");
       for (k = 1; k < 3; k++)
       {
@@ -2342,7 +2347,7 @@ static void test_console_item_paths(void)
       }
       memset(runloop_state.consoles, 0, sizeof(runloop_state.consoles));
       session_pending = 0;
-      runloop_save_items_paths(&runloop_state, 0, &p);
+      runloop_save_items_paths(&runloop_state, 0, true, &p);
       for (j = 0; j < SAVE_ITEMS_MAX_CONSOLES; j++)
          CHECK_CONSOLE(!p.savefiles[j], "item paths: a console of no session");
    }

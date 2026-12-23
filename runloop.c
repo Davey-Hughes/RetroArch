@@ -2758,9 +2758,10 @@ static const char *runloop_system_dir(settings_t *settings)
 }
 
 /* What a save item's root names, as console @console's core was told
- * it. */
+ * it. Only with @set, at a SET, is the core asked what it reports: a GET
+ * comes from inside its load too, before it can answer. */
 static void runloop_save_items_paths(runloop_state_t *runloop_st,
-      unsigned console, struct save_items_paths *paths)
+      unsigned console, bool set, struct save_items_paths *paths)
 {
    unsigned i;
    paths->core                = runloop_st->system.info.library_name;
@@ -2799,6 +2800,9 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
    for (i = 0; i < 2; i++)
    {
       retro_ctx_memory_info_t mem;
+      paths->legacy_live[i] = false;
+      if (!set)
+         continue;
       mem.id                = i;
       mem.data              = NULL;
       mem.size              = 0;
@@ -4771,7 +4775,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
           * changes nothing */
          if (save_items_state_get_ptr()->unloading)
             return true;
-         runloop_save_items_paths(runloop_st, 0, &paths);
+         runloop_save_items_paths(runloop_st, 0, true, &paths);
          if (!save_items_register(0,
                   (const struct retro_save_interface*)data, &paths))
          {
