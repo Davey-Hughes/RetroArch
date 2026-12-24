@@ -17835,10 +17835,8 @@ static void session_ahead_set(unsigned k, int how, unsigned num)
 
 /* What the itemsahead run does with the @num consoles that are up: console
  * 1 and then console 0, or console 0 alone, has its core add an item in a
- * run that is taken back, and later leave it out in another. That SET takes
- * the item's last image, which such a run wrote: into @left, what the file
- * then holds, for the caller to compare. */
-static void session_ahead_steps(unsigned num, uint8_t (*left)[8])
+ * run that is taken back, and later leave it out in another. */
+static void session_ahead_steps(unsigned num)
 {
    unsigned n;
    for (n = 0; n < num && n < 2; n++)
@@ -17863,13 +17861,25 @@ static void session_ahead_steps(unsigned num, uint8_t (*left)[8])
    }
    for (n = 0; n < num && n < 2; n++)
    {
-      unsigned k = num > 1 ? 1 - n : 0;
+      session_ahead_set(num > 1 ? 1 - n : 0, 2, num);
+      run_frames(2);
+   }
+}
+
+/* session_items_closed(), and no save but the left-out items' has what a
+ * run that was taken back wrote. The SET that left one out took its last
+ * image from such a run: into @left, what its file holds, for the caller to
+ * compare. A worker writes that file, by the close at the latest. */
+static bool session_ahead_closed(unsigned num, uint8_t (*left)[8])
+{
+   bool ret = session_items_closed(num);
+   unsigned k;
+   for (k = 0; k < num && k < 2; k++)
+   {
       char name[8];
       char path[600];
       uint8_t want[8];
       snprintf(name, sizeof(name), "%c.ahd", session_save_roms[k]);
-      session_ahead_set(k, 2, num);
-      run_frames(5);
       CHECK(lane_session_read_save(name, left[k], 8) == 8,
             "session ahead: an item left out has no file");
       /* as it was, for the checks after this */
@@ -17877,6 +17887,7 @@ static void session_ahead_steps(unsigned num, uint8_t (*left)[8])
       snprintf(path, sizeof(path), "%s/saves/%s", harness_dir_g, name);
       filestream_write_file(path, want, sizeof(want));
    }
+   return ret && !session_saves_ahead();
 }
 #endif
 
@@ -17918,8 +17929,8 @@ static void lane_session_items_ahead(void)
    if (!core_session_up())
       return;
    run_frames(5);
-   session_ahead_steps(3, left);
-   CHECK(session_items_closed(3) && !session_saves_ahead(), "session ahead:"
+   session_ahead_steps(3);
+   CHECK(session_ahead_closed(3, left), "session ahead:"
          " the close did not write what every console's core held");
    lane_session_items_looks("0s1s2s2u2d1u1d0u0d");
    lane_session_items_gone();
@@ -17932,12 +17943,12 @@ static void lane_session_items_ahead(void)
          && save_items_state_get(0)->current,
          "session ahead: the game alone did not start");
    if (save_items_state_get(0)->current)
-      session_ahead_steps(1, alone);
+      session_ahead_steps(1);
+   CHECK(session_ahead_closed(1, alone), "session ahead:"
+         " the close did not write what the core alone held");
    CHECK(!memcmp(left[0], alone[0], 8) && !memcmp(left[1], alone[0], 8),
          "session ahead: an item left out in a run that is taken back is not"
          " saved as for a game alone");
-   CHECK(session_items_closed(1) && !session_saves_ahead(), "session ahead:"
-         " the close did not write what the core alone held");
    if (failures == had)
       printf("[pass] session ahead: an item registered in a run that was"
             " taken back loaded before the next one, and every save has what"
