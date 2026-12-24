@@ -17318,7 +17318,9 @@ static void lane_session_shared(bool widgets)
 /* The itemsfull run, the itemsqueue run's consoles with a file in the place
  * of each folder a recovery file could go in. With no room left on the
  * queue, console 0's save fails, for autosave and for a save of the files:
- * no other copy of that progress exists, so its player is told each time. */
+ * no other copy of that progress exists, so its player is told each time.
+ * The item all have is saved before that and stays as it is, or its own
+ * notice could take the place of the one looked for in the same frame. */
 static void lane_session_full(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -17327,6 +17329,8 @@ static void lane_session_full(void)
    unsigned had = failures;
    unsigned pass;
    unsigned i;
+   int *shared_still;
+   retro_time_t until;
    char path[600];
    char dir[PATH_MAX_LENGTH];
 
@@ -17350,7 +17354,32 @@ static void lane_session_full(void)
          return;
       }
 
-   /* and one in the place of the save folder */
+   shared_still = (int*)lane_session_sym(0, "harness_shared_still");
+   CHECK(shared_still != NULL, "session full: not the harness core");
+   if (!shared_still)
+      return;
+   *shared_still = 0;
+   run_frames(2);
+   *shared_still = 1;
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   /* its first write, and the record that keeps it from owing a copy */
+   snprintf(path, sizeof(path), "%s/saves/backups/records/system/"
+         "shared.sav.json", harness_dir_g);
+   until = cpu_features_get_time_usec() + 60000000;
+   while (   (   lane_session_seeded("../system/shared.sav")
+              || !path_is_valid(path))
+          && cpu_features_get_time_usec() < until)
+   {
+      runloop_iterate();
+      task_queue_check();
+      retro_sleep(1);
+   }
+   CHECK(   !lane_session_seeded("../system/shared.sav")
+         && path_is_valid(path),
+         "session full: the item all have was not saved");
+   run_frames(2);
+
+   /* and one in the place of the save folder, so of its backups too */
    snprintf(path, sizeof(path), "%s/saves", harness_dir_g);
    snprintf(dir, sizeof(dir), "%s/saves.was", harness_dir_g);
    CHECK(!rename(path, dir) && filestream_write_file(path, "", 0),
@@ -17372,7 +17401,7 @@ static void lane_session_full(void)
          command_event(CMD_EVENT_SAVE_FILES, NULL);
       else
       {
-         retro_time_t until = cpu_features_get_time_usec() + 60000000;
+         until = cpu_features_get_time_usec() + 60000000;
          while (   retro_atomic_load_acquire_int(&write_failed_told) == asked
                 && cpu_features_get_time_usec() < until)
          {
@@ -20570,10 +20599,9 @@ int main(int argc, char *argv[])
             }
          }
          /* no folder can be made in the place of any of these */
-         for (r = 0; session_items_full && r < 3; r++)
+         for (r = 0; session_items_full && r < 2; r++)
          {
-            static const char *const place[3] = {
-               "saves/backups", "recovery", "retroarch" };
+            static const char *const place[2] = { "recovery", "retroarch" };
             snprintf(saves, sizeof(saves), "%s/%s", dir, place[r]);
             if ((f = fopen(saves, "wb")))
                fclose(f);
