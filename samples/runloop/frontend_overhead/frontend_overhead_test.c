@@ -17872,10 +17872,10 @@ static void session_ahead_steps(unsigned num)
 }
 
 /* session_items_closed(), and no save but the left-out items' has what a
- * run that was taken back wrote. The SET that left one out took its last
- * image from such a run: into @left, what its file holds, for the caller to
- * compare. A worker writes that file, by the close at the latest. */
-static bool session_ahead_closed(unsigned num, uint8_t (*left)[8])
+ * run that was taken back wrote. Into @left, whether such an item's file
+ * has that and not its own letter, for the caller to compare. A worker
+ * writes that file, by the close at the latest. */
+static bool session_ahead_closed(unsigned num, bool *left)
 {
    bool ret = session_items_closed(num);
    unsigned k;
@@ -17884,11 +17884,15 @@ static bool session_ahead_closed(unsigned num, uint8_t (*left)[8])
       char name[8];
       char path[600];
       uint8_t want[8];
+      uint8_t ahead[8];
       snprintf(name, sizeof(name), "%c.ahd", session_save_roms[k]);
-      CHECK(lane_session_read_save(name, left[k], 8) == 8,
-            "session ahead: an item left out has no file");
-      /* as it was, for the checks after this */
       memset(want, session_save_roms[k] - 'a' + 'A', sizeof(want));
+      memset(ahead, 0xEE, sizeof(ahead));
+      left[k] = session_file_is(name, ahead);
+      CHECK(left[k] || session_file_is(name, want), "session ahead: the file"
+            " of an item left out has neither its own bytes nor those of the"
+            " run that was taken back");
+      /* as it was, for the checks after this */
       snprintf(path, sizeof(path), "%s/saves/%s", harness_dir_g, name);
       filestream_write_file(path, want, sizeof(want));
    }
@@ -17900,8 +17904,9 @@ static bool session_ahead_closed(unsigned num, uint8_t (*left)[8])
  * iteration's last run is taken back, after it wrote to every item. An item
  * registered in such a run stays registered and is filled before the next
  * one; autosave and the close write what the kept runs left. After the
- * session a.bin alone does the same, and an item left out in such a run ends
- * the same way on each console. */
+ * session a.bin alone does the same. Whether the file of an item left out in
+ * such a run gets that run's bytes is not judged here, only that it is the
+ * same for each console and for the game alone. */
 static void lane_session_items_ahead(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32) || !defined(HAVE_RUNAHEAD)
@@ -17910,13 +17915,11 @@ static void lane_session_items_ahead(void)
    unsigned had             = failures;
    settings_t *settings     = config_get_ptr();
    content_ctx_info_t info  = {0};
-   uint8_t left[2][8];
-   uint8_t alone[1][8];
+   bool left[2]             = { false, false };
+   bool alone[1]            = { false };
    char rom[600];
    unsigned i;
 
-   memset(left, 0, sizeof(left));
-   memset(alone, 0, sizeof(alone));
    /* the program's own main() makes run-ahead available at start-up; this
     * harness replaces main() */
    runahead_clear_variables(runloop_state_get_ptr());
@@ -17951,13 +17954,15 @@ static void lane_session_items_ahead(void)
       session_ahead_steps(1);
    CHECK(session_ahead_closed(1, alone), "session ahead:"
          " the close did not write what the core alone held");
-   CHECK(!memcmp(left[0], alone[0], 8) && !memcmp(left[1], alone[0], 8),
+   CHECK(left[0] == alone[0] && left[1] == alone[0],
          "session ahead: an item left out in a run that is taken back is not"
          " saved as for a game alone");
    if (failures == had)
       printf("[pass] session ahead: an item registered in a run that was"
-            " taken back loaded before the next one, and every save has what"
-            " the kept runs left, in a session as for a game alone\n");
+            " taken back loaded before the next one, the items that stayed"
+            " have what the kept runs left, and one left out in such a run"
+            " has %s, in a session as for a game alone\n",
+            alone[0] ? "that run's bytes" : "its own bytes");
 #endif
 }
 
