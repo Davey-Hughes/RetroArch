@@ -16492,6 +16492,9 @@ static unsigned session_save_at_init;
 static unsigned session_save_at_unload;
 static unsigned session_save_unload_sets;
 static const save_items_set_t *session_save_unload_set;
+/* session_items_files() before RetroArch starts, for the itemsfail runs */
+static unsigned session_save_files;
+static uint32_t session_save_files_sum;
 /* The messages for each player once their core's GET, and its SET, had
  * returned as its game loaded */
 static unsigned session_save_told[RUNLOOP_CONSOLES][2];
@@ -16884,9 +16887,10 @@ static void lane_session_items_gone(void)
  * c.bin: HARNESS_FAIL has the console with fail.bin, then how it fails. Its
  * core refuses its game, or loads it and the session then fails it (late);
  * it had registered items by then (set) or not; or its context cannot be
- * made once its saves have loaded (up). The close changes no file, though
- * that core cleared its memory as its game unloaded, tells nothing and
- * leaves nothing of the items. The next start loads every save. */
+ * made once its saves have loaded (up). No file changes, though that core
+ * cleared its memory as its game unloaded, and b.unl, which is not there,
+ * is not made. Nothing is told and nothing is left of the items. The next
+ * start loads every save. */
 static void lane_session_items_failed(const char *how)
 {
    static const char *const rom[] = { "a.bin", "b.bin", "c.bin",
@@ -16897,9 +16901,7 @@ static void lane_session_items_failed(const char *how)
    bool up          = strstr(how, "up") != NULL;
    bool loaded      = up || strstr(how, "late");
    bool set         = up || strstr(how, "set");
-   uint32_t before;
    uint32_t after;
-   unsigned files_before;
    unsigned files_after;
    unsigned k;
    char looks[2 * ARRAY_SIZE(session_save_looks) + 1];
@@ -16923,7 +16925,6 @@ static void lane_session_items_failed(const char *how)
    *look = '\0';
 
    session_hw_fails = up ? at : 0;
-   files_before     = session_items_files(&before);
    lane_session_close_out();
    files_after      = session_items_files(&after);
 #ifdef HARNESS_LEAK_CHECK
@@ -16933,11 +16934,12 @@ static void lane_session_items_failed(const char *how)
    CHECK(   core_session_pending() == 0
          && session_save_sets == (1u << (at + set)) - 1,
          "session items failed: the console did not fail where it should");
-   if (files_after != files_before)
-      fprintf(stderr, "files: %u, then %u\n", files_before, files_after);
-   CHECK(files_before == 9 && files_after == files_before
-         && before == after,
-         "session items failed: the close changed a file");
+   if (files_after != session_save_files)
+      fprintf(stderr, "files: %u, then %u\n", session_save_files,
+            files_after);
+   CHECK(session_save_files == 8 && files_after == session_save_files
+         && session_save_files_sum == after,
+         "session items failed: the start or its close changed a file");
    CHECK(session_items_untold(), "session items failed: a message about"
          " saves that did not change");
    if (up)
@@ -20595,6 +20597,9 @@ int main(int argc, char *argv[])
          {
             static const char *const stem[4] = { "a", "b", "c", "fail" };
             unsigned char bytes[8];
+            /* no b.unl: a failed start must not make one */
+            if (r == 3)
+               continue;
             snprintf(saves, sizeof(saves), "%s/saves/%s.%s", dir,
                   stem[r / 2], r & 1 ? "unl" : "srm");
             memset(bytes, *stem[r / 2] - 'a' + 'A', sizeof(bytes));
@@ -20771,6 +20776,10 @@ int main(int argc, char *argv[])
    rarch_argv[rarch_argc++] = core_path;
    snprintf(core_path_g, sizeof(core_path_g), "%s", core_path);
    snprintf(harness_dir_g, sizeof(harness_dir_g), "%s", dir);
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
+   if (session_items_fail)
+      session_save_files = session_items_files(&session_save_files_sum);
+#endif
    if (getenv("HARNESS_VERBOSE"))
       rarch_argv[rarch_argc++] = (char*)"-v";
    if (session_nosave || session_items_nosave)
