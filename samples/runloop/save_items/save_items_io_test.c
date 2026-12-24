@@ -367,6 +367,30 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    if (notice_num < MAX_NOTICES)
       notice_ids[notice_num++] = atoi(msg + 3);
    strlcpy(notice_last, msg, sizeof(notice_last));
+   switch (atoi(msg + 3))
+   {
+      case MSG_SAVE_FILE_EMPTY:
+      case MSG_SAVE_FILE_UNREADABLE:
+      case MSG_SAVE_ITEM_LEGACY_NEWER:
+      case MSG_SAVE_ITEM_LEGACY_SIZE:
+      case MSG_SAVE_ITEM_LEGACY_REFUSED:
+      case MSG_SAVE_ITEM_LEGACY_UNREADABLE:
+         CHECK(flush == !runloop_state_get_ptr()->savefile_consoles, flush
+               ? "a load's notice took a session's messages off the queue"
+               : "a load's notice left an older message");
+         break;
+      case MSG_SAVE_WRITE_FAILED:
+      case MSG_SAVE_BACKUP_FAILED:
+      case MSG_SAVE_OTHER_CONTENT:
+      case MSG_SAVE_CHANGED_ELSEWHERE:
+      case MSG_SAVE_CHANGED_ELSEWHERE_IN:
+      case MSG_SAVE_RAM_CUT_COPIED:
+      case MSG_SAVE_ITEM_TYPE_CHANGED:
+         CHECK(flush, "a write's notice waits behind older messages");
+         break;
+      default:
+         break;
+   }
 }
 
 /* runloop.c's notice of a left-out item */
@@ -1055,6 +1079,9 @@ static void relaunch(void)
 
 static void unhook_vfs(void);
 
+/* Lanes run with what save.c sees of a session's later consoles */
+static bool as_session;
+
 /* As relaunch(), with no file left from an earlier lane */
 static void start(void)
 {
@@ -1070,6 +1097,7 @@ static void start(void)
    clear_dir(DIR_S);
    clear_dir("cfg/recovery");
    relaunch();
+   runloop_st.savefile_consoles = as_session;
 }
 
 static bool save_files(void)
@@ -13523,28 +13551,47 @@ static void test_consoles_recovery_queue(void)
    relaunch();
 }
 
-/* A notice of a file takes the place of what is still to show, but not in a
- * session, where that may say that a player's progress is not saved */
+/* A notice of a file takes the place of what is still to show, but not one
+ * from a load in a session, where that may say that a player's progress is
+ * not saved. The recovery file of an earlier session is such a one, that of
+ * a write is not. */
 static void test_notice_in_a_session(void)
 {
+   enum { WRITE = 0, PLACE, PLACE_LOGGED, LOAD, RECOVERY, KINDS };
    unsigned pass;
-   for (pass = 0; pass < 6; pass++)
+   for (pass = 0; pass < 2 * KINDS; pass++)
    {
       char msg[96];
-      bool session = pass >= 3;
+      bool session  = pass >= KINDS;
+      unsigned kind = pass % KINDS;
+      bool waits    = session && kind >= LOAD;
       start();
       if (session)
          path_init_savefile_rtc_console(1, eep_path);
+      if (kind == RECOVERY)
+         CHECK(save_backups_recover(notice_last, sizeof(notice_last), a_sav,
+                  "unsaved", 7, false), "notice_in_a_session: no file");
       notice_queued = 1;
-      if (pass % 3)
-         save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, a_sav,
-               SAVE_BACKUPS_PLACE_CONFIG, true, pass % 3 == 1);
-      else
-         save_file_notice(MSG_SAVE_FILE_EMPTY, a_sav, true);
-      snprintf(msg, sizeof(msg), "notice_in_a_session %u: %s", pass, session
+      switch (kind)
+      {
+         case WRITE:
+            save_file_notice(MSG_SAVE_WRITE_FAILED, a_sav, true);
+            break;
+         case LOAD:
+            save_file_load_notice(0, MSG_SAVE_FILE_EMPTY, a_sav);
+            break;
+         case RECOVERY:
+            save_file_check_recovery_at(save_file_at(a_sav), a_sav);
+            break;
+         default:
+            save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, a_sav,
+                  SAVE_BACKUPS_PLACE_CONFIG, true, kind == PLACE_LOGGED);
+            break;
+      }
+      snprintf(msg, sizeof(msg), "notice_in_a_session %u: %s", pass, waits
             ? "an older message taken off the queue"
             : "an older message left");
-      CHECK(notice_num == 1 && notice_queued == (session ? 2u : 1u), msg);
+      CHECK(notice_num == 1 && notice_queued == (waits ? 2u : 1u), msg);
    }
    relaunch();
 }
@@ -37753,6 +37800,29 @@ static void test_other_case_held(void)
 }
 #endif
 
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+/* Each of a load's notices that a save was not read, in a session:
+ * runloop_msg_queue_push() has what they may do to the queue */
+static void test_unreadable_in_a_session(void)
+{
+   as_session = true;
+   start();
+   path_init_savefile_rtc(srm_path);
+   put(srm_path, bad, sizeof(bad));
+   event_load_save_files(false);
+   CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1,
+         "unreadable_in_a_session: a .srm not shown");
+   test_unreadable_file();
+   test_refused();
+   test_waiting_refused();
+#ifdef HAVE_THREADS
+   test_waiting_image();
+#endif
+   as_session = false;
+   relaunch();
+}
+#endif
+
 int main(void)
 {
    char cwd[PATH_MAX_LENGTH];
@@ -38010,6 +38080,7 @@ int main(void)
    test_session_recovery_only_primary_and_read_only();
    test_consoles_recovery_queue();
    test_notice_in_a_session();
+   test_unreadable_in_a_session();
    test_console_left_out_told();
    test_read_only_load_told();
    test_read_only_load_logged();

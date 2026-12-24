@@ -2019,17 +2019,27 @@ static void save_file_notice_in(enum msg_hash_enums msg, const char *path,
    }
 }
 
-/* A session's notices wait their turn: one still to show may be the only
- * word that another player's progress is not saved */
 static void save_file_notice(enum msg_hash_enums msg, const char *path,
       bool log)
 {
-   save_file_notice_in(msg, path, "", log,
-         !runloop_state_get_ptr()->savefile_consoles);
+   save_file_notice_in(msg, path, "", log, true);
 }
 
-/* save_file_notice() from @console's load: a read-only one says of a file
- * only what no console's load said of it */
+/* A load's notices wait their turn in a session: one still to show may be
+ * the only word that another player's progress is not saved */
+static bool save_file_load_flushes(void)
+{
+   return !runloop_state_get_ptr()->savefile_consoles;
+}
+
+/* save_file_notice() of a file a load read */
+static void save_file_read_notice(enum msg_hash_enums msg, const char *path)
+{
+   save_file_notice_in(msg, path, "", true, save_file_load_flushes());
+}
+
+/* save_file_read_notice() from @console's load: a read-only one says of a
+ * file only what no console's load said of it */
 static void save_file_load_notice(unsigned console, enum msg_hash_enums msg,
       const char *path)
 {
@@ -2043,7 +2053,7 @@ static void save_file_load_notice(unsigned console, enum msg_hash_enums msg,
             return;
          break;
       }
-   save_file_notice(msg, path, true);
+   save_file_read_notice(msg, path);
    if (!save_load_told)
       save_load_told = string_list_new();
    attr.i = (int)msg;
@@ -2076,11 +2086,10 @@ static const char *save_file_place_dir(char *dir, const char *path,
 
 /* Names the folder at @place its file is in, when the text or the log
  * reads it */
-static void save_file_place_notice(enum msg_hash_enums msg,
-      const char *path, int place, bool own, bool log)
+static void save_file_place_notice_in(enum msg_hash_enums msg,
+      const char *path, int place, bool own, bool log, bool flush)
 {
    char *dir;
-   bool flush = !runloop_state_get_ptr()->savefile_consoles;
    if (save_file_not_listed(path))
    {
       if (msg == MSG_SAVE_WRITE_RECOVERED)
@@ -2099,6 +2108,12 @@ static void save_file_place_notice(enum msg_hash_enums msg,
    save_file_notice_in(msg, path,
          save_file_place_dir(dir, path, place, own), log, flush);
    free(dir);
+}
+
+static void save_file_place_notice(enum msg_hash_enums msg,
+      const char *path, int place, bool own, bool log)
+{
+   save_file_place_notice_in(msg, path, place, own, log, true);
 }
 
 /* Once a session, after its other-content copy */
@@ -4674,7 +4689,7 @@ static bool content_load_ram_file(unsigned slot)
                      SAVE_FILE_UNREADABLE_NOTICED)
                   & SAVE_FILE_UNREADABLE_NOTICED))
          {
-            save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
+            save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, ram.path);
          }
          if (save_slot_read_only(slot))
             save_file_not_loaded(RUNLOOP_MEMORY_CONSOLE(
@@ -4844,8 +4859,9 @@ static void save_file_check_recovery_at(struct save_file *f,
             save_file_not_lent, f))
    {
       retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_NOTICED);
-      save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
-            save_backups_place_of(rec), false, true);
+      save_file_place_notice_in(MSG_SAVE_RECOVERY_NEWER, path,
+            save_backups_place_of(rec), false, true,
+            save_file_load_flushes());
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
    }
    free(rec);
@@ -6097,7 +6113,7 @@ static bool content_load_item_waiting(const save_items_set_t *set,
             && !(retro_atomic_fetch_or_int(&o->file->flags,
                   SAVE_FILE_UNREADABLE_NOTICED)
                & SAVE_FILE_UNREADABLE_NOTICED))
-         save_file_notice(MSG_SAVE_FILE_UNREADABLE, o->path, true);
+         save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, o->path);
    }
    else if (regs == con->registrations)
    {
@@ -6145,7 +6161,7 @@ static bool content_load_item_final(const save_items_set_t *set,
             && !(retro_atomic_fetch_or_int(&h->file->flags,
                   SAVE_FILE_UNREADABLE_NOTICED)
                & SAVE_FILE_UNREADABLE_NOTICED))
-         save_file_notice(MSG_SAVE_FILE_UNREADABLE, h->path, true);
+         save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, h->path);
    }
    if (regs == con->registrations)
       con->files[i].took_image = true;
@@ -6207,7 +6223,7 @@ static bool content_load_item_file(const save_items_set_t *set,
                && !(retro_atomic_fetch_or_int(&file->flags,
                      SAVE_FILE_UNREADABLE_NOTICED)
                   & SAVE_FILE_UNREADABLE_NOTICED))
-            save_file_notice(MSG_SAVE_FILE_UNREADABLE, path, true);
+            save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, path);
          save_item_take_up(set, i, r);
          return false;
       }
@@ -6238,7 +6254,7 @@ static bool content_load_item_file(const save_items_set_t *set,
                   && !(retro_atomic_fetch_or_int(&file->flags,
                         SAVE_FILE_UNREADABLE_NOTICED)
                      & SAVE_FILE_UNREADABLE_NOTICED))
-               save_file_notice(MSG_SAVE_FILE_UNREADABLE, name, true);
+               save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, name);
             if (read_only && name)
                save_file_not_loaded(console, name, true);
          }

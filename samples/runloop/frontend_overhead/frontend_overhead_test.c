@@ -102,6 +102,7 @@
 #endif
 #include <retro_timers.h>
 #include "../../../runloop.h"
+#include "../../../save_backups.h"
 #include "../../../save_items.h"
 #include "../../../runahead.h"
 #ifdef HAVE_NETWORKING
@@ -287,6 +288,8 @@ void __wrap_rcheevos_idle(void)
  * that name a folder: the queue keeps only the last. --wrap, as above. */
 static retro_atomic_int_t recovery_told[2] = {
    RETRO_ATOMIC_INT_INITIALIZER(0), RETRO_ATOMIC_INT_INITIALIZER(0) };
+/* And those of a save that could not be written, on the queue or not */
+static retro_atomic_int_t write_failed_told = RETRO_ATOMIC_INT_INITIALIZER(0);
 void __real_runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category);
@@ -300,6 +303,8 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
    if (strstr(msg, "your progress is in"))
       retro_atomic_fetch_add_int(
             &recovery_told[strstr(msg, "in Save Backups") ? 0 : 1], 1);
+   if (strstr(msg, "Couldn't save"))
+      retro_atomic_fetch_add_int(&write_failed_told, 1);
    __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
          icon, category);
 }
@@ -17023,6 +17028,96 @@ static void lane_session_shared(bool widgets)
 #endif
 }
 
+/* The itemsfull run, the itemsqueue run's consoles with a file in the place
+ * of each folder a recovery file could go in. With no room left on the
+ * queue, console 0's save fails, for autosave and for a save of the files:
+ * no other copy of that progress exists, so its player is told each time. */
+static void lane_session_full(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
+   printf("[skip] session full: no sessions in this build\n");
+#else
+   unsigned had = failures;
+   unsigned pass;
+   unsigned i;
+   char path[600];
+   char dir[PATH_MAX_LENGTH];
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+   }
+   CHECK(core_session_up() && session_save_sets == 7,
+         "session full: three consoles with items did not come up");
+   if (!core_session_up())
+      return;
+   run_frames(2);
+   snprintf(path, sizeof(path), "%s/saves/a.srm", harness_dir_g);
+   for (i = SAVE_BACKUPS_PLACE_COPIES; i <= SAVE_BACKUPS_PLACE_APP_DATA; i++)
+      if (     save_backups_place_dir(dir, sizeof(dir), path,
+                  (enum save_backups_place)i, false)
+            && strncmp(dir, harness_dir_g, strlen(harness_dir_g)))
+      {
+         CHECK(0, "session full: a recovery folder that is not the run's own");
+         return;
+      }
+
+   /* and one in the place of the save folder */
+   snprintf(path, sizeof(path), "%s/saves", harness_dir_g);
+   snprintf(dir, sizeof(dir), "%s/saves.was", harness_dir_g);
+   CHECK(!rename(path, dir) && filestream_write_file(path, "", 0),
+         "session full: the save folder is still there");
+   lane_session_sram_still(1);
+#ifdef HAVE_THREADS
+   for (pass = 0; pass < 2; pass++)
+#else
+   for (pass = 1; pass < 2; pass++)
+#endif
+   {
+      int asked = retro_atomic_load_acquire_int(&write_failed_told);
+      for (i = 0; i < RUNLOOP_NOTICE_CAPACITY; i++)
+         runloop_msg_queue_push("full", 4, 1, 180, !i, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      CHECK(runloop_state_get_ptr()->notices.count == RUNLOOP_NOTICE_CAPACITY,
+            "session full: the queue has room left");
+      if (pass)
+         command_event(CMD_EVENT_SAVE_FILES, NULL);
+      else
+      {
+         retro_time_t until = cpu_features_get_time_usec() + 60000000;
+         while (   retro_atomic_load_acquire_int(&write_failed_told) == asked
+                && cpu_features_get_time_usec() < until)
+         {
+            runloop_iterate();
+            task_queue_check();
+            retro_sleep(1);
+         }
+      }
+      CHECK(retro_atomic_load_acquire_int(&write_failed_told) != asked,
+            "session full: console 0's save did not fail");
+      /* the last one's: each takes the place of the one before */
+      CHECK(lane_session_told("Couldn't save"), pass
+            ? "session full: a failed save of the files was not told"
+            : "session full: a failed autosave was not told");
+   }
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "session full: the close leaked");
+#endif
+   CHECK(   !retro_atomic_load_acquire_int(&recovery_told[0])
+         && !retro_atomic_load_acquire_int(&recovery_told[1]),
+         "session full: a recovery file was made");
+   lane_session_items_gone();
+   if (failures == had)
+      printf("[pass] session full: a save that failed with no recovery folder"
+            " told on a full queue, for autosave and a save of the files\n");
+#endif
+}
+
 /* The itemsfirst run, --session a.bin b.bin with that item more. Console
  * 1's SET comes before its GET, after GETs that fix nothing: it stays a
  * primary one, without the item. Then its core makes a SET that is refused,
@@ -19368,10 +19463,10 @@ int main(int argc, char *argv[])
     * "a (P3).bin" a.bin, console 3's suffixed save name taken; held:
     * a.bin b.bin with the saves held as the consoles come up; items and
     * itemstold: a.bin b.bin c.bin with save items; itemsfail and itemslate:
-    * a.bin b.bin fail.bin with them; itemsshared and itemsqueue: a.bin
-    * b.bin c.bin with an item at one file for all; itemsfirst: a.bin b.bin
-    * with it; link: the link test core, the case HARNESS_LINK names
-    * (lane_link_cases) */
+    * a.bin b.bin fail.bin with them; itemsshared, itemsqueue and
+    * itemsfull: a.bin b.bin c.bin with an item at one file for all;
+    * itemsfirst: a.bin b.bin with it; link: the link test core, the case
+    * HARNESS_LINK names (lane_link_cases) */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -19400,9 +19495,11 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "itemsshared");
    bool        session_items_first = session_mode
          && !strcmp(session_env, "itemsfirst");
+   bool        session_items_full = session_mode
+         && !strcmp(session_env, "itemsfull");
    /* an item more, one file for every console */
    bool        session_items_shared = session_items_widgets
-         || session_items_first
+         || session_items_first || session_items_full
          || (session_mode && !strcmp(session_env, "itemsqueue"));
    bool        session_items_fail = session_items_late
          || (session_mode && !strcmp(session_env, "itemsfail"));
@@ -19450,7 +19547,7 @@ int main(int argc, char *argv[])
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
                " nosave, gone, shutdown, savedir, saveclash, held, items,"
                " itemstold, itemsfail, itemslate, itemsshared, itemsqueue,"
-               " itemsfirst, npwait, npwait_guard or link\n");
+               " itemsfull, itemsfirst, npwait, npwait_guard or link\n");
          return 1;
       }
 #ifndef HARNESS_LINK_RUNS
@@ -19642,6 +19739,20 @@ int main(int argc, char *argv[])
                fclose(f);
             }
          }
+         /* no folder can be made in the place of any of these */
+         for (r = 0; session_items_full && r < 3; r++)
+         {
+            static const char *const place[3] = {
+               "saves/backups", "recovery", "retroarch" };
+            snprintf(saves, sizeof(saves), "%s/%s", dir, place[r]);
+            if ((f = fopen(saves, "wb")))
+               fclose(f);
+         }
+#ifndef _WIN32
+         /* the last of them is the app data folder */
+         if (session_items_full)
+            setenv("XDG_CONFIG_HOME", dir, 1);
+#endif
          /* empty saves, for a notice at each one's load */
          for (r = 0; session_items_shared && !session_items_first && r < 2;
                r++)
@@ -19911,6 +20022,8 @@ int main(int argc, char *argv[])
 #endif
    else if (session_items_first)
       lane_session_first();
+   else if (session_items_full)
+      lane_session_full();
    else if (session_items_shared)
       lane_session_shared(session_items_widgets);
    else if (session_items)
