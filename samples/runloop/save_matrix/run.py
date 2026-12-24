@@ -162,6 +162,7 @@ class Scenario:
     timeline: list = field(default_factory=list)
     commands: list = field(default_factory=list)
     notices: list = field(default_factory=list)
+    maybe_images: dict = field(default_factory=dict)
     earlier_start: bool = False
 
     @classmethod
@@ -293,6 +294,9 @@ class Scenario:
                     case.commands.append((known[-1], args))
                 elif linked_only and kind == 'notice':
                     case.notices.append(args)
+                elif linked_only and kind == 'maybe-image':
+                    image = Image.parse(args)
+                    case.maybe_images[image.path] = image
                 elif linked_only and kind == 'seeds' and args == 'earlier-start':
                     case.earlier_start = True
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
@@ -924,7 +928,7 @@ def session_writes(case):
     for _, command in case.commands:
         if command.startswith('SAVE_STATE_SLOT '):
             paths.update(f'{state}.state{command.split()[1]}{suffix}' for suffix in ('', '.png'))
-    for path, image in case.images.items():
+    for path, image in {**case.images, **case.maybe_images}.items():
         if image in case.initial:
             continue
         paths.add(path.as_posix())
@@ -1025,7 +1029,9 @@ def run_session(args, base, wine_prefix, name, case):
                           and path.split('/')[0] not in VIRTUAL_ROOTS.values())
             if not own_folder and not any(fnmatchcase(path, name) for name in writes):
                 raise ValueError(f'{label}: {path} should not have changed')
-        check_images(run, case.images, case.seed, wine_prefix)
+        made = {path: image for path, image in case.maybe_images.items()
+                if any(run.dir.glob(str(path)))}
+        check_images(run, {**case.images, **made}, case.seed, wine_prefix)
         return lines
 
     commands = []

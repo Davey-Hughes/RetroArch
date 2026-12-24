@@ -271,7 +271,8 @@ def session_row(name, roms, body, timeline, files, *, notices=(), seed):
     each saved. @timeline has all their lines in order, by player; a line
     with no player is a network command, sent when the line before it with
     no "*" is out.
-    @files has each save's owner (0 for nobody) with its image."""
+    @files has each save's owner (0 for nobody) with its image, None for one
+    that need not be there."""
     stop = 0 if any(player is None for player, _ in timeline) else 8
     return section(
         name, 'L smoke', stop, *body, f'expect stop close {stop}',
@@ -279,7 +280,8 @@ def session_row(name, roms, body, timeline, files, *, notices=(), seed):
         *(f'expect l3 console {player} log [smc] {text}' if player else f'expect l3 command {text}'
           for player, text in timeline),
         *(f'expect l3 notice {notice}' for notice in notices),
-        *(f'expect image {image}' for _, image in files),
+        *(f'expect {"l3 maybe-image" if player is None else "image"} {image}'
+          for player, image in files),
         *(f'expect l3 console {player} load {item} {generation} {path}'
           for player, image in files if player
           for item, generation, _, path in [image.split(None, 3)]), seed=seed)
@@ -355,8 +357,9 @@ def session_rows():
          (2, 'write card gen 6 frame *'), (2, 'write slot gen 3 frame *'),
          (2, 'inspect card disk gen 3')],
         [(0, 'disk 2 64 system/disk.bin'), (0, 'card 3 48 system/card.bin'),
-         # The first console's own copy, which it makes in a game alone too.
-         (0, 'card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin')],
+         # The first console's own copy, made in a game alone too: a build
+         # with no threads finds nothing to write before it copies.
+         (None, 'card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin')],
         notices=['[WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system '
                  'directory' + only_reads, *read_only, *read_only[1:] * 2], seed=203)
     name = 'session-read-only-in-content'
