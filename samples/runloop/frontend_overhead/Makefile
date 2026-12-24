@@ -35,12 +35,18 @@ all:
 # console 2's SHUTDOWN, savedir on a.bin b.bin where console 2's save
 # folder cannot be made, saveclash on a.bin "a (P3).bin" a.bin, where
 # console 3's suffixed save name is console 2's, held on a.bin b.bin with
-# the saves held as the consoles come up, items and itemstold on a.bin
-# b.bin c.bin and itemsfail and itemslate on a.bin b.bin fail.bin, with
-# save items, itemsshared and itemsqueue on a.bin b.bin c.bin with an item
-# at one file for every console, told by widgets and without them,
-# itemsfull on them with no folder for a recovery file, and itemsfirst on
-# a.bin b.bin with it, where console 1's SET comes before its GET.
+# the saves held as the consoles come up, plain on a.bin b.bin a.bin with
+# .srm files alone, items and itemstold on a.bin b.bin c.bin with save
+# items, itemsshared and itemsqueue on them with an item at one file for
+# every console, told by widgets and without them, itemsfull on them with
+# no folder for a recovery file, itemsfirst on a.bin b.bin with it, where
+# console 1's SET comes before its GET, itemsheld on a.bin b.bin c.bin
+# started by a paused menu with the saves held, itemsnosave on them with
+# --sram-mode load-nosave, itemsoff on them with no save folder, itemsearly
+# on them registering before their games load, and itemsahead on them with
+# run-ahead on. Then itemsfail, on a.bin fail.bin c.bin or a.bin b.bin
+# fail.bin, where console 1 or 2 fails with no items yet, once it has set
+# them, once its game loaded, or once its saves have (up).
 # The session runs' lanes check for leaks after a close, not at exit.
 # Then the link runs, the link test core for each case of
 # lane_link_cases (both, probe, unlisted, stagger and order: the harness
@@ -69,8 +75,17 @@ check: all
 	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
 	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
 	   [ $$rc -eq 0 ] || exit $$rc
-	@for session in run fail early gpu guard nosave gone shutdown savedir saveclash held items itemstold itemsfail itemslate itemsshared itemsqueue itemsfull itemsfirst; do \
+	@for session in run fail early gpu guard nosave gone shutdown savedir saveclash held plain items itemstold itemsshared itemsqueue itemsfull itemsfirst itemsheld itemsnosave itemsoff itemsearly itemsahead; do \
 	   HARNESS_SESSION=$$session \
+	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1 \
+	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+	   ./$(TARGET) > check.log 2>&1; rc=$$?; \
+	   grep -vE '^\[(INFO|DEBUG|WARN|ERROR)\]' check.log; rm -f check.log; \
+	   [ $$rc -eq 0 ] || exit $$rc; \
+	done
+	@for fail in 1 1set 1late 1setlate 1up 2 2set 2late 2setlate 2up; do \
+	   HARNESS_SESSION=itemsfail HARNESS_FAIL=$$fail \
 	   ASAN_OPTIONS=detect_leaks=1:leak_check_at_exit=0:abort_on_error=1 \
 	   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 	   TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \

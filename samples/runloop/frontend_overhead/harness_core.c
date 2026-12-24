@@ -75,11 +75,15 @@ unsigned harness_max_users;
  * that takes the save RAM over was; bit 2, the GET said READ_ONLY */
 unsigned harness_save_api = ~0u;
 /* HARNESS_CORE_SAVE_HOOK, an address in the harness: has a look when
- * set_environment, unload_game and deinit are entered (@cmd 0) and after
- * each of those calls, which got @ok. @run tells the console. */
-typedef void (*harness_save_hook_t)(void (*run)(void),
+ * set_environment, init, context_destroy, unload_game and deinit are
+ * entered (@cmd 0) and after each of those calls, which got @ok. @run
+ * tells the console. True from set_environment or init: the core
+ * registers there and not as its game loads; from unload_game: there too */
+typedef bool (*harness_save_hook_t)(void (*run)(void),
       enum harness_core_entry at, unsigned cmd, bool ok);
 static harness_save_hook_t save_hook;
+static bool save_early;
+static void harness_core_save_api(enum harness_core_entry at);
 /* With it, memory that retro_unload_game fills with the ROM's first
  * letter when HARNESS_CORE_UNLOAD_WRITES has that letter */
 static uint8_t unload_ram[8];
@@ -88,16 +92,34 @@ static char    unload_letter;
  * saves load, and what that held at the first run */
 static uint8_t port_ram[8];
 uint8_t harness_port_loaded[8];
+/* And one registered from harness_context_reset() on, which the harness
+ * calls where a video driver would have the core's context_reset called */
+static uint8_t context_ram[8];
+uint8_t harness_context_loaded[8];
+static bool context_up;
 /* HARNESS_CORE_SAVE_SHARED: an item more, at one file in the system
  * directory for every console, and what that held at the first run. When it
  * has the ROM's first letter, that item stays as loaded until the harness
- * clears harness_shared_still */
+ * clears harness_shared_still. HARNESS_CORE_SAVE_SHARED_BY: only the ROMs
+ * with these first letters have the item */
+static bool    save_shared;
 static uint8_t shared_ram[8];
 uint8_t harness_shared_loaded[8];
 int harness_shared_still;
 /* HARNESS_CORE_SAVE_FIRST has the ROM's first letter: its load makes the
  * SET before the GET, both after two GETs that fix nothing */
 static int save_first;
+/* HARNESS_CORE_SAVE_AHEAD: a state holds the items' memory too, and each
+ * run that run-ahead takes back, counted here, fills it with AHEAD_BYTE.
+ * Set by the harness: such a run makes a SET, with one more item for 1 and
+ * without it for 2; what that item held as the last kept run began */
+#define AHEAD_BYTE 0xEE
+static bool save_ahead;
+static bool ahead_item;
+static uint8_t ahead_ram[8];
+int harness_ahead_set;
+unsigned harness_ahead_runs;
+uint8_t harness_ahead_loaded[8];
 /* set by the harness: retro_run fills "unl" with 'r' and makes a SET that is
  * refused; the next can_snapshot makes one, and what that got */
 int harness_save_refused;
@@ -591,14 +613,18 @@ void retro_set_environment(retro_environment_t cb)
    bool session    = getenv("HARNESS_CORE_SESSION") != NULL;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
    const char *hook = getenv("HARNESS_CORE_SAVE_HOOK");
-   if (hook)
-   {
-      save_hook = (harness_save_hook_t)(uintptr_t)strtoull(hook, NULL, 0);
-      save_hook(retro_run, HARNESS_ENTRY_set_environment, 0, false);
-   }
    environ_cb   = cb;
    sram_mode    = getenv("HARNESS_CORE_SRAM") != NULL;
    session_mode = session;
+   save_ahead   = getenv("HARNESS_CORE_SAVE_AHEAD") != NULL;
+   if (hook)
+   {
+      save_hook  = (harness_save_hook_t)(uintptr_t)strtoull(hook, NULL, 0);
+      save_early = save_hook(retro_run, HARNESS_ENTRY_set_environment, 0,
+            false);
+      if (save_early)
+         harness_core_save_api(HARNESS_ENTRY_set_environment);
+   }
    if (getenv("HARNESS_CORE_INSTANCE") || session)
    {
       struct retro_log_callback log;
@@ -668,6 +694,12 @@ void retro_set_input_state(retro_input_state_t cb)
 void retro_init(void)
 {
    log_entry(HARNESS_ENTRY_init);
+   if (     save_hook
+         && save_hook(retro_run, HARNESS_ENTRY_init, 0, false))
+   {
+      save_early = true;
+      harness_core_save_api(HARNESS_ENTRY_init);
+   }
    if (environ_cb)
       environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble);
    if (environ_cb && session_mode)
@@ -736,7 +768,6 @@ void retro_init(void)
             RETRO_ENVIRONMENT_GET_LOCATION_INTERFACE, &loc);
    }
 }
-static void harness_core_save_api(enum harness_core_entry at);
 void retro_deinit(void)
 {
    log_entry(HARNESS_ENTRY_deinit);
@@ -799,7 +830,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    port_device_calls++;
    if (harness_in_run)
       port_device_calls_in_run++;
-   else if (save_hook)
+   else if (save_hook && !save_early)
       harness_core_save_api(HARNESS_ENTRY_set_controller_port_device);
 }
 
@@ -908,12 +939,14 @@ void retro_run(void)
       {
          memcpy(harness_sram_loaded, session_sram, sizeof(session_sram));
          memcpy(harness_port_loaded, port_ram, sizeof(port_ram));
+         memcpy(harness_context_loaded, context_ram, sizeof(context_ram));
          memcpy(harness_shared_loaded, shared_ram, sizeof(shared_ram));
       }
       if (!harness_sram_still)
       {
          memcpy(session_sram, &id, sizeof(id));
          memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
+         memcpy(context_ram, session_sram, sizeof(context_ram));
          if (!harness_shared_still)
             memcpy(shared_ram, session_sram, sizeof(shared_ram));
       }
@@ -922,6 +955,26 @@ void retro_run(void)
          harness_save_refused = 0;
          memset(unload_ram, 'r', sizeof(unload_ram));
          harness_core_save_api(HARNESS_ENTRY_run);
+      }
+      if (save_ahead)
+      {
+         enum retro_execution_phase phase = RETRO_EXECUTION_PHASE_RETAINED;
+         environ_cb(RETRO_ENVIRONMENT_GET_EXECUTION_PHASE, &phase);
+         if (phase == RETRO_EXECUTION_PHASE_SPECULATIVE)
+         {
+            harness_ahead_runs++;
+            memset(session_sram, AHEAD_BYTE, sizeof(session_sram));
+            memset(unload_ram, AHEAD_BYTE, sizeof(unload_ram));
+            memset(ahead_ram, AHEAD_BYTE, sizeof(ahead_ram));
+            if (harness_ahead_set)
+            {
+               ahead_item        = harness_ahead_set == 1;
+               harness_ahead_set = 0;
+               harness_core_save_api(HARNESS_ENTRY_run);
+            }
+         }
+         else
+            memcpy(harness_ahead_loaded, ahead_ram, sizeof(ahead_ram));
       }
       if (harness_shutdown_at && harness_runs == harness_shutdown_at)
          environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
@@ -1202,14 +1255,15 @@ static bool RETRO_CALLCONV harness_can_snapshot(unsigned item)
 
 /* As a core moved to the Save API asks: its save RAM as an item, and
  * with the hook, what it writes while it unloads as another, the shared
- * one, and one more from its ports on */
+ * one, and one more from its context_reset and from its ports on */
 static void harness_core_save_api(enum harness_core_entry at)
 {
-   static struct retro_save_segment seg[4];
-   static struct retro_save_item item[4];
+   static struct retro_save_segment seg[6];
+   static struct retro_save_item item[6];
    struct retro_save_frontend_interface front;
    struct retro_save_interface iface;
    bool first = save_first && at == HARNESS_ENTRY_load_game;
+   bool none  = at == HARNESS_ENTRY_run && !save_ahead;
    unsigned n = 0;
 
    memset(&front, 0, sizeof(front));
@@ -1237,7 +1291,7 @@ static void harness_core_save_api(enum harness_core_entry at)
       item[n].flags         = RETRO_SAVE_FLAG_UNLOAD_WRITES;
       n++;
    }
-   if (getenv("HARNESS_CORE_SAVE_SHARED"))
+   if (save_shared)
    {
       seg[n].data           = shared_ram;
       seg[n].size           = sizeof(shared_ram);
@@ -1249,7 +1303,31 @@ static void harness_core_save_api(enum harness_core_entry at)
       item[n].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
       n++;
    }
-   if (at == HARNESS_ENTRY_set_controller_port_device)
+   if (context_up)
+   {
+      seg[n].data           = context_ram;
+      seg[n].size           = sizeof(context_ram);
+      item[n]               = item[0];
+      item[n].id            = "ctx";
+      item[n].path          = "ctx";
+      item[n].segments      = &seg[n];
+      item[n].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      n++;
+   }
+   if (ahead_item)
+   {
+      seg[n].data           = ahead_ram;
+      seg[n].size           = sizeof(ahead_ram);
+      item[n]               = item[0];
+      item[n].id            = "ahd";
+      item[n].path          = "ahd";
+      item[n].segments      = &seg[n];
+      item[n].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+      n++;
+   }
+   if (     at == HARNESS_ENTRY_set_controller_port_device
+         || at == HARNESS_ENTRY_unload_game
+         || at == HARNESS_ENTRY_run)
    {
       seg[n].data           = port_ram;
       seg[n].size           = sizeof(port_ram);
@@ -1261,8 +1339,7 @@ static void harness_core_save_api(enum harness_core_entry at)
       n++;
    }
    /* no version: the refused one */
-   iface.interface_version = at == HARNESS_ENTRY_run
-      ? 0 : RETRO_SAVE_INTERFACE_VERSION;
+   iface.interface_version = none ? 0 : RETRO_SAVE_INTERFACE_VERSION;
    iface.num_items         = n;
    iface.item_size         = sizeof(item[0]);
    iface.items             = item;
@@ -1286,6 +1363,20 @@ static void harness_core_save_api(enum harness_core_entry at)
          && harness_save_call(at, RETRO_ENVIRONMENT_SET_SAVE_INTERFACE,
                &iface))
       harness_save_api    |= 2;
+}
+
+/* In a video driver's place: what the core does in its context_reset and
+ * its context_destroy */
+void harness_context_reset(void)
+{
+   context_up = true;
+   harness_core_save_api(HARNESS_ENTRY_context_reset);
+}
+
+void harness_context_destroy(void)
+{
+   if (save_hook)
+      save_hook(retro_run, HARNESS_ENTRY_context_destroy, 0, false);
 }
 
 void   harness_core_describe(void);
@@ -1312,12 +1403,18 @@ bool   retro_load_game(const struct retro_game_info *game)
          && strchr(getenv("HARNESS_CORE_SAVE_FIRST"), *base);
       harness_shared_still = getenv("HARNESS_CORE_SAVE_SHARED")
          && strchr(getenv("HARNESS_CORE_SAVE_SHARED"), *base);
-      if (getenv("HARNESS_CORE_SAVE_API"))
+      save_shared = getenv("HARNESS_CORE_SAVE_SHARED")
+         && (  !getenv("HARNESS_CORE_SAVE_SHARED_BY")
+             || strchr(getenv("HARNESS_CORE_SAVE_SHARED_BY"), *base));
+      /* HARNESS_CORE_FAIL_FIRST: fail.bin fails with no SET before it */
+      if (     getenv("HARNESS_CORE_SAVE_API") && !save_early
+            && (  !getenv("HARNESS_CORE_FAIL_FIRST")
+                || strcmp(base, "fail.bin")))
          harness_core_save_api(HARNESS_ENTRY_load_game);
       if (     getenv("HARNESS_CORE_UNLOAD_WRITES")
             && strchr(getenv("HARNESS_CORE_UNLOAD_WRITES"), *base))
          unload_letter = *base;
-      if (!strcmp(base, "fail.bin"))
+      if (!strcmp(base, "fail.bin") && !getenv("HARNESS_CORE_FAIL_NOT"))
       {
          /* HARNESS_CORE_FAIL_LATE: it loads, but asks for a pixel format
           * the session refuses */
@@ -1401,12 +1498,15 @@ void   retro_unload_game(void)
 #ifndef _WIN32
    pthread_t thread;
 #endif
+   bool set = false;
    log_entry(HARNESS_ENTRY_unload_game);
    if (save_hook)
-      save_hook(retro_run, HARNESS_ENTRY_unload_game, 0, false);
+      set = save_hook(retro_run, HARNESS_ENTRY_unload_game, 0, false);
    if (unload_letter)
       memset(unload_ram, unload_letter, sizeof(unload_ram));
    memset(session_sram, 0, sizeof(session_sram));
+   if (set)
+      harness_core_save_api(HARNESS_ENTRY_unload_game);
 #ifndef _WIN32
    if (     entry_log && getenv("HARNESS_CORE_LOG_THREAD")
          && !pthread_create(&thread, NULL, log_thread, NULL))
@@ -1419,6 +1519,9 @@ static size_t state_size(void)
 {
    if (no_states)
       return 0;
+   if (save_ahead)
+      return 16 + sizeof(session_sram) + sizeof(unload_ram)
+         + sizeof(ahead_ram);
    return session_mode ? 16 : sizeof(frame) + sizeof(frame_number);
 }
 size_t retro_serialize_size(void)
@@ -1438,6 +1541,12 @@ bool   retro_serialize(void *d, size_t n)
       memcpy(d, "HSTA", 4);
       memcpy((uint8_t*)d + 4, &id, sizeof(id));
       memcpy((uint8_t*)d + 8, &harness_runs, sizeof(harness_runs));
+      if (save_ahead)
+      {
+         memcpy((uint8_t*)d + 16, session_sram, sizeof(session_sram));
+         memcpy((uint8_t*)d + 24, unload_ram, sizeof(unload_ram));
+         memcpy((uint8_t*)d + 32, ahead_ram, sizeof(ahead_ram));
+      }
       return true;
    }
    if (serialize_reads)
@@ -1465,6 +1574,12 @@ bool   retro_unserialize(const void *d, size_t n)
       if (memcmp(d, "HSTA", 4) || id != harness_client_id)
          return false;
       memcpy(&harness_runs, (const uint8_t*)d + 8, sizeof(harness_runs));
+      if (save_ahead)
+      {
+         memcpy(session_sram, (const uint8_t*)d + 16, sizeof(session_sram));
+         memcpy(unload_ram, (const uint8_t*)d + 24, sizeof(unload_ram));
+         memcpy(ahead_ram, (const uint8_t*)d + 32, sizeof(ahead_ram));
+      }
       return true;
    }
    memcpy(frame, d, sizeof(frame));

@@ -65,7 +65,7 @@ fi
 # and the flags do nothing. The session items lanes read messages, the
 # widgets' too, which the null video driver cannot draw.
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle -Wl,--wrap=runloop_msg_queue_push -Wl,--wrap=gfx_widgets_msg_queue_push -Wl,--wrap=gfx_widgets_iterate #" \
+    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle -Wl,--wrap=runloop_msg_queue_push -Wl,--wrap=gfx_widgets_msg_queue_push -Wl,--wrap=gfx_widgets_iterate -Wl,--wrap=video_session_hw_console_up -Wl,--wrap=video_session_hw_console_down -Wl,--wrap=save_find_use_running #" \
    "$ld_line" | sh
 
 # The harness core: a plain shared library, no sanitizer, so that what

@@ -39,7 +39,9 @@
    X(disk_get_image_index) \
    X(log_thread) \
    X(netpacket_receive) \
-   X(netpacket_stop)
+   X(netpacket_stop) \
+   X(context_reset) \
+   X(context_destroy)
 
 #define HARNESS_ENTRY_ENUM(name) HARNESS_ENTRY_##name,
 enum harness_core_entry
