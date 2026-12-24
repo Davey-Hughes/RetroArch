@@ -461,14 +461,14 @@ def session_rows():
         name, [name, other, other],
         ['item rom storage=in_content timing=unknown root=content_file size=64',
          'item ram size=64 segs=2 path=srm legacy_memory=save_ram',
-         f'rom {name} item note size=32 root=save_dir path=note.bin',
+         f'rom {name} item note size=32 root=save_dir path=card.bin',
          f'rom {other} item card size=48 root=save_dir path=card.bin',
          'expect l3 save-folder none',
          # Each console's images have its player's number.
          'at 3 write ram', f'rom {name} at 3 write note', f'rom {other} at 3 write card',
          *(f'rom {other} player {player} at 3 write {item}' for player in (2, 3, 3)
            for item in ('ram', 'card'))],
-        [(1, 'instance primary'), (1, 'path note {root}/none/saves/note.bin'),
+        [(1, 'instance primary'), (1, 'path note {root}/none/saves/card.bin'),
          (2, 'instance primary'), (2, f'path ram {{root}}/none/saves/{other}.srm'),
          (2, 'path card {root}/none/saves/player2/card.bin'),
          (3, 'instance read-only'), (3, f'path ram {{root}}/none/saves/{other} (P3).srm'),
@@ -476,15 +476,16 @@ def session_rows():
          (1, 'write note gen 1 frame 3'), (2, 'write card gen 2 frame 3'),
          (3, 'write card gen 3 frame 3'), (3, 'shutdown frame 8')],
         [(0, 'ram 1 32,32 ' + recovered.format(name, 'srm')),
-         (0, 'note 1 32 ' + recovered.format('note', 'bin')),
+         (0, 'note 1 32 ' + recovered.format('card', 'bin')),
          (0, 'ram 2 32,32 ' + recovered.format(other, 'srm')),
-         (0, 'card 2 48 ' + recovered.format('card', 'bin'))],
+         (0, 'card 2 48 ' + recovered.format('card (P2)', 'bin'))],
         notices=['[WARN] [SRAM] Save folder {root}/none/saves not found; saving is off for this '
                  'session.',
                  '[WARN] [SRAM] save_matrix (Player 2): save item 0 "rom" ("rom") is the content '
                  'file of both' + only_reads.replace('2', '3'), read_only[0].replace('2', '3'),
                  *(f'[WARN] [SRAM] Unsaved progress: "{{root}}/{recovered.format(*file)}"'
-                   for file in ((name, 'srm'), ('note', 'bin'), (other, 'srm'), ('card', 'bin'))),
+                   for file in ((name, 'srm'), ('card', 'bin'), (other, 'srm'),
+                                ('card (P2)', 'bin'))),
                  read_only[1].replace('2', '3')], seed=209, tags=' linux')
     name, other, third = 'session-start-fails', 'session-start-fails-b', 'session-start-fails-c'
     yield session_row(

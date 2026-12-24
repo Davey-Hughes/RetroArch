@@ -2392,7 +2392,7 @@ seed 209
 frames 8
 item rom storage=in_content timing=unknown root=content_file size=64
 item ram size=64 segs=2 path=srm legacy_memory=save_ram
-rom session-no-save-folder item note size=32 root=save_dir path=note.bin
+rom session-no-save-folder item note size=32 root=save_dir path=card.bin
 rom session-no-save-folder-b item card size=48 root=save_dir path=card.bin
 expect l3 save-folder none
 at 3 write ram
@@ -2407,7 +2407,7 @@ rom session-no-save-folder-b player 3 at 3 write card
 expect stop close 8
 expect l3 session content/session-no-save-folder.smc content/session-no-save-folder-b.smc content/session-no-save-folder-b.smc
 expect l3 console 1 log [smc] instance primary
-expect l3 console 1 log [smc] path note {root}/none/saves/note.bin
+expect l3 console 1 log [smc] path note {root}/none/saves/card.bin
 expect l3 console 2 log [smc] instance primary
 expect l3 console 2 log [smc] path ram {root}/none/saves/session-no-save-folder-b.srm
 expect l3 console 2 log [smc] path card {root}/none/saves/player2/card.bin
@@ -2422,14 +2422,14 @@ expect l3 notice [WARN] [SRAM] Save folder {root}/none/saves not found; saving i
 expect l3 notice [WARN] [SRAM] save_matrix (Player 2): save item 0 "rom" ("rom") is the content file of both: player 3 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
 expect l3 notice [WARN] [SRAM] Player 3 shares save files with another player. Its progress will not be saved.
 expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder - * - save_matrix - unsaved.srm"
-expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/note - * - save_matrix - unsaved.bin"
-expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm"
 expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/card - * - save_matrix - unsaved.bin"
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm"
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/card (P2) - * - save_matrix - unsaved.bin"
 expect l3 notice [WARN] [SRAM] Player 3's progress was not saved: their console only reads its save files.
 expect image ram 1 32,32 config/recovery/session-no-save-folder - * - save_matrix - unsaved.srm
-expect image note 1 32 config/recovery/note - * - save_matrix - unsaved.bin
+expect image note 1 32 config/recovery/card - * - save_matrix - unsaved.bin
 expect image ram 2 32,32 config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm
-expect image card 2 48 config/recovery/card - * - save_matrix - unsaved.bin
+expect image card 2 48 config/recovery/card (P2) - * - save_matrix - unsaved.bin
 
 row session-start-fails L smoke l3 l3-only
 smc 1
