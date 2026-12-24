@@ -62,9 +62,10 @@ fi
 
 # --wrap: the hardcore and cheevos lanes control or observe the
 # rcheevos hooks; with no achievements built in nothing calls them
-# and the flags do nothing. The session items lane counts messages.
+# and the flags do nothing. The session items lanes read messages, the
+# widgets' too, which the null video driver cannot draw.
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
-    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle -Wl,--wrap=runloop_msg_queue_push #" \
+    -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle -Wl,--wrap=runloop_msg_queue_push -Wl,--wrap=gfx_widgets_msg_queue_push -Wl,--wrap=gfx_widgets_iterate #" \
    "$ld_line" | sh
 
 # The harness core: a plain shared library, no sanitizer, so that what

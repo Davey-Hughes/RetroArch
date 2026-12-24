@@ -4730,28 +4730,41 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
       }
 
       case RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE:
+      {
+         struct retro_save_frontend_interface *fi =
+            (struct retro_save_frontend_interface*)data;
+         unsigned instance = RETRO_SAVE_INSTANCE_PRIMARY;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         /* Refused, as SET is, to every console of a session: each keeps
-          * its .srm */
-         if (core_session_pending())
-            return false;
+         unsigned console  = CORE_INSTANCE_SLOT_CONSOLE(slot);
+         /* Only a call that fixes the instance decides it, which logs why */
+         if (console && fi && fi->interface_version)
+         {
+            struct save_items_paths paths;
+            runloop_save_items_paths(runloop_st, console, false, &paths);
+            instance       = save_items_decide_instance(console, &paths);
+         }
+#else
+         unsigned console  = 0;
 #endif
-         return save_items_get_frontend_interface(0,
-               (struct retro_save_frontend_interface*)data,
-               RETRO_SAVE_INSTANCE_PRIMARY,
+         if (!save_items_get_frontend_interface(console, fi, instance,
 #if defined(HAVE_COMPRESSION)
                config_get_ptr()->uints.save_file_compression
 #else
                RETRO_SAVE_COMPRESSION_OFF
 #endif
-               );
+               ))
+            return false;
+         runloop_save_items_tell(console);
+         break;
+      }
 
       case RETRO_ENVIRONMENT_SET_SAVE_INTERFACE:
       {
          struct save_items_paths paths;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         if (core_session_pending())
-            return false;
+         unsigned console = CORE_INSTANCE_SLOT_CONSOLE(slot);
+#else
+         unsigned console = 0;
 #endif
 #ifdef HAVE_THREADS
          /* As save_items_can_register(), but the issues are the main
@@ -4765,33 +4778,34 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             return false;
          }
 #endif
-         if (!save_items_can_register(0))
+         if (!save_items_can_register(console))
             return false;
-#ifdef HAVE_THREADS
-         save_items_check_caller(0, runloop_st->system.info.library_name,
-               runloop_msg_queue_off_main(runloop_st));
-#else
-         save_items_check_caller(0, runloop_st->system.info.library_name,
-               false);
-#endif
          /* Inside retro_unload_game() (libretro.h) or retro_deinit():
           * changes nothing */
-         if (save_items_state_get_ptr()->unloading)
+         if (save_items_state_get(console)->unloading)
             return true;
-         runloop_save_items_paths(runloop_st, 0, true, &paths);
-         if (!save_items_register(0,
+#ifdef HAVE_THREADS
+         save_items_check_caller(console,
+               runloop_st->system.info.library_name,
+               runloop_msg_queue_off_main(runloop_st));
+#else
+         save_items_check_caller(console,
+               runloop_st->system.info.library_name, false);
+#endif
+         runloop_save_items_paths(runloop_st, console, true, &paths);
+         if (!save_items_register(console,
                   (const struct retro_save_interface*)data, &paths))
          {
-            runloop_save_items_tell(0);
+            runloop_save_items_tell(console);
             /* A refused set ended the one before. */
-            if (save_items_state_get_ptr()->dropped)
-               event_save_items_registered();
-            save_items_drop_previous(0);
+            if (save_items_state_get(console)->dropped)
+               event_save_items_registered_console(console);
+            save_items_drop_previous(console);
             return false;
          }
-         runloop_save_items_tell(0);
-         event_save_items_registered();
-         save_items_drop_previous(0);
+         runloop_save_items_tell(console);
+         event_save_items_registered_console(console);
+         save_items_drop_previous(console);
          break;
       }
 
@@ -14361,9 +14375,9 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* Consoles 1+ unload before console 0 with their files still in the save
  * list, which the rest of the close may read: a console that is gone has
- * no core to ask, so it has no memory. No name for save_items_can_register():
- * a session's consoles register no save items. */
-static bool core_get_memory_console(retro_ctx_memory_info_t *info)
+ * no core to ask, so it has no memory. @callback as in core_get_memory(). */
+static void core_get_memory_console(retro_ctx_memory_info_t *info,
+      const char **callback)
 {
    unsigned console = RUNLOOP_MEMORY_CONSOLE(info->id);
    unsigned type    = RUNLOOP_MEMORY_TYPE(info->id);
@@ -14375,19 +14389,23 @@ static bool core_get_memory_console(retro_ctx_memory_info_t *info)
             & RETRO_CORE_FLAG_GAME_LOADED))
    {
       struct retro_core_t *core = &runloop_state.consoles[console].core;
+      const char *was           = *callback;
       CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
+      *callback   = "retro_get_memory_size";
       info->size  = core->retro_get_memory_size(type);
+      *callback   = "retro_get_memory_data";
       info->data  = core->retro_get_memory_data(type);
+      *callback   = was;
       CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
    }
-   return true;
 }
 #endif
 
 bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    const char *was;
-   const char **callback          = &save_items_state_get_ptr()->callback;
+   unsigned console               = 0;
+   const char **callback;
    runloop_state_t *runloop_st    = &runloop_state;
 #ifdef HAVE_THREADS
    const char *unnamed            = NULL;
@@ -14396,9 +14414,16 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
    if (!info)
       return false;
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (runloop_st->savefile_consoles && RUNLOOP_MEMORY_CONSOLE(info->id))
-      return core_get_memory_console(info);
+   if (runloop_st->savefile_consoles)
+      console = RUNLOOP_MEMORY_CONSOLE(info->id);
 #endif
+   if (console >= SAVE_ITEMS_MAX_CONSOLES)
+   {
+      info->size = 0;
+      info->data = NULL;
+      return true;
+   }
+   callback = &save_items_state_get(console)->callback;
 #ifdef HAVE_THREADS
    /* A worker's ask leaves the main thread's registry alone */
    if (worker)
@@ -14408,18 +14433,25 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
             (size_t)sthread_get_current_thread_id());
    }
 #endif
-   CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
-   was         = *callback;
-   *callback   = "retro_get_memory_size";
-   info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
-   *callback   = "retro_get_memory_data";
-   info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
-   *callback   = was;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (console)
+      core_get_memory_console(info, callback);
+   else
+#endif
+   {
+      CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+      was         = *callback;
+      *callback   = "retro_get_memory_size";
+      info->size  = runloop_st->current_core.retro_get_memory_size(info->id);
+      *callback   = "retro_get_memory_data";
+      info->data  = runloop_st->current_core.retro_get_memory_data(info->id);
+      *callback   = was;
+      CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
+   }
 #ifdef HAVE_THREADS
    if (worker)
       retro_atomic_store_release_size(&runloop_asking_worker, 0);
 #endif
-   CORE_SESSION_CONSOLE_LEAVE(runloop_st, 0);
    return true;
 }
 
