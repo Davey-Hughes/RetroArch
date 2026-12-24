@@ -2099,6 +2099,269 @@ expect stop close 4
 expect image close /s/{row}.a a 1 64
 expect load a 1 /s/k-share-buffer.a
 
+row session-primary-same-rom L smoke l3 l3-only
+smc 1
+seed 201
+frames 8
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+item card size=48 root=save_dir path=card.bin
+at 3 write ram
+at 4 write card
+player 2 at 5 write ram
+player 2 at 6 write card
+expect stop close 8
+expect l3 session content/session-primary-same-rom.smc content/session-primary-same-rom.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path ram {root}/saves/session-primary-same-rom.srm
+expect l3 console 1 log [smc] path card {root}/saves/card.bin
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path ram {root}/saves/session-primary-same-rom (P2).srm
+expect l3 console 2 log [smc] path card {root}/saves/player2/card.bin
+expect l3 console 1 log [smc] write card gen 1 frame 4
+expect l3 console 2 log [smc] write card gen 2 frame 6
+expect l3 console 1 log [smc] shutdown frame 8
+expect image ram 1 32,32 saves/session-primary-same-rom.srm
+expect image card 1 48 saves/card.bin
+expect image ram 2 32,32 saves/session-primary-same-rom (P2).srm
+expect image card 2 48 saves/player2/card.bin
+expect l3 console 1 load ram 1 saves/session-primary-same-rom.srm
+expect l3 console 1 load card 1 saves/card.bin
+expect l3 console 2 load ram 2 saves/session-primary-same-rom (P2).srm
+expect l3 console 2 load card 2 saves/player2/card.bin
+
+row session-primary-diff-roms L smoke l3 l3-only
+smc 1
+seed 202
+frames 8
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+item card size=48 root=save_dir path=card.bin
+rom session-primary-diff-roms-b item deck storage=blob size=80
+at 3 write ram
+at 4 write card
+rom session-primary-diff-roms-b at 5 write ram
+rom session-primary-diff-roms-b at 6 write card
+rom session-primary-diff-roms-b at 7 write deck
+expect stop close 8
+expect l3 session content/session-primary-diff-roms.smc content/session-primary-diff-roms-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path ram {root}/saves/session-primary-diff-roms.srm
+expect l3 console 1 log [smc] path card {root}/saves/card.bin
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path ram {root}/saves/session-primary-diff-roms-b.srm
+expect l3 console 2 log [smc] path card {root}/saves/player2/card.bin
+expect l3 console 2 log [smc] path deck {root}/saves/session-primary-diff-roms-b.deck
+expect l3 console 1 log [smc] write card gen 1 frame 4
+expect l3 console 2 log [smc] write card gen 2 frame 6
+expect l3 console 1 log [smc] shutdown frame 8
+expect image ram 1 32,32 saves/session-primary-diff-roms.srm
+expect image card 1 48 saves/card.bin
+expect image ram 2 32,32 saves/session-primary-diff-roms-b.srm
+expect image card 2 48 saves/player2/card.bin
+expect image deck 1 80 saves/session-primary-diff-roms-b.deck
+expect l3 console 1 load ram 1 saves/session-primary-diff-roms.srm
+expect l3 console 1 load card 1 saves/card.bin
+expect l3 console 2 load ram 2 saves/session-primary-diff-roms-b.srm
+expect l3 console 2 load card 2 saves/player2/card.bin
+expect l3 console 2 load deck 1 saves/session-primary-diff-roms-b.deck
+
+row session-read-only-system-dir L smoke l3 l3-only
+smc 1
+seed 203
+frames 0
+state
+item disk storage=core_file timing=through root=system_dir path=disk.bin size=64
+item card size=48 root=system_dir path=card.bin flags=unload_writes
+item ram size=64 segs=2 path=srm legacy_memory=save_ram flags=unload_writes
+item slot size=32 root=save_dir path=slot.bin
+pre image disk 2 64 system/disk.bin
+pre image card 3 48 system/card.bin
+expect l3 seeds earlier-start
+rom session-read-only-system-dir-b at 3 write disk
+rom session-read-only-system-dir-b at 3 write card
+rom session-read-only-system-dir-b at 3 write ram
+rom session-read-only-system-dir-b at 3 write slot
+rom session-read-only-system-dir-b at 0 in state_load write disk
+rom session-read-only-system-dir-b at 0 in state_load write card
+rom session-read-only-system-dir-b at 0 in state_load write ram
+rom session-read-only-system-dir-b at 0 in state_load write slot
+rom session-read-only-system-dir-b at unload write disk
+rom session-read-only-system-dir-b at unload write card
+rom session-read-only-system-dir-b at unload write ram
+rom session-read-only-system-dir-b at unload write slot
+rom session-read-only-system-dir-b at deinit inspect card disk
+expect stop close 0
+expect l3 session content/session-read-only-system-dir.smc content/session-read-only-system-dir-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] loaded disk gen 2
+expect l3 console 1 log [smc] loaded card gen 3
+expect l3 console 2 log [smc] instance read-only
+expect l3 console 2 log [smc] path disk {root}/system/disk.bin
+expect l3 console 2 log [smc] path card {root}/system/card.bin
+expect l3 console 2 log [smc] path ram {root}/saves/session-read-only-system-dir-b.srm
+expect l3 console 2 log [smc] path slot {root}/saves/player2/slot.bin
+expect l3 console 2 log [smc] loaded disk gen 2
+expect l3 console 2 log [smc] loaded card gen 3
+expect l3 console 2 log [smc] write slot gen 1 frame 3
+expect l3 command SAVE_FILES
+expect l3 command SAVE_STATE_SLOT 1
+expect l3 command LOAD_STATE_SLOT 1
+expect l3 console 2 log [smc] state loaded
+expect l3 console 2 log [smc] write card gen 5 frame *
+expect l3 console 2 log [smc] write slot gen 2 frame *
+expect l3 command SAVE_FILES
+expect l3 command QUIT
+expect l3 console 2 log [smc] write card gen 6 frame *
+expect l3 console 2 log [smc] write slot gen 3 frame *
+expect l3 console 2 log [smc] inspect card disk gen 3
+expect l3 notice [WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system directory: player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
+expect l3 notice [WARN] [SRAM] Player 2 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
+expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
+expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
+expect image disk 2 64 system/disk.bin
+expect image card 3 48 system/card.bin
+expect image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
+
+row session-read-only-in-content L smoke l3 l3-only
+smc 1
+seed 204
+frames 8
+item rom storage=in_content timing=unknown root=content_file size=64
+item ram size=64 segs=2 path=srm legacy_memory=save_ram flags=unload_writes
+pre image ram 4 32,32 saves/session-read-only-in-content (P2).srm
+at 3 write ram
+player 2 at unload write ram
+expect stop close 8
+expect l3 session content/session-read-only-in-content.smc content/session-read-only-in-content.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 2 log [smc] instance read-only
+expect l3 console 2 log [smc] path rom {root}/content/session-read-only-in-content.smc
+expect l3 console 2 log [smc] path ram {root}/saves/session-read-only-in-content (P2).srm
+expect l3 console 2 log [smc] loaded ram gen 4
+expect l3 console 1 log [smc] write ram gen 1 frame 3
+expect l3 console 2 log [smc] write ram gen 5 frame 3
+expect l3 console 2 log [smc] write ram gen 6 frame 8
+expect l3 notice [WARN] [SRAM] save_matrix: save item 0 "rom" ("rom") of player 1 is the content file of both: player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
+expect l3 notice [WARN] [SRAM] Player 2 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
+expect image ram 1 32,32 saves/session-read-only-in-content.srm
+expect image ram 4 32,32 saves/session-read-only-in-content (P2).srm
+
+row session-primary-in-content L smoke l3 l3-only
+smc 1
+seed 205
+frames 8
+item rom storage=in_content timing=unknown root=content_file size=64
+item note storage=core_file timing=through root=content_dir path=note.bin size=48
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+at 3 write note
+at 4 write ram
+player 2 at 5 write note
+player 2 at 6 write ram
+expect stop close 8
+expect l3 session content/one/session-primary-in-content.smc content/two/session-primary-in-content.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path rom {root}/content/one/session-primary-in-content.smc
+expect l3 console 1 log [smc] path note {root}/content/one/note.bin
+expect l3 console 1 log [smc] path ram {root}/saves/session-primary-in-content.srm
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path rom {root}/content/two/session-primary-in-content.smc
+expect l3 console 2 log [smc] path note {root}/content/two/note.bin
+expect l3 console 2 log [smc] path ram {root}/saves/session-primary-in-content (P2).srm
+expect l3 console 1 log [smc] write ram gen 1 frame 4
+expect l3 console 2 log [smc] write ram gen 2 frame 6
+expect image note 1 48 content/one/note.bin
+expect image ram 1 32,32 saves/session-primary-in-content.srm
+expect image note 2 48 content/two/note.bin
+expect image ram 2 32,32 saves/session-primary-in-content (P2).srm
+expect l3 console 1 load note 1 content/one/note.bin
+expect l3 console 1 load ram 1 saves/session-primary-in-content.srm
+expect l3 console 2 load note 2 content/two/note.bin
+expect l3 console 2 load ram 2 saves/session-primary-in-content (P2).srm
+
+row session-late-collision-a1 L smoke l3 l3-only
+smc 1
+seed 206
+frames 8
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+item late storage=core_file timing=through root=system_dir path=late.bin size=48 off=1
+at 1 register add late
+at 2 inspect slot 1
+at 3 write late
+at 4 write ram
+player 2 at 5 write late
+player 2 at 6 write ram
+expect stop close 8
+expect l3 session content/session-late-collision-a1.smc content/session-late-collision-a1.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 2 log [smc] instance primary
+expect l3 console 1 log [smc] path late {root}/system/late.bin
+expect l3 console 2 log [smc] issue item 1 field 22 verdict 1
+expect l3 console 1 log [smc] slot 1 frame 2 binding late.bin
+expect l3 console 2 log [smc] slot 1 frame 2 binding none
+expect l3 console 2 log [smc] write late gen 2 frame 5
+expect l3 console 2 log [smc] write ram gen 2 frame 6
+expect l3 console 1 log [smc] shutdown frame 8
+expect l3 notice [ERROR] [SRAM] save_matrix (Player 2): save item 1 "late" ("late"): path = "{root}/system/late.bin": the file of "late" of Player 1, and a file has one writer; the core may still write it. See libretro.h, SET_SAVE_INTERFACE, "Ownership". Item left out; the frontend makes no copies or backups of it.
+expect l3 notice [WARN] [SRAM] Player 2's save "late" is also another player's file; saves may conflict.
+expect image late 1 48 system/late.bin
+expect image ram 1 32,32 saves/session-late-collision-a1.srm
+expect image ram 2 32,32 saves/session-late-collision-a1 (P2).srm
+expect l3 console 1 load ram 1 saves/session-late-collision-a1.srm
+expect l3 console 2 load ram 2 saves/session-late-collision-a1 (P2).srm
+
+row session-legacy-load-migration L smoke l3 l3-only
+smc 1
+seed 207
+frames 8
+item ram size=64 segs=2 path=ram
+legacy ram srm
+pre image ram 2 32,32 saves/session-legacy-load-migration.srm
+pre image ram 5 32,32 saves/session-legacy-load-migration (P2).srm
+at 3 write ram
+expect stop close 8
+expect l3 session content/session-legacy-load-migration.smc content/session-legacy-load-migration.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path ram {root}/saves/session-legacy-load-migration.ram
+expect l3 console 1 log [smc] legacy ram index 0 len 64
+expect l3 console 1 log [smc] loaded ram gen 2
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path ram {root}/saves/session-legacy-load-migration (P2).ram
+expect l3 console 2 log [smc] legacy ram index 0 len 64
+expect l3 console 2 log [smc] loaded ram gen 5
+expect l3 console 1 log [smc] write ram gen 3 frame 3
+expect l3 console 2 log [smc] write ram gen 6 frame 3
+expect image ram 2 32,32 saves/session-legacy-load-migration.srm
+expect image ram 5 32,32 saves/session-legacy-load-migration (P2).srm
+expect image ram 3 32,32 saves/session-legacy-load-migration.ram
+expect image ram 6 32,32 saves/session-legacy-load-migration (P2).ram
+expect l3 console 1 load ram 3 saves/session-legacy-load-migration.ram
+expect l3 console 2 load ram 6 saves/session-legacy-load-migration (P2).ram
+
+row session-unload-order L smoke l3 l3-only
+smc 1
+seed 208
+frames 8
+item last size=64 segs=2 flags=unload_writes
+at 3 write last
+rom session-unload-order-b at 4 write last
+at unload write last
+at deinit inspect last disk
+expect stop close 8
+expect l3 session content/session-unload-order.smc content/session-unload-order-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 2 log [smc] instance primary
+expect l3 console 1 log [smc] write last gen 1 frame 3
+expect l3 console 2 log [smc] write last gen 2 frame 4
+expect l3 console 2 log [smc] write last gen 3 frame 8
+expect l3 console 2 log [smc] inspect last disk gen 3
+expect l3 console 1 log [smc] write last gen 2 frame 8
+expect l3 console 1 log [smc] inspect last disk gen 2
+expect image last 2 32,32 saves/session-unload-order.last
+expect image last 3 32,32 saves/session-unload-order-b.last
+expect l3 console 1 load last 2 saves/session-unload-order.last
+expect l3 console 2 load last 3 saves/session-unload-order-b.last
+
 row r-blob-64-1-2-1 R l3 benign
 smc 1
 seed 23

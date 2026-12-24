@@ -5,9 +5,10 @@
  * save_matrix_test.c includes it with SAVE_MATRIX_HOST; the
  * Makefile also builds it as save_matrix_libretro.so or .dll. */
 #if !defined(SAVE_MATRIX_HOST) && !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 199309L
+#define _POSIX_C_SOURCE 200112L
 #endif
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,7 @@
 #define SMC_HDR     16
 #define SMC_PATH    1024
 #define SMC_PARK_FRAMES 600
-#define SMC_LOG(args) do { if (smc_log_cb) smc_log_cb args; } while (0)
+#define SMC_LOG(args) do { if (smc_log_cb) smc_log args; } while (0)
 
 enum smc_cb
 {
@@ -48,6 +49,8 @@ enum smc_cb
    SMC_CB_GENERATION,
    SMC_CB_SNAPSHOT,
    SMC_CB_UNLOAD,
+   SMC_CB_STATE_LOAD,
+   SMC_CB_DEINIT,
    SMC_CB_COUNT
 };
 
@@ -60,6 +63,7 @@ enum smc_act
    SMC_ACT_INSPECT,
    SMC_ACT_INSPECT_BINDING,
    SMC_ACT_INSPECT_SLOT,
+   SMC_ACT_INSPECT_DISK,
    SMC_ACT_KILL,
    SMC_ACT_PARK,
    SMC_ACT_PARK_TEMP,
@@ -110,6 +114,7 @@ struct smc_event
    unsigned cb_seen;
    unsigned act;
    unsigned arg;
+   unsigned player;
    int item;
    union
    {
@@ -206,9 +211,12 @@ struct smc_state
    unsigned blob_load_attempts;
    unsigned cb_calls[SMC_CB_COUNT];
    unsigned callback;
+   unsigned player;
    uint32_t seed;
    uint32_t park_gen;
    char conflict_id[32];
+   char name[64];
+   bool use_state;
    bool use_loaded;
    bool use_legacy;
    bool bound_registered;
@@ -252,7 +260,8 @@ static const char *const smc_snap_names[] = { "null", "always", "never",
    "burst", "flip", NULL };
 static const char *const smc_cb_names[] = { "none", "loaded",
    "legacy_load", "blob_size", "blob_save", "blob_load",
-   "get_generation", "can_snapshot", "unload", NULL };
+   "get_generation", "can_snapshot", "unload", "state_load", "deinit",
+   NULL };
 static const char *const smc_rereg_names[] = { "same", "add", "drop",
    "move", "type", "grow", "cut", "segs", "refused", "conflict", "dup",
    "bound", "port", NULL };
@@ -271,6 +280,20 @@ static bool smc_host_binding_kept(const char *path);
 static bool smc_host_slot_matches(unsigned slot, const char *path);
 static void smc_host_kill(void);
 #endif
+
+/* A console of a session puts its ROM's name in its lines. */
+static void smc_log(enum retro_log_level level, const char *fmt, ...)
+{
+   char line[SMC_PATH + 256];
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+   if (*smc.name && !strncmp(line, "[smc] ", 6))
+      smc_log_cb(level, "[smc] %s: %s", smc.name, line + 6);
+   else
+      smc_log_cb(level, "%s", line);
+}
 
 static uint32_t smc_hash_bytes(const unsigned char *bytes, size_t len)
 {
@@ -655,9 +678,9 @@ static bool smc_parse_event(char **w, unsigned n)
    e->item = -1;
    if (!strcmp(w[0], "every"))
       e->period = (unsigned)strtoul(w[1], NULL, 0);
-   else if (!strcmp(w[1], "unload"))
+   else if (!strcmp(w[1], "unload") || !strcmp(w[1], "deinit"))
    {
-      e->cb    = SMC_CB_UNLOAD;
+      e->cb    = !strcmp(w[1], "unload") ? SMC_CB_UNLOAD : SMC_CB_DEINIT;
       e->armed = true;
    }
    else
@@ -732,6 +755,7 @@ static bool smc_parse_event(char **w, unsigned n)
    }
    else if (!strcmp(w[k], "inspect") && (k + 2 == n
           || (k + 3 == n && (!strcmp(w[k + 2], "held")
+                           || !strcmp(w[k + 2], "disk")
                            || !strcmp(w[k + 2], "binding")))))
    {
       e->act  = SMC_ACT_INSPECT;
@@ -739,6 +763,8 @@ static bool smc_parse_event(char **w, unsigned n)
       e->arg  = k + 3 == n;
       if (e->arg && !strcmp(w[k + 2], "binding"))
          e->act = SMC_ACT_INSPECT_BINDING;
+      else if (e->arg && !strcmp(w[k + 2], "disk"))
+         e->act = SMC_ACT_INSPECT_DISK;
    }
    else if (!strcmp(w[k], "kill"))
       e->act = SMC_ACT_KILL;
@@ -795,6 +821,7 @@ static bool smc_parse(const char *data, size_t size)
    memcpy(text, data, size);
    text[size] = '\0';
    smc.fps        = 60;
+   smc.player     = 1;
    smc.use_loaded = true;
    for (line = text; ok && line; line = next)
    {
@@ -860,6 +887,14 @@ static bool smc_parse(const char *data, size_t size)
       }
       else if (!strcmp(w[0], "at") || !strcmp(w[0], "every"))
          ok = smc_parse_event(w, n);
+      else if (!strcmp(w[0], "player"))
+      {
+         if ((ok = n > 2 && smc_parse_event(w + 2, n - 2)))
+            smc.events[smc.num_events - 1].player =
+               (unsigned)strtoul(w[1], NULL, 0);
+      }
+      else if (n == 1 && !strcmp(w[0], "state"))
+         smc.use_state = true;
       /* row, tags, autosave and expect lines are the host's. */
    }
    free(text);
@@ -935,6 +970,30 @@ static bool RETRO_CALLCONV smc_blob_load(unsigned item, const void *buf,
       size_t len);
 static bool smc_load_blob(struct smc_item *it, const void *buf, size_t len);
 
+static const char *smc_basename(const char *path)
+{
+   const char *name = path + strlen(path);
+   while (name > path && name[-1] != '/' && name[-1] != '\\')
+      name--;
+   return name;
+}
+
+/* The number of the session's console that a save path is for: only the
+ * first has none in its file's name or its folder's. */
+static unsigned smc_path_player(const char *path)
+{
+   unsigned player;
+   const char *name = smc_basename(path);
+   const char *tag  = strstr(name, " (P");
+   if (tag && sscanf(tag, " (P%u)", &player) == 1)
+      return player;
+   if (name > path)
+      name--;
+   while (name > path && name[-1] != '/' && name[-1] != '\\')
+      name--;
+   return sscanf(name, "player%u", &player) == 1 ? player : 1;
+}
+
 static void smc_resolve_paths(void)
 {
    unsigned i;
@@ -948,7 +1007,12 @@ static void smc_resolve_paths(void)
                   >= sizeof(it->disk_path))
          it->disk_path[0] = '\0';
       if (it->disk_path[0])
+      {
+         unsigned player = smc_path_player(it->disk_path);
+         if (player > smc.player)
+            smc.player = player;
          SMC_LOG((RETRO_LOG_INFO, "[smc] path %s %s\n", it->id, it->disk_path));
+      }
    }
 }
 
@@ -1064,6 +1128,14 @@ static bool smc_relayout(struct smc_item *it)
 }
 
 static void smc_write_core_file(const char *path, const void *buf, size_t len);
+static bool smc_read_file(const char *path, void **buf, size_t *len);
+
+/* A console that shares another's saves writes none (libretro.h). */
+static bool smc_writes_file(const struct smc_item *it)
+{
+   return it->storage == RETRO_SAVE_STORAGE_CORE_FILE
+      && smc.fi.instance == RETRO_SAVE_INSTANCE_PRIMARY;
+}
 
 #ifdef HAVE_THREADS
 static bool smc_image_queued(const unsigned char *image)
@@ -1124,8 +1196,7 @@ static void smc_write(struct smc_item *it, size_t len)
       return;
    SMC_LOG((RETRO_LOG_INFO, "[smc] write %s gen %u frame %u\n",
          it->id, (unsigned)it->gen, smc.frame));
-   if (     it->storage == RETRO_SAVE_STORAGE_CORE_FILE
-         && it->timing != RETRO_SAVE_WRITE_AT_UNLOAD)
+   if (smc_writes_file(it) && it->timing != RETRO_SAVE_WRITE_AT_UNLOAD)
    {
 #ifdef HAVE_THREADS
       if (smc_path_queued(it->disk_path))
@@ -1252,12 +1323,21 @@ static void smc_shutdown(void)
    smc_environ(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 }
 
-static const char *smc_basename(const char *path)
+/* The save as another program would find it now */
+static void smc_inspect_disk(const struct smc_item *it)
 {
-   const char *name = path + strlen(path);
-   while (name > path && name[-1] != '/' && name[-1] != '\\')
-      name--;
-   return name;
+   void *buf  = NULL;
+   size_t len = 0;
+   uint32_t idhash, gen;
+   if (!*it->disk_path || !smc_read_file(it->disk_path, &buf, &len))
+      SMC_LOG((RETRO_LOG_INFO, "[smc] inspect %s disk none\n", it->id));
+   else if (   smc_decode((const unsigned char*)buf, len, &idhash, &gen)
+            && idhash == it->idhash && len == it->len)
+      SMC_LOG((RETRO_LOG_INFO, "[smc] inspect %s disk gen %u\n",
+            it->id, (unsigned)gen));
+   else
+      SMC_LOG((RETRO_LOG_INFO, "[smc] inspect %s disk unknown\n", it->id));
+   free(buf);
 }
 
 static void smc_inspect_slot(unsigned slot)
@@ -1331,6 +1411,9 @@ static void smc_act(const struct smc_event *e)
       case SMC_ACT_INSPECT_SLOT:
          smc_inspect_slot(e->arg);
          break;
+      case SMC_ACT_INSPECT_DISK:
+         smc_inspect_disk(it);
+         break;
       case SMC_ACT_KILL:
          smc_kill();
          break;
@@ -1365,7 +1448,8 @@ static void smc_callback(unsigned cb)
    for (i = 0; i < smc.num_events && !smc.killed; i++)
    {
       struct smc_event *e = &smc.events[i];
-      if (e->cb != cb || !e->armed || e->done)
+      if (     e->cb != cb || !e->armed || e->done
+            || (e->player && e->player != smc.player))
          continue;
       if (++e->cb_seen < e->cb_nth)
          continue;
@@ -2036,8 +2120,8 @@ static void smc_start_writer(void)
 static void smc_thread_write(struct smc_item *it)
 {
 #ifdef HAVE_THREADS
-   if (     smc.thread && it->storage == RETRO_SAVE_STORAGE_CORE_FILE
-         && it->disk_path[0] && smc_advance_image(it, 0) && smc_queue_write(it))
+   if (     smc.thread && smc_writes_file(it) && it->disk_path[0]
+         && smc_advance_image(it, 0) && smc_queue_write(it))
    {
       SMC_LOG((RETRO_LOG_INFO, "[smc] thread write %s gen %u frame %u\n",
             it->id, (unsigned)it->gen, smc.frame));
@@ -2089,6 +2173,7 @@ RETRO_API void retro_init(void)
 
 RETRO_API void retro_deinit(void)
 {
+   smc_callback(SMC_CB_DEINIT);
    smc_free();
 }
 
@@ -2151,7 +2236,9 @@ RETRO_API void retro_run(void)
       struct smc_event *e = &smc.events[smc.next_event++];
       bool now            = e->period
          ? smc.frame % e->period == 0 : e->frame == smc.frame;
-      if (!now || e->act == SMC_ACT_HOST || e->cb == SMC_CB_UNLOAD)
+      if (     !now || e->act == SMC_ACT_HOST || e->cb == SMC_CB_UNLOAD
+            || e->cb == SMC_CB_DEINIT
+            || (e->player && e->player != smc.player))
          continue;
       if (e->cb)
       {
@@ -2176,23 +2263,37 @@ present:
       smc_video(smc_pixels, 4, 4, 4 * sizeof(smc_pixels[0]));
 }
 
+/* A state holds every item's generation, which its bytes follow from. */
 RETRO_API size_t retro_serialize_size(void)
 {
-   return 0;
+   return smc.use_state ? 4 * smc.num_items : 0;
 }
 
 RETRO_API bool retro_serialize(void *data, size_t size)
 {
-   (void)data;
-   (void)size;
-   return false;
+   unsigned i;
+   if (!smc.use_state || size < 4 * smc.num_items)
+      return false;
+   for (i = 0; i < smc.num_items; i++)
+      smc_put32((unsigned char*)data + 4 * i, smc.items[i].gen);
+   SMC_LOG((RETRO_LOG_INFO, "[smc] state saved\n"));
+   return true;
 }
 
 RETRO_API bool retro_unserialize(const void *data, size_t size)
 {
-   (void)data;
-   (void)size;
-   return false;
+   unsigned i;
+   if (!smc.use_state || size < 4 * smc.num_items)
+      return false;
+   for (i = 0; i < smc.num_items; i++)
+   {
+      smc.items[i].gen = smc_get32((const unsigned char*)data + 4 * i) - 1;
+      if (!smc_advance_image(&smc.items[i], 0))
+         return false;
+   }
+   SMC_LOG((RETRO_LOG_INFO, "[smc] state loaded\n"));
+   smc_callback(SMC_CB_STATE_LOAD);
+   return true;
 }
 
 RETRO_API void retro_cheat_reset(void)
@@ -2224,6 +2325,27 @@ static bool smc_absolute_path(struct smc_item *it, const char *content)
    return true;
 }
 
+#ifndef SAVE_MATRIX_HOST
+/* The consoles of a session share the environment: each takes the
+ * script that carries its ROM's name, where there is one. */
+static bool smc_read_rom_script(const char *script, const char *rom,
+      void **buf, size_t *len)
+{
+   char path[SMC_PATH];
+   const char *name = rom ? smc_basename(rom) : "";
+   const char *ext  = strrchr(name, '.');
+   size_t n         = ext ? (size_t)(ext - name) : strlen(name);
+   if (!n || n >= sizeof(smc.name) || strlen(script) + n + 2 > sizeof(path))
+      return false;
+   sprintf(path, "%s.%.*s", script, (int)n, name);
+   if (!smc_read_file(path, buf, len))
+      return false;
+   memcpy(smc.name, name, n);
+   smc.name[n] = '\0';
+   return true;
+}
+#endif
+
 RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -2245,7 +2367,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
       const char *script = getenv("SAVE_MATRIX_SCRIPT");
       if (script)
       {
-         if (!smc_read_file(script, &file, &size))
+         if (     !smc_read_rom_script(script, game->path, &file, &size)
+               && !smc_read_file(script, &file, &size))
             return false;
          scenario = (const char*)file;
       }
@@ -2301,6 +2424,10 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
    SMC_LOG((RETRO_LOG_INFO, "[smc] features 0x%08lx%08lx\n",
          (unsigned long)(uint32_t)(smc.fi.features >> 32),
          (unsigned long)(uint32_t)smc.fi.features));
+   SMC_LOG((RETRO_LOG_INFO, "[smc] instance %s\n",
+         smc.fi.instance == RETRO_SAVE_INSTANCE_PRIMARY ? "primary"
+         : smc.fi.instance == RETRO_SAVE_INSTANCE_READ_ONLY ? "read-only"
+         : "other"));
    smc_register(SMC_RE_SAME, -1);
    /* A core-written file the last session left: its generation. */
    for (i = 0; i < smc.num_items; i++)
@@ -2389,8 +2516,8 @@ RETRO_API void retro_unload_game(void)
    smc_hold_close();
    smc.park = NULL;
    for (i = 0; i < smc.num_items && !smc.killed; i++)
-      if (     smc.items[i].storage == RETRO_SAVE_STORAGE_CORE_FILE
-            && smc.items[i].timing  == RETRO_SAVE_WRITE_AT_UNLOAD)
+      if (     smc_writes_file(&smc.items[i])
+            && smc.items[i].timing == RETRO_SAVE_WRITE_AT_UNLOAD)
          smc_write_core_file(smc.items[i].disk_path, smc.items[i].mem,
                 smc.items[i].len);
    smc.loaded_game = false;

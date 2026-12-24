@@ -126,6 +126,12 @@ class Image:
 
 
 @dataclass
+class Console:
+    rom: PurePosixPath
+    loads: dict = field(default_factory=dict)
+
+
+@dataclass
 class Scenario:
     source: list = field(default_factory=list)
     initial: list = field(default_factory=list)
@@ -152,6 +158,11 @@ class Scenario:
     strict_artifacts: bool = False
     restart_unchanged: PurePosixPath = None
     cuts: list = field(default_factory=list)
+    consoles: list = field(default_factory=list)
+    timeline: list = field(default_factory=list)
+    commands: list = field(default_factory=list)
+    notices: list = field(default_factory=list)
+    earlier_start: bool = False
 
     @classmethod
     def parse(cls, name, lines):
@@ -262,6 +273,28 @@ class Scenario:
                     if status not in SAVE_FILES_REPLIES:
                         raise ValueError(f'unknown SAVE_FILES receipt: {status}')
                     case.receipts.append((status, marker))
+                elif linked_only and kind == 'session' and not case.consoles:
+                    case.consoles = [Console(artifact_path(rom)) for rom in args.split()]
+                elif linked_only and kind == 'console':
+                    player, what, args = args.split(None, 2)
+                    console = case.consoles[int(player) - 1]
+                    if what == 'log':
+                        case.timeline.append((int(player), args))
+                    elif what == 'load':
+                        item, generation, path = args.split(None, 2)
+                        if item in console.loads:
+                            raise ValueError(f'duplicate restart observation: {line}')
+                        console.loads[item] = (generation, artifact_path(path))
+                    else:
+                        raise ValueError(f'unsupported console expectation: {line}')
+                elif linked_only and kind == 'command':
+                    # Sent after the last line before it that names no "frame *".
+                    known = [line for line in case.timeline if not line[1].endswith(' *')]
+                    case.commands.append((known[-1], args))
+                elif linked_only and kind == 'notice':
+                    case.notices.append(args)
+                elif linked_only and kind == 'seeds' and args == 'earlier-start':
+                    case.earlier_start = True
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
                     if any(char in args for char in '*?['):
                         raise ValueError('save-wait needs a literal path')
@@ -282,8 +315,11 @@ class Scenario:
                 case.source.append(line)
                 if command == 'seed':
                     case.seed = int(value, 0)
-        if not case.stop or not case.images or not case.loads:
+        if not case.stop or not case.images or not (case.loads or case.consoles):
             raise ValueError('expected a stop, complete save images and restart loads')
+        if case.consoles and (case.stop[0] != 'close' or case.loads or case.initial_log
+                              or len(case.consoles) < 2 or not case.timeline):
+            raise ValueError('a session needs two consoles, their lines and a close')
         if case.restart_unchanged:
             path = case.restart_unchanged
             image = case.images.get(path)
@@ -342,7 +378,13 @@ class Scenario:
 
     def restart(self):
         return ['restart', *(line for line in self.source
-                  if line.split()[0] not in ('at', 'every', 'frames')), 'frames 2']
+                  if line.split()[0] not in ('at', 'every', 'player', 'frames')), 'frames 2']
+
+    def script(self, stem):
+        """What the ROM of this name runs: every line but another ROM's."""
+        prefix = f'rom {stem} '
+        return [line.removeprefix(prefix) for line in self.source
+                if not line.startswith('rom ') or line.startswith(prefix)]
 
 
 def child_env(run, wine_prefix, **extra):
@@ -395,6 +437,7 @@ def terminate_core_gate(proc):
 
 def launch_command(ra, core, run, wine_prefix, interval, network, *,
                    read_only=False, unbounded=False, log_file=None):
+    first, *others = run.roms
     def path_format(path):
         return 'Z:' + path.as_posix() if wine_prefix else str(path)
 
@@ -402,7 +445,9 @@ def launch_command(ra, core, run, wine_prefix, interval, network, *,
                      video_vsync='false', audio_sync='false',
                      load_dummy_on_core_shutdown='false', **network)
     argv = [str(ra), '--config', path_format(cfg), '-L', path_format(core),
-            path_format(run.content)]
+            path_format(first)]
+    if others:
+        argv.extend(('--session', *map(path_format, others)))
     if not unbounded:
         argv.append('--max-frames=10000')
     argv.append('-v')
@@ -421,15 +466,15 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
            wait_after_save=None, script=None,
            cut_marker=None, landed=False, read_only=False, rename_target=None,
            file_log=False, check_core_gate=None, release_gate=False,
-           gate_kind='unload', gate_save_after=None, check_gate_save=None):
+           gate_kind='unload', gate_save_after=None, check_gate_save=None, commands=()):
     log = run.dir / f'{label}.log'
     network = {}
-    if receipts or gate_save_after:
+    if receipts or gate_save_after or commands:
         port = free_port()
         network.update(network_cmd_enable='true', network_cmd_port=str(port),
                        network_cmd_bind_address='127.0.0.1')
     argv = launch_command(ra, core, run, wine_prefix, interval, network,
-                          read_only=read_only, unbounded=bool(gate_save_after),
+                          read_only=read_only, unbounded=bool(gate_save_after or commands),
                           log_file=log if file_log else None)
     extra = {}
     if script:
@@ -456,6 +501,11 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
         if landed:
             extra['SAVE_E2E_RENAME_LANDED'] = '1'
     env = child_env(run, wine_prefix, **extra)
+
+    def logged(text):
+        return any(line.endswith(text) for line in
+                   log.read_text(errors='replace').splitlines())
+
     output = run.dir / f'{label}.stdout' if file_log else log
     with output.open('wb') as stream, subprocess.Popen(
             argv, cwd=run.content.parent, env=env, stdin=subprocess.DEVNULL,
@@ -463,11 +513,6 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
         try:
             if check_core_gate:
                 gate_held = f'[smc] {gate_kind} gate held'
-
-                def logged(text):
-                    return any(line.endswith(text) for line in
-                               log.read_text(errors='replace').splitlines())
-
                 connection = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) \
                     if gate_save_after else nullcontext()
                 with connection as client:
@@ -505,11 +550,23 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
                     line.endswith(cut_marker) for line in
                     log.read_text(errors='replace').splitlines()), cut_marker)
                 proc.kill()
+            elif commands:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+                    client.connect(('127.0.0.1', port))
+                    client.settimeout(TIMEOUT)
+                    for marker, command, expected in commands:
+                        wait_live(proc, lambda: logged(marker), marker)
+                        client.send(command.encode())
+                        if not expected:
+                            continue
+                        try:
+                            reply = client.recv(4096)
+                        except OSError as error:
+                            raise ValueError(f'{command} after {marker}: {error}') from error
+                        if reply != expected:
+                            raise ValueError(f'{command} after {marker}: expected '
+                                             f'{expected!r}, got {reply!r}')
             elif receipts:
-                def logged(text):
-                    return any(line.endswith(text) for line in
-                               log.read_text(errors='replace').splitlines())
-
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
                     client.connect(('127.0.0.1', port))
                     client.settimeout(TIMEOUT)
@@ -566,7 +623,7 @@ def save_artifacts(run, wine_prefix, *, strict=False):
         for path in root.rglob('*'):
             if strict and (path.is_symlink() or not (path.is_file() or path.is_dir())):
                 raise ValueError(f'unexpected non-regular save artifact: {path}')
-            if path == run.content or not path.is_file():
+            if path in run.roms or not path.is_file():
                 continue
             if not strict and name in ('saves', 'content'):
                 records = root / 'backups/records'
@@ -657,6 +714,7 @@ def make_run(base, name, source):
     run.content.parent.mkdir()
     (run.content.parent / 'absolute').mkdir()
     run.content.write_bytes(('\n'.join(source) + '\n').encode('utf-8'))
+    run.roms = [run.content]
     return run
 
 
@@ -843,6 +901,154 @@ def run_row(args, base, wine_prefix, name, tags, case):
             if any(marker in line for marker in
                    ('[ERROR]', '[smc] issue ', '[WARN] [SRAM]')):
                 raise ValueError(f'benign row: {line}')
+
+
+def run_files(run):
+    """The bytes of every file but this script's own, None for a folder."""
+    files = {path.relative_to(run.dir).as_posix(): path.read_bytes() if path.is_file() else None
+             for path in run.dir.rglob('*')
+             if path.parent != run.dir or path.suffix not in ('.cfg', '.log')}
+    # Any save of the game moves the time in its record, which counts seconds.
+    return {path: re.sub(rb'"last_written": "[^"]*"', b'', data)
+            if path.startswith('saves/backups/records/') and data else data
+            for path, data in files.items()}
+
+
+def session_writes(case):
+    """What a first start may make or change: the saves the row expects, the
+    records the first console's have, and what any start of a session makes."""
+    state = 'states/save_matrix/' + ' + '.join(console.rom.stem for console in case.consoles)
+    others = {path for console in case.consoles[1:] for _, path in console.loads.values()}
+    paths = {'config/save_folders.json'}
+    paths.update(f'saves/player{player}' for player in range(2, len(case.consoles) + 1))
+    for _, command in case.commands:
+        if command.startswith('SAVE_STATE_SLOT '):
+            paths.update(f'{state}.state{command.split()[1]}{suffix}' for suffix in ('', '.png'))
+    for path, image in case.images.items():
+        if image in case.initial:
+            continue
+        paths.add(path.as_posix())
+        paths.update(parent.as_posix() for parent in path.parents)
+        if path.parent == PurePosixPath('saves') and path not in others:
+            paths.update(('saves/backups', 'saves/backups/records',
+                          f'saves/backups/records/{path.name}.json'))
+    return paths
+
+
+def session_lines(case, log):
+    """The consoles' own lines, each with the player it came from."""
+    lines = []
+    for line in log.replace('\\', '/').splitlines():
+        if '[smc] ' not in line:
+            continue
+        match = re.search(r'\[libretro [A-Z]+\] (?:\(P(\d)\) )?\[smc\] (\S+): (.*)$', line)
+        player = int(match[1] or 1) if match else 0
+        if (not 0 < player <= len(case.consoles)
+                or match[2] != case.consoles[player - 1].rom.stem):
+            raise ValueError(f"not a line of that player's ROM: {line}")
+        lines.append((player, f'[smc] {match[3]}'))
+    return lines
+
+
+def check_session_log(case, log, timeline, notices, root, loads=()):
+    lines = session_lines(case, log)
+    seen = [f'player {player}: {marker}' for player, marker in lines]
+    listed = set()
+    previous = -1
+    for player, marker in timeline:
+        wanted = f'player {player}: {marker.replace("{root}", root)}'
+        # The frame a network command falls on is not known.
+        hits = [index for index, line in enumerate(seen) if line == wanted
+                or (wanted.endswith(' *') and line.startswith(wanted[:-1]))]
+        if len(hits) != 1:
+            raise ValueError(f'{wanted}: expected once, got {len(hits)}')
+        if hits[0] <= previous:
+            raise ValueError(f'{wanted}: out of order')
+        previous, = hits
+        listed.add(previous)
+    for index, (_, marker) in enumerate(lines):
+        if (index not in listed and seen[index] not in loads and re.match(
+                r'\[smc\] (issue |legacy |loaded \S+ (gen [1-9]|none)|instance read)', marker)):
+            raise ValueError(f'{seen[index]}: not expected')
+    found = [line for line in log.replace('\\', '/').splitlines()
+             if any(text in line for text in ('[ERROR]', '[WARN] [SRAM]', '[Session]'))]
+    if found != [notice.replace('{root}', root) for notice in notices]:
+        raise ValueError(f'expected the notices {notices}, got {found}')
+    return lines
+
+
+def run_session(args, base, wine_prefix, name, case):
+    run = make_run(base, name, ())
+    run.content.unlink()
+    run.roms = [run.dir / console.rom for console in case.consoles]
+    run.content = run.roms[0]
+    for console, rom in zip(case.consoles, run.roms):
+        rom.parent.mkdir(exist_ok=True)
+        rom.write_bytes(f'{console.rom}\n'.encode())
+        script = case.script(rom.stem)
+        for label, source in (('initial', script),
+                              ('restart', replace(case, source=script).restart())):
+            (run.dir / f'{label}.smc.{rom.stem}').write_text('\n'.join(source) + '\n')
+    root = ('Z:' if wine_prefix else '') + run.dir.as_posix()
+    if case.earlier_start:
+        # Saves of the first console's own have a record, so nothing is owed.
+        script = run.dir / 'earlier.smc'
+        events = [f'at {frame} write {image.item}' for image in case.initial
+                  for frame in range(1, image.generation + 1)]
+        script.write_text('\n'.join([*replace(case, source=case.script(run.content.stem))
+                                     .restart(), *events, 'frames 8']) + '\n')
+        roms, run.roms = run.roms, run.roms[:1]
+        status, _ = launch(args.retroarch, args.core, run, wine_prefix, 'earlier', script=script)
+        run.roms = roms
+        if status:
+            raise ValueError(f'earlier start: frontend exited {status}')
+        check_images(run, {image.path: image for image in case.initial}, case.seed, wine_prefix)
+    for image in () if case.earlier_start else case.initial:
+        path = run.dir / image.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(image.bytes(case.seed))
+
+    def launch_session(label, timeline, notices, writes, *, commands=(), loads=()):
+        before = run_files(run)
+        status, log = launch(args.retroarch, args.core, run, wine_prefix, label,
+                             script=run.dir / f'{label}.smc', commands=commands)
+        if status:
+            said = [line for line in log.splitlines() if '[smc] ' in line][-1:]
+            raise ValueError(f'{label}: frontend exited {status} after {said}')
+        lines = check_session_log(case, log, timeline, notices, root, loads)
+        after = run_files(run)
+        for path in sorted(before.keys() | after.keys()):
+            if path in before and path in after and before[path] == after[path]:
+                continue
+            # RetroArch makes folders of its own outside those the saves are in.
+            own_folder = (path not in before and after[path] is None
+                          and path.split('/')[0] not in VIRTUAL_ROOTS.values())
+            if not own_folder and not any(fnmatchcase(path, name) for name in writes):
+                raise ValueError(f'{label}: {path} should not have changed')
+        check_images(run, case.images, case.seed, wine_prefix)
+        return lines
+
+    commands = []
+    for (player, marker), command in case.commands:
+        tag = f'(P{player}) ' if player > 1 else ''
+        marker = (f'[libretro INFO] {tag}[smc] {case.consoles[player - 1].rom.stem}: '
+                  + marker.removeprefix('[smc] '))
+        commands.append((marker, command, None if command == 'QUIT' else
+                         SAVE_FILES_REPLIES['ok'] if command == 'SAVE_FILES' else
+                         command.encode()))
+    launch_session('initial', case.timeline, case.notices, session_writes(case),
+                   commands=commands)
+    if not any(console.loads for console in case.consoles):
+        return
+    lines = launch_session(
+        'restart', [(player, '[smc] instance primary') for player, _ in enumerate(case.consoles, 1)],
+        [], (), loads=[f'player {player}: [smc] loaded {item} gen {generation}'
+                   for player, console in enumerate(case.consoles, 1)
+                   for item, (generation, _) in console.loads.items()])
+    for player, console in enumerate(case.consoles, 1):
+        log = '\n'.join(line for owner, line in lines if owner == player)
+        check_loads(replace(case, loads=console.loads), log,
+                    require_marker(log, '[smc] shutdown frame 2'), root)
 
 
 def file_identity(path):
@@ -1654,6 +1860,8 @@ def main():
                 run_native_sharing(args, base, name, case)
             elif live_undo:
                 run_live_undo(args, base, name, case, *live_undo)
+            elif case.consoles:
+                run_session(args, base, wine_prefix, name, case)
             elif case.cuts:
                 run_chain(args, base, name, case)
             elif case.stop[0] == 'unload':

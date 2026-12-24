@@ -266,6 +266,179 @@ def live_undo_cut_row():
         'expect load a 1 /s/typed.bin', seed=67)
 
 
+def session_row(name, roms, body, timeline, files, *, notices=(), seed):
+    """One start of several consoles, then a second one that reads back what
+    each saved. @timeline has all their lines in order, by player; a line
+    with no player is a network command, sent when the line before it with
+    no "*" is out.
+    @files has each save's owner (0 for nobody) with its image."""
+    stop = 0 if any(player is None for player, _ in timeline) else 8
+    return section(
+        name, 'L smoke', stop, *body, f'expect stop close {stop}',
+        'expect l3 session ' + ' '.join(f'content/{rom}.smc' for rom in roms),
+        *(f'expect l3 console {player} log [smc] {text}' if player else f'expect l3 command {text}'
+          for player, text in timeline),
+        *(f'expect l3 notice {notice}' for notice in notices),
+        *(f'expect image {image}' for _, image in files),
+        *(f'expect l3 console {player} load {item} {generation} {path}'
+          for player, image in files if player
+          for item, generation, _, path in [image.split(None, 3)]), seed=seed)
+
+
+def session_rows():
+    # The same ROM gives both consoles one script. A core tells which one
+    # it is by the paths it was given, as "player" lines need.
+    name = 'session-primary-same-rom'
+    yield session_row(
+        name, [name, name],
+        ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'item card size=48 root=save_dir path=card.bin',
+         'at 3 write ram', 'at 4 write card', 'player 2 at 5 write ram', 'player 2 at 6 write card'],
+        [(1, 'instance primary'),
+         (1, f'path ram {{root}}/saves/{name}.srm'), (1, 'path card {root}/saves/card.bin'),
+         (2, 'instance primary'),
+         (2, f'path ram {{root}}/saves/{name} (P2).srm'),
+         (2, 'path card {root}/saves/player2/card.bin'),
+         (1, 'write card gen 1 frame 4'), (2, 'write card gen 2 frame 6'),
+         (1, 'shutdown frame 8')],
+        [(1, f'ram 1 32,32 saves/{name}.srm'), (1, 'card 1 48 saves/card.bin'),
+         (2, f'ram 2 32,32 saves/{name} (P2).srm'), (2, 'card 2 48 saves/player2/card.bin')],
+        seed=201)
+    name, other = 'session-primary-diff-roms', 'session-primary-diff-roms-b'
+    yield session_row(
+        name, [name, other],
+        ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'item card size=48 root=save_dir path=card.bin',
+         f'rom {other} item deck storage=blob size=80',
+         'at 3 write ram', 'at 4 write card', f'rom {other} at 5 write ram',
+         f'rom {other} at 6 write card', f'rom {other} at 7 write deck'],
+        [(1, 'instance primary'),
+         (1, f'path ram {{root}}/saves/{name}.srm'), (1, 'path card {root}/saves/card.bin'),
+         (2, 'instance primary'),
+         (2, f'path ram {{root}}/saves/{other}.srm'),
+         (2, 'path card {root}/saves/player2/card.bin'),
+         (2, f'path deck {{root}}/saves/{other}.deck'),
+         (1, 'write card gen 1 frame 4'), (2, 'write card gen 2 frame 6'),
+         (1, 'shutdown frame 8')],
+        [(1, f'ram 1 32,32 saves/{name}.srm'), (1, 'card 1 48 saves/card.bin'),
+         (2, f'ram 2 32,32 saves/{other}.srm'), (2, 'card 2 48 saves/player2/card.bin'),
+         (2, f'deck 1 80 saves/{other}.deck')],
+        seed=202)
+    only_reads = (': player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, '
+                  '"Instances".')
+    read_only = ['[WARN] [SRAM] Player 2 shares save files with another player. Its progress will '
+                 'not be saved.',
+                 '[WARN] [SRAM] Player 2\'s progress was not saved: their console only reads its '
+                 'save files.']
+    name, other = 'session-read-only-system-dir', 'session-read-only-system-dir-b'
+    yield session_row(
+        name, [name, other],
+        ['state', 'item disk storage=core_file timing=through root=system_dir path=disk.bin size=64',
+         'item card size=48 root=system_dir path=card.bin flags=unload_writes',
+         'item ram size=64 segs=2 path=srm legacy_memory=save_ram flags=unload_writes',
+         'item slot size=32 root=save_dir path=slot.bin',
+         'pre image disk 2 64 system/disk.bin', 'pre image card 3 48 system/card.bin',
+         'expect l3 seeds earlier-start',
+         *(f'rom {other} at {when} write {item}' for when in ('3', '0 in state_load', 'unload')
+           for item in ('disk', 'card', 'ram', 'slot')),
+         f'rom {other} at deinit inspect card disk'],
+        [(1, 'instance primary'), (1, 'loaded disk gen 2'), (1, 'loaded card gen 3'),
+         (2, 'instance read-only'),
+         (2, 'path disk {root}/system/disk.bin'), (2, 'path card {root}/system/card.bin'),
+         (2, f'path ram {{root}}/saves/{other}.srm'),
+         (2, 'path slot {root}/saves/player2/slot.bin'),
+         (2, 'loaded disk gen 2'), (2, 'loaded card gen 3'),
+         (2, 'write slot gen 1 frame 3'),
+         (None, 'SAVE_FILES'), (None, 'SAVE_STATE_SLOT 1'), (None, 'LOAD_STATE_SLOT 1'),
+         (2, 'state loaded'), (2, 'write card gen 5 frame *'), (2, 'write slot gen 2 frame *'),
+         (None, 'SAVE_FILES'), (None, 'QUIT'),
+         (2, 'write card gen 6 frame *'), (2, 'write slot gen 3 frame *'),
+         (2, 'inspect card disk gen 3')],
+        [(0, 'disk 2 64 system/disk.bin'), (0, 'card 3 48 system/card.bin'),
+         # The first console's own copy, which it makes in a game alone too.
+         (0, 'card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin')],
+        notices=['[WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system '
+                 'directory' + only_reads, *read_only, *read_only[1:] * 2], seed=203)
+    name = 'session-read-only-in-content'
+    yield session_row(
+        name, [name, name],
+        ['item rom storage=in_content timing=unknown root=content_file size=64',
+         'item ram size=64 segs=2 path=srm legacy_memory=save_ram flags=unload_writes',
+         f'pre image ram 4 32,32 saves/{name} (P2).srm',
+         'at 3 write ram', 'player 2 at unload write ram'],
+        [(1, 'instance primary'), (2, 'instance read-only'),
+         (2, f'path rom {{root}}/content/{name}.smc'),
+         (2, f'path ram {{root}}/saves/{name} (P2).srm'), (2, 'loaded ram gen 4'),
+         (1, 'write ram gen 1 frame 3'), (2, 'write ram gen 5 frame 3'),
+         (2, 'write ram gen 6 frame 8')],
+        [(0, f'ram 1 32,32 saves/{name}.srm'), (0, f'ram 4 32,32 saves/{name} (P2).srm')],
+        notices=['[WARN] [SRAM] save_matrix: save item 0 "rom" ("rom") of player 1 is the content '
+                 'file of both' + only_reads, *read_only], seed=204)
+    name = 'session-primary-in-content'
+    yield session_row(
+        name, [f'one/{name}', f'two/{name}'],
+        ['item rom storage=in_content timing=unknown root=content_file size=64',
+         'item note storage=core_file timing=through root=content_dir path=note.bin size=48',
+         'item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'at 3 write note', 'at 4 write ram', 'player 2 at 5 write note', 'player 2 at 6 write ram'],
+        [(1, 'instance primary'), (1, f'path rom {{root}}/content/one/{name}.smc'),
+         (1, 'path note {root}/content/one/note.bin'),
+         (1, f'path ram {{root}}/saves/{name}.srm'),
+         (2, 'instance primary'), (2, f'path rom {{root}}/content/two/{name}.smc'),
+         (2, 'path note {root}/content/two/note.bin'),
+         (2, f'path ram {{root}}/saves/{name} (P2).srm'),
+         (1, 'write ram gen 1 frame 4'), (2, 'write ram gen 2 frame 6')],
+        [(1, 'note 1 48 content/one/note.bin'), (1, f'ram 1 32,32 saves/{name}.srm'),
+         (2, 'note 2 48 content/two/note.bin'), (2, f'ram 2 32,32 saves/{name} (P2).srm')],
+        seed=205)
+    name = 'session-late-collision-a1'
+    yield session_row(
+        name, [name, name],
+        ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'item late storage=core_file timing=through root=system_dir path=late.bin size=48 off=1',
+         'at 1 register add late', 'at 2 inspect slot 1', 'at 3 write late', 'at 4 write ram',
+         'player 2 at 5 write late', 'player 2 at 6 write ram'],
+        [(1, 'instance primary'), (2, 'instance primary'),
+         (1, 'path late {root}/system/late.bin'),
+         (2, 'issue item 1 field 22 verdict 1'),
+         (1, 'slot 1 frame 2 binding late.bin'), (2, 'slot 1 frame 2 binding none'),
+         (2, 'write late gen 2 frame 5'), (2, 'write ram gen 2 frame 6'),
+         (1, 'shutdown frame 8')],
+        [(0, 'late 1 48 system/late.bin'), (1, f'ram 1 32,32 saves/{name}.srm'),
+         (2, f'ram 2 32,32 saves/{name} (P2).srm')],
+        notices=['[ERROR] [SRAM] save_matrix (Player 2): save item 1 "late" ("late"): path = '
+                 '"{root}/system/late.bin": the file of "late" of Player 1, and a file has one '
+                 'writer; the core may still write it. See libretro.h, SET_SAVE_INTERFACE, '
+                 '"Ownership". Item left out; the frontend makes no copies or backups of it.',
+                 '[WARN] [SRAM] Player 2\'s save "late" is also another player\'s file; '
+                 'saves may conflict.'], seed=206)
+    name = 'session-legacy-load-migration'
+    yield session_row(
+        name, [name, name],
+        ['item ram size=64 segs=2 path=ram', 'legacy ram srm',
+         f'pre image ram 2 32,32 saves/{name}.srm', f'pre image ram 5 32,32 saves/{name} (P2).srm',
+         'at 3 write ram'],
+        [(1, 'instance primary'), (1, f'path ram {{root}}/saves/{name}.ram'),
+         (1, 'legacy ram index 0 len 64'), (1, 'loaded ram gen 2'),
+         (2, 'instance primary'), (2, f'path ram {{root}}/saves/{name} (P2).ram'),
+         (2, 'legacy ram index 0 len 64'), (2, 'loaded ram gen 5'),
+         (1, 'write ram gen 3 frame 3'), (2, 'write ram gen 6 frame 3')],
+        [(0, f'ram 2 32,32 saves/{name}.srm'), (0, f'ram 5 32,32 saves/{name} (P2).srm'),
+         (1, f'ram 3 32,32 saves/{name}.ram'), (2, f'ram 6 32,32 saves/{name} (P2).ram')],
+        seed=207)
+    name, other = 'session-unload-order', 'session-unload-order-b'
+    yield session_row(
+        name, [name, other],
+        ['item last size=64 segs=2 flags=unload_writes', 'at 3 write last',
+         f'rom {other} at 4 write last', 'at unload write last', 'at deinit inspect last disk'],
+        [(1, 'instance primary'), (2, 'instance primary'),
+         (1, 'write last gen 1 frame 3'), (2, 'write last gen 2 frame 4'),
+         (2, 'write last gen 3 frame 8'), (2, 'inspect last disk gen 3'),
+         (1, 'write last gen 2 frame 8'), (1, 'inspect last disk gen 2')],
+        [(1, f'last 2 32,32 saves/{name}.last'), (2, f'last 3 32,32 saves/{other}.last')],
+        seed=208)
+
+
 def native_sharing_row():
     return close_row(
         'k-share-buffer', 'K native-windows threads autosave', 4,
@@ -2149,6 +2322,7 @@ def main():
         map('\n'.join, chain(lifecycle_rows(), interruption_chain_rows(), unload_cut_rows(),
                              callback_cut_rows(),
                              [live_undo_cut_row(), native_sharing_row()],
+                             session_rows(),
                              map(registration_row, registration_shapes()))),
         recovery_stream_rows(),
         undo_stream_rows(),
