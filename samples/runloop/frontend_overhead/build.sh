@@ -63,7 +63,8 @@ fi
 # --wrap: the hardcore and cheevos lanes control or observe the
 # rcheevos hooks; with no achievements built in nothing calls them
 # and the flags do nothing. The session items lanes read messages, the
-# widgets' too, which the null video driver cannot draw.
+# widgets' too, which the null video driver cannot draw, call or fail a
+# console's context without a GPU, and hold the saves of a start.
 sed -e "s#$objdir/retroarch\.o#$out/retroarch_nomain.o $out/harness_main.o#" \
     -e "s#-o retroarch\(_debug\)\? #-o $out/frontend_overhead_test -Wl,--wrap=rcheevos_hardcore_active -Wl,--wrap=rcheevos_load -Wl,--wrap=rcheevos_test -Wl,--wrap=rcheevos_idle -Wl,--wrap=runloop_msg_queue_push -Wl,--wrap=gfx_widgets_msg_queue_push -Wl,--wrap=gfx_widgets_iterate -Wl,--wrap=video_session_hw_console_up -Wl,--wrap=video_session_hw_console_down -Wl,--wrap=save_find_use_running #" \
    "$ld_line" | sh
