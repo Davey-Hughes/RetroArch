@@ -13476,6 +13476,88 @@ static void test_players_recovery_told(void)
    relaunch();
 }
 
+/* Saves beside the ROMs, one named alike in ROM folder @zero for console 0
+ * and in @one, if any, for console 1. How many notices came with console
+ * 0's load. */
+static unsigned load_players_beside(const char *saves, const char *zero,
+      const char *one)
+{
+   unsigned told;
+   char path[2][PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   save_backups_set_roots(saves, NULL, zero, NULL, "cfg", NULL, "as_core");
+   fill_pathname_join(path[0], zero, "Game.srm", sizeof(path[0]));
+   items[0] = buffer_item("a", path[0]);
+   register_items(items, 1);
+   event_load_save_files(false);
+   told     = notice_num;
+   if (!one)
+      return told;
+   fill_pathname_join(path[1], one, "Game.srm", sizeof(path[1]));
+   items[0] = card_item("a", path[1]);
+   save_items_loading(1);
+   register_console_one(items, 1);
+   event_load_save_files_console(1, false);
+   return told;
+}
+
+/* Two copies of a ROM in folders player1 and player2: what the second's
+ * save left alone is told to player 2 of a session, not to player 1, and
+ * what player 2 left there to the second alone. With saves in the content
+ * folder, and with no save folder. */
+static void test_players_recovery_beside(void)
+{
+   unsigned pass;
+   char msg[96];
+   char rom[2][PATH_MAX_LENGTH];
+   fill_pathname_join(rom[0], dir_s, "player1", sizeof(rom[0]));
+   fill_pathname_join(rom[1], dir_s, "player2", sizeof(rom[1]));
+   for (pass = 0; pass < 2; pass++)
+   {
+      const char *saves = pass ? "saves" : NULL;
+      start();
+      path_mkdir(rom[0]);
+      path_mkdir(rom[1]);
+      load_players_beside(saves, rom[1], NULL);
+      event_seed_recovered_save_files();
+      wram[0] = 0x71;
+      event_recover_save_files(true);
+      CHECK(recovered() == 1, "players_beside: no file made alone");
+
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_beside %u: made alone, told to"
+            " player 1", pass);
+      CHECK(!load_players_beside(saves, rom[0], rom[1]), msg);
+      snprintf(msg, sizeof(msg), "players_beside %u: made alone, not told"
+            " to player 2", pass);
+      CHECK(     notice_num == 1
+            && logged('W', "/Game (P2) - ") == 1, msg);
+
+      start();
+      path_mkdir(rom[0]);
+      path_mkdir(rom[1]);
+      load_players_beside(saves, rom[0], rom[1]);
+      event_seed_recovered_save_files();
+      card[0] = 0x72;
+      event_recover_save_files(true);
+      CHECK(recovered() == 1, "players_beside: no file made by player 2");
+
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_beside %u: made by player 2, told"
+            " to player 1's ROM alone", pass);
+      CHECK(!load_players_beside(saves, rom[0], NULL), msg);
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_beside %u: made by player 2, not"
+            " told to their ROM alone", pass);
+      CHECK(load_players_beside(saves, rom[1], NULL) == 1, msg);
+      clear_dir(rom[0]);
+      clear_dir(rom[1]);
+      path_rmdir(rom[0]);
+      path_rmdir(rom[1]);
+   }
+   relaunch();
+}
+
 /* A player's recovery files are pruned as a game's alone are, and leave
  * the other player's. */
 static void test_players_recovery_pruned(void)
@@ -38223,6 +38305,7 @@ int main(void)
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
    test_players_recovery_told();
+   test_players_recovery_beside();
    test_players_recovery_pruned();
    test_consoles_recovery_queue();
    test_notice_in_a_session();

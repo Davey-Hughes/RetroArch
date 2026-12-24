@@ -114,6 +114,9 @@ static const char *const save_backups_reasons[SAVE_BACKUP_REASON_LAST] =
 };
 
 static char *save_backups_roots[SAVE_BACKUPS_ROOT_LAST];
+/* The save root is the content folder, as no save folder was given. Set
+ * with the roots. */
+static bool save_backups_beside_content;
 
 /* A device's tag: Crockford's base32 letters, lowercase, so it never
  * reads as a number nor changes on a case-blind drive */
@@ -406,7 +409,8 @@ void save_backups_set_roots(const char *savefile_dir,
 {
    unsigned i;
    const char *in[SAVE_BACKUPS_ROOT_LAST];
-   in[SAVE_BACKUPS_ROOT_SAVEFILE]  = string_is_empty(savefile_dir)
+   save_backups_beside_content     = string_is_empty(savefile_dir);
+   in[SAVE_BACKUPS_ROOT_SAVEFILE]  = save_backups_beside_content
       ? content_dir : savefile_dir;
    in[SAVE_BACKUPS_ROOT_SAVESTATE] = savestate_dir;
    in[SAVE_BACKUPS_ROOT_CONTENT]   = content_dir;
@@ -474,15 +478,23 @@ static bool save_backups_climbs(const char *rest)
 }
 
 /* The root @path's copies are placed by, its part below it in *@rest;
- * -1 for none */
-static int save_backups_root_of(const char *path, const char **rest)
+ * -1 for none. Without @content, by the roots that are the same whichever
+ * content runs. */
+static int save_backups_root_of(const char *path, const char **rest,
+      bool content)
 {
    unsigned i;
    size_t root_len = 0;
    int which       = -1;
    for (i = SAVE_BACKUPS_ROOT_SAVEFILE; i <= SAVE_BACKUPS_ROOT_SYSTEM; i++)
    {
-      const char *below = save_backups_below(save_backups_roots[i], path);
+      const char *below;
+      if (     !content
+            && (   i == SAVE_BACKUPS_ROOT_CONTENT
+                || (  i == SAVE_BACKUPS_ROOT_SAVEFILE
+                   && save_backups_beside_content)))
+         continue;
+      below = save_backups_below(save_backups_roots[i], path);
       if (     below && !save_backups_climbs(below)
             && strlen(save_backups_roots[i]) > root_len)
       {
@@ -491,7 +503,7 @@ static int save_backups_root_of(const char *path, const char **rest)
          which    = (int)i;
       }
    }
-   if (which == SAVE_BACKUPS_ROOT_SYSTEM
+   if (content && which == SAVE_BACKUPS_ROOT_SYSTEM
          && !save_backups_roots[SAVE_BACKUPS_ROOT_SAVEFILE])
       which = -1;
    return which;
@@ -527,7 +539,7 @@ size_t save_backups_dir(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(path, &rest, true)) < 0)
    {
       fill_pathname_basedir(s, path, len);
       _len = fill_pathname_join(s, s, SAVE_BACKUPS_DIR, len);
@@ -952,7 +964,7 @@ size_t save_backups_record_path(char *s, size_t len, const char *path)
    s[0] = '\0';
    if (string_is_empty(path))
       return 0;
-   if ((which = save_backups_root_of(path, &rest)) < 0)
+   if ((which = save_backups_root_of(path, &rest, true)) < 0)
       return save_backups_record_beside(s, len, path);
    return save_backups_record_at(s, len,
          save_backups_roots[which == SAVE_BACKUPS_ROOT_SYSTEM
@@ -2043,16 +2055,18 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
 
 /* The name @path's files in the shared recovery folders go by, into @s:
  * its own, the game ending in " (P2)" for a folder player2 it is in
- * below its root, as each console of a session has one for the same file
- * names. By the path alone, so any load looks for the name a file got.
- * The system folder's files are all consoles'. */
+ * below the save folder, as each console of a session has one for the same
+ * file names. Beside content the whole path counts: the content folder is
+ * console 0's ROM's, so a save is below it only in some loads, and any
+ * load must look for the name a file got. The system folder's files are
+ * all consoles'. */
 static void save_backups_recovery_name(char *s, size_t len,
       const char *path)
 {
    const char *name = path_basename_nocompression(path);
    const char *ext  = save_backups_ext(name);
    const char *rest = path;
-   bool shared      = save_backups_root_of(path, &rest)
+   bool shared      = save_backups_root_of(path, &rest, false)
          == SAVE_BACKUPS_ROOT_SYSTEM;
    size_t _len      = strlcpy(s, name, len);
    if (shared || _len >= len)

@@ -4453,7 +4453,7 @@ static void recovery_player_folders(void)
       { ROOT "/rp/player2/saves/xplayer2/card.bin", "card" },
       { ROOT "/rp/player2/saves/players/card.bin", "card" },
       { ROOT "/rp/player2/saves/Game (P2).srm", "Game (P2)" },
-      { ROOT "/rp/player2/roms/card.bin", "card" },
+      { ROOT "/rp/player2/roms/card.bin", "card (P2)" },
       { ROOT "/rp/player2/system/player2/card.bin", "card" }
    };
    static char s[PATH_MAX_LENGTH];
@@ -4482,6 +4482,90 @@ static void recovery_player_folders(void)
    /* Left as they are: what marks one name is in the other */
    CHECK(save_backups_recovery_alike(ROOT "/rp/player2/saves/Game (P2).bin",
          ROOT "/rp/player2/saves/player2/Game.bin"));
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
+/* A save's recovery files have one name and are told of alike whichever
+ * ROM the content folder is of: a console's of a session's, or its own,
+ * played alone. */
+static void recovery_players_content(void)
+{
+   static const struct
+   {
+      const char *saves;
+      const char *system;
+      const char *content[2];
+      const char *path;
+      const char *game;
+      const char *other; /* another player's save */
+   } rows[] = {
+      /* Beside ROMs in a folder a player */
+      { NULL, NULL, { ROOT "/rp/roms/player1", ROOT "/rp/roms/player2" },
+         ROOT "/rp/roms/player2/Game.srm", "Game (P2)",
+         ROOT "/rp/roms/player1/Game.srm" },
+      { ROOT "/rp/saves", NULL,
+         { ROOT "/rp/roms/player1", ROOT "/rp/roms/player2" },
+         ROOT "/rp/roms/player2/Game.srm", "Game (P2)",
+         ROOT "/rp/roms/player1/Game.srm" },
+      { NULL, NULL, { ROOT "/rp/roms/player1", ROOT "/rp/roms/player2" },
+         ROOT "/rp/roms/player1/Game.srm", "Game",
+         ROOT "/rp/roms/player2/Game.srm" },
+      /* ROMs below a folder of that name */
+      { NULL, NULL, { ROOT "/rp/player2/a", ROOT "/rp/player2/b" },
+         ROOT "/rp/player2/a/player2/card.bin", "card (P2) (P2)",
+         ROOT "/rp/player2/a/card.bin" },
+      { NULL, NULL, { ROOT "/rp/player2/a", ROOT "/rp/player2/b" },
+         ROOT "/rp/player2/a/card.bin", "card (P2)",
+         ROOT "/rp/player2/a/player2/card.bin" },
+      /* A ROM in the save folder, and the save folder below a ROM's */
+      { ROOT "/rp/player2/saves", NULL,
+         { ROOT "/rp/player2/saves/a", ROOT "/rp/roms" },
+         ROOT "/rp/player2/saves/a/card.bin", "card",
+         ROOT "/rp/player2/saves/a/player2/card.bin" },
+      { ROOT "/rp/player2/saves", NULL,
+         { ROOT "/rp/player2", ROOT "/rp/roms" },
+         ROOT "/rp/player2/saves/card.bin", "card",
+         ROOT "/rp/player2/saves/player2/card.bin" },
+      { ROOT "/rp/saves", NULL,
+         { ROOT "/rp/saves/player2", ROOT "/rp/roms" },
+         ROOT "/rp/saves/player2/card.bin", "card (P2)",
+         ROOT "/rp/saves/card.bin" },
+      /* The system folder's, with a ROM in it, and with no content */
+      { ROOT "/rp/saves", ROOT "/rp/system",
+         { ROOT "/rp/system/player2", ROOT "/rp/roms" },
+         ROOT "/rp/system/player2/card.bin", "card",
+         ROOT "/rp/saves/player2/card.bin" },
+      { NULL, ROOT "/rp/system", { NULL, ROOT "/rp/roms" },
+         ROOT "/rp/system/player2/card.bin", "card",
+         ROOT "/rp/roms/player2/card.bin" }
+   };
+   static char s[PATH_MAX_LENGTH];
+   unsigned i, k, j;
+   rm_tree(ROOT "/rp");
+   set_time(16, 15, 0);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      for (k = 0; k < 2; k++)
+      {
+         save_backups_set_roots(rows[i].saves, NULL, rows[i].content[k],
+               rows[i].system, ROOT "/rp/cfg", NULL, "Snes9x");
+         rp_recover(s, sizeof(s), rows[i].path, rows[i].game, "r");
+         for (j = 0; j < 2; j++)
+         {
+            save_backups_set_roots(rows[i].saves, NULL, rows[i].content[j],
+                  rows[i].system, ROOT "/rp/cfg", NULL, "Snes9x");
+            if (     !rp_told(rows[i].path, s)
+                  || !rp_told(rows[i].other, "")
+                  || save_backups_recovery_alike(rows[i].path,
+                     rows[i].other))
+            {
+               fprintf(stderr, "FAIL row %u: made with content %u, not"
+                     " told as its own alone with content %u\n", i, k, j);
+               failures++;
+            }
+         }
+         CHECK(filestream_delete(s) == 0);
+      }
    rm_tree(ROOT "/rp");
    roots();
 }
@@ -4755,6 +4839,7 @@ int main(void)
    list_file_one_recovery_root();
    recovery_players();
    recovery_player_folders();
+   recovery_players_content();
    recovery_players_cut();
    recovery_players_pruned();
    recovery_players_places();
