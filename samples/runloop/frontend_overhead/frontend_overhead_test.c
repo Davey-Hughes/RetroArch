@@ -17525,12 +17525,22 @@ static bool session_files_are(uint8_t (*want)[8], unsigned num)
    return true;
 }
 
+/* A file of the save folder with what a run that was taken back wrote */
+static bool session_saves_ahead(void)
+{
+   uint8_t ahead[8];
+   memset(ahead, 0xEE, sizeof(ahead));
+   return session_tree_holds("saves", ahead) != 0;
+}
+
 /* Two more frames, then what the consoles' cores hold is autosaved while
- * they leave it as it is. True without threads, which autosave needs. */
+ * they leave it as it is, and never what a run that was taken back wrote.
+ * True without threads, which autosave needs. */
 static bool session_items_autosaved(unsigned num)
 {
-   bool ret = true;
+   bool ret   = true;
 #ifdef HAVE_THREADS
+   bool ahead = false;
    uint8_t want[3][8];
    retro_time_t until;
    unsigned k;
@@ -17543,10 +17553,13 @@ static bool session_items_autosaved(unsigned num)
    while (   !(ret = session_files_are(want, num))
           && cpu_features_get_time_usec() < until)
    {
+      ahead = session_saves_ahead() || ahead;
       runloop_iterate();
       task_queue_check();
       retro_sleep(1);
    }
+   CHECK(!ahead, "session items: autosave wrote what a run that was taken"
+         " back wrote, then the kept bytes");
    lane_session_sram_still(0);
    run_frames(2);
 #else
@@ -17777,14 +17790,6 @@ static void lane_session_items_early(void)
 }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32) && defined(HAVE_RUNAHEAD)
-/* A file of the save folder with what a run that was taken back wrote */
-static bool session_saves_ahead(void)
-{
-   uint8_t ahead[8];
-   memset(ahead, 0xEE, sizeof(ahead));
-   return session_tree_holds("saves", ahead) != 0;
-}
-
 /* Each of the @num consoles' cores holds what its last kept run wrote */
 static bool session_items_kept(unsigned num)
 {
