@@ -16711,6 +16711,21 @@ static unsigned session_items_files(uint32_t *sum)
    return n;
 }
 
+/* The games' files anywhere in the run's folder but in recovery, with the
+ * same sum */
+static unsigned session_items_files_outside(uint32_t *sum)
+{
+   uint32_t kept = 0;
+   unsigned n;
+   char dir[600];
+   snprintf(dir, sizeof(dir), "%s/recovery", harness_dir_g);
+   *sum  = 0;
+   n     = session_saves_tree(harness_dir_g, "abc", sum);
+   n    -= session_saves_tree(dir, "abc", &kept);
+   *sum -= kept;
+   return n;
+}
+
 /* Nobody was told of a recovery file or of a save that failed */
 static bool session_items_untold(void)
 {
@@ -17671,11 +17686,8 @@ static void lane_session_items_unsaved(bool off)
    unsigned files_before;
    unsigned files_after;
    unsigned i;
-   char saves[600];
 
-   snprintf(saves, sizeof(saves), "%s/saves", harness_dir_g);
-   before       = 0;
-   files_before = off ? session_saves_tree(saves, NULL, &before)
+   files_before = off ? session_items_files_outside(&before)
          : session_items_files(&before);
    for (i = 0; i < 600 && !core_session_up(); i++)
    {
@@ -17701,11 +17713,11 @@ static void lane_session_items_unsaved(bool off)
    CHECK(!__lsan_do_recoverable_leak_check(),
          "session items unsaved: the close leaked");
 #endif
-   after       = 0;
-   files_after = off ? session_saves_tree(saves, NULL, &after)
+   files_after = off ? session_items_files_outside(&after)
          : session_items_files(&after);
    CHECK(files_before == files_after && before == after, off
-         ? "session items unsaved: a save was written with the folder off"
+         ? "session items unsaved: a save outside the recovery folder with"
+           " the save folder off"
          : "session items unsaved: a file changed with load-nosave");
    for (i = 0; off && i < 3; i++)
    {
