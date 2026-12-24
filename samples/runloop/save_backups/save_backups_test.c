@@ -4335,6 +4335,297 @@ static void list_file_one_recovery_root(void)
    roots();
 }
 
+/* A recovery file of @path, away from its folder, whose game reads
+ * @game, into @s */
+static void rp_recover(char *s, size_t len, const char *path,
+      const char *game, const char *text)
+{
+   struct save_backup_name p;
+   const char *name;
+   CHECK(save_backups_recover_new(s, len, path, text, strlen(text), false));
+   name = path_basename_nocompression(s);
+   if (     !save_backups_parse(name, &p) || p.game_len != strlen(game)
+         || memcmp(name, game, p.game_len) || !holds(s, text))
+   {
+      fprintf(stderr, "FAIL recovery name of %s: \"%s\", not \"%s\"\n", path,
+            name, game);
+      failures++;
+   }
+}
+
+/* The newest recovery file found for @path is @rec ("" for none), and
+ * Save Backups lists it, or none, for @path */
+static bool rp_told(const char *path, const char *rec)
+{
+   static char s[PATH_MAX_LENGTH];
+   struct save_backups_entries copies, unsaved;
+   bool ok;
+   memset(&copies, 0, sizeof(copies));
+   memset(&unsaved, 0, sizeof(unsaved));
+   save_backups_find_mine(s, sizeof(s), path, INT64_MIN, NULL, NULL);
+   ok =    same_path(s, rec)
+        && list_file(path, &copies, &unsaved)
+        && unsaved.num == (*rec ? 1u : 0u)
+        && (!*rec || same_path(unsaved.list[0].path, rec));
+   save_backups_entries_free(&copies);
+   save_backups_entries_free(&unsaved);
+   return ok;
+}
+
+/* Save folder @dir: console @k's file named @name, below its own folder
+ * from the second on */
+static void rp_path(char *s, size_t len, const char *dir, unsigned k,
+      const char *name)
+{
+   if (k)
+      snprintf(s, len, "%s/player%u/%s", dir, k + 1, name);
+   else
+      snprintf(s, len, "%s/%s", dir, name);
+}
+
+/* Each of four consoles is told of its own recovery file alone, made
+ * for a file all of them have, also after another save folder is
+ * picked. */
+static void recovery_players(void)
+{
+   static const char *const files[] = {"card.bin", "Game (P2).bin", "none"};
+   static const char *const games[][4] = {
+      {"card", "card (P2)", "card (P3)", "card (P4)"},
+      {"Game (P2)", "Game (P2) (P2)", "Game (P2) (P3)", "Game (P2) (P4)"},
+      {"none", "none (P2)", "none (P3)", "none (P4)"}
+   };
+   static char path[4][PATH_MAX_LENGTH], rec[4][PATH_MAX_LENGTH];
+   unsigned f, k, j;
+   for (f = 0; f < ARRAY_SIZE(files); f++)
+   {
+      rm_tree(ROOT "/rp");
+      save_backups_set_roots(ROOT "/rp/saves", NULL, NULL, NULL,
+            ROOT "/rp/cfg", ROOT "/rp/app", "Snes9x");
+      set_time(16, 0, 0);
+      for (k = 0; k < 4; k++)
+         rp_path(path[k], sizeof(path[k]), ROOT "/rp/saves", k, files[f]);
+      for (k = 0; k < 4; k++)
+         for (j = 0; j < k; j++)
+            CHECK(!save_backups_recovery_alike(path[k], path[j]));
+      /* Any one alone, then all */
+      for (k = 0; k < 4; k++)
+      {
+         rp_recover(rec[k], sizeof(rec[k]), path[k], games[f][k], "alone");
+         for (j = 0; j < 4; j++)
+            CHECK(rp_told(path[j], j == k ? rec[k] : ""));
+         CHECK(filestream_delete(rec[k]) == 0);
+      }
+      for (k = 0; k < 4; k++)
+         rp_recover(rec[k], sizeof(rec[k]), path[k], games[f][k], "all");
+      for (j = 0; j < 4; j++)
+         CHECK(rp_told(path[j], rec[j]));
+      /* By content and core, and beside another ROM than the roots' */
+      save_backups_set_roots(ROOT "/rp/new", NULL, ROOT "/rp/roms/one", NULL,
+            ROOT "/rp/cfg", ROOT "/rp/app", "Snes9x");
+      for (j = 0; j < 4; j++)
+      {
+         rp_path(path[j], sizeof(path[j]), ROOT "/rp/new/SNES/Snes9x", j,
+               files[f]);
+         CHECK(rp_told(path[j], rec[j]));
+         rp_path(path[j], sizeof(path[j]), ROOT "/rp/roms/two", j, files[f]);
+         CHECK(rp_told(path[j], rec[j]));
+      }
+   }
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
+/* Only a folder a console's saves go to, below the root, marks a name,
+ * and only in the shared folders. */
+static void recovery_player_folders(void)
+{
+   static const struct
+   {
+      const char *path;
+      const char *game;
+   } rows[] = {
+      { ROOT "/rp/player2/saves/card.bin", "card" },
+      { ROOT "/rp/player2/saves/player3/card.bin", "card (P3)" },
+      { ROOT "/rp/player2/saves/player3/a/b/card.bin", "card (P3)" },
+      { ROOT "/rp/player2/saves/player2/player3/card.bin", "card (P2) (P3)" },
+      { ROOT "/rp/player2/saves/player1/card.bin", "card" },
+      { ROOT "/rp/player2/saves/player22/card.bin", "card" },
+      { ROOT "/rp/player2/saves/xplayer2/card.bin", "card" },
+      { ROOT "/rp/player2/saves/players/card.bin", "card" },
+      { ROOT "/rp/player2/saves/Game (P2).srm", "Game (P2)" },
+      { ROOT "/rp/player2/roms/card.bin", "card" },
+      { ROOT "/rp/player2/system/player2/card.bin", "card" }
+   };
+   static char s[PATH_MAX_LENGTH];
+   const char *save = ROOT "/rp/player2/saves/player2/card.bin";
+   unsigned i;
+   rm_tree(ROOT "/rp");
+   save_backups_set_roots(ROOT "/rp/player2/saves", NULL,
+         ROOT "/rp/player2/roms", ROOT "/rp/player2/system", ROOT "/rp/cfg",
+         NULL, "Snes9x");
+   set_time(16, 10, 0);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      rp_recover(s, sizeof(s), rows[i].path, rows[i].game, "r");
+      CHECK(rp_told(rows[i].path, s));
+      CHECK(filestream_delete(s) == 0);
+   }
+   /* Beside the save it has a folder of its own */
+   CHECK(save_backups_recover(s, sizeof(s), save, "b", 1, false));
+   CHECK(same_path(s, ROOT "/rp/player2/saves/backups/player2/card"
+         " - 2026-11-03 16-10-00 - 0001-kqmz - Snes9x - unsaved.bin"));
+   CHECK(rp_told(save, s));
+   CHECK(save_backups_recovery_folder(s, sizeof(s), save, false));
+   CHECK(save_backups_copy_to(s, save, "Snes9x", SAVE_BACKUP_CUT, "c", 1,
+         false) == SAVE_BACKUP_MADE);
+   CHECK(count_game(s, "card") == 1);
+   /* Left as they are: what marks one name is in the other */
+   CHECK(save_backups_recovery_alike(ROOT "/rp/player2/saves/Game (P2).bin",
+         ROOT "/rp/player2/saves/player2/Game.bin"));
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
+/* As recovery_players(), with games shorter and longer than a cut leaves
+ * one, in a recovery folder below @config. True when a name was cut to
+ * fit the path. */
+static bool rp_cut(const char *config)
+{
+   static const char *const ends[] = {"", " (P2)"};
+   static char path[2][2][PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   static char one[PATH_MAX_LENGTH];
+   unsigned n, e, k;
+   bool cut = false;
+   save_backups_set_roots(ROOT "/rp/saves", NULL, NULL, NULL, config, NULL,
+         "Snes9x");
+   for (n = 1; n < 160; n++)
+   {
+      for (e = 0; e < 2; e++)
+      {
+         char name[200];
+         memset(name, 'L', n);
+         snprintf(name + n, sizeof(name) - n, "%s.bin", ends[e]);
+         for (k = 0; k < 2; k++)
+            rp_path(path[e][k], sizeof(path[e][k]), ROOT "/rp/saves", k,
+                  name);
+         if (save_backups_recovery_alike(path[e][0], path[e][1]))
+         {
+            fprintf(stderr, "FAIL %u and \"%s\": both players' alike\n", n,
+                  ends[e]);
+            failures++;
+         }
+      }
+      /* Player 2's of the two games */
+      if (save_backups_recovery_alike(path[0][1], path[1][1]))
+      {
+         fprintf(stderr, "FAIL %u: one mark and two alike\n", n);
+         failures++;
+      }
+      if (n % 53)
+         continue;
+      for (e = 0; e < 2; e++)
+      {
+         const char *mark = e ? " (P2) (P2)" : " (P2)";
+         struct save_backup_name p;
+         const char *name;
+         CHECK(save_backups_recover_new(s, sizeof(s), path[e][1], "2", 1,
+                  false));
+         name = path_basename_nocompression(s);
+         CHECK(save_backups_parse(name, &p));
+         if (name[p.game_len - 1] == '~')
+         {
+            cut = true;
+            p.game_len--;
+         }
+         CHECK(     p.game_len > strlen(mark)
+               && !memcmp(name + p.game_len - strlen(mark), mark,
+                  strlen(mark)));
+         CHECK(rp_told(path[e][0], "") && rp_told(path[e][1], s));
+         CHECK(save_backups_recover_new(one, sizeof(one), path[e][0], "1", 1,
+                  false));
+         CHECK(rp_told(path[e][0], one) && rp_told(path[e][1], s));
+         CHECK(     filestream_delete(s) == 0
+               && filestream_delete(one) == 0);
+      }
+   }
+   return cut;
+}
+
+static void recovery_players_cut(void)
+{
+#ifdef SAVE_BACKUPS_PATH_MAX
+   static char dir[512];
+#endif
+   set_time(16, 20, 0);
+   rp_cut(ROOT "/rp/cfg");
+#ifdef SAVE_BACKUPS_PATH_MAX
+   /* 24 units for the game */
+   CHECK(deep_dir(dir, sizeof(dir), "rp",
+         SAVE_BACKUPS_PATH_MAX - 4 - 72 - 24 - 9));
+   CHECK(rp_cut(dir));
+#endif
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
+/* A recovery file made for one player's save neither prunes nor takes
+ * the other's. */
+static void recovery_players_pruned(void)
+{
+   static char path[2][PATH_MAX_LENGTH];
+   static char rec[2][2][PATH_MAX_LENGTH], s[PATH_MAX_LENGTH];
+   unsigned k, i;
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   for (k = 0; k < 2; k++)
+   {
+      rm_tree(ROOT "/rp");
+      save_backups_set_roots(ROOT "/rp/saves", NULL, NULL, NULL,
+            ROOT "/rp/cfg", NULL, "Snes9x");
+      for (i = 0; i < 2; i++)
+      {
+         rp_path(path[i], sizeof(path[i]), ROOT "/rp/saves", i, "card.bin");
+         set_time(16, 30, 0);
+         CHECK(save_backups_recover_new(rec[i][0], sizeof(rec[i][0]),
+               path[i], "old", 3, false));
+         set_time(16, 30, 1);
+         CHECK(save_backups_recover_new(rec[i][1], sizeof(rec[i][1]),
+               path[i], "same", 4, false));
+      }
+      /* The other's newest holds these bytes: not taken for this one's */
+      CHECK(filestream_delete(rec[k][1]) == 0);
+      set_time(16, 30, 2);
+      CHECK(save_backups_recover_mine(s, sizeof(s), path[k], "same", 4, false,
+            false, NULL, NULL, rr_prune, NULL, NULL));
+      CHECK(!same_path(s, rec[!k][1]) && rp_told(path[k], s));
+      CHECK(!path_is_valid(rec[k][0]));
+      CHECK(     holds(rec[!k][0], "old") && holds(rec[!k][1], "same")
+            && count_files(ROOT "/rp/cfg/recovery") == 3);
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP, 0);
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
+/* Use This Save's own recovery file goes by the same names. */
+static void recovery_players_places(void)
+{
+   struct save_backups_places p;
+   static char s[PATH_MAX_LENGTH];
+   const char *save = ROOT "/rp/saves/player2/card.bin";
+   put(ROOT "/rp/saves/backups", "file");
+   save_backups_set_roots(ROOT "/rp/saves", NULL, NULL, NULL, ROOT "/rp/cfg",
+         NULL, "Snes9x");
+   set_time(16, 40, 0);
+   CHECK(save_backups_places_of(save, &p));
+   CHECK(save_backups_recover_places(s, sizeof(s), save, &p, "u", 1, true));
+   CHECK(same_path(s, ROOT "/rp/cfg/recovery/card (P2)"
+         " - 2026-11-03 16-40-00 - 0001-kqmz - Snes9x - unsaved.bin"));
+   CHECK(rp_told(save, s) && rp_told(ROOT "/rp/saves/card.bin", ""));
+   save_backups_places_free(&p);
+   rm_tree(ROOT "/rp");
+   roots();
+}
+
 int main(void)
 {
 #ifdef SAVE_BACKUPS_PATH_MAX
@@ -4462,6 +4753,11 @@ int main(void)
    list_file_unsaved();
    list_file_other_saves();
    list_file_one_recovery_root();
+   recovery_players();
+   recovery_player_folders();
+   recovery_players_cut();
+   recovery_players_pruned();
+   recovery_players_places();
    save_backups_set_roots(NULL, NULL, NULL, NULL, NULL, NULL, NULL);
    rm_tree(ROOT);
    puts(failures ? "FAIL save_backups_test" : "PASS save_backups_test");

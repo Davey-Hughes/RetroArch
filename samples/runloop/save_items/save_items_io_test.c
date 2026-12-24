@@ -13370,6 +13370,150 @@ static void test_session_recovery_only_primary_and_read_only(void)
    relaunch();
 }
 
+/* As load_consoles(), each with a file named @file: console 0's in save
+ * folder @dir, console 1's (none with @alone) in its own folder there.
+ * How many notices came with console 0's load. */
+static unsigned load_players(const char *dir, const char *file, bool alone)
+{
+   unsigned told;
+   char path[2][PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   fill_pathname_join(path[0], dir, file, sizeof(path[0]));
+   fill_pathname_join(path[1], dir, "player2", sizeof(path[1]));
+   fill_pathname_join(path[1], path[1], file, sizeof(path[1]));
+   save_backups_set_roots(dir, NULL, NULL, NULL, "cfg", NULL, "as_core");
+   items[0] = buffer_item("a", path[0]);
+   register_items(items, 1);
+   event_load_save_files(false);
+   told     = notice_num;
+   if (alone)
+      return told;
+   items[0] = card_item("a", path[1]);
+   save_items_loading(1);
+   register_console_one(items, 1);
+   event_load_save_files_console(1, false);
+   return told;
+}
+
+/* A recovery file is told to the player whose save it holds, and to no
+ * other: in the next session, to a game alone, and in a session after
+ * that. Bit k of @who: console k's progress is unsaved. A game alone
+ * makes console 0's by itself. */
+static void test_players_recovery_told(void)
+{
+   static const struct
+   {
+      const char *file;
+      const char *rec[2];
+   } rows[] = {
+      { "card.bin", { "/card - ", "/card (P2) - " } },
+      { "Game (P2).bin", { "/Game (P2) - ", "/Game (P2) (P2) - " } }
+   };
+   unsigned row, pass, who;
+   char msg[96];
+   char own[PATH_MAX_LENGTH], none[PATH_MAX_LENGTH];
+   fill_pathname_join(own, dir_s, "player2", sizeof(own));
+   fill_pathname_join(none, dir_s, "none", sizeof(none));
+   for (row = 0; row < ARRAY_SIZE(rows); row++)
+   for (pass = 0; pass < 3; pass++) /* no saves yet, saves, no folder */
+   for (who = 1; who <= 3; who++)
+   {
+      unsigned char a[12], b[6];
+      unsigned one    = who & 1;
+      unsigned two    = who >> 1;
+      const char *dir = pass == 2 ? none : dir_s;
+      start();
+      if (pass < 2)
+         path_mkdir(own);
+      if (pass == 1)
+      {
+         char path[PATH_MAX_LENGTH];
+         fill_bytes(a, sizeof(a), 0x10);
+         fill_pathname_join(path, dir_s, rows[row].file, sizeof(path));
+         put(path, a, sizeof(a));
+         path_set_mtime(path, (int64_t)time(NULL) - 100);
+         fill_pathname_join(path, own, rows[row].file, sizeof(path));
+         put(path, a, sizeof(b));
+         path_set_mtime(path, (int64_t)time(NULL) - 100);
+      }
+      load_players(dir, rows[row].file, who == 1);
+      event_seed_recovered_save_files();
+      if (one)
+         wram[0] = 0x71;
+      if (two)
+         card[0] = 0x72;
+      memcpy(a, image(), sizeof(a));
+      memcpy(b, card, sizeof(b));
+      event_recover_save_files(true);
+      snprintf(msg, sizeof(msg), "players_told %u %u %u: not a file each",
+            row, pass, who);
+      CHECK(     recovered() == one + two
+            && holding("cfg/recovery", a, sizeof(a)) == one
+            && holding("cfg/recovery", b, sizeof(b)) == two, msg);
+
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_told %u %u %u: a session", row,
+            pass, who);
+      CHECK(load_players(dir, rows[row].file, false) == one, msg);
+      CHECK(     notice_num == one + two
+            && logged('W', rows[row].rec[0]) == one
+            && logged('W', rows[row].rec[1]) == two, msg);
+
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_told %u %u %u: a game alone", row,
+            pass, who);
+      CHECK(load_players(dir, rows[row].file, true) == one, msg);
+      CHECK(recovered() == one + two, msg);
+
+      relaunch();
+      snprintf(msg, sizeof(msg), "players_told %u %u %u: the next session",
+            row, pass, who);
+      CHECK(     load_players(dir, rows[row].file, false) == one
+            && notice_num == one + two, msg);
+      clear_dir(own);
+      path_rmdir(own);
+   }
+   relaunch();
+}
+
+/* A player's recovery files are pruned as a game's alone are, and leave
+ * the other player's. */
+static void test_players_recovery_pruned(void)
+{
+   unsigned k, n;
+   unsigned char a[12], b[6];
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, 1, 0);
+   for (k = 0; k < 2; k++)
+   {
+      start();
+      load_players(dir_s, "card.bin", false);
+      event_seed_recovered_save_files();
+      wram[0] = 0x71;
+      card[0] = 0x72;
+      memcpy(a, image(), sizeof(a));
+      memcpy(b, card, sizeof(b));
+      event_recover_save_files(true);
+      for (n = 1; n < 6; n++)
+      {
+         if (k)
+            card[1] = (unsigned char)n;
+         else
+            wram[1] = (unsigned char)n;
+         event_recover_save_files(true);
+      }
+      CHECK(k ? holding("cfg/recovery", a, sizeof(a)) == 1
+              : holding("cfg/recovery", b, sizeof(b)) == 1,
+            "players_pruned: the other player's gone");
+      CHECK(k ? holding("cfg/recovery", card, sizeof(card)) == 1
+              : holding("cfg/recovery", image(), 12) == 1,
+            "players_pruned: the newest gone");
+      CHECK(recovered() < 6, "players_pruned: none pruned");
+   }
+   save_backups_set_retention(SAVE_BACKUPS_RETAIN_NEWEST, SAVE_BACKUPS_KEEP,
+         0);
+   relaunch();
+}
+
 /* It can be put in no recovery file: it is only in memory, and is tried
  * again */
 static void test_slot_recovered_refused(void)
@@ -38078,6 +38222,8 @@ int main(void)
    test_read_only_mid_save();
    test_read_only_beside_primary();
    test_session_recovery_only_primary_and_read_only();
+   test_players_recovery_told();
+   test_players_recovery_pruned();
    test_consoles_recovery_queue();
    test_notice_in_a_session();
    test_unreadable_in_a_session();

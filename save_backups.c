@@ -42,6 +42,7 @@
 #include <TargetConditionals.h>
 #endif
 
+#include "file_path_special.h"
 #include "save_backups.h"
 
 /* A whole name stays under this many bytes. */
@@ -72,6 +73,8 @@
 #define SAVE_BACKUPS_CUT_MARK    '~'
 /* FILE_PATH_CONSOLE_SAVE_SUFFIX, its number one digit */
 #define SAVE_BACKUPS_PLAYER_LEN  5
+/* FILE_PATH_CONSOLE_SAVE_DIR less its number, one digit too */
+#define SAVE_BACKUPS_PLAYER_DIR  "player"
 
 #ifndef SAVE_BACKUPS_PATH_MAX
 #if defined(_WIN32) && !defined(_XBOX)
@@ -749,17 +752,25 @@ static size_t save_backups_game_max(size_t core_len, size_t ext_len)
 
 /* How long the " (P2)" is that a name cut to the first @kept bytes of
  * @game puts after them: without it, the save of a session's later
- * player would pass for the first one's. 0 when @game is not cut, or is
- * no such save's. */
+ * player would pass for the first one's. Two are kept: the game's own
+ * and save_backups_recovery_name()'s. 0 when @game is not cut, or is no
+ * such save's. */
 static size_t save_backups_player_len(const char *game, size_t game_len,
       size_t kept)
 {
-   if (kept >= game_len || game_len < SAVE_BACKUPS_PLAYER_LEN)
+   size_t n = 0;
+   if (kept >= game_len)
       return 0;
-   game += game_len - SAVE_BACKUPS_PLAYER_LEN;
-   return     !memcmp(game, " (P", 3)
-           && game[3] >= '0' && game[3] <= '9' && game[4] == ')'
-      ? SAVE_BACKUPS_PLAYER_LEN : 0;
+   while (     n < 2 * SAVE_BACKUPS_PLAYER_LEN
+            && game_len - n >= SAVE_BACKUPS_PLAYER_LEN)
+   {
+      const char *mark = game + game_len - n - SAVE_BACKUPS_PLAYER_LEN;
+      if (     memcmp(mark, " (P", 3)
+            || mark[3] < '0' || mark[3] > '9' || mark[4] != ')')
+         break;
+      n += SAVE_BACKUPS_PLAYER_LEN;
+   }
+   return n;
 }
 
 /* How much of @game a name keeps from its start. A cut game, with its
@@ -2030,15 +2041,48 @@ bool save_backups_recovered(char *s, size_t len, const char *path,
    return save_backups_recovery_settle(s, sync, beside);
 }
 
-/* Prunes the timeline of recovery file @made in @dir of the files
- * @prune takes, asked once a file after the listing: never the
- * newest @mine takes (a write may take it again) nor the guard, the
- * newest there @prune takes newer than the save, as
+/* The name @path's files in the shared recovery folders go by, into @s:
+ * its own, the game ending in " (P2)" for a folder player2 it is in
+ * below its root, as each console of a session has one for the same file
+ * names. By the path alone, so any load looks for the name a file got.
+ * The system folder's files are all consoles'. */
+static void save_backups_recovery_name(char *s, size_t len,
+      const char *path)
+{
+   const char *name = path_basename_nocompression(path);
+   const char *ext  = save_backups_ext(name);
+   const char *rest = path;
+   bool shared      = save_backups_root_of(path, &rest)
+         == SAVE_BACKUPS_ROOT_SYSTEM;
+   size_t _len      = strlcpy(s, name, len);
+   if (shared || _len >= len)
+      return;
+   _len -= strlen(ext);
+   while (rest < name && _len + SAVE_BACKUPS_PLAYER_LEN < len)
+   {
+      size_t n = 0;
+      while (!PATH_CHAR_IS_SLASH(rest[n]))
+         n++;
+      if (     n == STRLEN_CONST(SAVE_BACKUPS_PLAYER_DIR) + 1
+            && !memcmp(rest, SAVE_BACKUPS_PLAYER_DIR, n - 1)
+            && rest[n - 1] >= '2' && rest[n - 1] <= '9')
+         _len += snprintf(s + _len, len - _len,
+               FILE_PATH_CONSOLE_SAVE_SUFFIX, (unsigned)(rest[n - 1] - '0'));
+      rest += n + 1;
+   }
+   strlcpy(s + _len, ext, len - _len);
+}
+
+/* Prunes the timeline of recovery file @made in @dir, named as file @as,
+ * of the files @prune takes, asked once a file after the listing: never
+ * the newest @mine takes (a write may take it again) nor the guard, the
+ * newest there @prune takes newer than save @path, as
  * save_file_check_recovery_at() tells of one. @told hears of each
  * file pruned. */
 static void save_backups_retain_recovery(const char *dir, const char *path,
-      const char *made, save_backups_mine_t mine, void *mine_data,
-      save_backups_mine_t prune, save_backups_told_t told, void *prune_data)
+      const char *as, const char *made, save_backups_mine_t mine,
+      void *mine_data, save_backups_mine_t prune, save_backups_told_t told,
+      void *prune_data)
 {
    size_t i, guard;
    struct save_backups_copies c;
@@ -2049,7 +2093,7 @@ static void save_backups_retain_recovery(const char *dir, const char *path,
    char *found      = prune ? (char*)malloc(PATH_MAX_LENGTH) : NULL;
    if (!found)
       return;
-   if (save_backups_list_copies(&c, dir, path, NULL) && c.names)
+   if (save_backups_list_copies(&c, dir, as, NULL) && c.names)
    {
       /* An empty save is as old as a missing one */
       if (!path_get_mtime(path, &newest) || !path_get_size(path))
@@ -2111,6 +2155,7 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
 {
    unsigned i;
    char *dir;
+   char *as;
    bool made = false;
    if (     !fresh
          && save_backups_recovered(s, len, path, data, data_len, sync, beside,
@@ -2121,8 +2166,10 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
       return strlen(s);
    }
    s[0] = '\0';
-   if (!(dir = (char*)malloc(PATH_MAX_LENGTH)))
+   if (!(dir = (char*)malloc(2 * PATH_MAX_LENGTH)))
       return 0;
+   as = dir + PATH_MAX_LENGTH;
+   save_backups_recovery_name(as, PATH_MAX_LENGTH, path);
    if (beside && save_backups_dir(dir, PATH_MAX_LENGTH, path))
       made = save_backups_write_copy(s, len, dir, path, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
@@ -2135,15 +2182,15 @@ static size_t save_backups_recover_in(char *s, size_t len, const char *path,
          continue;
       fill_pathname_join(dir, save_backups_roots[i],
             SAVE_BACKUPS_RECOVERY_DIR, PATH_MAX_LENGTH);
-      if ((made = save_backups_write_copy(s, len, dir, path, NULL,
+      if ((made = save_backups_write_copy(s, len, dir, as, NULL,
             SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
             NULL, NULL, NULL, NULL, NULL)
          == SAVE_BACKUP_MADE))
       {
          if (told)
             told(s, true, prune_data);
-         save_backups_retain_recovery(dir, path, s, mine, mine_data, prune,
-               told, prune_data);
+         save_backups_retain_recovery(dir, path, as, s, mine, mine_data,
+               prune, told, prune_data);
       }
    }
    free(dir);
@@ -2231,7 +2278,7 @@ size_t save_backups_find_mine(char *s, size_t len,
       void *mine_data)
 {
    unsigned i;
-   char *dir        = (char*)malloc(PATH_MAX_LENGTH);
+   char *dir        = (char*)malloc(2 * PATH_MAX_LENGTH);
    const char *base = path_basename_nocompression(path);
    const char *ext  = save_backups_ext(base);
    char *field      = save_backups_core_field(
@@ -2242,6 +2289,10 @@ size_t save_backups_find_mine(char *s, size_t len,
       if (save_backups_dir(dir, PATH_MAX_LENGTH, path))
          save_backups_newest_unsaved(s, len, dir, base, field, ext,
                &mtime, mine, mine_data);
+      save_backups_recovery_name(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH,
+            path);
+      base = dir + PATH_MAX_LENGTH;
+      ext  = save_backups_ext(base);
       for (i = SAVE_BACKUPS_ROOT_CONFIG; i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
       {
          if (!save_backups_roots[i])
@@ -2351,6 +2402,11 @@ bool save_backups_places_of(const char *path, struct save_backups_places *p)
       }
       ok = p->dirs[3 + k] != NULL;
    }
+   if (ok)
+   {
+      save_backups_recovery_name(s, PATH_MAX_LENGTH, path);
+      ok = (p->name = strdup(s)) != NULL;
+   }
    /* App data the config folder: its folders once */
    if (     ok && p->dirs[4]
          && string_is_equal(p->dirs[3], p->dirs[4]))
@@ -2369,6 +2425,7 @@ void save_backups_places_free(struct save_backups_places *p)
    unsigned i;
    for (i = 0; i < SAVE_BACKUPS_PLACES; i++)
       free(p->dirs[i]);
+   free(p->name);
    free(p->core);
    memset(p, 0, sizeof(*p));
 }
@@ -2410,9 +2467,9 @@ size_t save_backups_recover_places(char *s, size_t len, const char *path,
    dirs[2] = p->dirs[4];
    for (i = 0; i < 3; i++)
       if (     !string_is_empty(dirs[i])
-            && save_backups_write_copy(s, len, dirs[i], path, p->core,
-               SAVE_BACKUP_UNSAVED, data, data_len, false, false, false, sync,
-               NULL, NULL, NULL, NULL, NULL) == SAVE_BACKUP_MADE)
+            && save_backups_write_copy(s, len, dirs[i], i ? p->name : path,
+               p->core, SAVE_BACKUP_UNSAVED, data, data_len, false, false,
+               false, sync, NULL, NULL, NULL, NULL, NULL) == SAVE_BACKUP_MADE)
          return strlen(s);
    if (len)
       s[0] = '\0';
@@ -2426,8 +2483,8 @@ bool save_backups_list_place(const char *path,
 {
    if (!p->core || i >= SAVE_BACKUPS_PLACES)
       return false;
-   return !p->dirs[i] || save_backups_list_in(p->dirs[i], path, p->core,
-         i < 3, copies, unsaved);
+   return !p->dirs[i] || save_backups_list_in(p->dirs[i],
+         i < 3 ? path : p->name, p->core, i < 3, copies, unsaved);
 }
 
 bool save_backups_list_at(const char *path,
@@ -2501,7 +2558,7 @@ bool save_backups_recovery_alike(const char *a, const char *b)
    const char *ba = path_basename_nocompression(a);
    const char *bb = path_basename_nocompression(b);
    if (     !string_is_equal(save_backups_ext(ba), save_backups_ext(bb))
-         || !(dir = (char*)malloc(2 * PATH_MAX_LENGTH))
+         || !(dir = (char*)malloc(3 * PATH_MAX_LENGTH))
          || !(field = save_backups_core_field(
                save_backups_roots[SAVE_BACKUPS_ROOT_CORE])))
    {
@@ -2512,6 +2569,10 @@ bool save_backups_recovery_alike(const char *a, const char *b)
          && save_backups_dir(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH, b)
          && string_is_equal(dir, dir + PATH_MAX_LENGTH))
       alike = save_backups_alike_in(dir, ba, bb, field);
+   save_backups_recovery_name(dir + PATH_MAX_LENGTH, PATH_MAX_LENGTH, a);
+   save_backups_recovery_name(dir + 2 * PATH_MAX_LENGTH, PATH_MAX_LENGTH, b);
+   ba = dir + PATH_MAX_LENGTH;
+   bb = dir + 2 * PATH_MAX_LENGTH;
    for (i = SAVE_BACKUPS_ROOT_CONFIG;
          !alike && i <= SAVE_BACKUPS_ROOT_APP_DATA; i++)
    {

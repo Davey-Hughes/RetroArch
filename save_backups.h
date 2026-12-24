@@ -354,6 +354,7 @@ void save_backups_entries_free(struct save_backups_entries *e);
 struct save_backups_places
 {
    char *dirs[SAVE_BACKUPS_PLACES]; /* NULL where none */
+   char *name; /* what the save's files in the last two go by */
    char *core;
 };
 
