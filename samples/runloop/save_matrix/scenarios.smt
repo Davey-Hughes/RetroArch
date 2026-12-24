@@ -2386,6 +2386,80 @@ expect image last 3 32,32 saves/session-unload-order-b.last
 expect l3 console 1 load last 2 saves/session-unload-order.last
 expect l3 console 2 load last 3 saves/session-unload-order-b.last
 
+row session-no-save-folder L smoke linux l3 l3-only
+smc 1
+seed 209
+frames 8
+item rom storage=in_content timing=unknown root=content_file size=64
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+rom session-no-save-folder item note size=32 root=save_dir path=note.bin
+rom session-no-save-folder-b item card size=48 root=save_dir path=card.bin
+expect l3 save-folder none
+at 3 write ram
+rom session-no-save-folder at 3 write note
+rom session-no-save-folder-b at 3 write card
+rom session-no-save-folder-b player 2 at 3 write ram
+rom session-no-save-folder-b player 2 at 3 write card
+rom session-no-save-folder-b player 3 at 3 write ram
+rom session-no-save-folder-b player 3 at 3 write card
+rom session-no-save-folder-b player 3 at 3 write ram
+rom session-no-save-folder-b player 3 at 3 write card
+expect stop close 8
+expect l3 session content/session-no-save-folder.smc content/session-no-save-folder-b.smc content/session-no-save-folder-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path note {root}/none/saves/note.bin
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path ram {root}/none/saves/session-no-save-folder-b.srm
+expect l3 console 2 log [smc] path card {root}/none/saves/player2/card.bin
+expect l3 console 3 log [smc] instance read-only
+expect l3 console 3 log [smc] path ram {root}/none/saves/session-no-save-folder-b (P3).srm
+expect l3 console 3 log [smc] path card {root}/none/saves/player3/card.bin
+expect l3 console 1 log [smc] write note gen 1 frame 3
+expect l3 console 2 log [smc] write card gen 2 frame 3
+expect l3 console 3 log [smc] write card gen 3 frame 3
+expect l3 console 3 log [smc] shutdown frame 8
+expect l3 notice [WARN] [SRAM] Save folder {root}/none/saves not found; saving is off for this session.
+expect l3 notice [WARN] [SRAM] save_matrix (Player 2): save item 0 "rom" ("rom") is the content file of both: player 3 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
+expect l3 notice [WARN] [SRAM] Player 3 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder - * - save_matrix - unsaved.srm"
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/note - * - save_matrix - unsaved.bin"
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm"
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/card - * - save_matrix - unsaved.bin"
+expect l3 notice [WARN] [SRAM] Player 3's progress was not saved: their console only reads its save files.
+expect image ram 1 32,32 config/recovery/session-no-save-folder - * - save_matrix - unsaved.srm
+expect image note 1 32 config/recovery/note - * - save_matrix - unsaved.bin
+expect image ram 2 32,32 config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm
+expect image card 2 48 config/recovery/card - * - save_matrix - unsaved.bin
+
+row session-start-fails L smoke l3 l3-only
+smc 1
+seed 210
+frames 0
+rom session-start-fails item ram size=64 segs=2 path=srm legacy_memory=save_ram
+rom session-start-fails item card size=48 root=save_dir path=card.bin
+rom session-start-fails-b item ram size=64 segs=2 path=srm legacy_memory=save_ram
+rom session-start-fails-b item card size=48 root=save_dir path=card.bin
+rom session-start-fails-c restart item ram size=64 segs=2 path=srm legacy_memory=save_ram
+pre image ram 5 32,32 saves/session-start-fails-b.srm
+pre image card 6 48 saves/player2/card.bin
+pre image ram 4 32,32 saves/backups/session-start-fails-b - 2026-01-01 00-00-00 - save_matrix - core-changed.srm
+expect stop close 0
+expect l3 session content/session-start-fails.smc content/session-start-fails-b.smc content/session-start-fails-c.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] loaded ram gen 5
+expect l3 console 2 log [smc] loaded card gen 6
+expect l3 console 3 log [smc] bad scenario
+expect l3 console 2 log [smc] load callbacks: legacy_load 0 loaded 2
+expect l3 console 1 log [smc] load callbacks: legacy_load 0 loaded 2
+expect l3 command QUIT
+expect l3 notice [ERROR] [Session] Session closed: console 3 did not start.
+expect image ram 5 32,32 saves/session-start-fails-b.srm
+expect image card 6 48 saves/player2/card.bin
+expect image ram 4 32,32 saves/backups/session-start-fails-b - 2026-01-01 00-00-00 - save_matrix - core-changed.srm
+expect l3 console 2 load ram 5 saves/session-start-fails-b.srm
+expect l3 console 2 load card 6 saves/player2/card.bin
+
 row r-blob-64-1-2-1 R l3 benign
 smc 1
 seed 23

@@ -165,6 +165,7 @@ class Scenario:
     notices: list = field(default_factory=list)
     no_threads_images: dict = field(default_factory=dict)
     earlier_start: bool = False
+    no_save_folder: bool = False
 
     @classmethod
     def parse(cls, name, lines):
@@ -301,6 +302,8 @@ class Scenario:
                     case.no_threads_images[image.path] = image
                 elif linked_only and kind == 'seeds' and args == 'earlier-start':
                     case.earlier_start = True
+                elif linked_only and kind == 'save-folder' and args == 'none':
+                    case.no_save_folder = True
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
                     if any(char in args for char in '*?['):
                         raise ValueError('save-wait needs a literal path')
@@ -472,9 +475,10 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
            wait_after_save=None, script=None,
            cut_marker=None, landed=False, read_only=False, rename_target=None,
            file_log=False, check_core_gate=None, release_gate=False,
-           gate_kind='unload', gate_save_after=None, check_gate_save=None, commands=()):
+           gate_kind='unload', gate_save_after=None, check_gate_save=None, commands=(),
+           config=()):
     log = run.dir / f'{label}.log'
-    network = {}
+    network = dict(config)
     if receipts or gate_save_after or commands:
         port = free_port()
         network.update(network_cmd_enable='true', network_cmd_port=str(port),
@@ -988,7 +992,9 @@ def check_session_log(case, log, timeline, notices, root, loads=()):
             raise ValueError(f'{seen[index]}: not expected')
     found = [line for line in log.replace('\\', '/').splitlines()
              if any(text in line for text in ('[ERROR]', '[WARN] [SRAM]', '[Session]'))]
-    if found != [notice.replace('{root}', root) for notice in notices]:
+    if len(found) != len(notices) or not all(
+            re.fullmatch('.*'.join(map(re.escape, notice.replace('{root}', root).split('*'))), line)
+            for notice, line in zip(notices, found)):
         raise ValueError(f'expected the notices {notices}, got {found}')
     return lines
 
@@ -1024,6 +1030,12 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(image.bytes(case.seed))
 
+    config = {}
+    if case.no_save_folder:
+        # Its parent is missing, and the default's is a file: none stands in.
+        (run.dir / 'xdg-config/retroarch').write_text('')
+        config['savefile_directory'] = run.dir / 'none/saves'
+
     def check_changes(label, before, writes, live=False):
         after = run_files(run, live)
         for path in sorted(before.keys() | after.keys()):
@@ -1031,14 +1043,14 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
                 continue
             # RetroArch makes folders of its own outside those the saves are in.
             own_folder = (path not in before and after[path] is None
-                          and path.split('/')[0] not in VIRTUAL_ROOTS.values())
+                          and path.split('/')[0] not in (*VIRTUAL_ROOTS.values(), 'none'))
             if not own_folder and not any(fnmatchcase(path, name) for name in writes):
                 raise ValueError(f'{label}: {path} should not have changed')
 
     def launch_session(label, timeline, notices, writes, *, loads=(), **options):
         before = run_files(run)
         status, log = launch(args.retroarch, args.core, run, wine_prefix, label,
-                             script=run.dir / f'{label}.smc', **options)
+                             script=run.dir / f'{label}.smc', config=config, **options)
         if status:
             said = [line for line in log.splitlines() if '[smc] ' in line][-1:]
             raise ValueError(f'{label}: frontend exited {status} after {said}')
@@ -1087,6 +1099,8 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
                    for player, console in enumerate(case.consoles, 1)
                    for item, (generation, _) in console.loads.items()])
     for player, console in enumerate(case.consoles, 1):
+        if not console.loads:
+            continue
         log = '\n'.join(line for owner, line in lines if owner == player)
         check_loads(replace(case, loads=console.loads), log,
                     require_marker(log, '[smc] shutdown frame 2'), root)
@@ -1869,7 +1883,7 @@ def main():
                 validate_special_expectations(lines, 'interruption chain')
             if ('linux' in tags or case.hold or case.stop[0] in ('stall', 'recovery')) and (
                     wine_prefix or not sys.platform.startswith('linux')):
-                print(f'skip {name}: filesystem cut requires native Linux')
+                print(f'skip {name}: requires native Linux')
                 continue
             if 'threads' in tags or case.consoles:
                 if threaded is None:
