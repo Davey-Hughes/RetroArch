@@ -15646,13 +15646,11 @@ static bool lane_session_seeded(const char *name)
       && !memcmp(got, session_sram_seed, sizeof(session_sram_seed));
 }
 
-/* b.srm no longer its seed, and "a (P3).srm" made */
-static bool lane_session_autosaved(void)
+/* b.srm and "a (P3).srm" hold what consoles 1 and 2 wrote, each its own */
+static bool lane_session_autosaved(const unsigned *runs)
 {
-   uint8_t got[1];
-   return    lane_session_read_save("b.srm", got, sizeof(got))
-          && !lane_session_seeded("b.srm")
-          && lane_session_read_save("a (P3).srm", got, sizeof(got));
+   return    file_holds("b.srm", 1, runs[1])
+          && file_holds("a (P3).srm", 2, runs[2]);
 }
 
 /* Files in the copy folder, which session runs keep in the run's dir */
@@ -15950,26 +15948,28 @@ static void lane_session_close(void)
    lane_session_entry_fmts(runloop_st->lib_handle, &fmt[7], &fmt[8]);
 #endif
 
+   for (k = 0; k < 3; k++)
+   {
+      runs_at[k] = (const unsigned*)lane_session_sym(k, "harness_runs");
+      runs[k]    = runs_at[k] ? *runs_at[k] : 0;
+   }
    /* a watchdog: autosave writes what the first runs changed, at the
     * latest once it has rested */
    lane_session_sram_still(1);
    until = cpu_features_get_time_usec() + 60000000;
-   while (   !lane_session_autosaved()
+   while (   !lane_session_autosaved(runs)
           && cpu_features_get_time_usec() < until)
    {
       runloop_iterate();
       task_queue_check();
       retro_sleep(1);
    }
-   CHECK(lane_session_autosaved(),
-         "session unload: autosave did not write every console's SRAM");
+   CHECK(lane_session_autosaved(runs), "session unload: autosave did not"
+         " write every console's SRAM to its own file");
    lane_session_sram_still(0);
    run_frames(2);
    for (k = 0; k < 3; k++)
-   {
-      runs_at[k] = (const unsigned*)lane_session_sym(k, "harness_runs");
-      runs[k]    = runs_at[k] ? *runs_at[k] : 0;
-   }
+      runs[k] = runs_at[k] ? *runs_at[k] : 0;
 
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
