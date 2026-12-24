@@ -477,13 +477,25 @@ void event_flush_save_items(bool sram_used, unsigned compression, int owed)
 static unsigned backs_armed;
 static unsigned backs_put;
 static bool backs_game;
+/* How many states consoles 1 and 2 had loaded as the images were taken,
+ * and as they were put back */
+static unsigned backs_took_at;
+static unsigned backs_put_at;
 void event_save_items_back_begin(bool game)
 {
    backs_armed++;
    backs_game = game;
 }
-void event_save_items_back_take(void) { }
-void event_save_items_back_put(bool loaded) { (void)loaded; backs_put++; }
+void event_save_items_back_take(void)
+{
+   backs_took_at = session_unser[1] + session_unser[2];
+}
+void event_save_items_back_put(bool loaded)
+{
+   (void)loaded;
+   backs_put++;
+   backs_put_at = session_unser[1] + session_unser[2];
+}
 /* Save writes that have landed, for cloud sync's copies */
 static unsigned save_writes;
 void content_save_written(void) { save_writes++; }
@@ -5710,6 +5722,57 @@ static void test_session_sram_kept(void)
    filestream_delete(path);
 }
 
+/* A session state's load, from a file, undone or from RAM, takes the save
+ * items' images before any console's state is loaded and puts them back
+ * after the last one's. */
+static void test_session_items_back(void)
+{
+   const char *path = "sst_session_items.state";
+   unsigned kind;
+
+   frontend_reset();
+   core_fill(36);
+   filestream_delete(path);
+   content_reset_savestate_backups();
+   session_failed  = 0;
+   session_pending = 3;
+   content_save_state(path, true);
+   pump(1000);
+   session_check(content_save_state_to_ram(),
+         "session items: no state in RAM");
+
+   for (kind = 0; kind < 3; kind++)
+   {
+      unsigned was = session_unser[1] + session_unser[2];
+      backs_put    = 0;
+      if (kind == 0)
+      {
+         content_load_state(path, false, false);
+         pump(1000);
+      }
+      else if (kind == 1)
+         content_undo_load_state();
+      else
+         content_load_state_from_ram();
+      session_check(session_unser[1] + session_unser[2] == was + 2
+            && backs_put == 1,
+            "session items: a state load did not reach every console");
+      session_check(backs_took_at == was,
+            "session items: the images were taken after a console's state"
+            " was loaded");
+      session_check(backs_put_at == was + 2,
+            "session items: put back before every console's state was"
+            " loaded");
+   }
+
+   if (!session_failed)
+      ok("session items: put back once every console's state is loaded");
+
+   session_pending = 0;
+   content_reset_savestate_backups();
+   filestream_delete(path);
+}
+
 /* -----------------------------------------------------------------
  * skip_backup_undo: an overwrite whose held backup read is skipped,
  * its file gone meanwhile, replaced nothing, so there is nothing for
@@ -5835,6 +5898,7 @@ static int run_default_lane(void)
    test_backup_ownership(false);
    test_session_blocks();
    test_session_sram_kept();
+   test_session_items_back();
 
    content_reset_savestate_backups();
    task_queue_deinit();
