@@ -272,7 +272,7 @@ def session_row(name, roms, body, timeline, files, *, notices=(), seed):
     with no player is a network command, sent when the line before it with
     no "*" is out.
     @files has each save's owner (0 for nobody) with its image, None for one
-    that need not be there."""
+    that only a build with threads makes."""
     stop = 0 if any(player is None for player, _ in timeline) else 8
     return section(
         name, 'L smoke', stop, *body, f'expect stop close {stop}',
@@ -280,7 +280,7 @@ def session_row(name, roms, body, timeline, files, *, notices=(), seed):
         *(f'expect l3 console {player} log [smc] {text}' if player else f'expect l3 command {text}'
           for player, text in timeline),
         *(f'expect l3 notice {notice}' for notice in notices),
-        *(f'expect {"l3 maybe-image" if player is None else "image"} {image}'
+        *(f'expect {"l3 threads-image" if player is None else "image"} {image}'
           for player, image in files),
         *(f'expect l3 console {player} load {item} {generation} {path}'
           for player, image in files if player

@@ -2220,7 +2220,7 @@ expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console 
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
 expect image disk 2 64 system/disk.bin
 expect image card 3 48 system/card.bin
-expect l3 maybe-image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
+expect l3 threads-image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
 
 row session-read-only-in-content L smoke l3 l3-only
 smc 1

@@ -162,7 +162,7 @@ class Scenario:
     timeline: list = field(default_factory=list)
     commands: list = field(default_factory=list)
     notices: list = field(default_factory=list)
-    maybe_images: dict = field(default_factory=dict)
+    threads_images: dict = field(default_factory=dict)
     earlier_start: bool = False
 
     @classmethod
@@ -294,9 +294,9 @@ class Scenario:
                     case.commands.append((known[-1], args))
                 elif linked_only and kind == 'notice':
                     case.notices.append(args)
-                elif linked_only and kind == 'maybe-image':
+                elif linked_only and kind == 'threads-image':
                     image = Image.parse(args)
-                    case.maybe_images[image.path] = image
+                    case.threads_images[image.path] = image
                 elif linked_only and kind == 'seeds' and args == 'earlier-start':
                     case.earlier_start = True
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
@@ -912,10 +912,15 @@ def run_files(run):
     files = {path.relative_to(run.dir).as_posix(): path.read_bytes() if path.is_file() else None
              for path in run.dir.rglob('*')
              if path.parent != run.dir or path.suffix not in ('.cfg', '.log')}
-    # Any save of the game moves the time in its record, which counts seconds.
-    return {path: re.sub(rb'"last_written": "[^"]*"', b'', data)
-            if path.startswith('saves/backups/records/') and data else data
-            for path, data in files.items()}
+    # Any save of the game moves the time in its record, which counts seconds,
+    # and a start on another day the one its folders were last seen.
+    times = (('saves/backups/records/', rb'"last_written": "[^"]*"'),
+             ('config/save_folders.json', rb'"last_seen": "[^"]*"'))
+    for folder, field in times:
+        for path, data in files.items():
+            if data and path.startswith(folder):
+                files[path] = re.sub(field, b'', data)
+    return files
 
 
 def session_writes(case):
@@ -928,7 +933,7 @@ def session_writes(case):
     for _, command in case.commands:
         if command.startswith('SAVE_STATE_SLOT '):
             paths.update(f'{state}.state{command.split()[1]}{suffix}' for suffix in ('', '.png'))
-    for path, image in {**case.images, **case.maybe_images}.items():
+    for path, image in {**case.images, **case.threads_images}.items():
         if image in case.initial:
             continue
         paths.add(path.as_posix())
@@ -981,7 +986,7 @@ def check_session_log(case, log, timeline, notices, root, loads=()):
     return lines
 
 
-def run_session(args, base, wine_prefix, name, case):
+def run_session(args, base, wine_prefix, name, case, threaded):
     run = make_run(base, name, ())
     run.content.unlink()
     run.roms = [run.dir / console.rom for console in case.consoles]
@@ -1029,9 +1034,8 @@ def run_session(args, base, wine_prefix, name, case):
                           and path.split('/')[0] not in VIRTUAL_ROOTS.values())
             if not own_folder and not any(fnmatchcase(path, name) for name in writes):
                 raise ValueError(f'{label}: {path} should not have changed')
-        made = {path: image for path, image in case.maybe_images.items()
-                if any(run.dir.glob(str(path)))}
-        check_images(run, {**case.images, **made}, case.seed, wine_prefix)
+        check_images(run, case.images | (case.threads_images if threaded else {}), case.seed,
+                     wine_prefix)
         return lines
 
     commands = []
@@ -1836,7 +1840,7 @@ def main():
                     wine_prefix or not sys.platform.startswith('linux')):
                 print(f'skip {name}: filesystem cut requires native Linux')
                 continue
-            if 'threads' in tags:
+            if 'threads' in tags or case.consoles:
                 if threaded is None:
                     run = Run(base, '_features')
                     command = [str(args.retroarch), '--features']
@@ -1853,6 +1857,7 @@ def main():
                     threaded = support == ['yes']
                     dynamic = bool(re.search(
                         r'Dynamic run-time loading[^:\n]*:[ \t]*yes[ \t]*$', text, re.M))
+            if 'threads' in tags:
                 if sharing and not dynamic:
                     raise ValueError('frontend has no dynamic loading support')
                 if not threaded:
@@ -1867,7 +1872,7 @@ def main():
             elif live_undo:
                 run_live_undo(args, base, name, case, *live_undo)
             elif case.consoles:
-                run_session(args, base, wine_prefix, name, case)
+                run_session(args, base, wine_prefix, name, case, threaded)
             elif case.cuts:
                 run_chain(args, base, name, case)
             elif case.stop[0] == 'unload':
