@@ -16,6 +16,7 @@ import zlib
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from native_sharing import NativeSharing, native_windows
@@ -162,7 +163,7 @@ class Scenario:
     timeline: list = field(default_factory=list)
     commands: list = field(default_factory=list)
     notices: list = field(default_factory=list)
-    threads_images: dict = field(default_factory=dict)
+    no_threads_images: dict = field(default_factory=dict)
     earlier_start: bool = False
 
     @classmethod
@@ -288,15 +289,16 @@ class Scenario:
                         console.loads[item] = (generation, artifact_path(path))
                     else:
                         raise ValueError(f'unsupported console expectation: {line}')
-                elif linked_only and kind == 'command':
-                    # Sent after the last line before it that names no "frame *".
+                elif linked_only and kind in ('command', 'autosaved'):
+                    # Done after the last line before it that names no "frame *".
                     known = [line for line in case.timeline if not line[1].endswith(' *')]
-                    case.commands.append((known[-1], args))
+                    case.commands.append(
+                        (known[-1], args if kind == 'command' else Image.parse(args)))
                 elif linked_only and kind == 'notice':
                     case.notices.append(args)
-                elif linked_only and kind == 'threads-image':
+                elif linked_only and kind == 'no-threads-image':
                     image = Image.parse(args)
-                    case.threads_images[image.path] = image
+                    case.no_threads_images[image.path] = image
                 elif linked_only and kind == 'seeds' and args == 'earlier-start':
                     case.earlier_start = True
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
@@ -560,6 +562,9 @@ def launch(ra, core, run, wine_prefix, label, *, interval=0, shim=None, stall=No
                     client.settimeout(TIMEOUT)
                     for marker, command, expected in commands:
                         wait_live(proc, lambda: logged(marker), marker)
+                        if callable(command):
+                            command(proc)
+                            continue
                         client.send(command.encode())
                         if not expected:
                             continue
@@ -907,11 +912,13 @@ def run_row(args, base, wine_prefix, name, tags, case):
                 raise ValueError(f'benign row: {line}')
 
 
-def run_files(run):
-    """The bytes of every file but this script's own, None for a folder."""
+def run_files(run, live=False):
+    """The bytes of every file but this script's own, None for a folder.
+    @live: without the temporary files a running frontend may be at."""
     files = {path.relative_to(run.dir).as_posix(): path.read_bytes() if path.is_file() else None
              for path in run.dir.rglob('*')
-             if path.parent != run.dir or path.suffix not in ('.cfg', '.log')}
+             if (path.parent != run.dir or path.suffix not in ('.cfg', '.log'))
+             and not (live and path.suffix == '.tmp')}
     # Any save of the game moves the time in its record, which counts seconds,
     # and a start on another day the one its folders were last seen.
     times = (('saves/backups/records/', rb'"last_written": "[^"]*"'),
@@ -931,9 +938,9 @@ def session_writes(case):
     paths = {'config/save_folders.json'}
     paths.update(f'saves/player{player}' for player in range(2, len(case.consoles) + 1))
     for _, command in case.commands:
-        if command.startswith('SAVE_STATE_SLOT '):
+        if isinstance(command, str) and command.startswith('SAVE_STATE_SLOT '):
             paths.update(f'{state}.state{command.split()[1]}{suffix}' for suffix in ('', '.png'))
-    for path, image in {**case.images, **case.threads_images}.items():
+    for path, image in {**case.images, **case.no_threads_images}.items():
         if image in case.initial:
             continue
         paths.add(path.as_posix())
@@ -986,7 +993,7 @@ def check_session_log(case, log, timeline, notices, root, loads=()):
     return lines
 
 
-def run_session(args, base, wine_prefix, name, case, threaded):
+def run_session(args, base, wine_prefix, name, tags, case, threaded):
     run = make_run(base, name, ())
     run.content.unlink()
     run.roms = [run.dir / console.rom for console in case.consoles]
@@ -1017,15 +1024,8 @@ def run_session(args, base, wine_prefix, name, case, threaded):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(image.bytes(case.seed))
 
-    def launch_session(label, timeline, notices, writes, *, commands=(), loads=()):
-        before = run_files(run)
-        status, log = launch(args.retroarch, args.core, run, wine_prefix, label,
-                             script=run.dir / f'{label}.smc', commands=commands)
-        if status:
-            said = [line for line in log.splitlines() if '[smc] ' in line][-1:]
-            raise ValueError(f'{label}: frontend exited {status} after {said}')
-        lines = check_session_log(case, log, timeline, notices, root, loads)
-        after = run_files(run)
+    def check_changes(label, before, writes, live=False):
+        after = run_files(run, live)
         for path in sorted(before.keys() | after.keys()):
             if path in before and path in after and before[path] == after[path]:
                 continue
@@ -1034,20 +1034,51 @@ def run_session(args, base, wine_prefix, name, case, threaded):
                           and path.split('/')[0] not in VIRTUAL_ROOTS.values())
             if not own_folder and not any(fnmatchcase(path, name) for name in writes):
                 raise ValueError(f'{label}: {path} should not have changed')
-        check_images(run, case.images | (case.threads_images if threaded else {}), case.seed,
+
+    def launch_session(label, timeline, notices, writes, *, loads=(), **options):
+        before = run_files(run)
+        status, log = launch(args.retroarch, args.core, run, wine_prefix, label,
+                             script=run.dir / f'{label}.smc', **options)
+        if status:
+            said = [line for line in log.splitlines() if '[smc] ' in line][-1:]
+            raise ValueError(f'{label}: frontend exited {status} after {said}')
+        lines = check_session_log(case, log, timeline, notices, root, loads)
+        check_changes(label, before, writes)
+        check_images(run, case.images | ({} if threaded else case.no_threads_images), case.seed,
                      wine_prefix)
         return lines
+
+    start = run_files(run)
+    writes = session_writes(case)
+    seen = dict(start)
+
+    def autosaved(image, proc):
+        """Nothing else saves until the next command, so a change of the file
+        is autosave's."""
+        path = run.dir / image.path
+        before = seen.get(str(image.path))
+        wait_live(proc, lambda: path.is_file() and path.read_bytes() != before,
+                  f'autosave of {image.path}')
+        seen[str(image.path)] = path.read_bytes()
+        if seen[str(image.path)] != image.bytes(case.seed):
+            raise ValueError(f'autosave: {image.item} at {image.path}: wrong bytes for '
+                             f'generation {image.generation}')
+        check_changes('autosave', start, writes, live=True)
 
     commands = []
     for (player, marker), command in case.commands:
         tag = f'(P{player}) ' if player > 1 else ''
         marker = (f'[libretro INFO] {tag}[smc] {case.consoles[player - 1].rom.stem}: '
                   + marker.removeprefix('[smc] '))
+        if isinstance(command, Image):
+            if threaded:
+                commands.append((marker, partial(autosaved, command), None))
+            continue
         commands.append((marker, command, None if command == 'QUIT' else
                          SAVE_FILES_REPLIES['ok'] if command == 'SAVE_FILES' else
                          command.encode()))
-    launch_session('initial', case.timeline, case.notices, session_writes(case),
-                   commands=commands)
+    launch_session('initial', case.timeline, case.notices, writes, commands=commands,
+                   interval=int('autosave' in tags))
     if not any(console.loads for console in case.consoles):
         return
     lines = launch_session(
@@ -1872,7 +1903,7 @@ def main():
             elif live_undo:
                 run_live_undo(args, base, name, case, *live_undo)
             elif case.consoles:
-                run_session(args, base, wine_prefix, name, case, threaded)
+                run_session(args, base, wine_prefix, name, tags, case, threaded)
             elif case.cuts:
                 run_chain(args, base, name, case)
             elif case.stop[0] == 'unload':

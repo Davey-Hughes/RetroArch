@@ -2099,17 +2099,19 @@ expect stop close 4
 expect image close /s/{row}.a a 1 64
 expect load a 1 /s/k-share-buffer.a
 
-row session-primary-same-rom L smoke l3 l3-only
+row session-primary-same-rom L smoke autosave l3 l3-only
 smc 1
 seed 201
-frames 8
+frames 0
 item ram size=64 segs=2 path=srm legacy_memory=save_ram
-item card size=48 root=save_dir path=card.bin
+item card size=48 root=save_dir path=card.bin flags=unload_writes
 at 3 write ram
-at 4 write card
-player 2 at 5 write ram
-player 2 at 6 write card
-expect stop close 8
+at 3 write card
+player 2 at 3 write ram
+player 2 at 3 write card
+at unload write card
+at unload write card
+expect stop close 0
 expect l3 session content/session-primary-same-rom.smc content/session-primary-same-rom.smc
 expect l3 console 1 log [smc] instance primary
 expect l3 console 1 log [smc] path ram {root}/saves/session-primary-same-rom.srm
@@ -2117,17 +2119,23 @@ expect l3 console 1 log [smc] path card {root}/saves/card.bin
 expect l3 console 2 log [smc] instance primary
 expect l3 console 2 log [smc] path ram {root}/saves/session-primary-same-rom (P2).srm
 expect l3 console 2 log [smc] path card {root}/saves/player2/card.bin
-expect l3 console 1 log [smc] write card gen 1 frame 4
-expect l3 console 2 log [smc] write card gen 2 frame 6
-expect l3 console 1 log [smc] shutdown frame 8
+expect l3 console 1 log [smc] write card gen 1 frame 3
+expect l3 console 2 log [smc] write card gen 2 frame 3
+expect l3 autosaved ram 1 32,32 saves/session-primary-same-rom.srm
+expect l3 autosaved card 1 48 saves/card.bin
+expect l3 autosaved ram 2 32,32 saves/session-primary-same-rom (P2).srm
+expect l3 autosaved card 2 48 saves/player2/card.bin
+expect l3 command QUIT
+expect l3 console 2 log [smc] write card gen 4 frame *
+expect l3 console 1 log [smc] write card gen 3 frame *
 expect image ram 1 32,32 saves/session-primary-same-rom.srm
-expect image card 1 48 saves/card.bin
+expect image card 3 48 saves/card.bin
 expect image ram 2 32,32 saves/session-primary-same-rom (P2).srm
-expect image card 2 48 saves/player2/card.bin
+expect image card 4 48 saves/player2/card.bin
 expect l3 console 1 load ram 1 saves/session-primary-same-rom.srm
-expect l3 console 1 load card 1 saves/card.bin
+expect l3 console 1 load card 3 saves/card.bin
 expect l3 console 2 load ram 2 saves/session-primary-same-rom (P2).srm
-expect l3 console 2 load card 2 saves/player2/card.bin
+expect l3 console 2 load card 4 saves/player2/card.bin
 
 row session-primary-diff-roms L smoke l3 l3-only
 smc 1
@@ -2164,7 +2172,7 @@ expect l3 console 2 load ram 2 saves/session-primary-diff-roms-b.srm
 expect l3 console 2 load card 2 saves/player2/card.bin
 expect l3 console 2 load deck 1 saves/session-primary-diff-roms-b.deck
 
-row session-read-only-system-dir L smoke l3 l3-only
+row session-read-only-system-dir L smoke autosave l3 l3-only
 smc 1
 seed 203
 frames 0
@@ -2188,6 +2196,15 @@ rom session-read-only-system-dir-b at unload write disk
 rom session-read-only-system-dir-b at unload write card
 rom session-read-only-system-dir-b at unload write ram
 rom session-read-only-system-dir-b at unload write slot
+rom session-read-only-system-dir at 3 write ram
+rom session-read-only-system-dir at 3 write ram
+rom session-read-only-system-dir at 3 write ram
+rom session-read-only-system-dir at 3 write ram
+rom session-read-only-system-dir at 3 write slot
+rom session-read-only-system-dir at 3 write slot
+rom session-read-only-system-dir at 3 write slot
+rom session-read-only-system-dir at 3 write slot
+rom session-read-only-system-dir at 0 in state_load write slot
 rom session-read-only-system-dir-b at deinit inspect card disk
 expect stop close 0
 expect l3 session content/session-read-only-system-dir.smc content/session-read-only-system-dir-b.smc
@@ -2202,12 +2219,15 @@ expect l3 console 2 log [smc] path slot {root}/saves/player2/slot.bin
 expect l3 console 2 log [smc] loaded disk gen 2
 expect l3 console 2 log [smc] loaded card gen 3
 expect l3 console 2 log [smc] write slot gen 1 frame 3
+expect l3 autosaved ram 4 32,32 saves/session-read-only-system-dir.srm
+expect l3 autosaved slot 4 32 saves/slot.bin
 expect l3 command SAVE_FILES
 expect l3 command SAVE_STATE_SLOT 1
 expect l3 command LOAD_STATE_SLOT 1
 expect l3 console 2 log [smc] state loaded
 expect l3 console 2 log [smc] write card gen 5 frame *
 expect l3 console 2 log [smc] write slot gen 2 frame *
+expect l3 autosaved slot 5 32 saves/slot.bin
 expect l3 command SAVE_FILES
 expect l3 command QUIT
 expect l3 console 2 log [smc] write card gen 6 frame *
@@ -2220,7 +2240,11 @@ expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console 
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
 expect image disk 2 64 system/disk.bin
 expect image card 3 48 system/card.bin
-expect l3 threads-image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
+expect image ram 4 32,32 saves/session-read-only-system-dir.srm
+expect image slot 5 32 saves/slot.bin
+expect image slot 4 32 saves/backups/slot - * - save_matrix - before-state-load.bin
+expect l3 no-threads-image ram 4 32,32 saves/backups/session-read-only-system-dir - * - save_matrix - before-state-load.srm
+expect l3 no-threads-image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
 
 row session-read-only-in-content L smoke l3 l3-only
 smc 1

@@ -266,21 +266,21 @@ def live_undo_cut_row():
         'expect load a 1 /s/typed.bin', seed=67)
 
 
-def session_row(name, roms, body, timeline, files, *, notices=(), seed):
+def session_row(name, roms, body, timeline, files, *, notices=(), seed, tags=''):
     """One start of several consoles, then a second one that reads back what
-    each saved. @timeline has all their lines in order, by player; a line
-    with no player is a network command, sent when the line before it with
-    no "*" is out.
+    each saved. @timeline has all their lines in order, by player. Between
+    them, once the line before with no "*" is out, a "command" is sent to
+    RetroArch, or an "autosaved" image has to be the next one in its file.
     @files has each save's owner (0 for nobody) with its image, None for one
-    that only a build with threads makes."""
-    stop = 0 if any(player is None for player, _ in timeline) else 8
+    that only a build with no threads makes."""
+    stop = 0 if any(isinstance(player, str) for player, _ in timeline) else 8
     return section(
-        name, 'L smoke', stop, *body, f'expect stop close {stop}',
+        name, f'L smoke{tags}', stop, *body, f'expect stop close {stop}',
         'expect l3 session ' + ' '.join(f'content/{rom}.smc' for rom in roms),
-        *(f'expect l3 console {player} log [smc] {text}' if player else f'expect l3 command {text}'
-          for player, text in timeline),
+        *(f'expect l3 {player} {text}' if isinstance(player, str)
+          else f'expect l3 console {player} log [smc] {text}' for player, text in timeline),
         *(f'expect l3 notice {notice}' for notice in notices),
-        *(f'expect {"l3 threads-image" if player is None else "image"} {image}'
+        *(f'expect {"l3 no-threads-image" if player is None else "image"} {image}'
           for player, image in files),
         *(f'expect l3 console {player} load {item} {generation} {path}'
           for player, image in files if player
@@ -294,18 +294,24 @@ def session_rows():
     yield session_row(
         name, [name, name],
         ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
-         'item card size=48 root=save_dir path=card.bin',
-         'at 3 write ram', 'at 4 write card', 'player 2 at 5 write ram', 'player 2 at 6 write card'],
+         'item card size=48 root=save_dir path=card.bin flags=unload_writes',
+         # The second console's images are even ones, the first's are odd: a
+         # console's own older image is never the other's.
+         'at 3 write ram', 'at 3 write card', 'player 2 at 3 write ram', 'player 2 at 3 write card',
+         'at unload write card', 'at unload write card'],
         [(1, 'instance primary'),
          (1, f'path ram {{root}}/saves/{name}.srm'), (1, 'path card {root}/saves/card.bin'),
          (2, 'instance primary'),
          (2, f'path ram {{root}}/saves/{name} (P2).srm'),
          (2, 'path card {root}/saves/player2/card.bin'),
-         (1, 'write card gen 1 frame 4'), (2, 'write card gen 2 frame 6'),
-         (1, 'shutdown frame 8')],
-        [(1, f'ram 1 32,32 saves/{name}.srm'), (1, 'card 1 48 saves/card.bin'),
-         (2, f'ram 2 32,32 saves/{name} (P2).srm'), (2, 'card 2 48 saves/player2/card.bin')],
-        seed=201)
+         (1, 'write card gen 1 frame 3'), (2, 'write card gen 2 frame 3'),
+         ('autosaved', f'ram 1 32,32 saves/{name}.srm'), ('autosaved', 'card 1 48 saves/card.bin'),
+         ('autosaved', f'ram 2 32,32 saves/{name} (P2).srm'),
+         ('autosaved', 'card 2 48 saves/player2/card.bin'), ('command', 'QUIT'),
+         (2, 'write card gen 4 frame *'), (1, 'write card gen 3 frame *')],
+        [(1, f'ram 1 32,32 saves/{name}.srm'), (1, 'card 3 48 saves/card.bin'),
+         (2, f'ram 2 32,32 saves/{name} (P2).srm'), (2, 'card 4 48 saves/player2/card.bin')],
+        seed=201, tags=' autosave')
     name, other = 'session-primary-diff-roms', 'session-primary-diff-roms-b'
     yield session_row(
         name, [name, other],
@@ -343,6 +349,9 @@ def session_rows():
          'expect l3 seeds earlier-start',
          *(f'rom {other} at {when} write {item}' for when in ('3', '0 in state_load', 'unload')
            for item in ('disk', 'card', 'ram', 'slot')),
+         # Never the second console's images, which are 1 to 3
+         *(f'rom {name} at 3 write {item}' for item in ('ram', 'slot') for _ in range(4)),
+         f'rom {name} at 0 in state_load write slot',
          f'rom {other} at deinit inspect card disk'],
         [(1, 'instance primary'), (1, 'loaded disk gen 2'), (1, 'loaded card gen 3'),
          (2, 'instance read-only'),
@@ -350,18 +359,24 @@ def session_rows():
          (2, f'path ram {{root}}/saves/{other}.srm'),
          (2, 'path slot {root}/saves/player2/slot.bin'),
          (2, 'loaded disk gen 2'), (2, 'loaded card gen 3'),
-         (2, 'write slot gen 1 frame 3'),
-         (None, 'SAVE_FILES'), (None, 'SAVE_STATE_SLOT 1'), (None, 'LOAD_STATE_SLOT 1'),
+         (2, 'write slot gen 1 frame 3'), ('autosaved', f'ram 4 32,32 saves/{name}.srm'),
+         ('autosaved', 'slot 4 32 saves/slot.bin'),
+         ('command', 'SAVE_FILES'), ('command', 'SAVE_STATE_SLOT 1'),
+         ('command', 'LOAD_STATE_SLOT 1'),
          (2, 'state loaded'), (2, 'write card gen 5 frame *'), (2, 'write slot gen 2 frame *'),
-         (None, 'SAVE_FILES'), (None, 'QUIT'),
+         ('autosaved', 'slot 5 32 saves/slot.bin'), ('command', 'SAVE_FILES'), ('command', 'QUIT'),
          (2, 'write card gen 6 frame *'), (2, 'write slot gen 3 frame *'),
          (2, 'inspect card disk gen 3')],
         [(0, 'disk 2 64 system/disk.bin'), (0, 'card 3 48 system/card.bin'),
-         # The first console's own copy, made in a game alone too: a build
-         # with no threads finds nothing to write before it copies.
+         (0, f'ram 4 32,32 saves/{name}.srm'), (0, 'slot 5 32 saves/slot.bin'),
+         (0, 'slot 4 32 saves/backups/slot - * - save_matrix - before-state-load.bin'),
+         # SAVE_FILES with no autosave does not sync, so the close writes again
+         # what the state load left as it was.
+         (None, f'ram 4 32,32 saves/backups/{name} - * - save_matrix - before-state-load.srm'),
          (None, 'card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin')],
         notices=['[WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system '
-                 'directory' + only_reads, *read_only, *read_only[1:] * 2], seed=203)
+                 'directory' + only_reads, *read_only, *read_only[1:] * 2], seed=203,
+        tags=' autosave')
     name = 'session-read-only-in-content'
     yield session_row(
         name, [name, name],
