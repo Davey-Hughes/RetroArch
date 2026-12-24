@@ -16880,7 +16880,8 @@ static bool lane_session_runs(unsigned *runs, unsigned num)
  * cores have one more item, at one file in the system directory: consoles
  * 1 and 2 are read-only. Each player is told once, by the widgets or on the
  * queue, though notices of their empty saves follow; both load that file
- * and write none, and console 0's saves are written. */
+ * and write none, also while console 0 has nothing to write there, and
+ * console 0's saves are written. */
 static void lane_session_shared(bool widgets)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -16894,7 +16895,7 @@ static void lane_session_shared(bool widgets)
    unsigned files_before;
    unsigned files_after;
    unsigned i;
-   uint8_t got[9];
+   int *shared_still;
    char msg[2][256];
 #ifdef HAVE_THREADS
    retro_time_t until;
@@ -16940,26 +16941,56 @@ static void lane_session_shared(bool widgets)
             "session shared: no later notice, of an empty save");
    }
 
+   shared_still = (int*)lane_session_sym(0, "harness_shared_still");
+   CHECK(shared_still && *shared_still && lane_session_runs(runs, 3),
+         "session shared: not the harness core");
+   if (!shared_still)
+      return;
+#ifdef HAVE_THREADS
+   /* Two autosaves of console 0's other item: the read-only consoles' items
+    * have changed and rested as long */
+   for (i = 0; i < 2; i++)
+   {
+      lane_session_sram_still(0);
+      run_frames(2);
+      lane_session_sram_still(1);
+      lane_session_runs(runs, 3);
+      until = cpu_features_get_time_usec() + 60000000;
+      while (   !file_holds("a.srm", 0, runs[0])
+             && cpu_features_get_time_usec() < until)
+      {
+         runloop_iterate();
+         task_queue_check();
+         retro_sleep(1);
+      }
+      CHECK(file_holds("a.srm", 0, runs[0]),
+            "session shared: autosave did not write console 0's save RAM");
+   }
+#endif
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   CHECK(lane_session_seeded("../system/shared.sav"), "session shared: a"
+         " read-only console wrote the file all have before console 0 did");
+   *shared_still = 0;
+   lane_session_sram_still(0);
+   run_frames(2);
 #ifdef HAVE_THREADS
    lane_session_sram_still(1);
    until = cpu_features_get_time_usec() + 60000000;
-   while (   (     !lane_session_read_save("a.srm", got, sizeof(got))
-                || lane_session_seeded("../system/shared.sav"))
+   while (   lane_session_seeded("../system/shared.sav")
           && cpu_features_get_time_usec() < until)
    {
       runloop_iterate();
       task_queue_check();
       retro_sleep(1);
    }
-   CHECK(   lane_session_read_save("a.srm", got, sizeof(got))
-         && !lane_session_seeded("../system/shared.sav"),
+   CHECK(!lane_session_seeded("../system/shared.sav"),
          "session shared: autosave did not write console 0's items");
    lane_session_sram_still(0);
    run_frames(2);
 #endif
    command_event(CMD_EVENT_SAVE_FILES, NULL);
    run_frames(2);
-   CHECK(lane_session_runs(runs, 3), "session shared: no cores");
+   lane_session_runs(runs, 3);
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
 #ifdef HAVE_GFX_WIDGETS
@@ -19489,7 +19520,8 @@ int main(int argc, char *argv[])
                session_items_fail ? "f" : "abc", 1);
       }
       if (session_items_shared)
-         setenv("HARNESS_CORE_SAVE_SHARED", "1", 1);
+         setenv("HARNESS_CORE_SAVE_SHARED",
+               session_items_first ? "none" : "a", 1);
       if (session_items_first)
          setenv("HARNESS_CORE_SAVE_FIRST", "b", 1);
       if (session_items_late)

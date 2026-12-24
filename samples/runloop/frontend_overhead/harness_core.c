@@ -89,9 +89,12 @@ static char    unload_letter;
 static uint8_t port_ram[8];
 uint8_t harness_port_loaded[8];
 /* HARNESS_CORE_SAVE_SHARED: an item more, at one file in the system
- * directory for every console, and what that held at the first run */
+ * directory for every console, and what that held at the first run. When it
+ * has the ROM's first letter, that item stays as loaded until the harness
+ * clears harness_shared_still */
 static uint8_t shared_ram[8];
 uint8_t harness_shared_loaded[8];
+int harness_shared_still;
 /* HARNESS_CORE_SAVE_FIRST has the ROM's first letter: its load makes the
  * SET before the GET, both after two GETs that fix nothing */
 static int save_first;
@@ -911,7 +914,8 @@ void retro_run(void)
       {
          memcpy(session_sram, &id, sizeof(id));
          memcpy(session_sram + 4, &harness_runs, sizeof(harness_runs));
-         memcpy(shared_ram, session_sram, sizeof(shared_ram));
+         if (!harness_shared_still)
+            memcpy(shared_ram, session_sram, sizeof(shared_ram));
       }
       if (harness_save_refused)
       {
@@ -1306,6 +1310,8 @@ bool   retro_load_game(const struct retro_game_info *game)
          base--;
       save_first = getenv("HARNESS_CORE_SAVE_FIRST")
          && strchr(getenv("HARNESS_CORE_SAVE_FIRST"), *base);
+      harness_shared_still = getenv("HARNESS_CORE_SAVE_SHARED")
+         && strchr(getenv("HARNESS_CORE_SAVE_SHARED"), *base);
       if (getenv("HARNESS_CORE_SAVE_API"))
          harness_core_save_api(HARNESS_ENTRY_load_game);
       if (     getenv("HARNESS_CORE_UNLOAD_WRITES")
