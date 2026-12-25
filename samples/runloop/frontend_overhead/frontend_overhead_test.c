@@ -14563,6 +14563,17 @@ static void lane_session_states(void)
    content_wait_for_load_state_task();
    CHECK(ok && *unserialized1 == u1 + 1 && *unserialized2 == u2 + 1,
          "session states: an unlinked session could not load");
+#ifdef HAVE_CHEEVOS
+   hardcore_forced = 1;
+   CHECK(   !command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && *unserialized1 == u1 + 1 && *unserialized2 == u2 + 1,
+         "session states: a load was undone under hardcore");
+   hardcore_forced = 0;
+   CHECK(   command_event(CMD_EVENT_UNDO_LOAD_STATE, NULL)
+         && *unserialized1 == u1 + 2 && *unserialized2 == u2 + 2,
+         "session states: a load was not undone for every console");
+   hardcore_forced = -1;
+#endif
 
    /* one rewind step as the rewind hotkey takes it */
    u2 = *unserialized2;

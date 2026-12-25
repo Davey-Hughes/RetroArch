@@ -2431,6 +2431,57 @@ expect image note 1 32 config/recovery/card - * - save_matrix - unsaved.bin
 expect image ram 2 32,32 config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm
 expect image card 2 48 config/recovery/card (P2) - * - save_matrix - unsaved.bin
 
+row session-autosave-untouched L smoke autosave l3 l3-only
+smc 1
+seed 211
+frames 0
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+item spare size=48 root=save_dir path=spare.bin
+rom session-autosave-untouched item keep size=48 root=save_dir path=keep.bin
+rom session-autosave-untouched-b item hold size=48 root=save_dir path=hold.bin
+item mark size=48 root=save_dir path=mark.bin
+pre image keep 2 48 saves/keep.bin
+pre image hold 2 48 saves/player2/hold.bin
+pre image keep 3 48 config/recovery/keep - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin
+pre image hold 3 48 config/recovery/hold (P2) - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin
+expect l3 unwritten saves/keep.bin
+expect l3 unwritten saves/player2/hold.bin
+expect l3 restart-notice [WARN] [SRAM] Unsaved progress for keep.bin is in Save Backups. *
+expect l3 restart-notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/keep - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin"
+expect l3 restart-notice [WARN] [SRAM] Unsaved progress for {root}/saves/player2/hold.bin is in *
+expect l3 restart-notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/hold (P2) - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin"
+at 3 write mark
+rom session-autosave-untouched-b at 3 write mark
+expect stop close 0
+expect l3 session content/session-autosave-untouched.smc content/session-autosave-untouched-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] loaded keep gen 2
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] loaded hold gen 2
+expect l3 console 1 log [smc] write mark gen 1 frame 3
+expect l3 console 2 log [smc] write mark gen 2 frame 3
+expect l3 autosaved mark 1 48 saves/mark.bin
+expect l3 autosaved mark 2 48 saves/player2/mark.bin
+expect l3 command QUIT
+expect l3 notice [WARN] [SRAM] Unsaved progress for keep.bin is in Save Backups. *
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/keep - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin"
+expect l3 notice [WARN] [SRAM] Unsaved progress for {root}/saves/player2/hold.bin is in *
+expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/hold (P2) - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin"
+expect image keep 2 48 saves/keep.bin
+expect image mark 1 48 saves/mark.bin
+expect image hold 2 48 saves/player2/hold.bin
+expect image mark 2 48 saves/player2/mark.bin
+expect image keep 3 48 config/recovery/keep - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin
+expect image hold 3 48 config/recovery/hold (P2) - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin
+expect l3 console 1 load keep 2 saves/keep.bin
+expect l3 console 1 load mark 1 saves/mark.bin
+expect l3 console 2 load hold 2 saves/player2/hold.bin
+expect l3 console 2 load mark 2 saves/player2/mark.bin
+expect l3 console 1 load ram 0 saves/session-autosave-untouched.srm
+expect l3 console 1 load spare 0 saves/spare.bin
+expect l3 console 2 load ram 0 saves/session-autosave-untouched-b.srm
+expect l3 console 2 load spare 0 saves/player2/spare.bin
+
 row session-start-fails L smoke l3 l3-only
 smc 1
 seed 210

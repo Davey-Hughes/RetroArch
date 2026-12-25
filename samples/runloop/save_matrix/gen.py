@@ -266,13 +266,14 @@ def live_undo_cut_row():
         'expect load a 1 /s/typed.bin', seed=67)
 
 
-def session_row(name, roms, body, timeline, files, *, notices=(), seed, tags=''):
+def session_row(name, roms, body, timeline, files, *, notices=(), untouched=(), seed, tags=''):
     """One start of several consoles, then a second one that reads back what
     each saved. @timeline has all their lines in order, by player. Between
     them, once the line before with no "*" is out, a "command" is sent to
     RetroArch, or an "autosaved" image has to be the next one in its file.
     @files has each save's owner (0 for nobody) with its image, None for one
-    that only a build with no threads makes."""
+    that only a build with no threads makes. @untouched has the paths no start
+    makes a file at, by player and item."""
     stop = 0 if any(isinstance(player, str) for player, _ in timeline) else 8
     return section(
         name, f'L smoke{tags}', stop, *body, f'expect stop close {stop}',
@@ -284,7 +285,9 @@ def session_row(name, roms, body, timeline, files, *, notices=(), seed, tags='')
           for player, image in files),
         *(f'expect l3 console {player} load {item} {generation} {path}'
           for player, image in files if player
-          for item, generation, _, path in [image.split(None, 3)]), seed=seed)
+          for item, generation, _, path in [image.split(None, 3)]),
+        *(f'expect l3 console {player} load {item} 0 {path}' for player, item, path in untouched),
+        seed=seed)
 
 
 def session_rows():
@@ -487,6 +490,38 @@ def session_rows():
                    for file in ((name, 'srm'), ('card', 'bin'), (other, 'srm'),
                                 ('card (P2)', 'bin'))),
                  read_only[1].replace('2', '3')], seed=209, tags=' linux')
+    name, other = 'session-autosave-untouched', 'session-autosave-untouched-b'
+    # A session's start restarts autosave: an item nobody writes gets no file,
+    # and a save nobody changed stays older than its recovery file.
+    kept = 'config/recovery/{} - 2026-01-01 00-00-00 - 0001-abcd - save_matrix - unsaved.bin'
+    told = ['[WARN] [SRAM] Unsaved progress for keep.bin is in Save Backups. *',
+            f'[WARN] [SRAM] Unsaved progress: "{{root}}/{kept.format("keep")}"',
+            '[WARN] [SRAM] Unsaved progress for {root}/saves/player2/hold.bin is in *',
+            f'[WARN] [SRAM] Unsaved progress: "{{root}}/{kept.format("hold (P2)")}"']
+    yield session_row(
+        name, [name, other],
+        ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'item spare size=48 root=save_dir path=spare.bin',
+         f'rom {name} item keep size=48 root=save_dir path=keep.bin',
+         f'rom {other} item hold size=48 root=save_dir path=hold.bin',
+         'item mark size=48 root=save_dir path=mark.bin',
+         'pre image keep 2 48 saves/keep.bin', 'pre image hold 2 48 saves/player2/hold.bin',
+         f'pre image keep 3 48 {kept.format("keep")}', f'pre image hold 3 48 {kept.format("hold (P2)")}',
+         'expect l3 unwritten saves/keep.bin', 'expect l3 unwritten saves/player2/hold.bin',
+         *(f'expect l3 restart-notice {notice}' for notice in told),
+         'at 3 write mark', f'rom {other} at 3 write mark'],
+        [(1, 'instance primary'), (1, 'loaded keep gen 2'),
+         (2, 'instance primary'), (2, 'loaded hold gen 2'),
+         (1, 'write mark gen 1 frame 3'), (2, 'write mark gen 2 frame 3'),
+         ('autosaved', 'mark 1 48 saves/mark.bin'), ('autosaved', 'mark 2 48 saves/player2/mark.bin'),
+         ('command', 'QUIT')],
+        [(1, 'keep 2 48 saves/keep.bin'), (1, 'mark 1 48 saves/mark.bin'),
+         (2, 'hold 2 48 saves/player2/hold.bin'), (2, 'mark 2 48 saves/player2/mark.bin'),
+         (0, f'keep 3 48 {kept.format("keep")}'), (0, f'hold 3 48 {kept.format("hold (P2)")}')],
+        notices=told,
+        untouched=[(1, 'ram', f'saves/{name}.srm'), (1, 'spare', 'saves/spare.bin'),
+                   (2, 'ram', f'saves/{other}.srm'), (2, 'spare', 'saves/player2/spare.bin')],
+        seed=211, tags=' autosave')
     name, other, third = 'session-start-fails', 'session-start-fails-b', 'session-start-fails-c'
     yield session_row(
         name, [name, other, third],

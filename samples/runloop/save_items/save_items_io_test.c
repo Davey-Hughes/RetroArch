@@ -38177,6 +38177,232 @@ static void test_slot_joins_late(void)
       slot_kept_end();
    }
 }
+/* Console 0's .srm is the file of console 1's item, by a link too (n 2,
+ * 3): the item alone writes there, and what console 0 played goes to a
+ * recovery file, player 1's */
+static void test_slot_zero_another_owns(void)
+{
+   unsigned n;
+   for (n = 0; n < 4; n++)
+   {
+      char link[PATH_MAX_LENGTH];
+      char name[PATH_MAX_LENGTH];
+      char rec[PATH_MAX_LENGTH];
+      struct retro_save_item items[1];
+      bool played      = n & 1;
+
+      start();
+      strlcpy(name, srm_path, sizeof(name));
+      if (n > 1 && !link_folder(link, name, "game.srm", sizeof(link)))
+         return;
+      runloop_st.savefile_consoles = true;
+      runloop_st.flags            |= RUNLOOP_FLAG_USE_SRAM;
+      put(srm_path, "FIRST!", 6);
+      legacy_size                  = 12;
+      path_init_savefile_rtc(srm_path);
+      event_load_save_files(false);
+      items[0]                     = card_item("card", name);
+      load_console_one(items, 1);
+      event_save_items_ran();
+      card[0]                      = 'Z';
+      if (played)
+         legacy_ram[1]             = 'Y';
+      notice_num                   = 0;
+#ifdef HAVE_THREADS
+      CHECK(autosave_start(false, 1), "slot_zero: autosave_start");
+      autosave_check();
+      CHECK(!autosave_state.list[0], "slot_zero: a second writer");
+      autosave_deinit();
+#endif
+      event_flush_kept_save_files(true, false);
+      save_files();
+      CHECK(holds(srm_path, card, sizeof(card)),
+            "slot_zero: written over console 1's item's file");
+      event_save_items_unloading_console(1, true, false);
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      event_save_items_unloading_console(0, true, false);
+      event_save_items_final_console(0, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      CHECK(holds(srm_path, card, sizeof(card)),
+            "slot_zero: the close wrote over console 1's item's file");
+      CHECK(unsaved() == (played ? 1u : 0u), played
+            ? "slot_zero: what player 1 played is lost"
+            : "slot_zero: a file of what nobody played");
+      CHECK(     !played
+            || (  copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+               && holds(rec, legacy_ram, 12)
+               && !strncmp(path_basename(rec), "game (P1) ", 10)),
+            "slot_zero: not player 1's memory under player 1's name");
+      runloop_st.flags            &= ~RUNLOOP_FLAG_USE_SRAM;
+      if (n > 1)
+         filestream_delete(link);
+   }
+   relaunch();
+}
+
+/* Console 1's save is longer than its memory: nothing writes the file
+ * while the memory is still its start, then the whole save is in its own
+ * folder of Save Backups before the first write that cuts it. A read-only
+ * console (way 4 up) writes neither. */
+static void test_console_larger_save(void)
+{
+   static const char whole[] = "LONGER-SAVE!";
+   unsigned way;
+   for (way = 0; way < 8; way++)
+   {
+      char what[64];
+      bool read_only = way > 3;
+      unsigned i, slot;
+
+      start();
+      clear_dir(BLK "/backups");
+      snprintf(what, sizeof(what), "console_larger_save %u", way);
+      runloop_st.flags    |= RUNLOOP_FLAG_USE_SRAM;
+      path_init_savefile_rtc(a_sav);
+      event_load_save_files(false);
+      path_mkdir(BLK);
+      put(blk_srm, whole, 12);
+      if (read_only)
+      {
+         struct retro_save_frontend_interface fi;
+         memset(&fi, 0, sizeof(fi));
+         fi.interface_version = 1;
+         read_only_consoles   = 1 << 1;
+         save_items_loading(1);
+         save_items_get_frontend_interface(1, &fi,
+               RETRO_SAVE_INSTANCE_READ_ONLY, RETRO_SAVE_COMPRESSION_OFF);
+      }
+      slot                 = task_save_files->size;
+      slot_console_one(blk_srm, 6);
+      event_load_save_files_console(1, false);
+      CHECK(!memcmp(legacy_ram1, whole, 6), what);
+      for (i = 0; i < 3; i++)
+      {
+         if (i == 2)
+            legacy_ram1[5] ^= 0x5A;
+         switch (way & 3)
+         {
+            case 0:
+               save_files();
+               break;
+            case 1:
+               event_flush_kept_save_files(true, false);
+               break;
+            case 2:
+               event_flush_save_files(true, false,
+                     1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+               break;
+            default:
+#ifdef HAVE_THREADS
+               CHECK(autosave_start(false, 1), what);
+               CHECK(!autosave_state.list[slot] == read_only, what);
+               if (autosave_state.list[slot])
+               {
+                  autosave_check();
+                  wait_requested(autosave_state.list[slot]);
+               }
+               autosave_deinit();
+#else
+               save_files();
+#endif
+               break;
+         }
+         if (i < 2 || read_only)
+         {
+            CHECK(holds(blk_srm, whole, 12), what);
+            CHECK(!copies(BLK "/backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+                  && !recovered(), what);
+         }
+      }
+      event_save_items_unloading_console(1, true, false);
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      save_files();
+      CHECK(read_only ? holds(blk_srm, whole, 12)
+                      : holds(blk_srm, legacy_ram1, 6), what);
+      CHECK(read_only
+            ? !copies(BLK "/backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+            : holding(BLK "/backups", whole, 12) == 1, what);
+      CHECK(!recovered(), what);
+      clear_dir(BLK "/backups");
+      runloop_st.flags    &= ~RUNLOOP_FLAG_USE_SRAM;
+   }
+   relaunch();
+}
+
+#ifdef HAVE_THREADS
+/* Autosave restarted in a session, as a console's start does, where player
+ * 2's item and save RAM are as they were loaded: no file appears (even
+ * passes) and the one there is not written again. */
+static void test_console_restart_untouched(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      static const unsigned char file[6] = {1, 2, 3, 4, 5, 6};
+      char what[80];
+      autosave_t *h;
+      bool on_disk  = pass & 1;
+      unsigned kind = pass / 2;
+      unsigned i;
+      int w;
+
+      start();
+      snprintf(what, sizeof(what), "console_restart: %s, kind %u",
+            on_disk ? "a file" : "no file", kind);
+      fake_clock    = true;
+      fake_now      = 1000000000;
+      video_st.av_info.timing.fps = 60.0;
+      path_init_savefile_rtc(sav_path);
+      if (on_disk)
+      {
+         put(card2_path, file, sizeof(file));
+         put(eep_path, file, 5);
+      }
+      load_consoles();
+      slot_console_one(eep_path, 5);
+      event_load_save_files_console(1, false);
+      worker_rename(card2_path, 0);
+      retro_atomic_store_release_int(&renames_counted, 1);
+      CHECK(autosave_start(false, 1), what);
+      w = writes();
+      for (i = 0; i < 3; i++)
+      {
+         if (!(h = save_item_files[1].files[0].autosave))
+         {
+            CHECK(0, what);
+            break;
+         }
+         wait_requested(h);
+         /* The worker stopped before its first copy, found the copy
+          * unchanged, or had one to look at */
+         if (kind == 1)
+            settle_cap_rounds(h, 2);
+         else if (kind == 2)
+         {
+            CHECK(autosave_fill_item(h), what);
+            retro_atomic_store_release_int(&h->quit, 1);
+            retro_atomic_store_release_int(&h->snapshot_requested, 0);
+         }
+         autosave_deinit_carry();
+         CHECK(autosave_start(false, 1), what);
+      }
+      if ((h = save_item_files[1].files[0].autosave))
+      {
+         wait_requested(h);
+         settle_cap_rounds(h, 4);
+      }
+      CHECK(writes() == w, what);
+      settle_end();
+      CHECK(on_disk ? holds(card2_path, file, sizeof(file))
+                    : !exists(card2_path), what);
+      CHECK(on_disk ? holds(eep_path, file, 5) : !exists(eep_path), what);
+      CHECK(!kept_files() && !notice_num, what);
+   }
+   relaunch();
+}
+#endif
 #endif
 
 /* No memory for the copy at the close: recovered before the unload */
@@ -39196,6 +39422,11 @@ int main(void)
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_slot_linked_consoles();
    test_slot_joins_late();
+   test_slot_zero_another_owns();
+   test_console_larger_save();
+#ifdef HAVE_THREADS
+   test_console_restart_untouched();
+#endif
 #endif
    test_slot_kept_no_memory();
    test_slot_link_no_memory();

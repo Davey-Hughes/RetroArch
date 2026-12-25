@@ -163,6 +163,8 @@ class Scenario:
     timeline: list = field(default_factory=list)
     commands: list = field(default_factory=list)
     notices: list = field(default_factory=list)
+    restart_notices: list = field(default_factory=list)
+    unwritten: list = field(default_factory=list)
     no_threads_images: dict = field(default_factory=dict)
     earlier_start: bool = False
     no_save_folder: bool = False
@@ -297,6 +299,10 @@ class Scenario:
                         (known[-1], args if kind == 'command' else Image.parse(args)))
                 elif linked_only and kind == 'notice':
                     case.notices.append(args)
+                elif linked_only and kind == 'restart-notice':
+                    case.restart_notices.append(args)
+                elif linked_only and kind == 'unwritten':
+                    case.unwritten.append(artifact_path(args))
                 elif linked_only and kind == 'no-threads-image':
                     image = Image.parse(args)
                     case.no_threads_images[image.path] = image
@@ -712,7 +718,7 @@ def check_loaded_images(case, log, stop, root):
             marker = f'[smc] path {item} {root}/{path}'
             if require_marker(log.replace('\\', '/'), marker) >= stop:
                 raise ValueError(f'path observed after checkpoint: {item}')
-        if generation == 'none':
+        if generation in ('none', '0'):
             continue
         expected = expected_load_image(case, item, generation, path).bytes(case.seed)
         marker = f'[smc] loaded bytes {item} {len(expected)} {fnv1a(expected):08x}'
@@ -743,7 +749,8 @@ def check_loads(case, log, stop, root):
         observations[item] = generation or none
     expected_loads = {}
     for item, (generation, path) in case.loads.items():
-        if generation != 'none':
+        # 0: what the core started with, in no file
+        if generation not in ('none', '0'):
             image = expected_load_image(case, item, generation, path)
             if any(size < 16 for size in image.segments):
                 expected_loads[item] = 'none'
@@ -1025,10 +1032,13 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
         if status:
             raise ValueError(f'earlier start: frontend exited {status}')
         check_images(run, {image.path: image for image in case.initial}, case.seed, wine_prefix)
-    for image in () if case.earlier_start else case.initial:
+    now = time.time()
+    for index, image in enumerate(() if case.earlier_start else case.initial):
         path = run.dir / image.path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(image.bytes(case.seed))
+        # Each older than the next: a recovery file is told of only if newer.
+        os.utime(path, (now - 10 * (len(case.initial) - index),) * 2)
 
     config = {}
     if case.no_save_folder:
@@ -1049,6 +1059,7 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
 
     def launch_session(label, timeline, notices, writes, *, loads=(), **options):
         before = run_files(run)
+        kept = {path: file_identity(run.dir / path) for path in case.unwritten}
         status, log = launch(args.retroarch, args.core, run, wine_prefix, label,
                              script=run.dir / f'{label}.smc', config=config, **options)
         if status:
@@ -1056,6 +1067,9 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
             raise ValueError(f'{label}: frontend exited {status} after {said}')
         lines = check_session_log(case, log, timeline, notices, root, loads)
         check_changes(label, before, writes)
+        for path, identity in kept.items():
+            if file_identity(run.dir / path) != identity:
+                raise ValueError(f'{label}: {path} was written again')
         check_images(run, case.images | ({} if threaded else case.no_threads_images), case.seed,
                      wine_prefix)
         return lines
@@ -1095,9 +1109,10 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
         return
     lines = launch_session(
         'restart', [(player, '[smc] instance primary') for player, _ in enumerate(case.consoles, 1)],
-        [], (), loads=[f'player {player}: [smc] loaded {item} gen {generation}'
-                   for player, console in enumerate(case.consoles, 1)
-                   for item, (generation, _) in console.loads.items()])
+        case.restart_notices, (),
+        loads=[f'player {player}: [smc] loaded {item} gen {generation}'
+               for player, console in enumerate(case.consoles, 1)
+               for item, (generation, _) in console.loads.items()])
     for player, console in enumerate(case.consoles, 1):
         if not console.loads:
             continue
