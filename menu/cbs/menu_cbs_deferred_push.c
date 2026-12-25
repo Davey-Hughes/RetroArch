@@ -173,6 +173,7 @@ GENERIC_DEFERRED_PUSH(deferred_push_video_screen_settings_list,     DISPLAYLIST_
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
 GENERIC_DEFERRED_PUSH(deferred_push_video_hdr_display_settings_list, DISPLAYLIST_VIDEO_HDR_DISPLAY_SETTINGS_LIST)
+GENERIC_DEFERRED_PUSH(deferred_push_video_layout_display_settings_list, DISPLAYLIST_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST)
 #endif
 GENERIC_DEFERRED_PUSH(deferred_push_video_screen_shader_list,       DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_video_headset_settings_list,    DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST)
@@ -864,6 +865,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST, deferred_push_video_hdr_display_settings_list},
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST, deferred_push_video_layout_display_settings_list},
 #endif
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST, deferred_push_video_screen_shader_list},
       {MENU_ENUM_LABEL_DEFERRED_VIDEO_HEADSET_SETTINGS_LIST, deferred_push_video_headset_settings_list},
@@ -1109,6 +1111,7 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
 #endif
 #ifdef HAVE_VIDEO_WINDOWS
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST, deferred_push_video_hdr_display_settings_list },
+         { MENU_ENUM_LABEL_DEFERRED_VIDEO_LAYOUT_DISPLAY_SETTINGS_LIST, deferred_push_video_layout_display_settings_list },
 #endif
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST, deferred_push_video_screen_shader_list },
          { MENU_ENUM_LABEL_DEFERRED_VIDEO_HEADSET_SETTINGS_LIST, deferred_push_video_headset_settings_list },
