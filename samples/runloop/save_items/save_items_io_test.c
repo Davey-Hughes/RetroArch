@@ -12763,6 +12763,141 @@ static void test_slot_recovered_names(void)
    relaunch();
 }
 
+/* slot_held_start() with an item of console 1's own elsewhere, which the
+ * look at its unload asks for */
+static void slot_held_start_own(void)
+{
+   struct retro_save_item items[1];
+   slot_held_start(b_sav);
+   runloop_st.savefile_consoles = true;
+   save_items_loading(1);
+   items[0] = buffer_item("b", card2_path);
+   register_console_one(items, 1);
+   event_load_save_files_console(1, false);
+   event_save_items_ran();
+}
+
+/* Console 0's next start is told of no recovery file for its item's file */
+static void slot_untold_next(const char *what)
+{
+   struct retro_save_item items[1];
+   int64_t made = 0;
+   relaunch();
+   /* Older than what the close left */
+   CHECK(path_get_mtime(b_sav, &made), what);
+   path_set_mtime(b_sav, made - 100);
+   notice_num = 0;
+   items[0]   = card_item("a", b_sav);
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(!notice_num, what);
+   relaunch();
+}
+
+/* Console 1 unloads while console 0's item has its .srm: its memory is in
+ * one recovery file, under player 2's name, whether the close's save made
+ * it (pass 0) or not (1), also with no memory for the copy (2). None is
+ * made for memory as its load left it (3, 4), a later load's too (5). */
+static void test_slot_recovered_unload(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 6; pass++)
+   {
+      char rec[PATH_MAX_LENGTH];
+      unsigned want = pass < 3 ? 1 : 0;
+
+      slot_held_start_own();
+      if (pass == 5)
+      {
+         save_files();
+         event_load_save_files(false);
+         CHECK(legacy_ram1[0] == 7, "slot_unload: not loaded again");
+         card[0] = 8;
+      }
+      else if (want)
+         memset(legacy_ram1, 0x22, 5);
+      notice_num = 0;
+      if (pass % 3 == 0 || pass == 5)
+         save_files();
+      if (pass == 2)
+         fail_malloc_size = 5;
+      event_save_items_unloading_console(1, true, false);
+      fail_malloc_size = 0;
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      event_save_items_deinit_console(1);
+      save_items_clear(1);
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec))
+                  == want
+            && !recovered(), want
+            ? "slot_unload: not one recovery file"
+            : "slot_unload: a recovery file for memory nobody changed");
+      if (want)
+      {
+         CHECK(     holds(rec, legacy_ram1, 5)
+               && !strncmp(path_basename(rec), "b (P2) - ", 9),
+               "slot_unload: not player 2's memory, under its name");
+         CHECK(     notice_num == 1 && notices(MSG_STATE_WRITE_RECOVERED) == 1
+               && strstr(notice_last, "b (P2).sav|"),
+               "slot_unload: not one notice, of player 2's");
+      }
+      else
+         CHECK(!notice_num, "slot_unload: a notice with nothing to tell");
+      save_files();
+      CHECK(holds(b_sav, card, sizeof(card)),
+            "slot_unload: not the item's file");
+      slot_untold_next("slot_unload: player 1 told of player 2's memory");
+   }
+}
+
+/* The same with saves off, for each new image while it plays and for the
+ * last one, taken as it unloads */
+static void test_slot_recovered_saves_off(void)
+{
+   size_t i;
+   unsigned pass;
+   struct dir_listing *list;
+
+   slot_held_start_own();
+   card[0] = 1;
+   event_seed_recovered_save_files();
+   event_recover_save_files(true);
+   CHECK(!recovered() && !event_save_files_recovered(),
+         "slot_saves_off: untouched memory recovered");
+   for (pass = 0; pass < 2; pass++)
+   {
+      memset(legacy_ram1, 0x22 + pass, 5);
+      if (pass)
+      {
+         event_save_items_unloading_console(1, false, true);
+         event_save_items_final_console(1, false,
+               RETRO_SAVE_COMPRESSION_OFF, true);
+      }
+      else
+      {
+         event_recover_save_files(true);
+         event_recover_save_files(true);
+      }
+      CHECK(     recovered() == pass + 1
+            && holding("cfg/recovery", legacy_ram1, 5) == 1, pass
+            ? "slot_saves_off: the last image not in one more recovery file"
+            : "slot_saves_off: a new image not in one recovery file");
+      list = dir_paths_new("cfg/recovery", NULL, false, true, false, false);
+      for (i = 0; list && i < list->size; i++)
+         CHECK(!strncmp(path_basename(list->entries[i].name), "b (P2) - ",
+                  9), pass
+               ? "slot_saves_off: the last image under player 1's name"
+               : "slot_saves_off: an image under player 1's name");
+      if (list)
+         dir_listing_free(list);
+      CHECK(event_save_files_recovered(),
+            "slot_saves_off: said not to be recovered");
+   }
+   event_save_items_deinit_console(1);
+   save_items_clear(1);
+   slot_untold_next("slot_saves_off: player 1 told of player 2's memory");
+}
+
 /* What is on disk where the frontend writes: every file and folder, by
  * name and bytes */
 static unsigned char *disk_was;
@@ -38296,6 +38431,8 @@ int main(void)
    test_slot_owner_changes();
    test_slot_recovered_close();
    test_slot_recovered_names();
+   test_slot_recovered_unload();
+   test_slot_recovered_saves_off();
    test_slot_recovered_refused();
    test_slot_recovered_state_load();
    test_read_only_zero_writes_and_state_back();

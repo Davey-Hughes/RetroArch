@@ -9671,28 +9671,23 @@ static void save_file_slot_keep(struct save_file *f, uint32_t crc,
       f->rec_flags |= SAVE_FILE_REC_SLOT_UNSYNCED;
 }
 
-/* Slot @i's memory goes to a recovery file when another console's item
- * has its file. The name says whose it is: under the file's own it would
- * pass for a copy of the item's. True when that file has it, or when it
- * is as its load left it. */
-static bool save_item_slot_recover(unsigned i, bool sync)
-{
-   uint32_t crc;
-   retro_ctx_memory_info_t mem;
-   char *name          = NULL;
-   char *rec           = NULL;
-   unsigned id         = task_save_files->elems[i].attr.i;
-   unsigned console    = RUNLOOP_MEMORY_CONSOLE(id);
-   const char *path    = task_save_files->elems[i].data;
-   struct save_file *f = save_file_get(i);
+static bool save_file_recover_crc(struct save_file *f, const char *path,
+      const void *data, size_t len, uint32_t crc, bool sync, bool timeline);
 
-   mem.id   = id;
-   mem.data = NULL;
-   mem.size = 0;
-   if (     !f || !save_items_other_owner(console, path, &f->owner)
-         || !core_get_memory(&mem) || !mem.data || !mem.size)
-      return false;
-   crc = encoding_crc32(0, (const uint8_t*)mem.data, mem.size);
+/* Memory @data of slot @i, whose file another console's item has, goes to
+ * a recovery file. The name says whose it is: under the file's own it
+ * would pass for a copy of the item's. True when that file has it, or when
+ * it is as its load left it. @saves_off as save_file_recover_slot(). */
+static bool save_item_slot_recover_named(unsigned i, struct save_file *f,
+      const void *data, size_t len, bool sync, bool saves_off)
+{
+   char *rec;
+   struct save_file *own;
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i);
+   const char *path = task_save_files->elems[i].data;
+   uint32_t crc     = encoding_crc32(0, (const uint8_t*)data, len);
+   char *name       = NULL;
+
    if (save_file_slot_same(f, crc, sync))
       return true;
    if (!(name = (char*)malloc(2 * PATH_MAX_LENGTH)))
@@ -9703,18 +9698,44 @@ static bool save_item_slot_recover(unsigned i, bool sync)
    snprintf(rec, PATH_MAX_LENGTH, FILE_PATH_CONSOLE_SAVE_SUFFIX ".%s",
          console + 1, path_get_extension(path));
    strlcat(name, rec, PATH_MAX_LENGTH);
-   if (save_file_recover_own(save_file_at(name), rec, PATH_MAX_LENGTH,
-            name, mem.data, mem.size, sync, false))
+   own = save_file_at(name);
+   if (saves_off
+         ? own && save_file_recover_crc(own, name, data, len, crc, sync, true)
+         : save_file_recover_own(own, rec, PATH_MAX_LENGTH, name, data, len,
+               sync, false) != 0)
    {
-      RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
-      save_file_rec_notice(name, save_backups_place_of(rec), true, true);
+      if (!saves_off)
+      {
+         RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
+         save_file_rec_notice(name, save_backups_place_of(rec), true, true);
+      }
       save_file_slot_keep(f, crc, sync);
       free(name);
       return true;
    }
-   save_file_notice(MSG_SAVE_WRITE_FAILED, name, true);
+   if (!saves_off)
+      save_file_notice(MSG_SAVE_WRITE_FAILED, name, true);
    free(name);
    return false;
+}
+
+/* That for slot @i's memory now; false also when no other console's item
+ * has its file */
+static bool save_item_slot_recover(unsigned i, bool sync)
+{
+   retro_ctx_memory_info_t mem;
+   unsigned id         = task_save_files->elems[i].attr.i;
+   struct save_file *f = save_file_get(i);
+
+   mem.id   = id;
+   mem.data = NULL;
+   mem.size = 0;
+   return   f
+         && save_items_other_owner(RUNLOOP_MEMORY_CONSOLE(id),
+               task_save_files->elems[i].data, &f->owner)
+         && core_get_memory(&mem) && mem.data && mem.size
+         && save_item_slot_recover_named(i, f, mem.data, mem.size, sync,
+               false);
 }
 
 /* Said where a save of @console's would be reported */
@@ -10194,6 +10215,22 @@ static void save_file_recover_slot(struct save_file *f, const char *path,
       save_file_slot_keep(f, crc, sync);
 }
 
+/* Slot @i's memory @data, which no save of the files wrote, goes to a
+ * recovery file, named for the console it is of */
+static void save_item_slot_recover_image(unsigned i, struct save_file *f,
+      const void *data, size_t len, bool sync, bool saves_off)
+{
+   const char *path = task_save_files->elems[i].data;
+   if (save_items_other_owner(
+            RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i),
+            path, &f->owner))
+      save_item_slot_recover_named(i, f, data, len, sync, saves_off);
+   else if (saves_off)
+      save_file_recover_slot(f, path, data, len, sync);
+   else
+      save_file_recover(f, path, data, len, sync);
+}
+
 /* Item @i's file state while saves are off; NULL when it has none, as a
  * read-only console's */
 static struct save_file *save_item_rec_file(const save_items_set_t *set,
@@ -10348,8 +10385,8 @@ void event_recover_save_files(bool sync)
       if (     f && (f->rec_flags & SAVE_FILE_REC_RAN)
             && !save_memory_retired(task_save_files->elems[i].attr.i)
             && content_get_memory(&mem_info, &ram, i))
-         save_file_recover_slot(f, task_save_files->elems[i].data,
-               mem_info.data, mem_info.size, sync);
+         save_item_slot_recover_image(i, f, mem_info.data, mem_info.size,
+               sync, true);
    }
    for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
@@ -10452,7 +10489,8 @@ void event_save_items_unloading_console(unsigned console,
          f->unload_size = mem.size;
       }
       else if (is_sram_used)
-         save_file_recover(f, f->path, mem.data, mem.size, true);
+         save_item_slot_recover_image(i, f, mem.data, mem.size, true,
+               false);
    }
 }
 
@@ -10584,10 +10622,9 @@ void event_save_items_final_console(unsigned console, bool is_sram_used,
       f->unload           = NULL;
       if (!save_item_slot_saved(i, data, f->unload_size))
       {
-         if (is_sram_used)
-            save_file_recover(f, f->path, data, f->unload_size, true);
-         else if (f->rec_flags & SAVE_FILE_REC_RAN)
-            save_file_recover_slot(f, f->path, data, f->unload_size, true);
+         if (is_sram_used || (f->rec_flags & SAVE_FILE_REC_RAN))
+            save_item_slot_recover_image(i, f, data, f->unload_size, true,
+                  !is_sram_used);
       }
       free(data);
    }
