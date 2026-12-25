@@ -39,6 +39,9 @@ jobs:
       - name: Run both in-memory variants
         shell: msys2 {0}
         run: make -C samples/runloop/save_matrix EXE=.exe check
+      - name: Run save_items
+        shell: msys2 {0}
+        run: make -C samples/runloop/save_items EXE=.exe check
 
   wine:
     runs-on: ubuntu-24.04
