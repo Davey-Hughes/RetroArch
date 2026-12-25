@@ -2757,6 +2757,25 @@ static const char *runloop_system_dir(settings_t *settings)
    return dir_get_ptr(RARCH_DIR_SYSTEM);
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* What session console @console's core reports of @info's memory. @callback
+ * as in core_get_memory(). */
+static void core_ask_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info, const char **callback)
+{
+   struct retro_core_t *core = &runloop_state.consoles[console].core;
+   unsigned type             = RUNLOOP_MEMORY_TYPE(info->id);
+   const char *was           = *callback;
+   CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
+   *callback   = "retro_get_memory_size";
+   info->size  = core->retro_get_memory_size(type);
+   *callback   = "retro_get_memory_data";
+   info->data  = core->retro_get_memory_data(type);
+   *callback   = was;
+   CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
+}
+#endif
+
 /* What a save item's root names, as console @console's core was told
  * it. Only with @set, at a SET, is the core asked what it reports: a GET
  * comes from inside its load too, before it can answer. */
@@ -2813,13 +2832,8 @@ static void runloop_save_items_paths(runloop_state_t *runloop_st,
       /* core_get_memory() answers for one with its game loaded, and a
        * core may register before that */
       if (console)
-      {
-         struct retro_core_t *core = &runloop_st->consoles[console].core;
-         CORE_SESSION_CONSOLE_ENTER(runloop_st, console);
-         mem.size = core->retro_get_memory_size(i);
-         mem.data = core->retro_get_memory_data(i);
-         CORE_SESSION_CONSOLE_LEAVE(runloop_st, console);
-      }
+         core_ask_memory_console(console, &mem,
+               &save_items_state_get(console)->callback);
       else
 #endif
          core_get_memory(&mem);
@@ -14380,24 +14394,13 @@ static void core_get_memory_console(retro_ctx_memory_info_t *info,
       const char **callback)
 {
    unsigned console = RUNLOOP_MEMORY_CONSOLE(info->id);
-   unsigned type    = RUNLOOP_MEMORY_TYPE(info->id);
 
    info->size = 0;
    info->data = NULL;
    if (     console < RUNLOOP_CONSOLES
          && (runloop_state.consoles[console].core.flags
             & RETRO_CORE_FLAG_GAME_LOADED))
-   {
-      struct retro_core_t *core = &runloop_state.consoles[console].core;
-      const char *was           = *callback;
-      CORE_SESSION_CONSOLE_ENTER(&runloop_state, console);
-      *callback   = "retro_get_memory_size";
-      info->size  = core->retro_get_memory_size(type);
-      *callback   = "retro_get_memory_data";
-      info->data  = core->retro_get_memory_data(type);
-      *callback   = was;
-      CORE_SESSION_CONSOLE_LEAVE(&runloop_state, console);
-   }
+      core_ask_memory_console(console, info, callback);
 }
 #endif
 

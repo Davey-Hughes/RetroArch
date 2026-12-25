@@ -17449,7 +17449,7 @@ static void lane_session_first(void)
    unsigned i;
    int *refuse;
    int *nested;
-   const int *nested_got;
+   int *nested_got;
    const unsigned *api;
    const uint8_t *loaded;
    const save_items_state_t *st = save_items_state_get(1);
@@ -17471,7 +17471,7 @@ static void lane_session_first(void)
    loaded = (const uint8_t*)lane_session_sym(1, "harness_sram_loaded");
    refuse = (int*)lane_session_sym(1, "harness_save_refused");
    nested = (int*)lane_session_sym(1, "harness_save_nested");
-   nested_got = (const int*)lane_session_sym(1, "harness_save_nested_got");
+   nested_got = (int*)lane_session_sym(1, "harness_save_nested_got");
    if (!api || !loaded || !refuse || !nested || !nested_got)
    {
       CHECK(0, "session first: not the harness core");
@@ -17515,8 +17515,14 @@ static void lane_session_first(void)
             " was taken");
    }
 
-   *refuse = 1;
+   /* asked for the save RAM by the SET itself */
+   *nested_got = -1;
+   *nested     = 2;
+   *refuse     = 1;
    run_frames(2);
+   CHECK(!*nested && !*nested_got && !st->callback,
+         "session first: a SET as console 1's own SET asked for its save RAM"
+         " was taken");
    CHECK(   *api == 1 && !st->current && !st->previous
          && save_items_state_get(0)->current,
          "session first: a SET with no version did not end console 1's items"
