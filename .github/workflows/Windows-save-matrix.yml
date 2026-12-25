@@ -100,7 +100,7 @@ jobs:
           wine ./save_matrix_test.exe
           wine ./save_matrix_test_nothreads.exe
 
-      - name: Run save_items under Wine
+      - name: Run save_items and save_backups under Wine
         shell: bash
         run: |
           set -eu
@@ -112,6 +112,13 @@ jobs:
           wine ./save_items_test.exe
           wine ./save_items_io_test.exe
           wine ./save_items_io_test_nothreads.exe
+          cd ../../..
+          make -C samples/runloop/save_backups EXE=.exe \
+            CC=x86_64-w64-mingw32-gcc LDFLAGS=-static
+          cd samples/runloop/save_backups
+          wine ./save_backups_test.exe
+          wine ./save_backups_test_nothreads.exe
+          wine ./save_backups_test_pathmax.exe
 
       - name: Run matrix smoke against retroarch.exe
         shell: bash
