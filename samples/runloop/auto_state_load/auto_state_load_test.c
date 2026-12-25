@@ -126,6 +126,10 @@ bool command_event(enum event_command cmd, void *data)
 static bool fill_pending;
 static unsigned fills, loads_unfilled;
 bool event_save_items_fill_pending(void) { return fill_pending; }
+/* core_get_memory() names its call there */
+static save_items_state_t save_items_states[SAVE_ITEMS_MAX_CONSOLES];
+save_items_state_t *save_items_state_get(unsigned console)
+{ return &save_items_states[console]; }
 /* The frame start's fill wrote into the core */
 static bool fill_wrote;
 bool event_save_items_fill(bool is_sram_load_disabled)
