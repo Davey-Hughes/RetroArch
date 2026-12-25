@@ -922,11 +922,14 @@ jobs:
         shell: bash
         run: |
           set -eu
-          # A core's save items: the registry and their files. Builds on
-          # its own, not from the build above.
-          make -C samples/runloop/save_items clean
-          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
-            make -C samples/runloop/save_items SANITIZER=address,undefined check
+          # A core's save items: the registry and their files, in a build
+          # that can run a session and in one that cannot. Builds on its
+          # own, not from the build above.
+          for consoles in 4 1; do
+            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+              make -C samples/runloop/save_items clean check \
+                CONSOLES=$consoles SANITIZER=address,undefined
+          done
           make -C samples/runloop/save_items clean
 
       - name: Build and run save_backups_menu_test

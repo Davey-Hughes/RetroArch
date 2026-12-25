@@ -97,6 +97,19 @@ jobs:
           wine ./save_matrix_test.exe
           wine ./save_matrix_test_nothreads.exe
 
+      - name: Run save_items under Wine
+        shell: bash
+        run: |
+          set -eu
+          # The lanes for names that differ in case alone skip on Linux.
+          export WINEPREFIX="$RUNNER_TEMP/save_items_wine" WINEDEBUG=-all
+          . .github/workflows/scripts/wine-server.sh
+          make -C samples/runloop/save_items EXE=.exe CC=x86_64-w64-mingw32-gcc
+          cd samples/runloop/save_items
+          wine ./save_items_test.exe
+          wine ./save_items_io_test.exe
+          wine ./save_items_io_test_nothreads.exe
+
       - name: Run matrix smoke against retroarch.exe
         shell: bash
         run: |
