@@ -593,7 +593,7 @@ static bool content_load_state_whole(const void *s, size_t len,
    size_t capacity = 0;
    size_t own_len  = 0;
 
-   if (!core_session_pending())
+   if (!s || !core_session_pending())
       return content_deserialize_state(s, len);
 
    if (!captured)
