@@ -11159,6 +11159,20 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
    return ret;
 }
 
+/* Slot @i's memory as its content's load left it */
+static void save_item_slot_loaded(unsigned i)
+{
+   retro_ctx_memory_info_t mem;
+   struct save_file *f = save_file_get(i);
+   mem.id   = task_save_files->elems[i].attr.i;
+   mem.data = NULL;
+   mem.size = 0;
+   if (!f || !core_get_memory(&mem) || !mem.data || !mem.size)
+      return;
+   f->loaded_size = mem.size;
+   f->loaded_crc  = encoding_crc32(0, (const uint8_t*)mem.data, mem.size);
+}
+
 bool event_load_save_files(bool is_sram_load_disabled)
 {
    unsigned i, k;
@@ -11211,18 +11225,7 @@ bool event_load_save_files(bool is_sram_load_disabled)
       ret |= content_load_slot(i, is_sram_load_disabled);
    /* Not at a LOAD_FILES: what it leaves in memory may be played */
    for (i = 0; content && task_save_files && i < task_save_files->size; i++)
-   {
-      retro_ctx_memory_info_t mem;
-      mem.id   = task_save_files->elems[i].attr.i;
-      mem.data = NULL;
-      mem.size = 0;
-      if (     !(f = save_file_get(i))
-            || !core_get_memory(&mem) || !mem.data || !mem.size)
-         continue;
-      f->loaded_size = mem.size;
-      f->loaded_crc  = encoding_crc32(0, (const uint8_t*)mem.data,
-            mem.size);
-   }
+      save_item_slot_loaded(i);
 
    return ret && !is_sram_load_disabled;
 }
@@ -11488,6 +11491,7 @@ bool event_load_save_files_console(unsigned console,
                && !save_items_core_written_live(task_save_files->elems[i].data))
             save_file_sweep(task_save_files->elems[i].data);
          ret |= content_load_slot(i, is_sram_load_disabled);
+         save_item_slot_loaded(i);
       }
 
    return ret;

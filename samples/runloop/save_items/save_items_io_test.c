@@ -37887,6 +37887,84 @@ static void test_slot_kept_saves_off(void)
    }
 }
 
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+/* An item has its own console's .srm by a link, on console 0 and on 1.
+ * Memory the game left alone makes no save fail and no recovery file at
+ * the close; what it changed (n 2, 3) does both. */
+static void test_slot_linked_consoles(void)
+{
+   unsigned n;
+   for (n = 0; n < 4; n++)
+   {
+      char link[PATH_MAX_LENGTH];
+      char name[PATH_MAX_LENGTH];
+      struct retro_save_item items[1];
+      unsigned console   = n & 1;
+      bool played        = n > 1;
+      unsigned char *mem = console ? legacy_ram1 : legacy_ram;
+
+      start();
+      if (!link_folder(link, name, "game.srm", sizeof(link)))
+         return;
+      runloop_st.savefile_consoles = true;
+      runloop_st.flags            |= RUNLOOP_FLAG_USE_SRAM;
+      put(srm_path, "FIRST!", 6);
+      items[0]                     = card_item("card", name);
+      if (console)
+      {
+         path_init_savefile_rtc(a_sav);
+         event_load_save_files(false);
+         slot_console_one(srm_path, 12);
+         save_items_loading(1);
+         register_console_one(items, 1);
+         event_load_save_files_console(1, false);
+      }
+      else
+      {
+         legacy_size               = 12;
+         register_items(items, 1);
+         path_init_savefile_rtc(srm_path);
+         event_load_save_files(false);
+      }
+      event_save_items_ran();
+      CHECK(!memcmp(mem, "FIRST!", 6), "slot_linked_consoles: not loaded");
+      card[0]                      = 'Z';
+      if (played)
+         mem[1]                    = 'Y';
+      notice_num                   = 0;
+
+      CHECK(event_save_files(true, false, false, true, NULL, NULL)
+            == !played, played
+            ? "slot_linked_consoles: memory in no file not reported"
+            : "slot_linked_consoles: a save that landed told as failed");
+      CHECK(event_save_files_in_memory() == played, played
+            ? "slot_linked_consoles: not said to be only in memory"
+            : "slot_linked_consoles: a save that landed only in memory");
+      event_flush_kept_save_files(true, false);
+      CHECK(event_save_files_landed() == !played, played
+            ? "slot_linked_consoles: a flush landed without the memory"
+            : "slot_linked_consoles: a flush that landed did not");
+      CHECK(     holds(srm_path, card, sizeof(card)) && !unsaved()
+            && !notice_num, "slot_linked_consoles: the item not saved, or a"
+            " recovery file or notice before the close");
+
+      save_files();
+      event_save_items_unloading_console(console, true, false);
+      event_save_items_final_console(console, true,
+            RETRO_SAVE_COMPRESSION_OFF, false);
+      CHECK(     unsaved() == (played ? 1u : 0u)
+            && notice_num == (played ? 1u : 0u)
+            && (!played || holding(BACKUPS, mem, 12)
+                  + holding("cfg/recovery", mem, 12) == 1), played
+            ? "slot_linked_consoles: what was played is lost, or not told"
+            : "slot_linked_consoles: an old save kept as a newer one");
+      CHECK(holds(srm_path, card, sizeof(card)),
+            "slot_linked_consoles: not the item's file");
+      slot_kept_end();
+   }
+}
+#endif
+
 /* No memory for the copy at the close: recovered before the unload */
 static void test_slot_kept_no_memory(void)
 {
@@ -38898,6 +38976,9 @@ int main(void)
    test_slot_kept_late_item();
    test_slot_kept_beside();
    test_slot_kept_saves_off();
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   test_slot_linked_consoles();
+#endif
    test_slot_kept_no_memory();
    test_slot_link_no_memory();
    test_slot_link_new_list();
