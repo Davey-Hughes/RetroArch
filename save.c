@@ -1963,14 +1963,14 @@ static bool save_file_not_listed(const char *path)
    unsigned k;
    for (i = 0; task_save_files && i < task_save_files->size; i++)
       if (     RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i)
-            && string_is_equal(task_save_files->elems[i].data, path))
+            && SAVE_PATH_EQUAL(task_save_files->elems[i].data, path))
          return true;
    for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
    {
       const save_items_set_t *set = save_items_state_get(k)->current;
       for (i = 0; set && i < set->num_items; i++)
          if (     (k || save_items_frontend_owned(&set->items[i]))
-               && string_is_equal(set->items[i].path, path))
+               && SAVE_PATH_EQUAL(set->items[i].path, path))
             return k != 0;
    }
    for (i = 0; i < save_item_num_orphans; i++)
@@ -2025,21 +2025,8 @@ static void save_file_notice(enum msg_hash_enums msg, const char *path,
    save_file_notice_in(msg, path, "", log, true);
 }
 
-/* A load's notices wait their turn in a session: one still to show may be
- * the only word that another player's progress is not saved */
-static bool save_file_load_flushes(void)
-{
-   return !runloop_state_get_ptr()->savefile_consoles;
-}
-
-/* save_file_notice() of a file a load read */
-static void save_file_read_notice(enum msg_hash_enums msg, const char *path)
-{
-   save_file_notice_in(msg, path, "", true, save_file_load_flushes());
-}
-
-/* save_file_read_notice() from @console's load: a read-only one says of a
- * file only what no console's load said of it */
+/* save_file_notice() from @console's load: a read-only one says of a file
+ * only what no console's load said of it */
 static void save_file_load_notice(unsigned console, enum msg_hash_enums msg,
       const char *path)
 {
@@ -2053,7 +2040,7 @@ static void save_file_load_notice(unsigned console, enum msg_hash_enums msg,
             return;
          break;
       }
-   save_file_read_notice(msg, path);
+   save_file_notice(msg, path, true);
    if (!save_load_told)
       save_load_told = string_list_new();
    attr.i = (int)msg;
@@ -2086,8 +2073,8 @@ static const char *save_file_place_dir(char *dir, const char *path,
 
 /* Names the folder at @place its file is in, when the text or the log
  * reads it */
-static void save_file_place_notice_in(enum msg_hash_enums msg,
-      const char *path, int place, bool own, bool log, bool flush)
+static void save_file_place_notice(enum msg_hash_enums msg,
+      const char *path, int place, bool own, bool log)
 {
    char *dir;
    if (save_file_not_listed(path))
@@ -2101,19 +2088,13 @@ static void save_file_place_notice_in(enum msg_hash_enums msg,
    }
    if (!log && !save_file_notice_shows_dir(msg))
    {
-      save_file_notice_in(msg, path, "", false, flush);
+      save_file_notice_in(msg, path, "", false, true);
       return;
    }
    dir = (char*)malloc(PATH_MAX_LENGTH);
    save_file_notice_in(msg, path,
-         save_file_place_dir(dir, path, place, own), log, flush);
+         save_file_place_dir(dir, path, place, own), log, true);
    free(dir);
-}
-
-static void save_file_place_notice(enum msg_hash_enums msg,
-      const char *path, int place, bool own, bool log)
-{
-   save_file_place_notice_in(msg, path, place, own, log, true);
 }
 
 /* Once a session, after its other-content copy */
@@ -4689,7 +4670,7 @@ static bool content_load_ram_file(unsigned slot)
                      SAVE_FILE_UNREADABLE_NOTICED)
                   & SAVE_FILE_UNREADABLE_NOTICED))
          {
-            save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, ram.path);
+            save_file_notice(MSG_SAVE_FILE_UNREADABLE, ram.path, true);
          }
          if (save_slot_read_only(slot))
             save_file_not_loaded(RUNLOOP_MEMORY_CONSOLE(
@@ -4859,9 +4840,8 @@ static void save_file_check_recovery_at(struct save_file *f,
             save_file_not_lent, f))
    {
       retro_atomic_fetch_or_int(&f->flags, SAVE_FILE_RECOVERY_NOTICED);
-      save_file_place_notice_in(MSG_SAVE_RECOVERY_NEWER, path,
-            save_backups_place_of(rec), false, true,
-            save_file_load_flushes());
+      save_file_place_notice(MSG_SAVE_RECOVERY_NEWER, path,
+            save_backups_place_of(rec), false, true);
       RARCH_WARN("[SRAM] Unsaved progress: \"%s\"\n", rec);
    }
    free(rec);
@@ -6113,7 +6093,7 @@ static bool content_load_item_waiting(const save_items_set_t *set,
             && !(retro_atomic_fetch_or_int(&o->file->flags,
                   SAVE_FILE_UNREADABLE_NOTICED)
                & SAVE_FILE_UNREADABLE_NOTICED))
-         save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, o->path);
+         save_file_notice(MSG_SAVE_FILE_UNREADABLE, o->path, true);
    }
    else if (regs == con->registrations)
    {
@@ -6161,7 +6141,7 @@ static bool content_load_item_final(const save_items_set_t *set,
             && !(retro_atomic_fetch_or_int(&h->file->flags,
                   SAVE_FILE_UNREADABLE_NOTICED)
                & SAVE_FILE_UNREADABLE_NOTICED))
-         save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, h->path);
+         save_file_notice(MSG_SAVE_FILE_UNREADABLE, h->path, true);
    }
    if (regs == con->registrations)
       con->files[i].took_image = true;
@@ -6223,7 +6203,7 @@ static bool content_load_item_file(const save_items_set_t *set,
                && !(retro_atomic_fetch_or_int(&file->flags,
                      SAVE_FILE_UNREADABLE_NOTICED)
                   & SAVE_FILE_UNREADABLE_NOTICED))
-            save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, path);
+            save_file_notice(MSG_SAVE_FILE_UNREADABLE, path, true);
          save_item_take_up(set, i, r);
          return false;
       }
@@ -6254,7 +6234,7 @@ static bool content_load_item_file(const save_items_set_t *set,
                   && !(retro_atomic_fetch_or_int(&file->flags,
                         SAVE_FILE_UNREADABLE_NOTICED)
                      & SAVE_FILE_UNREADABLE_NOTICED))
-               save_file_read_notice(MSG_SAVE_FILE_UNREADABLE, name);
+               save_file_notice(MSG_SAVE_FILE_UNREADABLE, name, true);
             if (read_only && name)
                save_file_not_loaded(console, name, true);
          }

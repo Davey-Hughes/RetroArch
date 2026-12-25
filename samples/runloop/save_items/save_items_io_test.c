@@ -375,10 +375,6 @@ void runloop_msg_queue_push(const char *msg, size_t len,
       case MSG_SAVE_ITEM_LEGACY_SIZE:
       case MSG_SAVE_ITEM_LEGACY_REFUSED:
       case MSG_SAVE_ITEM_LEGACY_UNREADABLE:
-         CHECK(flush == !runloop_state_get_ptr()->savefile_consoles, flush
-               ? "a load's notice took a session's messages off the queue"
-               : "a load's notice left an older message");
-         break;
       case MSG_SAVE_WRITE_FAILED:
       case MSG_SAVE_BACKUP_FAILED:
       case MSG_SAVE_OTHER_CONTENT:
@@ -386,7 +382,9 @@ void runloop_msg_queue_push(const char *msg, size_t len,
       case MSG_SAVE_CHANGED_ELSEWHERE_IN:
       case MSG_SAVE_RAM_CUT_COPIED:
       case MSG_SAVE_ITEM_TYPE_CHANGED:
-         CHECK(flush, "a write's notice waits behind older messages");
+         CHECK(flush == !runloop_state_get_ptr()->notices.count, flush
+               ? "a notice took messages off the queue"
+               : "a notice flushed no empty queue");
          break;
       default:
          break;
@@ -14037,27 +14035,27 @@ static void test_consoles_recovery_queue(void)
    relaunch();
 }
 
-/* A notice of a file takes the place of what is still to show, but not one
- * from a load in a session, where that may say that a player's progress is
- * not saved. The recovery file of an earlier session is such a one, that of
- * a write is not. */
+/* A notice of a file waits behind those still to show, which may say that
+ * a player's progress is not saved, and flushes a queue with none, as the
+ * Qt companion's status bar asks: in a session too, and from a load. */
 static void test_notice_in_a_session(void)
 {
    enum { WRITE = 0, PLACE, PLACE_LOGGED, LOAD, RECOVERY, KINDS };
    unsigned pass;
-   for (pass = 0; pass < 2 * KINDS; pass++)
+   for (pass = 0; pass < 4 * KINDS; pass++)
    {
       char msg[96];
-      bool session  = pass >= KINDS;
+      bool session  = (pass / KINDS) & 1;
       unsigned kind = pass % KINDS;
-      bool waits    = session && kind >= LOAD;
+      bool waits    = pass >= 2 * KINDS;
       start();
       if (session)
          path_init_savefile_rtc_console(1, eep_path);
       if (kind == RECOVERY)
          CHECK(save_backups_recover(notice_last, sizeof(notice_last), a_sav,
                   "unsaved", 7, false), "notice_in_a_session: no file");
-      notice_queued = 1;
+      notice_queued            = 1;
+      runloop_st.notices.count = waits;
       switch (kind)
       {
          case WRITE:
@@ -14078,6 +14076,34 @@ static void test_notice_in_a_session(void)
             ? "an older message taken off the queue"
             : "an older message left");
       CHECK(notice_num == 1 && notice_queued == (waits ? 2u : 1u), msg);
+      runloop_st.notices.count = 0;
+   }
+   relaunch();
+}
+
+/* A file of console 1's is not in Save Backups' list however its name is
+ * spelled, where names that differ so are one file */
+static void test_not_listed_spelling(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item items[1];
+      char other[PATH_MAX_LENGTH];
+      start();
+      strlcpy(other, b_sav, sizeof(other));
+      other[strlen(other) - 5] = 'B';
+      if (pass)
+      {
+         items[0] = card_item("b", b_sav);
+         load_console_one(items, 1);
+      }
+      else
+         slot_console_one(b_sav, 5);
+      CHECK(     save_file_not_listed(b_sav)
+            && save_file_not_listed(other) == SAVE_PATH_EQUAL(b_sav, other),
+            pass ? "not_listed: an item's by another spelling"
+                 : "not_listed: save RAM's by another spelling");
    }
    relaunch();
 }
@@ -38714,6 +38740,7 @@ int main(void)
    test_players_recovery_pruned();
    test_consoles_recovery_queue();
    test_notice_in_a_session();
+   test_not_listed_spelling();
    test_unreadable_in_a_session();
    test_console_left_out_told();
    test_read_only_load_told();
