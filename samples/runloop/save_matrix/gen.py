@@ -526,7 +526,10 @@ def session_rows():
          ('command', 'SAVE_STATE_SLOT 1'), ('command', 'LOAD_STATE_SLOT 1'),
          (1, 'write slot gen 2 frame *'), (2, 'write slot gen 3 frame *'),
          (1, 'loaded slot gen 1'), (2, 'loaded slot gen 2'), ('command', 'QUIT')],
-        [(1, 'slot 1 32 saves/slot.bin'), (2, 'slot 2 32 saves/player2/slot.bin')],
+        [(1, 'slot 1 32 saves/slot.bin'), (2, 'slot 2 32 saves/player2/slot.bin'),
+         # As in session-read-only-system-dir, the close writes again.
+         (None, 'slot 1 32 saves/backups/slot - * - save_matrix - before-state-load.bin'),
+         (None, 'slot 2 32 saves/backups/player2/slot - * - save_matrix - before-state-load.bin')],
         seed=213, tags=' autosave')
     name, other = 'session-autosave-untouched', 'session-autosave-untouched-b'
     # A session's start restarts autosave: an item nobody writes gets no file,

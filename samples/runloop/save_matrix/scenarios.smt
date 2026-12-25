@@ -2529,6 +2529,8 @@ expect l3 console 2 log [smc] loaded slot gen 2
 expect l3 command QUIT
 expect image slot 1 32 saves/slot.bin
 expect image slot 2 32 saves/player2/slot.bin
+expect l3 no-threads-image slot 1 32 saves/backups/slot - * - save_matrix - before-state-load.bin
+expect l3 no-threads-image slot 2 32 saves/backups/player2/slot - * - save_matrix - before-state-load.bin
 expect l3 console 1 load slot 1 saves/slot.bin
 expect l3 console 2 load slot 2 saves/player2/slot.bin
 
