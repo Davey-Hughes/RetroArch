@@ -14633,6 +14633,17 @@ static void run_session_iterations(unsigned n)
    }
 }
 
+/* One iteration of a wait for a worker; false once @until, its watchdog, has
+ * passed */
+static bool session_wait(retro_time_t until)
+{
+   if (cpu_features_get_time_usec() >= until)
+      return false;
+   run_session_iterations(1);
+   retro_sleep(1);
+   return true;
+}
+
 /* One iteration with rewind's hotkey held, if the test pad can hold it */
 static bool run_session_iteration_rewinding(void)
 {
@@ -15973,12 +15984,7 @@ static void lane_session_close(void)
    lane_session_sram_still(1);
    until = cpu_features_get_time_usec() + 60000000;
    while (   !lane_session_autosaved(runs)
-          && cpu_features_get_time_usec() < until)
-   {
-      runloop_iterate();
-      task_queue_check();
-      retro_sleep(1);
-   }
+          && session_wait(until));
    CHECK(lane_session_autosaved(runs), "session unload: autosave did not"
          " write every console's SRAM to its own file");
    lane_session_sram_still(0);
@@ -17047,10 +17053,7 @@ static void lane_session_items(bool told)
          RETRO_SAVE_COMPRESSION_OFF);
    session_hw_context = 1;
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session items: three consoles with items did not come up");
    if (!core_session_up())
@@ -17091,12 +17094,7 @@ static void lane_session_items(bool told)
    while (   (     lane_session_seeded("b.srm")
                 || !lane_session_read_save("a.srm", got, sizeof(got))
                 || !lane_session_read_save("c.srm", got, sizeof(got)))
-          && cpu_features_get_time_usec() < until)
-   {
-      runloop_iterate();
-      task_queue_check();
-      retro_sleep(1);
-   }
+          && session_wait(until));
    CHECK(   !lane_session_seeded("b.srm")
          && lane_session_read_save("a.srm", got, sizeof(got))
          && lane_session_read_save("c.srm", got, sizeof(got)),
@@ -17219,10 +17217,7 @@ static void lane_session_shared(bool widgets)
    /* consoles 1 and 2's own, wherever they are */
    files_before = session_saves_tree(harness_dir_g, "bc", &before);
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session shared: three consoles with items did not come up");
    if (!core_session_up())
@@ -17268,12 +17263,7 @@ static void lane_session_shared(bool widgets)
       lane_session_runs(runs, 3);
       until = cpu_features_get_time_usec() + 60000000;
       while (   !file_holds("a.srm", 0, runs[0])
-             && cpu_features_get_time_usec() < until)
-      {
-         runloop_iterate();
-         task_queue_check();
-         retro_sleep(1);
-      }
+             && session_wait(until));
       CHECK(file_holds("a.srm", 0, runs[0]),
             "session shared: autosave did not write console 0's save RAM");
    }
@@ -17288,12 +17278,7 @@ static void lane_session_shared(bool widgets)
    lane_session_sram_still(1);
    until = cpu_features_get_time_usec() + 60000000;
    while (   lane_session_seeded("../system/shared.sav")
-          && cpu_features_get_time_usec() < until)
-   {
-      runloop_iterate();
-      task_queue_check();
-      retro_sleep(1);
-   }
+          && session_wait(until));
    CHECK(!lane_session_seeded("../system/shared.sav"),
          "session shared: autosave did not write console 0's items");
    lane_session_sram_still(0);
@@ -17354,10 +17339,7 @@ static void lane_session_full(void)
    char dir[PATH_MAX_LENGTH];
 
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session full: three consoles with items did not come up");
    if (!core_session_up())
@@ -17387,12 +17369,7 @@ static void lane_session_full(void)
    until = cpu_features_get_time_usec() + 60000000;
    while (   (   lane_session_seeded("../system/shared.sav")
               || !path_is_valid(path))
-          && cpu_features_get_time_usec() < until)
-   {
-      runloop_iterate();
-      task_queue_check();
-      retro_sleep(1);
-   }
+          && session_wait(until));
    CHECK(   !lane_session_seeded("../system/shared.sav")
          && path_is_valid(path),
          "session full: the item all have was not saved");
@@ -17422,12 +17399,7 @@ static void lane_session_full(void)
       {
          until = cpu_features_get_time_usec() + 60000000;
          while (   retro_atomic_load_acquire_int(&write_failed_told) == asked
-                && cpu_features_get_time_usec() < until)
-         {
-            runloop_iterate();
-            task_queue_check();
-            retro_sleep(1);
-         }
+                && session_wait(until));
       }
       CHECK(retro_atomic_load_acquire_int(&write_failed_told) != asked,
             "session full: console 0's save did not fail");
@@ -17485,10 +17457,7 @@ static void lane_session_first(void)
    uint8_t got[9];
 
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 3,
          "session first: two consoles with items did not come up");
    if (!core_session_up())
@@ -17660,13 +17629,11 @@ static bool session_items_autosaved(unsigned num)
       session_items_now(k, want[k]);
    lane_session_sram_still(1);
    until = cpu_features_get_time_usec() + 60000000;
-   while (   !(ret = session_files_are(want, num))
-          && cpu_features_get_time_usec() < until)
+   while (!(ret = session_files_are(want, num)))
    {
       ahead = session_saves_ahead() || ahead;
-      runloop_iterate();
-      task_queue_check();
-      retro_sleep(1);
+      if (!session_wait(until))
+         break;
    }
    CHECK(!ahead, "session items: autosave wrote what a run that was taken"
          " back wrote");
@@ -17783,10 +17750,7 @@ static void lane_session_items_unsaved(bool off)
    files_before = off ? session_items_files_outside(&before)
          : session_items_files(&before);
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session items unsaved: three consoles with items did not come up");
    if (!core_session_up())
@@ -17853,10 +17817,7 @@ static void lane_session_items_early(void)
    session_save_at_init   = 1u << 2;
    session_save_at_unload = (1u << 1) | (1u << 2);
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session items early: three consoles with items did not come up");
    if (!core_session_up())
@@ -18039,10 +18000,7 @@ static void lane_session_items_ahead(void)
    settings->bools.run_ahead_hide_warnings      = true;
    settings->uints.run_ahead_frames             = 1;
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up() && session_save_sets == 7,
          "session ahead: three consoles with items did not come up");
    if (!core_session_up())
@@ -18087,10 +18045,7 @@ static void lane_session_plain(void)
    unsigned had = failures;
    unsigned i;
    for (i = 0; i < 600 && !core_session_up(); i++)
-   {
-      runloop_iterate();
-      task_queue_check();
-   }
+      run_session_iterations(1);
    CHECK(core_session_up(), "session plain: the consoles did not come up");
    if (!core_session_up())
       return;
