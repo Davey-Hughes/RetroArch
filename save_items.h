@@ -90,8 +90,9 @@ typedef struct save_item
    struct retro_save_item item;
    /* Resolved path; NULL when the item has none. */
    char *path;
-   /* In a session, @path as save_items_paths::resolve() gives it, for
-    * comparing it with another console's alone; NULL otherwise. */
+   /* In a session, the file its writer writes, as
+    * save_items_paths::resolve() gives it, for comparing it with another
+    * console's alone; NULL otherwise. */
    char *real;
    /* Resolved legacy_paths, NULL-terminated; NULL when none. */
    char **legacy;

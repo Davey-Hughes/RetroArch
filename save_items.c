@@ -1883,9 +1883,10 @@ static char *save_items_legacy_names(const struct save_items_paths *paths)
    return names;
 }
 
-/* @path into @s of PATH_MAX_LENGTH, for a comparison with another
+/* @path into @s of PATH_MAX_LENGTH, tidied, for a comparison with another
  * console's; with @real, as the disk has it, or as given when that cannot
- * be told. */
+ * be told. @path is resolved as its writer spells it: after a link, ".."
+ * is not the folder its text says. */
 static void save_items_put(char *s, const char *path,
       const struct save_items_paths *paths, bool real)
 {
@@ -1893,6 +1894,7 @@ static void save_items_put(char *s, const char *path,
    /* A failed one may leave part of an answer */
    if (real && !paths->resolve(s, PATH_MAX_LENGTH))
       strlcpy(s, path, PATH_MAX_LENGTH);
+   save_items_tidy_path(s);
 }
 
 /* Keeps @path in @s as the disk has it, in a session. @buf holds
@@ -1908,18 +1910,20 @@ static void save_items_keep_real(char **s, const char *path,
    *s = strdup(buf);
 }
 
-/* save_items_legacy_names()'s @names as the disk has them; NULL without
- * them or outside a session. */
+/* What save_items_legacy_names() made @names of, as the disk has it; NULL
+ * without them or outside a session. */
 static char *save_items_real_names(const char *names,
       const struct save_items_paths *paths)
 {
    char *real;
+   char *rtc;
    if (     !names || !paths->resolve
-         || !(real = (char*)malloc(2 * PATH_MAX_LENGTH)))
+         || !(real = (char*)malloc(3 * PATH_MAX_LENGTH)))
       return NULL;
-   save_items_put(real, names, paths, true);
-   save_items_put(real + PATH_MAX_LENGTH, names + PATH_MAX_LENGTH, paths,
-         true);
+   rtc = real + 2 * PATH_MAX_LENGTH;
+   fill_pathname(rtc, paths->savefile, ".rtc", PATH_MAX_LENGTH);
+   save_items_put(real, paths->savefile, paths, true);
+   save_items_put(real + PATH_MAX_LENGTH, rtc, paths, true);
    return real;
 }
 
@@ -2525,6 +2529,7 @@ static void save_items_resolve_set(save_items_set_t *set,
    for (i = 0; i < set->num_items; i++)
    {
       size_t len;
+      char *tidy      = buf ? buf + PATH_MAX_LENGTH : NULL;
       save_item_t *it = &set->items[i];
       free(it->path);
       it->path        = NULL;
@@ -2535,12 +2540,16 @@ static void save_items_resolve_set(save_items_set_t *set,
             && (len = save_items_name(buf, &it->item, paths)) > 0
             && len < PATH_MAX_LENGTH)
       {
-         save_items_tidy_path(buf);
-         if (!(it->path = strdup(buf)))
+         strlcpy(tidy, buf, PATH_MAX_LENGTH);
+         save_items_tidy_path(tidy);
+         if (!(it->path = strdup(tidy)))
             RARCH_ERR("[SRAM] No memory for the path of \"%s\".\n",
                   it->item.id);
       }
-      save_items_keep_real(&it->real, it->path, paths, buf);
+      /* The frontend writes at the tidied name, a core at its own */
+      save_items_keep_real(&it->real,
+            !it->path || save_items_frontend_owned(it) ? it->path : buf,
+            paths, tidy);
       save_items_strv_free((const char *const *)it->legacy);
       it->legacy      = buf
          ? save_items_resolve_legacy(&it->item, paths, buf) : NULL;
@@ -3080,8 +3089,8 @@ static void save_items_summary(const char *core, const save_items_set_t *set,
    }
 }
 
-/* @dir, or the directory of file @in when @dir is empty, tidied into
- * @s of PATH_MAX_LENGTH; NULL when neither is known. */
+/* @dir, or the directory of file @in when @dir is empty, into @s of
+ * PATH_MAX_LENGTH; NULL when neither is known. */
 static char *save_items_dir(char *s, const char *dir, const char *in)
 {
    if (!s)
@@ -3092,18 +3101,24 @@ static char *save_items_dir(char *s, const char *dir, const char *in)
       fill_pathname_basedir(s, in, PATH_MAX_LENGTH);
    else
       return NULL;
-   save_items_tidy_path(s);
    return *s ? s : NULL;
 }
 
-/* @dir, as save_items_dir() takes it, into @s. */
-static void save_items_keep_dir(char **s, const char *dir, const char *in,
-      char *buf)
+/* @dir, as save_items_dir() takes it, tidied into @s and as the disk has
+ * it into @real. @buf holds two PATH_MAX_LENGTH parts. */
+static void save_items_keep_dir(char **s, char **real, const char *dir,
+      const char *in, const struct save_items_paths *paths, char *buf)
 {
+   dir = save_items_dir(buf, dir, in);
+   save_items_keep_real(real, dir, paths,
+         buf ? buf + PATH_MAX_LENGTH : NULL);
    free(*s);
-   *s = NULL;
-   if (save_items_dir(buf, dir, in))
+   *s  = NULL;
+   if (dir)
+   {
+      save_items_tidy_path(buf);
       *s = strdup(buf);
+   }
 }
 
 /* Keeps the directories save_items_kept_folder() tests, as
@@ -3112,18 +3127,17 @@ static void save_items_keep_dir(char **s, const char *dir, const char *in,
 static void save_items_set_dirs(save_items_dirs_t *dirs,
       save_items_dirs_t *real, const struct save_items_paths *paths)
 {
-   char *buf = (char*)malloc(PATH_MAX_LENGTH);
-   save_items_keep_dir(&dirs->save_dir, paths->save_root, paths->content,
-         buf);
-   save_items_keep_dir(&dirs->savefile_dir, paths->savefile_dir, NULL, buf);
-   save_items_keep_dir(&dirs->state_dir, paths->state_root, NULL, buf);
-   save_items_keep_dir(&dirs->content_dir, NULL, paths->content, buf);
-   save_items_keep_dir(&dirs->system_dir, paths->system_dir, NULL, buf);
-   save_items_keep_real(&real->save_dir, dirs->save_dir, paths, buf);
-   save_items_keep_real(&real->savefile_dir, dirs->savefile_dir, paths, buf);
-   save_items_keep_real(&real->state_dir, dirs->state_dir, paths, buf);
-   save_items_keep_real(&real->content_dir, dirs->content_dir, paths, buf);
-   save_items_keep_real(&real->system_dir, dirs->system_dir, paths, buf);
+   char *buf = (char*)malloc(2 * PATH_MAX_LENGTH);
+   save_items_keep_dir(&dirs->save_dir, &real->save_dir, paths->save_root,
+         paths->content, paths, buf);
+   save_items_keep_dir(&dirs->savefile_dir, &real->savefile_dir,
+         paths->savefile_dir, NULL, paths, buf);
+   save_items_keep_dir(&dirs->state_dir, &real->state_dir,
+         paths->state_root, NULL, paths, buf);
+   save_items_keep_dir(&dirs->content_dir, &real->content_dir, NULL,
+         paths->content, paths, buf);
+   save_items_keep_dir(&dirs->system_dir, &real->system_dir,
+         paths->system_dir, NULL, paths, buf);
    free(buf);
 }
 
@@ -3139,7 +3153,7 @@ static void save_items_set_others(save_items_state_t *st,
       free(st->others[i][1]);
       theirs.savefile  = paths->savefiles[i];
       st->others[i][0] = save_items_legacy_names(&theirs);
-      st->others[i][1] = save_items_real_names(st->others[i][0], paths);
+      st->others[i][1] = save_items_real_names(st->others[i][0], &theirs);
    }
 }
 
@@ -3187,7 +3201,8 @@ static const char *save_items_shared(const save_items_state_t *st,
       if (save_items_name(buf, &mine.item, paths))
       {
          unsigned k;
-         save_items_tidy_path(buf);
+         if (save_items_frontend_owned(it))
+            save_items_tidy_path(buf);
          save_items_put(at, buf, paths, real);
          if (save_items_path_equal(at, own->path))
             return "is at the same path for both";
@@ -3204,8 +3219,7 @@ static const char *save_items_shared(const save_items_state_t *st,
    if (     it->item.storage == RETRO_SAVE_STORAGE_IN_CONTENT
          && !string_is_empty(paths->content))
    {
-      save_items_put(at, save_items_tidied(buf, paths->content), paths,
-            real);
+      save_items_put(at, paths->content, paths, real);
       if (save_items_path_equal(at, own->path))
          return "is the content file of both";
    }
@@ -3230,7 +3244,6 @@ static const char *save_items_shared(const save_items_state_t *st,
        * directory. */
       strlcpy(buf, paths->content, PATH_MAX_LENGTH);
       path_basedir_wrapper(buf);
-      save_items_tidy_path(buf);
       save_items_put(at, buf, paths, real);
       /* One above the owner's has every file of the owner's inside: the
        * paths compared above decide then. */

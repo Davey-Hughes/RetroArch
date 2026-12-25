@@ -5958,13 +5958,14 @@ static void test_other_owner(void)
    assert(!save_items_other_owner(0, "/saves/p3.sav", &owner));
 }
 
-/* A disk with "/" the current folder, where /link is /saves and /roms2 is
- * /roms, .out files are kept on another one, and nothing in /gone can be
- * resolved. */
+/* A disk with "/" the current folder, where /link is /saves, /roms2 is
+ * /roms, /lk is /saves/deep and /rl is /roms/nes/deep, .out files are kept
+ * on another one, and nothing in /gone can be resolved. */
 static unsigned num_resolved;
 static char *fake_resolve(char *s, size_t len)
 {
    char in[256];
+   char *up, *to;
    num_resolved++;
    snprintf(in, sizeof(in), "%s%s", *s == '/' ? "" : "/", s);
    if (!strncmp(in, "/gone/", 6))
@@ -5978,8 +5979,18 @@ static char *fake_resolve(char *s, size_t len)
       snprintf(s, len, "/saves%s", in + 5);
    else if (!strncmp(in, "/roms2/", 7))
       snprintf(s, len, "/roms/%s", in + 7);
+   else if (!strncmp(in, "/lk/", 4))
+      snprintf(s, len, "/saves/deep/%s", in + 4);
+   else if (!strncmp(in, "/rl/", 4))
+      snprintf(s, len, "/roms/nes/deep/%s", in + 4);
    else
       strlcpy(s, in, len);
+   /* The folder above where the links lead */
+   while ((up = strstr(s, "/..")) && (up[3] == '/' || !up[3]))
+   {
+      for (to = up; to > s && *--to != '/';);
+      memmove(to, up + 3, strlen(up + 3) + 1);
+   }
    return s;
 }
 
@@ -6038,6 +6049,46 @@ static void test_console_resolved(void)
             "player2/x.out");
       assert(shares(&it, &mine));
 
+      /* ".." after a link: the folder above where it leads */
+      mine              = console_paths(1);
+      mine.content      = "/rl/../Game.v1.2.nes";
+      it = stored_at(RETRO_SAVE_STORAGE_IN_CONTENT,
+            RETRO_SAVE_ROOT_CONTENT_FILE, NULL);
+      assert(shares(&it, &mine) == on);
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_CONTENT_DIR, "x.sav");
+      assert(shares(&it, &mine) == on);
+      /* The frontend's own writes go to /x.sav */
+      it = buffer_at("x", RETRO_SAVE_ROOT_CONTENT_DIR, "x.sav");
+      assert(!shares(&it, &mine));
+      mine.content      = "/rl/../sub/b.nes";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_CONTENT_DIR, "sub/y/x.sav");
+      assert(shares(&it, &mine) == on);
+      mine              = console_paths(1);
+      mine.savefile_dir = "/lk/..";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "x.sav");
+      assert(shares(&it, &mine) == on);
+      mine.savefile_dir = "/lk/../player2";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "player2/x.sav");
+      assert(shares(&it, &mine) == on);
+      mine              = console_paths(1);
+      mine.savefile     = "/lk/../p2.srm";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "p2.srm");
+      assert(shares(&it, &mine) == on);
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "p2.rtc");
+      assert(shares(&it, &mine) == on);
+      /* With no link before it */
+      mine              = console_paths(1);
+      mine.savefile_dir = "/saves/player2/..";
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
+            "x.sav");
+      assert(shares(&it, &mine));
+
       /* A file in a folder and one beside its patterns */
       mine = console_paths(1);
       b    = folder_item("y", RETRO_SAVE_ROOT_ABSOLUTE, "/saves/cards");
@@ -6062,11 +6113,25 @@ static void test_console_resolved(void)
       assert(!loses(&a, &b, &mine));
       b.path = "/gone/x.sav";
       assert(loses(&a, &b, &mine));
+      a.path = "/gone/lk/../x.sav";
+      assert(loses(&a, &b, &mine));
+      /* ".." after a link, in a core's name and in the frontend's */
+      a.path = "/lk/../x.sav";
+      b.path = "/saves/x.sav";
+      assert(loses(&a, &b, &mine) == on);
+      a      = buffer_at("x", RETRO_SAVE_ROOT_ABSOLUTE, "/lk/../x.sav");
+      assert(!loses(&a, &b, &mine));
+      a      = stored_at(RETRO_SAVE_STORAGE_CORE_FILE,
+            RETRO_SAVE_ROOT_ABSOLUTE, NULL);
       /* Another's .srm */
       a.path = "/saves/p1.srm";
       mine.savefiles[0] = "/link/p1.srm";
       assert(loses(&a, NULL, &mine) == on);
       a.path = "/saves/p1.rtc";
+      assert(loses(&a, NULL, &mine) == on);
+      mine.savefiles[0] = "/lk/../p1.srm";
+      assert(loses(&a, NULL, &mine) == on);
+      a.path = "/saves/p1.srm";
       assert(loses(&a, NULL, &mine) == on);
 
       /* Files the frontend keeps in a linked save directory are in no
@@ -6107,6 +6172,29 @@ static void test_console_resolved(void)
       a.path = "/saves/a.mcd";
       assert(save_items_register(1, &iface, &mine));
       assert(console_set(1)->items[0].left_out == on);
+
+      /* The same directory, and the other's .srm, by ".." after a link */
+      consoles_clear();
+      save_items_loading(0);
+      p.save_root    = p.savefile_dir = "/lk/..";
+      p.savefiles[1] = "/lk/../p2.srm";
+      iface_of(&iface, &b, 1);
+      assert(save_items_register(0, &iface, &p));
+      save_items_loading(1);
+      iface_of(&iface, &a, 1);
+      assert(save_items_register(1, &iface, &mine));
+      assert(console_set(1)->items[0].left_out == on);
+      a.path = "/saves/records/a.mcd";
+      assert(save_items_register(1, &iface, &mine));
+      assert(!console_set(1)->items[0].left_out);
+      consoles_clear();
+      save_items_loading(0);
+      it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,
+            "/saves/p2.srm");
+      iface_of(&iface, &it, 1);
+      assert(save_items_register(0, &iface, &p));
+      save_items_loading(1);
+      assert(other_owner(1, "/lk/../p2.srm", &owner) == on);
 
       /* Whoever had a file before the other's .srm keeps it */
       it = stored_at(RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_ABSOLUTE,

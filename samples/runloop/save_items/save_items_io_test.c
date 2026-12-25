@@ -11247,6 +11247,18 @@ static void test_consoles_one_file(void)
       { "saves beside a linked ROM", { "s/two/a.nes", "s/one/ln.nes" },
          "x.sav", RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_SAVE_DIR,
          true, false },
+      { "a ROM above a linked folder", { "s/one/up/../a.nes", "s/two/a.nes" },
+         NULL, RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
+         false, true },
+      { "beside a ROM above a linked folder",
+         { "s/two/a.nes", "s/one/up/../a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_CORE_FILE, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, true },
+      /* The frontend writes at the name without its ".." */
+      { "a frontend's file beside a ROM above a linked folder",
+         { "s/two/a.nes", "s/one/up/../a.nes" }, "x.sav",
+         RETRO_SAVE_STORAGE_FRONTEND_BUFFER, RETRO_SAVE_ROOT_CONTENT_DIR,
+         false, false },
 #endif
       { "two ROMs", { "s/one/a.nes", "@s/two/a.nes" }, NULL,
          RETRO_SAVE_STORAGE_IN_CONTENT, RETRO_SAVE_ROOT_CONTENT_FILE,
@@ -11268,9 +11280,13 @@ static void test_consoles_one_file(void)
    path_mkdir(DIR_S "/two");
    put(DIR_S "/one/a.nes", "one", 3);
    put(DIR_S "/two/a.nes", "two", 3);
-#ifndef _WIN32
+#ifdef _WIN32
+   puts("[skip] one_file's ROMs through links: none made on Windows");
+#else
+   path_mkdir(DIR_S "/two/deep");
    CHECK(     !symlink("one", DIR_S "/link")
-         && !symlink("../two/a.nes", DIR_S "/one/ln.nes"),
+         && !symlink("../two/a.nes", DIR_S "/one/ln.nes")
+         && !symlink("../two/deep", DIR_S "/one/up"),
          "one_file: no links here");
 #endif
 
@@ -11383,7 +11399,9 @@ static void test_consoles_one_file(void)
    filestream_delete(DIR_S "/two/a.nes");
 #ifndef _WIN32
    unlink(DIR_S "/one/ln.nes");
+   unlink(DIR_S "/one/up");
    unlink(DIR_S "/link");
+   path_rmdir(DIR_S "/two/deep");
 #endif
    path_rmdir(DIR_S "/one");
    path_rmdir(DIR_S "/two");
