@@ -12175,6 +12175,116 @@ static void test_consoles_session(void)
    relaunch();
 }
 
+/* Every console a session can have reads, saves, flushes, autosaves and
+ * closes its own file, and no other's. */
+static void test_consoles_all(void)
+{
+   static unsigned char ram[SAVE_ITEMS_MAX_CONSOLES][6];
+   static struct retro_save_segment seg[SAVE_ITEMS_MAX_CONSOLES];
+   static char path[SAVE_ITEMS_MAX_CONSOLES][PATH_MAX_LENGTH];
+   struct retro_save_item items[1];
+   unsigned step, k;
+   start();
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      char name[16];
+      snprintf(name, sizeof(name), "all%u.sav", k);
+      fill_pathname_basedir(path[k], a_sav, sizeof(path[k]));
+      strlcat(path[k], name, sizeof(path[k]));
+      fill_bytes(ram[k], sizeof(ram[k]), (unsigned char)(0x10 * (k + 1)));
+      put(path[k], ram[k], sizeof(ram[k]));
+      memset(ram[k], 0, sizeof(ram[k]));
+      seg[k].data           = ram[k];
+      seg[k].size           = sizeof(ram[k]);
+      items[0]              = buffer_item("a", path[k]);
+      items[0].segments     = &seg[k];
+      items[0].num_segments = 1;
+      if (k)
+         save_items_loading(k);
+      CHECK(set_console_items(k, items, 1, true),
+            "consoles_all: not registered");
+      if (k)
+         event_load_save_files_console(k, false);
+      else
+         event_load_save_files(false);
+      CHECK(holds(path[k], ram[k], sizeof(ram[k])),
+            "consoles_all: a console's item not loaded");
+   }
+   for (step = 1; step < 4; step++)
+   {
+#ifdef HAVE_THREADS
+      if (step == 3)
+      {
+         CHECK(autosave_start(false, 1), "consoles_all: autosave_start");
+         for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+         {
+            autosave_t *h = save_item_files[k].files[0].autosave;
+            CHECK(h, "consoles_all: a console's item has no writer");
+            if (!h)
+               return;
+            wait_requested(h);
+            h->interval = 0;
+         }
+      }
+#endif
+      for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+         ram[k][0] = (unsigned char)(0x10 * step + k);
+      if (step == 1)
+         CHECK(save_files(), "consoles_all: a save failed");
+#ifdef HAVE_THREADS
+      else if (step == 3)
+      {
+         for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+            capture(save_item_files[k].files[0].autosave);
+      }
+#endif
+      else
+         event_flush_save_files(true, false, 0);
+      for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+         CHECK(holds(path[k], ram[k], sizeof(ram[k])),
+               "consoles_all: a console's item not written");
+   }
+#ifdef HAVE_THREADS
+   autosave_deinit();
+#endif
+   for (k = SAVE_ITEMS_MAX_CONSOLES; k-- > 0;)
+   {
+      ram[k][0] = (unsigned char)(0xa0 + k);
+      event_save_items_unloading_console(k, true, false);
+      event_save_items_final_console(k, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      event_save_items_deinit_console(k);
+      save_items_clear(k);
+      CHECK(holds(path[k], ram[k], sizeof(ram[k])),
+            "consoles_all: a console's last image lost");
+   }
+   relaunch();
+}
+
+/* Console 1's item is not loaded (noload-save): its file is copied before
+ * the first write over it. */
+static void test_console_one_noload(void)
+{
+   static const unsigned char old[6] = {9, 8, 7, 6, 5, 4};
+   struct retro_save_item items[1];
+   char newest[PATH_MAX_LENGTH];
+   start();
+   put(card2_path, old, sizeof(old));
+   items[0] = card_item("b", card2_path);
+   event_load_save_files(true);
+   save_items_loading(1);
+   register_console_one(items, 1);
+   CHECK(!event_load_save_files_console(1, true), "one_noload: loaded");
+   card[0] = 1;
+   CHECK(save_files() && holds(card2_path, card, sizeof(card)),
+         "one_noload: not saved");
+   CHECK(     copies(BACKUPS, SAVE_BACKUP_NOT_LOADED, newest, sizeof(newest))
+            == 1
+         && holds(newest, old, sizeof(old)),
+         "one_noload: written over without its copy");
+   relaunch();
+}
+
 /* Console 0's record is closed by its own final write only, and console
  * 1's file has none. */
 static void test_consoles_record(void)
@@ -38972,6 +39082,8 @@ int main(void)
    test_consoles_saves_off();
    test_console_one_late_set();
    test_consoles_held_start();
+   test_consoles_all();
+   test_console_one_noload();
    test_consoles_state_load();
    test_consoles_write_fails();
    test_slot_another_owns();
