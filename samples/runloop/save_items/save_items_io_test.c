@@ -38177,6 +38177,7 @@ static void test_slot_joins_late(void)
       slot_kept_end();
    }
 }
+
 /* Console 0's .srm is the file of console 1's item, by a link too (n 2,
  * 3): the item alone writes there, and what console 0 played goes to a
  * recovery file, player 1's */
@@ -38221,6 +38222,8 @@ static void test_slot_zero_another_owns(void)
       event_save_items_unloading_console(1, true, false);
       event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
             false);
+      event_save_items_deinit_console(1);
+      save_items_clear(1);
       event_save_items_unloading_console(0, true, false);
       event_save_items_final_console(0, true, RETRO_SAVE_COMPRESSION_OFF,
             false);
