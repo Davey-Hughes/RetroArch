@@ -918,20 +918,6 @@ jobs:
             make -C samples/runloop/save_paths clean check SANITIZER=address,undefined
           make -C samples/runloop/save_paths clean
 
-      - name: Build and run the save_items harness
-        shell: bash
-        run: |
-          set -eu
-          # A core's save items: the registry and their files, in a build
-          # that can run a session and in one that cannot. Builds on its
-          # own, not from the build above.
-          for consoles in 4 1; do
-            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
-              make -C samples/runloop/save_items clean check \
-                CONSOLES=$consoles SANITIZER=address,undefined
-          done
-          make -C samples/runloop/save_items clean
-
       - name: Build and run save_backups_menu_test
         shell: bash
         run: |
@@ -955,3 +941,49 @@ jobs:
         with:
           path: ~/.ccache
           key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+
+  save-items:
+    name: Build and run the save_items harness
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Build and run the save_items harness
+        shell: bash
+        run: |
+          set -eu
+          # A core's save items: the registry and their files, in a build
+          # that can run a session and in one that cannot.
+          for consoles in 4 1; do
+            ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
+              make -C samples/runloop/save_items clean check \
+                CONSOLES=$consoles SANITIZER=address,undefined
+          done
+          make -C samples/runloop/save_items clean
