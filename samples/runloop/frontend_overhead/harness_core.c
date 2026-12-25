@@ -781,6 +781,7 @@ void retro_deinit(void)
    memset(port_ram, DEINIT_BYTE, sizeof(port_ram));
    memset(context_ram, DEINIT_BYTE, sizeof(context_ram));
    memset(shared_ram, DEINIT_BYTE, sizeof(shared_ram));
+   memset(ahead_ram, DEINIT_BYTE, sizeof(ahead_ram));
    if (save_hook)
    {
       save_hook(retro_run, HARNESS_ENTRY_deinit, 0, false);

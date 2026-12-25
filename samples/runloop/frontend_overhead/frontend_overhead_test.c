@@ -291,6 +291,8 @@ static retro_atomic_int_t recovery_told[2] = {
    RETRO_ATOMIC_INT_INITIALIZER(0), RETRO_ATOMIC_INT_INITIALIZER(0) };
 /* And those of a save that could not be written, on the queue or not */
 static retro_atomic_int_t write_failed_told = RETRO_ATOMIC_INT_INITIALIZER(0);
+/* And those with anything about a player or a save */
+static retro_atomic_int_t save_told = RETRO_ATOMIC_INT_INITIALIZER(0);
 void __real_runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration, bool flush, char *title,
       enum message_queue_icon icon, enum message_queue_category category);
@@ -306,6 +308,8 @@ void __wrap_runloop_msg_queue_push(const char *msg, size_t len,
             &recovery_told[strstr(msg, "in Save Backups") ? 0 : 1], 1);
    if (strstr(msg, "Couldn't save"))
       retro_atomic_fetch_add_int(&write_failed_told, 1);
+   if (strstr(msg, "Player") || strstr(msg, "Save") || strstr(msg, "save"))
+      retro_atomic_fetch_add_int(&save_told, 1);
    __real_runloop_msg_queue_push(msg, len, prio, duration, flush, title,
          icon, category);
 }
@@ -16966,8 +16970,8 @@ static void lane_session_items_failed(const char *how)
    CHECK(session_save_files == 8 && files_after == session_save_files
          && session_save_files_sum == after,
          "session items failed: the start or its close changed a file");
-   CHECK(session_items_untold(), "session items failed: a message about"
-         " saves that did not change");
+   CHECK(!retro_atomic_load_acquire_int(&save_told), "session items failed:"
+         " a message about saves that did not change");
    if (up)
    {
       uint8_t want[8];
@@ -17665,7 +17669,7 @@ static bool session_items_autosaved(unsigned num)
       retro_sleep(1);
    }
    CHECK(!ahead, "session items: autosave wrote what a run that was taken"
-         " back wrote, then the kept bytes");
+         " back wrote");
    lane_session_sram_still(0);
    run_frames(2);
 #else
@@ -17816,9 +17820,12 @@ static void lane_session_items_unsaved(bool off)
             && session_tree_holds("recovery", unloaded) == 1,
             "session items unsaved: not one recovery file of each item");
    }
-   if (!off)
-      CHECK(session_items_untold(),
-            "session items unsaved: a message about saves that are off");
+   /* runloop.c's own message, so not one save_told counts */
+   if (off)
+      CHECK(lane_session_told("saving is off") == 1,
+            "session items unsaved: not told once that saving is off");
+   CHECK(session_items_untold(),
+         "session items unsaved: a message about saves that are off");
    lane_session_items_looks("0s1s2s2u2d1u1d0u0d");
    lane_session_items_gone();
    if (failures == had)
@@ -20929,7 +20936,7 @@ int main(int argc, char *argv[])
    }
 
    /* as rarch_main does: the gpu run's message is queued inside the init */
-   if (session_gpu || session_items_shared)
+   if (session_gpu || session_items_shared || session_items_off)
       runloop_msg_queue_init();
 #ifdef HARNESS_LINK_RUNS
    /* a link run's messages, from its start */
