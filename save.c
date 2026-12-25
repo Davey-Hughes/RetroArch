@@ -9507,6 +9507,7 @@ void event_save_items_registered(void)
    event_save_items_registered_console(0);
 }
 
+#ifdef HAVE_THREADS
 /* An item replaces slot @i's memory or has its file by another name, or
  * one that left still writes the file or has an image waiting for it */
 static bool save_item_slot_taken(unsigned i)
@@ -9518,6 +9519,7 @@ static bool save_item_slot_taken(unsigned i)
          || save_file_open(path)
          || save_item_waiting(path);
 }
+#endif
 
 /* Slot @i is not the legacy writer's now: an item has it, or another
  * console's item its file, or its console is read-only. A memory
