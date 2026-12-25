@@ -18003,9 +18003,10 @@ static bool session_ahead_closed(unsigned num, bool *left)
  * iteration's last run is taken back, after it wrote to every item. An item
  * registered in such a run stays registered and is filled before the next
  * one; autosave and the close write what the kept runs left. After the
- * session a.bin alone does the same. Whether the file of an item left out in
- * such a run gets that run's bytes is not judged here, only that it is the
- * same for each console and for the game alone. */
+ * session a.bin alone does the same. libretro.h lets no core leave an item
+ * out in such a run; this one does so on purpose, as one may all the same.
+ * Whether that item's file gets the run's bytes is not judged here, only
+ * that it is the same for each console and for the game alone. */
 static void lane_session_items_ahead(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32) || !defined(HAVE_RUNAHEAD)

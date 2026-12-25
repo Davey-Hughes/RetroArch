@@ -112,7 +112,8 @@ static int save_first;
 /* HARNESS_CORE_SAVE_AHEAD: a state holds the items' memory too, and each
  * run that run-ahead takes back, counted here, fills it with AHEAD_BYTE.
  * Set by the harness: such a run makes a SET, with one more item for 1 and
- * without it for 2; what that item held as the last kept run began */
+ * without it for 2, against libretro.h on purpose (lane_session_items_ahead);
+ * what that item held as the last kept run began */
 #define AHEAD_BYTE 0xEE
 static bool save_ahead;
 static bool ahead_item;
