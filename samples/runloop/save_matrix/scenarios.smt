@@ -2246,6 +2246,77 @@ expect image slot 4 32 saves/backups/slot - * - save_matrix - before-state-load.
 expect l3 no-threads-image ram 4 32,32 saves/backups/session-read-only-system-dir - * - save_matrix - before-state-load.srm
 expect l3 no-threads-image card 3 48 saves/backups/system/card - * - save_matrix - before-state-load.bin
 
+row session-four-consoles L smoke autosave l3 l3-only
+smc 1
+seed 212
+frames 0
+item ram size=64 segs=2 path=srm legacy_memory=save_ram
+item card size=48 root=save_dir path=card.bin flags=unload_writes
+player 1 at 3 write ram
+player 1 at 3 write card
+player 2 at 3 write ram
+player 2 at 3 write ram
+player 2 at 3 write card
+player 2 at 3 write card
+player 3 at 3 write ram
+player 3 at 3 write ram
+player 3 at 3 write ram
+player 3 at 3 write card
+player 3 at 3 write card
+player 3 at 3 write card
+player 4 at 3 write ram
+player 4 at 3 write ram
+player 4 at 3 write ram
+player 4 at 3 write ram
+player 4 at 3 write card
+player 4 at 3 write card
+player 4 at 3 write card
+player 4 at 3 write card
+at unload write card
+expect stop close 0
+expect l3 session content/session-four-consoles.smc content/session-four-consoles.smc content/session-four-consoles.smc content/session-four-consoles.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 1 log [smc] path ram {root}/saves/session-four-consoles.srm
+expect l3 console 1 log [smc] path card {root}/saves/card.bin
+expect l3 console 2 log [smc] instance primary
+expect l3 console 2 log [smc] path ram {root}/saves/session-four-consoles (P2).srm
+expect l3 console 2 log [smc] path card {root}/saves/player2/card.bin
+expect l3 console 3 log [smc] instance primary
+expect l3 console 3 log [smc] path ram {root}/saves/session-four-consoles (P3).srm
+expect l3 console 3 log [smc] path card {root}/saves/player3/card.bin
+expect l3 console 4 log [smc] instance primary
+expect l3 console 4 log [smc] path ram {root}/saves/session-four-consoles (P4).srm
+expect l3 console 4 log [smc] path card {root}/saves/player4/card.bin
+expect l3 console 1 log [smc] write card gen 1 frame 3
+expect l3 console 2 log [smc] write card gen 2 frame 3
+expect l3 console 3 log [smc] write card gen 3 frame 3
+expect l3 console 4 log [smc] write card gen 4 frame 3
+expect l3 autosaved ram 1 32,32 saves/session-four-consoles.srm
+expect l3 autosaved ram 2 32,32 saves/session-four-consoles (P2).srm
+expect l3 autosaved ram 3 32,32 saves/session-four-consoles (P3).srm
+expect l3 autosaved ram 4 32,32 saves/session-four-consoles (P4).srm
+expect l3 command QUIT
+expect l3 console 4 log [smc] write card gen 5 frame *
+expect l3 console 3 log [smc] write card gen 4 frame *
+expect l3 console 2 log [smc] write card gen 3 frame *
+expect l3 console 1 log [smc] write card gen 2 frame *
+expect image ram 1 32,32 saves/session-four-consoles.srm
+expect image card 2 48 saves/card.bin
+expect image ram 2 32,32 saves/session-four-consoles (P2).srm
+expect image card 3 48 saves/player2/card.bin
+expect image ram 3 32,32 saves/session-four-consoles (P3).srm
+expect image card 4 48 saves/player3/card.bin
+expect image ram 4 32,32 saves/session-four-consoles (P4).srm
+expect image card 5 48 saves/player4/card.bin
+expect l3 console 1 load ram 1 saves/session-four-consoles.srm
+expect l3 console 1 load card 2 saves/card.bin
+expect l3 console 2 load ram 2 saves/session-four-consoles (P2).srm
+expect l3 console 2 load card 3 saves/player2/card.bin
+expect l3 console 3 load ram 3 saves/session-four-consoles (P3).srm
+expect l3 console 3 load card 4 saves/player3/card.bin
+expect l3 console 4 load ram 4 saves/session-four-consoles (P4).srm
+expect l3 console 4 load card 5 saves/player4/card.bin
+
 row session-read-only-in-content L smoke l3 l3-only
 smc 1
 seed 204

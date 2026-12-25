@@ -380,6 +380,28 @@ def session_rows():
         notices=['[WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system '
                  'directory' + only_reads, *read_only, *read_only[1:] * 2], seed=203,
         tags=' autosave')
+    name = 'session-four-consoles'
+    # Each console's images have its player's number.
+    srm = ['', ' (P2)', ' (P3)', ' (P4)']
+    sub = ['', 'player2/', 'player3/', 'player4/']
+    yield session_row(
+        name, [name] * 4,
+        ['item ram size=64 segs=2 path=srm legacy_memory=save_ram',
+         'item card size=48 root=save_dir path=card.bin flags=unload_writes',
+         *(f'player {p} at 3 write {item}' for p in range(1, 5) for item in ('ram', 'card')
+           for _ in range(p)),
+         'at unload write card'],
+        [*((p, line) for p in range(1, 5)
+           for line in ('instance primary', f'path ram {{root}}/saves/{name}{srm[p - 1]}.srm',
+                        f'path card {{root}}/saves/{sub[p - 1]}card.bin')),
+         *((p, f'write card gen {p} frame 3') for p in range(1, 5)),
+         *(('autosaved', f'ram {p} 32,32 saves/{name}{srm[p - 1]}.srm') for p in range(1, 5)),
+         ('command', 'QUIT'),
+         *((p, f'write card gen {p + 1} frame *') for p in range(4, 0, -1))],
+        [image for p in range(1, 5)
+         for image in ((p, f'ram {p} 32,32 saves/{name}{srm[p - 1]}.srm'),
+                       (p, f'card {p + 1} 48 saves/{sub[p - 1]}card.bin'))],
+        seed=212, tags=' autosave')
     name = 'session-read-only-in-content'
     yield session_row(
         name, [name, name],
