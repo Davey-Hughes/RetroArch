@@ -17445,6 +17445,14 @@ static void lane_session_full(void)
 #endif
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) \
+   && !defined(_WIN32) && defined(HAVE_THREADS)
+static void session_worker_ask(void *mem)
+{
+   core_get_memory((retro_ctx_memory_info_t*)mem);
+}
+#endif
+
 /* The itemsfirst run, --session a.bin b.bin with that item more. Console
  * 1's SET comes before its GET, after GETs that fix nothing: it stays a
  * primary one, without the item. Then its core makes a SET that is refused,
@@ -17517,6 +17525,10 @@ static void lane_session_first(void)
    for (i = 2; i < 4; i++)
    {
       retro_ctx_memory_info_t mem;
+#ifdef HAVE_THREADS
+      retro_ctx_memory_info_t worker_mem;
+      sthread_t *thr;
+#endif
       mem.id  = RUNLOOP_CONSOLE_MEMORY(1, RETRO_MEMORY_SAVE_RAM);
       *nested = (int)i;
       core_get_memory(&mem);
@@ -17524,6 +17536,22 @@ static void lane_session_first(void)
             && mem.data && mem.size,
             "session first: a SET as console 1 was asked for its save RAM"
             " was taken");
+#ifdef HAVE_THREADS
+      /* as autosave's worker asks */
+      memset(&worker_mem, 0, sizeof(worker_mem));
+      worker_mem.id = mem.id;
+      *nested_got   = -1;
+      *nested       = (int)i;
+      thr           = sthread_create(session_worker_ask, &worker_mem);
+      CHECK(thr != NULL, "session first: no thread");
+      if (thr)
+         sthread_join(thr);
+      CHECK(   worker_mem.data == mem.data && worker_mem.size == mem.size,
+            "session first: a worker was not given console 1's save RAM");
+      CHECK(!*nested && !*nested_got && st->current && !st->callback,
+            "session first: a SET as a worker asked console 1 for its save"
+            " RAM was taken");
+#endif
    }
 
    /* asked for the save RAM by the SET itself */
