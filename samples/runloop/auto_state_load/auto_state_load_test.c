@@ -2414,8 +2414,8 @@ static void test_console_item_notices(void)
         "written.", 1, 'r' },
       { "Player 3: The core's save \"Card\" could not be set up and is not "
         "being saved.", 2, 'l' },
-      { "Player 2 shares save files with another player. Its progress will "
-        "not be saved.", 1, 'o' },
+      { "Player 2's progress will not be saved: another player uses the same "
+        "save files.", 1, 'o' },
       { "Player 4's save \"Card\" is also another player's file; saves may "
         "conflict.", 3, 'c' }
    };

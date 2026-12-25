@@ -337,8 +337,8 @@ def session_rows():
         seed=202)
     only_reads = (': player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, '
                   '"Instances".')
-    read_only = ['[WARN] [SRAM] Player 2 shares save files with another player. Its progress will '
-                 'not be saved.',
+    read_only = ['[WARN] [SRAM] Player 2\'s progress will not be saved: another player uses the '
+                 'same save files.',
                  '[WARN] [SRAM] Player 2\'s progress was not saved: their console only reads its '
                  'save files.']
     name, other = 'session-read-only-system-dir', 'session-read-only-system-dir-b'

@@ -35420,7 +35420,7 @@ MSG_HASH(
    )
 MSG_HASH(
    MSG_SAVE_ITEMS_READ_ONLY,
-   "Player %u shares save files with another player. Its progress will not be saved."
+   "Player %u's progress will not be saved: another player uses the same save files."
    )
 MSG_HASH(
    MSG_SAVE_ITEM_SHARED_CONFLICT,

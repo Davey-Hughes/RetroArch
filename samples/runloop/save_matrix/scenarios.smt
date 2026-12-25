@@ -2234,7 +2234,7 @@ expect l3 console 2 log [smc] write card gen 6 frame *
 expect l3 console 2 log [smc] write slot gen 3 frame *
 expect l3 console 2 log [smc] inspect card disk gen 3
 expect l3 notice [WARN] [SRAM] save_matrix: save item 0 "disk" ("disk") of player 1 is in the system directory: player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
-expect l3 notice [WARN] [SRAM] Player 2 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Player 2's progress will not be saved: another player uses the same save files.
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
@@ -2337,7 +2337,7 @@ expect l3 console 1 log [smc] write ram gen 1 frame 3
 expect l3 console 2 log [smc] write ram gen 5 frame 3
 expect l3 console 2 log [smc] write ram gen 6 frame 8
 expect l3 notice [WARN] [SRAM] save_matrix: save item 0 "rom" ("rom") of player 1 is the content file of both: player 2 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
-expect l3 notice [WARN] [SRAM] Player 2 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Player 2's progress will not be saved: another player uses the same save files.
 expect l3 notice [WARN] [SRAM] Player 2's progress was not saved: their console only reads its save files.
 expect image ram 1 32,32 saves/session-read-only-in-content.srm
 expect image ram 4 32,32 saves/session-read-only-in-content (P2).srm
@@ -2491,7 +2491,7 @@ expect l3 console 3 log [smc] write card gen 3 frame 3
 expect l3 console 3 log [smc] shutdown frame 8
 expect l3 notice [WARN] [SRAM] Save folder {root}/none/saves not found; saving is off for this session.
 expect l3 notice [WARN] [SRAM] save_matrix (Player 2): save item 0 "rom" ("rom") is the content file of both: player 3 loads its saves and writes none. See libretro.h, SET_SAVE_INTERFACE, "Instances".
-expect l3 notice [WARN] [SRAM] Player 3 shares save files with another player. Its progress will not be saved.
+expect l3 notice [WARN] [SRAM] Player 3's progress will not be saved: another player uses the same save files.
 expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder - * - save_matrix - unsaved.srm"
 expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/card - * - save_matrix - unsaved.bin"
 expect l3 notice [WARN] [SRAM] Unsaved progress: "{root}/config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm"
