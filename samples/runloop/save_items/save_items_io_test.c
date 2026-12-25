@@ -575,6 +575,8 @@ static const char *set_savefile;
 /* The SET's subsystem content and save folder */
 static const struct subsystem_paths *set_subsystem;
 static const char *set_savefile_dir;
+/* A session's SET: console 1's save file, and names as the disk has them */
+static const char *set_savefile_one;
 static bool use_legacy_load;
 /* The SET leaves the blob callbacks NULL */
 static bool no_blob_callbacks;
@@ -903,6 +905,13 @@ static bool set_console_items(unsigned console,
    paths.savefile          = set_savefile;
    paths.subsystem         = set_subsystem;
    paths.savefile_dir      = set_savefile_dir;
+#if SAVE_ITEMS_MAX_CONSOLES > 1
+   if (set_savefile_one)
+   {
+      paths.savefiles[1]   = set_savefile_one;
+      paths.resolve        = path_resolve_realpath_weak;
+   }
+#endif
    iface.interface_version = 1;
    iface.num_items         = n;
    iface.item_size         = sizeof(struct retro_save_item);
@@ -1016,6 +1025,7 @@ static void relaunch(void)
    set_savefile   = NULL;
    set_subsystem  = NULL;
    set_savefile_dir = NULL;
+   set_savefile_one = NULL;
    use_legacy_load     = false;
    no_blob_callbacks   = false;
    legacy_refuse_below = 0;
@@ -38078,6 +38088,69 @@ static void test_slot_linked_consoles(void)
       slot_kept_end();
    }
 }
+
+/* Console 1's .srm joins the list once console 0's item, which is its file
+ * by a link, is loaded: the item alone writes the file, and what console 1
+ * played is in one recovery file, player 2's. Also when no SET knew of it
+ * (n 2, 3), as on a disk that ignores case. */
+static void test_slot_joins_late(void)
+{
+   unsigned n;
+   for (n = 0; n < 4; n++)
+   {
+      char link[PATH_MAX_LENGTH];
+      char name[PATH_MAX_LENGTH];
+      char rec[PATH_MAX_LENGTH];
+      struct retro_save_item items[1];
+      bool played                  = n & 1;
+
+      start();
+      if (!link_folder(link, name, "game.srm", sizeof(link)))
+         return;
+      runloop_st.flags            |= RUNLOOP_FLAG_USE_SRAM;
+      put(srm_path, "FIRST!", 6);
+      path_init_savefile_rtc(a_sav);
+      set_savefile_one             = n < 2 ? srm_path : NULL;
+      items[0]                     = card_item("card", name);
+      register_items(items, 1);
+      event_load_save_files(false);
+      legacy_size1                 = 12;
+      path_init_savefile_rtc_console(1, srm_path);
+      event_load_save_files_console(1, false);
+      event_save_items_ran();
+      card[0]                      = 'Z';
+      if (played)
+         legacy_ram1[1]            = 'Y';
+      notice_num                   = 0;
+#ifdef HAVE_THREADS
+      CHECK(autosave_start(false, 1), "slot_joins_late: autosave_start");
+      autosave_check();
+      CHECK(!autosave_state.list[2], "slot_joins_late: a second writer");
+      autosave_deinit();
+#endif
+      event_flush_kept_save_files(true, false);
+      CHECK(holds(srm_path, card, sizeof(card)),
+            "slot_joins_late: flushed over the item's file");
+      save_files();
+      CHECK(holds(srm_path, card, sizeof(card)),
+            "slot_joins_late: saved over the item's file");
+      CHECK(!played || !event_save_files_in_memory(),
+            "slot_joins_late: player 2's memory in no file");
+      event_save_items_unloading_console(1, true, false);
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      CHECK(     unsaved() == (played ? 1u : 0u)
+            && notice_num == (played ? 1u : 0u), played
+            ? "slot_joins_late: what player 2 played is lost, or not told"
+            : "slot_joins_late: a file or notice of what nobody played");
+      CHECK(     !played
+            || (  copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
+               && holds(rec, legacy_ram1, 12)
+               && !strncmp(path_basename(rec), "game (P2) ", 10)),
+            "slot_joins_late: not player 2's memory under player 2's name");
+      slot_kept_end();
+   }
+}
 #endif
 
 /* No memory for the copy at the close: recovered before the unload */
@@ -39095,6 +39168,7 @@ int main(void)
    test_slot_kept_saves_off();
 #if SAVE_ITEMS_MAX_CONSOLES > 1
    test_slot_linked_consoles();
+   test_slot_joins_late();
 #endif
    test_slot_kept_no_memory();
    test_slot_link_no_memory();

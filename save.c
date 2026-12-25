@@ -9338,6 +9338,24 @@ static bool save_item_slot_linked(unsigned i)
    return false;
 }
 
+/* Another console's item has slot @i's file, of state @f: by the names as
+ * the disk had them at a SET, which take no call to it, or by the link
+ * found when the item or the slot was new, which also sees a disk that
+ * ignores case */
+static bool save_item_slot_elsewhere(unsigned i, struct save_file *f)
+{
+   unsigned k, n;
+   unsigned console = RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i);
+   if (save_items_other_owner(console, task_save_files->elems[i].data,
+            &f->owner))
+      return true;
+   for (n = 0; n < SAVE_ITEMS_MAX_CONSOLES; n++)
+      for (k = 0; n != console && k < save_item_files[n].num; k++)
+         if (save_item_files[n].files[k].slot == i + 1)
+            return true;
+   return false;
+}
+
 #ifdef HAVE_THREADS
 /* The writers of save RAM or the clock an item has taken end, each once
  * what it was handed is in the file: nothing older lands there after the
@@ -9735,8 +9753,7 @@ static bool save_item_slot_recover(unsigned i, bool sync)
    mem.data = NULL;
    mem.size = 0;
    return   f
-         && save_items_other_owner(RUNLOOP_MEMORY_CONSOLE(id),
-               task_save_files->elems[i].data, &f->owner)
+         && save_item_slot_elsewhere(i, f)
          && core_get_memory(&mem) && mem.data && mem.size
          && save_item_slot_recover_named(i, f, mem.data, mem.size, sync,
                false);
@@ -10225,9 +10242,7 @@ static void save_item_slot_recover_image(unsigned i, struct save_file *f,
       const void *data, size_t len, bool sync, bool saves_off)
 {
    const char *path = task_save_files->elems[i].data;
-   if (save_items_other_owner(
-            RUNLOOP_MEMORY_CONSOLE(task_save_files->elems[i].attr.i),
-            path, &f->owner))
+   if (save_item_slot_elsewhere(i, f))
       save_item_slot_recover_named(i, f, data, len, sync, saves_off);
    else if (saves_off)
       save_file_recover_slot(f, path, data, len, sync);
@@ -11467,6 +11482,7 @@ void path_init_savefile_rtc_console(unsigned console,
       const char *savefile_path)
 {
    size_t i;
+   unsigned j, k;
 
    if (!task_save_files)
       return;
@@ -11478,6 +11494,14 @@ void path_init_savefile_rtc_console(unsigned console,
             task_save_files->elems[i].attr.i);
    runloop_state_get_ptr()->savefile_consoles = true;
    content_savefile_lifetimes++;
+   /* An item loaded before may have one of these files by another name */
+   for (k = 0; k < SAVE_ITEMS_MAX_CONSOLES; k++)
+   {
+      for (j = 0; j < save_item_files[k].num; j++)
+         if (!save_item_files[k].files[j].slot)
+            save_item_files[k].files[j].slot_known = false;
+      save_item_slots_link(save_items_state_get(k)->current);
+   }
 }
 
 bool event_load_save_files_console(unsigned console,
