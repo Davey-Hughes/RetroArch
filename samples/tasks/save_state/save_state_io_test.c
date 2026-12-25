@@ -377,11 +377,13 @@ static uintptr_t     session_ser_at[3];
 static uintptr_t     session_unser_at[3];
 /* With session_moves, consoles 1 and 2 save and load the byte each has here,
  * their save RAM too, and console 2's core refuses a state of
- * session_refused, or any with session_refuses, having taken part of it */
+ * session_refused, or any with session_refuses, having taken part of it,
+ * and gives none with session_gives_none */
 static bool          session_moves;
 static uint8_t       session_now[3];
 static uint8_t       session_refused;
 static bool          session_refuses;
+static bool          session_gives_none;
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 unsigned core_session_count;
@@ -400,7 +402,7 @@ size_t core_session_serialize_size(unsigned console)
 bool core_session_serialize(unsigned console, void *data, size_t len)
 {
    size_t _len = core_session_serialize_size(console);
-   if (!_len || len < _len)
+   if (!_len || len < _len || (session_gives_none && console == 2))
       return false;
    memset(data, session_moves ? session_now[console] : session_fill[console],
          _len);
@@ -5822,8 +5824,8 @@ static void test_session_items_back(void)
 
 /* A state one console's core refuses after others took theirs is told as
  * failed, once, and leaves every console as it was: from a file, undone or
- * from RAM, with save RAM kept or not. One that refuses that state as well
- * is in the log, once. */
+ * from RAM, with save RAM kept or not. That there was no such state to go
+ * back to, or that one refused it as well, is in the log, once. */
 static void test_session_state_refused(void)
 {
    const char *path = "sst_session_refused.state";
@@ -5846,10 +5848,10 @@ static void test_session_state_refused(void)
    stub_settings.bools.notification_show_save_state = true;
 
    /* kind 6: from a file with no undo kept */
-   for (run = 0; run < 14; run++)
+   for (run = 0; run < 21; run++)
    {
-      unsigned kind = run >> 1;
-      unsigned back = run & 1;
+      unsigned kind = run / 3;
+      unsigned back = run % 3;
       bool ok       = true;
       stub_settings.bools.block_sram_overwrite = kind > 2;
       /* The state: 0x41 on every console, console 2's not taken later */
@@ -5868,6 +5870,7 @@ static void test_session_state_refused(void)
          content_save_state_to_ram();
       session_refused = 0x41;
       session_refuses = back == 1;
+      session_gives_none = back == 2;
       set_save_state_disable_undo(kind == 6);
       memset(core_mem, 0x52, core_len);
       memset(session_now, 0x52, sizeof(session_now));
@@ -5886,8 +5889,9 @@ static void test_session_state_refused(void)
          ok           = content_load_state_from_ram();
       set_save_state_disable_undo(false);
       session_refuses = false;
+      session_gives_none = false;
       session_check(!ok, "session refused: not told as failed once");
-      session_check(back_errors == back, back
+      session_check(back_errors == (back ? 1 : 0), back
             ? "session refused: a state not put back is not in the log once"
             : "session refused: a state put back is in the log as refused");
       if (back)
