@@ -4540,9 +4540,9 @@ static void test_console_guard(void)
    consoles_clear();
 }
 
-/* Console 1's folder item covers a folder of console 0's save directory
- * that only console 0 keeps for the frontend: it holds the files there,
- * so what the frontend writes there is left out, or leaves it out. */
+/* "records" is kept for the frontend in console 0's save directory alone.
+ * A folder item of console 1 may hold files there: what the frontend
+ * writes there for console 1 is left out, or leaves the folder out. */
 static void test_console_dirs(void)
 {
    static const char *const in_records[] = { "records/*", NULL };
@@ -4678,6 +4678,14 @@ static void test_console_state(void)
    assert(logs_at('E') == 2);
    assert(save_items_take_left_out(0) && !save_items_take_left_out(0));
    assert(save_items_take_left_out(1) && !save_items_take_left_out(1));
+   /* Each remembers its own: said again only once its own content ended */
+   for (k = 0; k < 2; k++)
+   {
+      save_items_clear(k);
+      p = console_paths(1);
+      assert(save_items_register(1, &iface, &p));
+      assert(logs_at('E') == 2 + k);
+   }
 
    /* The same lines without a finding: no directory for the file, and
     * the note on items written while unloading. */
@@ -5517,8 +5525,8 @@ static void test_console_ownership(void)
    static const char *const old_x[] = { "gone.sav", "X.sav", NULL };
    static const char *const old_c[] = { "cards/x.mcd", NULL };
    static const char line[] = "TestCore (Player 2): save item 0 \"x\" "
-         "(\"Battery RAM\"): path = \"/bios/x.sav\": the file of \"y\" of Player 1, and a "
-         "file has one writer. See libretro.h, SET_SAVE_INTERFACE, "
+         "(\"Battery RAM\"): path = \"/bios/x.sav\": the file of \"y\" of "
+         "Player 1, and a file has one writer. See libretro.h, SET_SAVE_INTERFACE, "
          "\"Ownership\"." LEFT;
    static const unsigned kinds[] = { RETRO_SAVE_STORAGE_FRONTEND_BUFFER,
       RETRO_SAVE_STORAGE_FRONTEND_BLOB, RETRO_SAVE_STORAGE_CORE_FILE };
@@ -5664,8 +5672,8 @@ static void test_console_legacy(void)
    static const char *const none[] = { "p1.sav", NULL };
    static const char *const old[]  = { "/saves/p1.srm", NULL };
    static const char line[] = "TestCore (Player 2): save item 0 \"x\" "
-         "(\"Battery RAM\"): path = \"/saves/p1.srm\": the file of \"RETRO_MEMORY_SAVE_RAM\" "
-         "of Player 1, and a file has one writer. See libretro.h, "
+         "(\"Battery RAM\"): path = \"/saves/p1.srm\": the file of "
+         "\"RETRO_MEMORY_SAVE_RAM\" of Player 1, and a file has one writer. See libretro.h, "
          "SET_SAVE_INTERFACE, \"Ownership\"." LEFT;
    struct retro_save_interface iface;
    struct retro_save_item items[2];

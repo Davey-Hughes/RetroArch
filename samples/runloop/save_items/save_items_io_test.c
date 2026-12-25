@@ -12651,6 +12651,39 @@ static void test_consoles_state_load(void)
       CHECK(!save_item_backs[1].num && card[0] == 0xee,
             "consoles_state: put back though the load failed");
    }
+   /* With the setting off, an item of the game alone is the state's */
+   start();
+   load_consoles();
+   event_save_items_back_begin(false);
+   event_flush_save_items(true, false, 0);
+   event_save_items_back_take();
+   memset(wram, 0xee, sizeof(wram));
+   memset(card, 0xee, sizeof(card));
+   loaded_calls = 0;
+   event_save_items_back_put(true);
+   CHECK(card[0] == 0xee && wram[0] == 0xee && !loaded_calls,
+         "consoles_state: put back with the setting off");
+   relaunch();
+}
+
+/* The image of console 1 that a synced save sets aside is told of after
+ * the next frame, as console 0's is, but by its folder: Save Backups does
+ * not list it */
+static void test_console_one_aside(void)
+{
+   start();
+   use_can_snapshot = true;
+   load_consoles();
+   card[0]          = 1;
+   CHECK(save_files(), "one_aside: the settled save");
+   snapshot_ready   = false;
+   card[1]          = 2;
+   CHECK(     save_files() && !notice_num
+         && holding("cfg/recovery", card, sizeof(card)) == 1,
+         "one_aside: not set aside, or told before a frame");
+   ran(60.0);
+   CHECK(notices(MSG_SAVE_RECOVERY_NEWER_IN) == 1 && notice_num == 1,
+         "one_aside: not told once at the next frame");
    relaunch();
 }
 
@@ -13155,6 +13188,7 @@ static void test_slot_recovered_saves_off(void)
  * name and bytes */
 static unsigned char *disk_was;
 static size_t disk_was_len;
+static unsigned disk_was_writes;
 
 static unsigned char *disk_now(size_t *len)
 {
@@ -13195,15 +13229,18 @@ static unsigned char *disk_now(size_t *len)
 static void disk_keep(void)
 {
    free(disk_was);
-   disk_was = disk_now(&disk_was_len);
+   disk_was        = disk_now(&disk_was_len);
+   disk_was_writes = content_save_writes();
 }
 
+/* Nothing was written, the same bytes again included */
 static bool disk_same(void)
 {
    size_t len;
    unsigned char *now = disk_now(&len);
    bool same          = len == disk_was_len
-      && (!len || !memcmp(now, disk_was, len));
+      && (!len || !memcmp(now, disk_was, len))
+      && disk_was_writes == content_save_writes();
    free(now);
    return same;
 }
@@ -13737,7 +13774,8 @@ static void test_session_recovery_only_primary_and_read_only(void)
    wram[0] = 1;
    card[0] = 2;
    event_recover_save_files(true);
-   CHECK(     recovered() == 2 && event_save_files_recovered() && holding("cfg/recovery", image(), 12) == 1
+   CHECK(     recovered() == 2 && event_save_files_recovered()
+         && holding("cfg/recovery", image(), 12) == 1
          && holding("cfg/recovery", card, sizeof(card)) == 1,
          "read_only_off: not a recovery file for each primary console");
    disk_keep();
@@ -14090,6 +14128,15 @@ static void test_consoles_compression(void)
          "consoles_compression: a core not told");
    event_save_files_compression(RETRO_SAVE_COMPRESSION_CORE);
    CHECK(events_heard == 2, "consoles_compression: told again");
+   /* The close has a mode of its own */
+   card[0] = 7;
+   event_save_items_unloading_console(1, true, false);
+   event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_STANDARD,
+         false);
+   CHECK(is_rzip(card2_path) && reads_as(card2_path, card, sizeof(card)),
+         "consoles_compression: console 1's last image not compressed");
+   event_save_items_deinit_console(1);
+   save_items_clear(1);
    relaunch();
 }
 
@@ -39085,6 +39132,7 @@ int main(void)
    test_consoles_all();
    test_console_one_noload();
    test_consoles_state_load();
+   test_console_one_aside();
    test_consoles_write_fails();
    test_slot_another_owns();
    test_slot_owner_changes();
