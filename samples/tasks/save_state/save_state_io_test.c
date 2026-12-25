@@ -377,10 +377,11 @@ static uintptr_t     session_ser_at[3];
 static uintptr_t     session_unser_at[3];
 /* With session_moves, consoles 1 and 2 save and load the byte each has here,
  * their save RAM too, and console 2's core refuses a state of
- * session_refused, having taken part of it */
+ * session_refused, or any with session_refuses, having taken part of it */
 static bool          session_moves;
 static uint8_t       session_now[3];
 static uint8_t       session_refused;
+static bool          session_refuses;
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 unsigned core_session_count;
@@ -417,7 +418,8 @@ bool core_session_unserialize(unsigned console, const void *data,
       return false;
    if (session_moves)
    {
-      bool ok              = console != 2 || p[0] != session_refused;
+      bool ok              = console != 2
+         || (!session_refuses && p[0] != session_refused);
       session_now[console] = ok ? p[0] : 0xBD;
       memset(stub_sram[console], session_now[console],
             sizeof(stub_sram[console]));
@@ -554,11 +556,14 @@ void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 static unsigned errors_logged;
 static unsigned load_errors;
+static unsigned back_errors;
 void RARCH_ERR(const char *fmt, ...)
 {
    errors_logged++;
    if (strcmp(fmt, "[State] %s \"%s\".\n") == 0)
       load_errors++;
+   if (strstr(fmt, "from before the failed load"))
+      back_errors++;
 }
 
 /* A thumbnail: "<state>.png" holding "new"; none when @shot_fails.
@@ -5817,12 +5822,13 @@ static void test_session_items_back(void)
 
 /* A state one console's core refuses after others took theirs is told as
  * failed, once, and leaves every console as it was: from a file, undone or
- * from RAM, with save RAM kept or not. */
+ * from RAM, with save RAM kept or not. One that refuses that state as well
+ * is in the log, once. */
 static void test_session_state_refused(void)
 {
    const char *path = "sst_session_refused.state";
    union string_list_elem_attr attr;
-   unsigned kind, k;
+   unsigned run, k;
 
    frontend_reset();
    core_fill(36);
@@ -5839,10 +5845,12 @@ static void test_session_state_refused(void)
    }
    stub_settings.bools.notification_show_save_state = true;
 
-   /* 6: from a file with no undo kept */
-   for (kind = 0; kind < 7; kind++)
+   /* kind 6: from a file with no undo kept */
+   for (run = 0; run < 14; run++)
    {
-      bool ok = true;
+      unsigned kind = run >> 1;
+      unsigned back = run & 1;
+      bool ok       = true;
       stub_settings.bools.block_sram_overwrite = kind > 2;
       /* The state: 0x41 on every console, console 2's not taken later */
       session_refused = 0;
@@ -5859,11 +5867,13 @@ static void test_session_state_refused(void)
       else
          content_save_state_to_ram();
       session_refused = 0x41;
+      session_refuses = back == 1;
       set_save_state_disable_undo(kind == 6);
       memset(core_mem, 0x52, core_len);
       memset(session_now, 0x52, sizeof(session_now));
       memset(stub_sram, 0x52, sizeof(stub_sram));
       osd_errors      = 0;
+      back_errors     = 0;
       if (kind % 3 == 0)
       {
          content_load_state(path, false, false);
@@ -5874,14 +5884,20 @@ static void test_session_state_refused(void)
          ok           = content_undo_load_state();
       else
          ok           = content_load_state_from_ram();
+      set_save_state_disable_undo(false);
+      session_refuses = false;
       session_check(!ok, "session refused: not told as failed once");
+      session_check(back_errors == back, back
+            ? "session refused: a state not put back is not in the log once"
+            : "session refused: a state put back is in the log as refused");
+      if (back)
+         continue;
       session_check(core_mem[0] == 0x52 && core_mem[core_len - 1] == 0x52,
             "session refused: console 0 was left in the refused state");
       session_check(session_now[1] == 0x52 && session_now[2] == 0x52,
             "session refused: a later console was left changed");
       session_check(stub_sram[1][0] == 0x52 && stub_sram[2][0] == 0x52,
             "session refused: a later console's save RAM was left changed");
-      set_save_state_disable_undo(false);
    }
 
    if (!session_failed)

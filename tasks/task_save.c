@@ -600,10 +600,15 @@ static bool content_load_state_whole(const void *s, size_t len,
       own_len = content_serialize_reusing(&own, &capacity);
    if (!(ret = content_deserialize_state(s, len)))
    {
+      bool back = true;
       if (captured)
-         content_deserialize_state(undo_load_buf.data, undo_load_buf.size);
+         back   = content_deserialize_state(undo_load_buf.data,
+               undo_load_buf.size);
       else if (own_len)
-         content_deserialize_state(own, own_len);
+         back   = content_deserialize_state(own, own_len);
+      if (!back)
+         RARCH_ERR("[State] A console refused the state from before the "
+               "failed load as well: the consoles may not match.\n");
    }
    free(own);
    return ret;
