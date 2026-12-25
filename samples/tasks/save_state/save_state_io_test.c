@@ -375,6 +375,12 @@ static unsigned      session_unser[3];
 /* Where each console's last accepted state call pointed */
 static uintptr_t     session_ser_at[3];
 static uintptr_t     session_unser_at[3];
+/* With session_moves, consoles 1 and 2 save and load the byte each has here,
+ * their save RAM too, and console 2's core refuses a state of
+ * session_refused, having taken part of it */
+static bool          session_moves;
+static uint8_t       session_now[3];
+static uint8_t       session_refused;
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 unsigned core_session_count;
@@ -395,7 +401,8 @@ bool core_session_serialize(unsigned console, void *data, size_t len)
    size_t _len = core_session_serialize_size(console);
    if (!_len || len < _len)
       return false;
-   memset(data, session_fill[console], _len);
+   memset(data, session_moves ? session_now[console] : session_fill[console],
+         _len);
    session_ser[console]++;
    session_ser_at[console] = (uintptr_t)data;
    return true;
@@ -408,6 +415,15 @@ bool core_session_unserialize(unsigned console, const void *data,
    size_t i;
    if (!len || len != core_session_serialize_size(console))
       return false;
+   if (session_moves)
+   {
+      bool ok              = console != 2 || p[0] != session_refused;
+      session_now[console] = ok ? p[0] : 0xBD;
+      memset(stub_sram[console], session_now[console],
+            sizeof(stub_sram[console]));
+      session_unser[console]++;
+      return ok;
+   }
    for (i = 0; i < len; i++)
       if (p[i] != session_fill[console])
          return false;
@@ -490,9 +506,12 @@ void event_save_items_back_take(void)
 {
    backs_took_at = session_unser[1] + session_unser[2];
 }
+/* The finished save each console's item in save RAM's place puts back */
+static uint8_t backs_finished;
 void event_save_items_back_put(bool loaded)
 {
-   (void)loaded;
+   if (loaded && backs_finished)
+      memset(stub_sram, backs_finished, sizeof(stub_sram));
    backs_put++;
    backs_put_at = session_unser[1] + session_unser[2];
 }
@@ -5696,6 +5715,29 @@ static void test_session_sram_kept(void)
          "session sram: a state load changed a console's save RAM");
    session_check(content_undo_load_state() && stub_sram_is(1, 2, 3),
          "session sram: an undone load changed a console's save RAM");
+   session_check(content_save_state_to_ram() && content_load_state_from_ram()
+         && stub_sram_is(1, 2, 3),
+         "session sram: a load from RAM changed a console's save RAM");
+
+   /* An item in its place has the last word: a finished save where the
+    * memory was half way through one */
+   backs_finished = 0x5A;
+   for (k = 0; k < 3; k++)
+   {
+      stub_sram_fill();
+      if (k == 0)
+      {
+         content_load_state(path, false, false);
+         pump(1000);
+      }
+      else if (k == 1)
+         content_undo_load_state();
+      else
+         content_load_state_from_ram();
+      session_check(stub_sram_is(0x5A, 0x5A, 0x5A),
+            "session sram: put back over what a save item put back");
+   }
+   backs_finished = 0;
 
    /* Console 0 without a save of its own */
    string_list_free(stub_saves);
@@ -5768,6 +5810,86 @@ static void test_session_items_back(void)
    if (!session_failed)
       ok("session items: put back once every console's state is loaded");
 
+   session_pending = 0;
+   content_reset_savestate_backups();
+   filestream_delete(path);
+}
+
+/* A state one console's core refuses after others took theirs is told as
+ * failed, once, and leaves every console as it was: from a file, undone or
+ * from RAM, with save RAM kept or not. */
+static void test_session_state_refused(void)
+{
+   const char *path = "sst_session_refused.state";
+   union string_list_elem_attr attr;
+   unsigned kind, k;
+
+   frontend_reset();
+   core_fill(36);
+   filestream_delete(path);
+   content_reset_savestate_backups();
+   session_failed  = 0;
+   session_pending = 3;
+   session_moves   = true;
+   stub_saves      = string_list_new();
+   for (k = 1; k < 3; k++)
+   {
+      attr.i = RUNLOOP_CONSOLE_MEMORY(k, RETRO_MEMORY_SAVE_RAM);
+      string_list_append(stub_saves, "unused.srm", attr);
+   }
+   stub_settings.bools.notification_show_save_state = true;
+
+   /* 6: from a file with no undo kept */
+   for (kind = 0; kind < 7; kind++)
+   {
+      bool ok = true;
+      stub_settings.bools.block_sram_overwrite = kind > 2;
+      /* The state: 0x41 on every console, console 2's not taken later */
+      session_refused = 0;
+      memset(core_mem, 0x41, core_len);
+      memset(session_now, 0x41, sizeof(session_now));
+      content_save_state(path, true);
+      pump(1000);
+      if (kind % 3 == 1)
+      {
+         /* The undo holds it */
+         content_load_state(path, false, false);
+         pump(1000);
+      }
+      else
+         content_save_state_to_ram();
+      session_refused = 0x41;
+      set_save_state_disable_undo(kind == 6);
+      memset(core_mem, 0x52, core_len);
+      memset(session_now, 0x52, sizeof(session_now));
+      memset(stub_sram, 0x52, sizeof(stub_sram));
+      osd_errors      = 0;
+      if (kind % 3 == 0)
+      {
+         content_load_state(path, false, false);
+         pump(1000);
+         ok           = osd_errors != 1;
+      }
+      else if (kind % 3 == 1)
+         ok           = content_undo_load_state();
+      else
+         ok           = content_load_state_from_ram();
+      session_check(!ok, "session refused: not told as failed once");
+      session_check(core_mem[0] == 0x52 && core_mem[core_len - 1] == 0x52,
+            "session refused: console 0 was left in the refused state");
+      session_check(session_now[1] == 0x52 && session_now[2] == 0x52,
+            "session refused: a later console was left changed");
+      session_check(stub_sram[1][0] == 0x52 && stub_sram[2][0] == 0x52,
+            "session refused: a later console's save RAM was left changed");
+      set_save_state_disable_undo(false);
+   }
+
+   if (!session_failed)
+      ok("session refused: no console keeps part of a state one refuses");
+
+   string_list_free(stub_saves);
+   stub_saves      = NULL;
+   session_moves   = false;
    session_pending = 0;
    content_reset_savestate_backups();
    filestream_delete(path);
@@ -5899,6 +6021,7 @@ static int run_default_lane(void)
    test_session_blocks();
    test_session_sram_kept();
    test_session_items_back();
+   test_session_state_refused();
 
    content_reset_savestate_backups();
    task_queue_deinit();

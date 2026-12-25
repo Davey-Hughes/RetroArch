@@ -314,6 +314,7 @@ static unsigned      state_tasks_held_count     = 0;
 /* Frame-thread ownership outlives worker completion and includes held tasks. */
 static save_task_state_t *state_tasks_pending;
 
+static size_t content_serialize_reusing(void **buf, size_t *cap);
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
 static retro_task_t *state_task_new(void)
@@ -581,6 +582,33 @@ static bool content_is_auto_state(const char *path)
    return ret;
 }
 
+/* content_deserialize_state() for a user's load. A session's consoles take
+ * their parts in turn, and one may refuse its own after others took theirs:
+ * all go back to the state from before, undo_load_buf's if @captured. */
+static bool content_load_state_whole(const void *s, size_t len,
+      bool captured)
+{
+   bool ret;
+   void *own       = NULL;
+   size_t capacity = 0;
+   size_t own_len  = 0;
+
+   if (!core_session_pending())
+      return content_deserialize_state(s, len);
+
+   if (!captured)
+      own_len = content_serialize_reusing(&own, &capacity);
+   if (!(ret = content_deserialize_state(s, len)))
+   {
+      if (captured)
+         content_deserialize_state(undo_load_buf.data, undo_load_buf.size);
+      else if (own_len)
+         content_deserialize_state(own, own_len);
+   }
+   free(own);
+   return ret;
+}
+
 /**
  * undo_load_state:
  * Revert to the state before a state was loaded.
@@ -643,7 +671,9 @@ bool content_undo_load_state(void)
    what we're undoing */
    captured               = content_save_state("RAM", false);
 
-   ret = content_deserialize_state(restore_data, restore_size);
+   ret = content_load_state_whole(restore_data, restore_size, captured);
+   /* Before the items: one in save RAM's place has the finished save */
+   content_restore_sram(blocks, num_blocks);
    event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
@@ -672,8 +702,6 @@ bool content_undo_load_state(void)
       undo_load_buf.size     = restore_size;
       undo_load_buf.capacity = restore_cap;
    }
-
-   content_restore_sram(blocks, num_blocks);
 
    /* Backed out of the .auto: an automatic save keeps it again */
    if (auto_undone)
@@ -2319,19 +2347,19 @@ static void content_load_state_apply(retro_task_t *task,
     * stream on the pause tail first and bring it back on the resume ramp, so
     * both land in silence. See audio_driver_jump_fade_begin(). */
    {
-      bool ramped = audio_driver_jump_fade_begin();
+      bool ramped   = audio_driver_jump_fade_begin();
 
       /* Backup the current state so we can undo this load */
-      if (content_save_state("RAM", false))
+      bool captured = content_save_state("RAM", false);
+      if (captured)
          undo_load_auto = content_is_auto_state(load_data->path);
 
-      ret = content_deserialize_state(buf, _len);
+      ret = content_load_state_whole(buf, _len, captured);
+      content_restore_sram(blocks, num_blocks);
       event_save_items_back_put(ret);
 
       audio_driver_jump_fade_end(ramped);
    }
-
-   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
       goto error;
@@ -3855,6 +3883,7 @@ bool content_undo_save_disabled(void)
 bool content_load_state_from_ram(void)
 {
    bool ret                  = false;
+   bool captured             = false;
    bool ramped               = false;
    size_t num_blocks         = 0;
    struct sram_block *blocks = NULL;
@@ -3884,14 +3913,14 @@ bool content_load_state_from_ram(void)
    ramped = audio_driver_jump_fade_begin();
 
    /* Backup the current state so we can undo this load */
-   content_save_state("RAM", false);
+   captured = content_save_state("RAM", false);
 
-   ret = content_deserialize_state(ram_buf.state_buf.data, ram_buf.state_buf.size);
+   ret = content_load_state_whole(ram_buf.state_buf.data,
+         ram_buf.state_buf.size, captured);
+   content_restore_sram(blocks, num_blocks);
    event_save_items_back_put(ret);
 
    audio_driver_jump_fade_end(ramped);
-
-   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
    {
