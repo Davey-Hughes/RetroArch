@@ -12850,6 +12850,25 @@ static void test_slot_recovered_unload(void)
    }
 }
 
+/* No memory to name that file at the last write: said once */
+static void test_slot_recovered_no_name(void)
+{
+   slot_held_start_own();
+   memset(legacy_ram1, 0x22, 5);
+   event_save_items_unloading_console(1, true, false);
+   notice_num       = 0;
+   failed_mallocs   = 0;
+   fail_malloc_size = 2 * PATH_MAX_LENGTH;
+   event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+         false);
+   fail_malloc_size = 0;
+   CHECK(     failed_mallocs == 1 && !recovered()
+         && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+         && notice_num == 1 && notices(MSG_SAVE_WRITE_FAILED) == 1,
+         "slot_no_name: memory lost at the close, and not said once");
+   relaunch();
+}
+
 static void slot_file(const void *data, size_t len, bool rzip)
 {
    if (rzip)
@@ -38606,6 +38625,7 @@ int main(void)
    test_slot_recovered_close();
    test_slot_recovered_names();
    test_slot_recovered_unload();
+   test_slot_recovered_no_name();
    test_slot_loaded_again();
    test_slot_recovered_saves_off();
    test_slot_recovered_refused();

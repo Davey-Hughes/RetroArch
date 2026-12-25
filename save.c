@@ -9691,7 +9691,11 @@ static bool save_item_slot_recover_named(unsigned i, struct save_file *f,
    if (save_file_slot_same(f, crc, sync))
       return true;
    if (!(name = (char*)malloc(2 * PATH_MAX_LENGTH)))
+   {
+      if (!saves_off)
+         save_file_notice(MSG_SAVE_WRITE_FAILED, path, true);
       return false;
+   }
    rec = name + PATH_MAX_LENGTH;
    strlcpy(name, path, PATH_MAX_LENGTH);
    path_remove_extension(name);
