@@ -512,6 +512,22 @@ def session_rows():
                    for file in ((name, 'srm'), ('card', 'bin'), (other, 'srm'),
                                 ('card (P2)', 'bin'))),
                  read_only[1].replace('2', '3')], seed=209, tags=' linux')
+    name, other = 'session-state-load-items', 'session-state-load-items-b'
+    # Both cores change their item as the state loads, and "Don't Overwrite
+    # SaveRAM on Loading Save State" puts back what it was.
+    yield session_row(
+        name, [name, other],
+        ['state', 'item slot size=32 root=save_dir path=slot.bin',
+         'expect l3 config block_sram_overwrite true',
+         'at 3 write slot', f'rom {other} at 3 write slot', 'at 0 in state_load write slot'],
+        [(1, 'instance primary'), (2, 'instance primary'),
+         (1, 'write slot gen 1 frame 3'), (2, 'write slot gen 2 frame 3'),
+         ('autosaved', 'slot 1 32 saves/slot.bin'), ('autosaved', 'slot 2 32 saves/player2/slot.bin'),
+         ('command', 'SAVE_STATE_SLOT 1'), ('command', 'LOAD_STATE_SLOT 1'),
+         (1, 'write slot gen 2 frame *'), (2, 'write slot gen 3 frame *'),
+         (1, 'loaded slot gen 1'), (2, 'loaded slot gen 2'), ('command', 'QUIT')],
+        [(1, 'slot 1 32 saves/slot.bin'), (2, 'slot 2 32 saves/player2/slot.bin')],
+        seed=213, tags=' autosave')
     name, other = 'session-autosave-untouched', 'session-autosave-untouched-b'
     # A session's start restarts autosave: an item nobody writes gets no file,
     # and a save nobody changed stays older than its recovery file.

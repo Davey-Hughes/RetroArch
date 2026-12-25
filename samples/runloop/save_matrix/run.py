@@ -168,6 +168,7 @@ class Scenario:
     no_threads_images: dict = field(default_factory=dict)
     earlier_start: bool = False
     no_save_folder: bool = False
+    config: dict = field(default_factory=dict)
 
     @classmethod
     def parse(cls, name, lines):
@@ -310,6 +311,9 @@ class Scenario:
                     case.earlier_start = True
                 elif linked_only and kind == 'save-folder' and args == 'none':
                     case.no_save_folder = True
+                elif linked_only and kind == 'config':
+                    key, value = args.split()
+                    case.config[key] = value
                 elif linked_only and kind == 'save-wait' and not case.save_wait:
                     if any(char in args for char in '*?['):
                         raise ValueError('save-wait needs a literal path')
@@ -1040,7 +1044,7 @@ def run_session(args, base, wine_prefix, name, tags, case, threaded):
         # Each older than the next: a recovery file is told of only if newer.
         os.utime(path, (now - 10 * (len(case.initial) - index),) * 2)
 
-    config = {}
+    config = dict(case.config)
     if case.no_save_folder:
         # Its parent is missing, and the default's is a file: none stands in.
         (run.dir / 'xdg-config/retroarch').write_text('')

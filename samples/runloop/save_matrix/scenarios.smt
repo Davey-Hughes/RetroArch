@@ -2502,6 +2502,36 @@ expect image note 1 32 config/recovery/card - * - save_matrix - unsaved.bin
 expect image ram 2 32,32 config/recovery/session-no-save-folder-b - * - save_matrix - unsaved.srm
 expect image card 2 48 config/recovery/card (P2) - * - save_matrix - unsaved.bin
 
+row session-state-load-items L smoke autosave l3 l3-only
+smc 1
+seed 213
+frames 0
+state
+item slot size=32 root=save_dir path=slot.bin
+expect l3 config block_sram_overwrite true
+at 3 write slot
+rom session-state-load-items-b at 3 write slot
+at 0 in state_load write slot
+expect stop close 0
+expect l3 session content/session-state-load-items.smc content/session-state-load-items-b.smc
+expect l3 console 1 log [smc] instance primary
+expect l3 console 2 log [smc] instance primary
+expect l3 console 1 log [smc] write slot gen 1 frame 3
+expect l3 console 2 log [smc] write slot gen 2 frame 3
+expect l3 autosaved slot 1 32 saves/slot.bin
+expect l3 autosaved slot 2 32 saves/player2/slot.bin
+expect l3 command SAVE_STATE_SLOT 1
+expect l3 command LOAD_STATE_SLOT 1
+expect l3 console 1 log [smc] write slot gen 2 frame *
+expect l3 console 2 log [smc] write slot gen 3 frame *
+expect l3 console 1 log [smc] loaded slot gen 1
+expect l3 console 2 log [smc] loaded slot gen 2
+expect l3 command QUIT
+expect image slot 1 32 saves/slot.bin
+expect image slot 2 32 saves/player2/slot.bin
+expect l3 console 1 load slot 1 saves/slot.bin
+expect l3 console 2 load slot 2 saves/player2/slot.bin
+
 row session-autosave-untouched L smoke autosave l3 l3-only
 smc 1
 seed 211
