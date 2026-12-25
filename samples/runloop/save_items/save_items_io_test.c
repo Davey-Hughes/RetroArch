@@ -38118,11 +38118,12 @@ static void test_slot_linked_consoles(void)
 /* Console 1's .srm joins the list once console 0's item, which is its file
  * by a link, is loaded: the item alone writes the file, and what console 1
  * played is in one recovery file, player 2's. Also when no SET knew of it
- * (n 2, 3), as on a disk that ignores case. */
+ * (n & 2), and by a name that differs in case alone, where that is one file
+ * (n 4 up). */
 static void test_slot_joins_late(void)
 {
    unsigned n;
-   for (n = 0; n < 4; n++)
+   for (n = 0; n < (SAVE_PATH_EQUAL("a", "A") ? 8 : 4); n++)
    {
       char link[PATH_MAX_LENGTH];
       char name[PATH_MAX_LENGTH];
@@ -38131,12 +38132,14 @@ static void test_slot_joins_late(void)
       bool played                  = n & 1;
 
       start();
-      if (!link_folder(link, name, "game.srm", sizeof(link)))
-         return;
+      if (n > 3)
+         fill_pathname_join(name, dir_s, "GAME.SRM", sizeof(name));
+      else if (!link_folder(link, name, "game.srm", sizeof(link)))
+         continue;
       runloop_st.flags            |= RUNLOOP_FLAG_USE_SRAM;
       put(srm_path, "FIRST!", 6);
       path_init_savefile_rtc(a_sav);
-      set_savefile_one             = n < 2 ? srm_path : NULL;
+      set_savefile_one             = n & 2 ? NULL : srm_path;
       items[0]                     = card_item("card", name);
       register_items(items, 1);
       event_load_save_files(false);
