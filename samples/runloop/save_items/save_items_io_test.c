@@ -38123,6 +38123,9 @@ static void test_slot_linked_consoles(void)
 static void test_slot_joins_late(void)
 {
    unsigned n;
+   if (!SAVE_PATH_EQUAL("a", "A"))
+      puts("[skip] slot_joins_late n 4 to 7 and not_listed's other spelling"
+            " as one file: names that differ in case are two files here");
    for (n = 0; n < (SAVE_PATH_EQUAL("a", "A") ? 8 : 4); n++)
    {
       char link[PATH_MAX_LENGTH];
