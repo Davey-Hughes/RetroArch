@@ -121,7 +121,8 @@ int harness_ahead_set;
 unsigned harness_ahead_runs;
 uint8_t harness_ahead_loaded[8];
 /* set by the harness: retro_run fills "unl" with 'r' and makes a SET that is
- * refused; the next can_snapshot makes one, and what that got */
+ * refused; the next can_snapshot (1), retro_get_memory_size (2) or
+ * retro_get_memory_data (3) makes one, and what that got */
 int harness_save_refused;
 int harness_save_nested;
 int harness_save_nested_got = -1;
@@ -1238,18 +1239,22 @@ static bool harness_save_call(enum harness_core_entry at, unsigned cmd,
    return ok;
 }
 
+static void harness_nested_set(int from)
+{
+   struct retro_save_interface none;
+   if (harness_save_nested != from)
+      return;
+   memset(&none, 0, sizeof(none));
+   none.interface_version  = RETRO_SAVE_INTERFACE_VERSION;
+   harness_save_nested     = 0;
+   harness_save_nested_got = environ_cb(
+         RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &none);
+}
+
 static bool RETRO_CALLCONV harness_can_snapshot(unsigned item)
 {
    (void)item;
-   if (harness_save_nested)
-   {
-      struct retro_save_interface none;
-      memset(&none, 0, sizeof(none));
-      none.interface_version  = RETRO_SAVE_INTERFACE_VERSION;
-      harness_save_nested     = 0;
-      harness_save_nested_got = environ_cb(
-            RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &none);
-   }
+   harness_nested_set(1);
    return true;
 }
 
@@ -1597,6 +1602,7 @@ void  *retro_get_memory_data(unsigned id)
    log_entry(HARNESS_ENTRY_get_memory_data);
    if (id != RETRO_MEMORY_SAVE_RAM)
       return NULL;
+   harness_nested_set(3);
    if (sram_mode)
       return sram;
    return session_mode ? session_sram : NULL;
@@ -1606,6 +1612,7 @@ size_t retro_get_memory_size(unsigned id)
    log_entry(HARNESS_ENTRY_get_memory_size);
    if (id != RETRO_MEMORY_SAVE_RAM)
       return 0;
+   harness_nested_set(2);
    if (sram_mode)
       return sizeof(sram);
    return session_mode ? sizeof(session_sram) : 0;

@@ -17503,6 +17503,17 @@ static void lane_session_first(void)
    CHECK(!*nested && !*nested_got && st->current,
          "session first: a SET from inside console 1's can_snapshot was"
          " taken");
+   for (i = 2; i < 4; i++)
+   {
+      retro_ctx_memory_info_t mem;
+      mem.id  = RUNLOOP_CONSOLE_MEMORY(1, RETRO_MEMORY_SAVE_RAM);
+      *nested = (int)i;
+      core_get_memory(&mem);
+      CHECK(   !*nested && !*nested_got && st->current && !st->callback
+            && mem.data && mem.size,
+            "session first: a SET as console 1 was asked for its save RAM"
+            " was taken");
+   }
 
    *refuse = 1;
    run_frames(2);
