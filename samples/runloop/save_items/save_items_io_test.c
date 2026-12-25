@@ -12850,6 +12850,102 @@ static void test_slot_recovered_unload(void)
    }
 }
 
+static void slot_file(const void *data, size_t len, bool rzip)
+{
+   if (rzip)
+      rzipstream_write_file(b_sav, data, len);
+   else if (len)
+      put(b_sav, data, len);
+}
+
+/* A load after the content's own (LOAD_FILES), over what player 2 played:
+ * only a file that filled the memory accounts for all of it. What a shorter
+ * or missing one left of it is in one recovery file after the close, with an
+ * item of console 1's own or not; memory as a load left it is in none. */
+static void test_slot_loaded_again(void)
+{
+   static const unsigned char old[14]   = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      11, 12, 13, 14};
+   static const unsigned char newer[14] = {21, 22, 23, 24, 25, 26, 27, 28,
+      29, 30, 31, 32, 33, 34};
+   static const struct
+   {
+      const char *what;
+      size_t file;  /* its bytes, 0 for none */
+      size_t early; /* the memory's, at the content's load */
+      size_t size;  /* and at the later one */
+      bool rzip;
+      bool played;
+      bool kept;    /* in a recovery file before the later load */
+      unsigned want;
+   } rows[] = {
+      { "short",           6, 12, 12, false, true,  false, 1 },
+      { "short, packed",   6, 12, 12, true,  true,  false, 1 },
+      { "missing",         0,  0,  5, false, true,  false, 1 },
+      { "short, kept",     6, 12, 12, false, true,  true,  1 },
+      { "short, unplayed", 6, 12, 12, false, false, false, 0 },
+      { "whole",          12, 12, 12, false, true,  false, 0 },
+      { "whole, packed",  12, 12, 12, true,  true,  false, 0 },
+      { "larger",         14, 12, 12, false, true,  false, 0 }
+   };
+   unsigned n;
+   for (n = 0; n < 2 * ARRAY_SIZE(rows); n++)
+   {
+      struct retro_save_item items[1];
+      char msg[128];
+      char rec[PATH_MAX_LENGTH];
+      unsigned r  = n / 2;
+      size_t fill = MIN(rows[r].file, rows[r].size);
+      /* The later load's: another one where it fills the memory */
+      const unsigned char *data = fill == rows[r].size ? newer : old;
+
+      snprintf(msg, sizeof(msg), "slot_loaded_again: %s, %s item", rows[r].what,
+            n & 1 ? "an" : "no");
+      start();
+      runloop_st.savefile_consoles = true;
+      slot_file(old, rows[r].file, rows[r].rzip);
+      items[0] = card_item("a", b_sav);
+      register_items(items, 1);
+      event_load_save_files(false);
+      slot_console_one(b_sav, rows[r].early);
+      save_items_loading(1);
+      if (n & 1)
+      {
+         items[0] = buffer_item("b", card2_path);
+         register_console_one(items, 1);
+      }
+      event_load_save_files_console(1, false);
+      event_save_items_ran();
+      notice_num   = 0;
+      legacy_size1 = rows[r].size;
+      if (rows[r].played)
+         memset(legacy_ram1, 0x33, rows[r].size);
+      if (rows[r].kept)
+      {
+         memcpy(legacy_ram1, data, fill);
+         save_files();
+      }
+      slot_file(data, rows[r].file, rows[r].rzip);
+      event_load_save_files(false);
+      CHECK(     !memcmp(legacy_ram1, data, fill)
+            && (  !rows[r].played || fill == rows[r].size
+               || legacy_ram1[rows[r].size - 1] == 0x33), msg);
+      save_files();
+      event_save_items_unloading_console(1, true, false);
+      event_save_items_final_console(1, true, RETRO_SAVE_COMPRESSION_OFF,
+            false);
+      CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec))
+                  == rows[r].want
+            && !recovered() && notice_num == rows[r].want, msg);
+      if (rows[r].want)
+         CHECK(     holds(rec, legacy_ram1, rows[r].size)
+               && !strncmp(path_basename(rec), "b (P2) - ", 9)
+               && notices(MSG_STATE_WRITE_RECOVERED) == 1
+               && strstr(notice_last, "b (P2).sav|"), msg);
+      relaunch();
+   }
+}
+
 /* The same with saves off, for each new image while it plays and for the
  * last one, taken as it unloads */
 static void test_slot_recovered_saves_off(void)
@@ -38510,6 +38606,7 @@ int main(void)
    test_slot_recovered_close();
    test_slot_recovered_names();
    test_slot_recovered_unload();
+   test_slot_loaded_again();
    test_slot_recovered_saves_off();
    test_slot_recovered_refused();
    test_slot_recovered_state_load();

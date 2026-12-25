@@ -11124,8 +11124,10 @@ bool event_save_find_files(struct save_find_input *in)
    return n > 0;
 }
 
-/* Slot @i's file at a load: true when it was read into its memory */
-static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
+/* Slot @i's file at a load, its @content's own or a later one: true when
+ * it was read into its memory */
+static bool content_load_slot(unsigned i, bool is_sram_load_disabled,
+      bool content)
 {
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
@@ -11147,13 +11149,16 @@ static bool content_load_slot(unsigned i, bool is_sram_load_disabled)
       ret = content_load_ram_file(i);
    save_file_check_recovery(i);
    /* What save_item_slot_recover() compares with. With saves off the
-    * memory at the first frame counts instead. */
+    * memory at the first frame counts instead. What a later load does not
+    * fill may be played. */
    mem_info.id   = task_save_files->elems[i].attr.i;
    mem_info.data = NULL;
    mem_info.size = 0;
    if (     f && !(f->rec_flags & SAVE_FILE_REC_RAN)
-         && (ret || !(f->rec_flags & SAVE_FILE_REC_SLOT))
-         && core_get_memory(&mem_info) && mem_info.data && mem_info.size)
+         && (ret || (content && !(f->rec_flags & SAVE_FILE_REC_SLOT)))
+         && core_get_memory(&mem_info) && mem_info.data && mem_info.size
+         && (content || retro_atomic_load_acquire_size(&f->loaded)
+               >= mem_info.size))
       save_file_slot_keep(f, encoding_crc32(0,
                (const uint8_t*)mem_info.data, mem_info.size), true);
    return ret;
@@ -11222,7 +11227,7 @@ bool event_load_save_files(bool is_sram_load_disabled)
     * any type of RAM file is found and
     * processed correctly */
    for (i = 0; task_save_files && i < task_save_files->size; i++)
-      ret |= content_load_slot(i, is_sram_load_disabled);
+      ret |= content_load_slot(i, is_sram_load_disabled, content);
    /* Not at a LOAD_FILES: what it leaves in memory may be played */
    for (i = 0; content && task_save_files && i < task_save_files->size; i++)
       save_item_slot_loaded(i);
@@ -11490,7 +11495,7 @@ bool event_load_save_files_console(unsigned console,
          if (     !save_slot_read_only(i)
                && !save_items_core_written_live(task_save_files->elems[i].data))
             save_file_sweep(task_save_files->elems[i].data);
-         ret |= content_load_slot(i, is_sram_load_disabled);
+         ret |= content_load_slot(i, is_sram_load_disabled, true);
          save_item_slot_loaded(i);
       }
 
