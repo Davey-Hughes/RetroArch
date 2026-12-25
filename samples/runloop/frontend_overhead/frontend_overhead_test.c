@@ -17151,6 +17151,10 @@ static void lane_session_items(bool told)
                == (session_save_looks[i].at == HARNESS_ENTRY_deinit),
                "session items: what a game wrote as it unloaded was not in"
                " its file by its core's deinit");
+      for (i = 0; i < 3; i++)
+         CHECK(session_save_unloaded(session_save_roms[i]),
+               "session items: what a game wrote as it unloaded is not in its"
+               " file after the close");
    }
    lane_session_items_looks("0s1s2s2u2d1x1u1d0u0d");
    lane_session_items_gone();

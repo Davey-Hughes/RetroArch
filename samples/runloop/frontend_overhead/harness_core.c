@@ -88,6 +88,8 @@ static void harness_core_save_api(enum harness_core_entry at);
  * letter when HARNESS_CORE_UNLOAD_WRITES has that letter */
 static uint8_t unload_ram[8];
 static char    unload_letter;
+/* What retro_deinit leaves in the save memory */
+#define DEINIT_BYTE 0xDD
 /* With the hook, an item it registers as its ports are set, after its
  * saves load, and what that held at the first run */
 static uint8_t port_ram[8];
@@ -773,6 +775,12 @@ void retro_init(void)
 void retro_deinit(void)
 {
    log_entry(HARNESS_ENTRY_deinit);
+   /* Its save memory is gone from here on */
+   memset(session_sram, DEINIT_BYTE, sizeof(session_sram));
+   memset(unload_ram, DEINIT_BYTE, sizeof(unload_ram));
+   memset(port_ram, DEINIT_BYTE, sizeof(port_ram));
+   memset(context_ram, DEINIT_BYTE, sizeof(context_ram));
+   memset(shared_ram, DEINIT_BYTE, sizeof(shared_ram));
    if (save_hook)
    {
       save_hook(retro_run, HARNESS_ENTRY_deinit, 0, false);
