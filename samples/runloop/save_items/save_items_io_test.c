@@ -12753,7 +12753,9 @@ static void test_slot_recovered_names(void)
       save_files();
       CHECK(     copies(BACKUPS, SAVE_BACKUP_UNSAVED, rec, sizeof(rec)) == 1
             && holds(rec, legacy_ram1, 5) && path_get_mtime(rec, &made)
-            && strstr(path_basename(rec), " (P2) - "), row
+            && (   strstr(path_basename(rec), " (P2) - ")
+                /* The mark of a name cut to fit its path, on Windows */
+                || (row && strstr(path_basename(rec), " (P2)~ - "))), row
             ? "slot_names: a long name's player cut off"
             : "slot_names: no player in the name");
       relaunch();
