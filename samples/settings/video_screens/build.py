@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import zipfile
 
 
 def main():
@@ -72,6 +73,11 @@ def main():
             env[name] = str(path)
         fixture = output / 'fixtures'
         fixture.mkdir(exist_ok=True)
+        screens = fixture / 'screens'
+        screens.mkdir(exist_ok=True)
+        with zipfile.ZipFile(screens / 'game-layouts.zip', 'w') as archive:
+            archive.writestr('Remote RetroPad/layouts/Game A.layouts.cfg',
+                             'video_screen_layout = "3"\n')
         runner = shlex.split(args.runner) if args.runner else []
         fixture_arg = str(fixture)
         if runner and suffix == '.exe':
