@@ -218,13 +218,12 @@ public final class VfsImplementationSaf
          return false;
       try
       {
-         DocumentsContract.deleteDocument(content, fileUri);
+         return DocumentsContract.deleteDocument(content, fileUri);
       }
       catch (FileNotFoundException | IllegalArgumentException e)
       {
          return false;
       }
-      return true;
    }
 
    /**
