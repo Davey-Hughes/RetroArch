@@ -3489,6 +3489,9 @@ static void video_thread_loop(void *data)
                bool keep_views = dupe && (thr->frame.slot[slot].refused_pixels
                      || !video_thread_views_same_packing(views, &priv->retained_views));
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
+#ifdef HAVE_VIDEO_WINDOWS
+               unsigned drawn = thr->video_st->windows_drawn;
+#endif
 
                /* The frame info was built on the main thread when the
                 * frame was pushed, with the output size known then. A
@@ -3658,6 +3661,11 @@ static void video_thread_loop(void *data)
                               (int)video_info->cached_replay);
                   }
                }
+#ifdef HAVE_VIDEO_WINDOWS
+               /* A refused frame did not replace the drawn geometry. */
+               if (!ret || video_info->frame_not_consumed)
+                  thr->video_st->windows_drawn = drawn;
+#endif
                ret_frame  = ret;
                render_took = CPU_FEATURES_MARK_TO_USEC(
                      CPU_FEATURES_MARK() - render_start);
