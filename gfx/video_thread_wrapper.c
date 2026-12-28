@@ -3652,7 +3652,7 @@ static void video_thread_loop(void *data)
                {
                   priv->retained_valid = true;
                   if (priv->retained_views.serial != views->serial)
-                     priv->retained_views = *views;
+                     video_views_redraw_copy(&priv->retained_views, views);
                   if (!dupe)
                   {
                      priv->retained_dims = consumed_dims;
@@ -5335,7 +5335,7 @@ static bool video_thread_frame(void *data, const void *frame_,
          memcpy(&thr->frame.slot[slot].video_info, video_info,
                VIDEO_FRAME_INFO_BYTES(video_info));
          if (thr->frame.slot[slot].views.serial != views->serial)
-            thr->frame.slot[slot].views = *views;
+            video_views_redraw_copy(&thr->frame.slot[slot].views, views);
 #ifdef HAVE_OZONE
          if (video_info->menu.ozone_color_theme)
             thr->frame.slot[slot].video_info.menu.ozone_color_theme =
