@@ -119,6 +119,7 @@
 #include "../../../input/input_registry.h"
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../ui/companion/companion_core.h"
 #include "../../../menu/menu_driver.h"
 #ifdef HAVE_MENU
 #include "../../../menu/menu_displaylist.h"
@@ -17410,6 +17411,81 @@ static bool lane_link_wait_up(void)
    return core_session_up();
 }
 
+/* As a desktop companion's Run */
+static bool lane_companion_load(const char *rom)
+{
+   companion_core_t *companion = companion_core_new(NULL, NULL);
+   bool ok = companion && companion_core_request_load_content(companion,
+         core_path_g, rom, NULL, NULL, NULL);
+   companion_core_free(companion);
+   return ok;
+}
+
+/* rom runs, as a game of its own */
+static bool lane_companion_runs(const char *rom)
+{
+   return !task_content_load_pending() && !runloop_is_content_switching()
+      && !core_session_pending()
+      && runloop_state_get_ptr()->current_core_type == CORE_TYPE_PLAIN
+      && !strcmp(path_get(RARCH_PATH_CONTENT), rom);
+}
+
+static void lane_companion_settle(void)
+{
+   unsigned i;
+   for (i = 0; i < 2000 && (task_content_load_pending() || i < 10); i++)
+   {
+      runloop_iterate();
+      task_queue_check();
+      retro_sleep(1);
+   }
+}
+
+/* A companion's Run replaces what is running, whatever that is. */
+static void lane_link_companion(void)
+{
+   static const char *const over[] = { "no content", "a linked session", "a game" };
+   content_ctx_info_t info = {0};
+   char roms[2][600];
+   unsigned i;
+
+   snprintf(roms[0], sizeof(roms[0]), "%s/b.bin", harness_dir_g);
+   snprintf(roms[1], sizeof(roms[1]), "%s/c.bin", harness_dir_g);
+   CHECK(lane_link_wait_up(), "link companion: the session is not up");
+   /* The session first: it is what this run started. */
+   for (i = 1; i < 4; i++)
+   {
+      const char *name = over[i % 3];
+      const char *rom  = roms[i & 1];
+      unsigned had     = failures;
+      bool pushed;
+      if (i == 2 && !lane_companion_runs(roms[1]))
+      {
+         task_push_load_content_with_new_core_from_companion_ui(core_path_g,
+               roms[1], NULL, NULL, NULL, &info, NULL, NULL);
+         lane_companion_settle();
+      }
+      else if (i == 3)
+      {
+         command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+         lane_companion_settle();
+      }
+      CHECK(i == 1 ? core_session_up() : i == 2 ? lane_companion_runs(roms[1])
+            : runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY,
+            "link companion: fixture");
+      pushed = lane_companion_load(rom);
+      lane_companion_settle();
+      CHECK(pushed, "link companion: the load was refused");
+      CHECK(lane_companion_runs(rom), "link companion: the game does not run");
+      if (failures == had)
+         printf("[pass] link companion: a load over %s\n", name);
+      else
+         fprintf(stderr, "link companion: a load over %s was %s and left %s\n", name,
+               pushed ? "taken" : "refused", path_is_empty(RARCH_PATH_CONTENT)
+               ? "nothing running" : path_get(RARCH_PATH_CONTENT));
+   }
+}
+
 /* Iterations until lane_link_frame reaches frame */
 static void lane_link_run_to(unsigned frame)
 {
@@ -18875,6 +18951,7 @@ static const struct lane_link_case lane_link_cases[] = {
       lane_link_one },
    { "three", "abc", { "max_ports_0", "2", "send_0", "broadcast", NULL },
       lane_link_three },
+   { "companion", "ab", { "send_0", "broadcast", NULL }, lane_link_companion },
    { "marks", "ab",
       { "detach_0", "20", "reattach_0", "40", "send_0", "broadcast", NULL },
       lane_link_marks },

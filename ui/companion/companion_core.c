@@ -2861,7 +2861,6 @@ bool companion_core_request_load_content(companion_core_t *core,
       const char *label, const char *db_name, const char *crc32)
 {
    content_ctx_info_t content_info;
-   char core_path_cached[PATH_MAX_LENGTH];
    char db_name_full[PATH_MAX_LENGTH];
    core_info_t *info = NULL;
 
@@ -2871,17 +2870,12 @@ bool companion_core_request_load_content(companion_core_t *core,
    if (task_content_warning_waits(core_path))
       return false;
 #endif
-   /* Asked before the unload below, which would cancel the launch */
    if (task_content_session_load_pending())
       return false;
 
    /* Search for the specified core - ensures the path is sanitised. */
    if (core_info_find(core_path, &info) && !string_is_empty(info->path))
       core_path = info->path;
-
-   /* CMD_EVENT_UNLOAD_CORE below frees the global core_info list, and
-    * with it the string core_path may point into; keep a copy. */
-   strlcpy(core_path_cached, core_path, sizeof(core_path_cached));
 
    db_name_full[0] = '\0';
    if (!string_is_empty(db_name))
@@ -2898,10 +2892,10 @@ bool companion_core_request_load_content(companion_core_t *core,
 
    memset(&content_info, 0, sizeof(content_info));
 
-   companion_core_unload_core(core);
-
+   /* The load closes what runs. An unload here is a load of its own,
+    * and this one would be refused while that is in flight. */
    if (!task_push_load_content_with_new_core_from_companion_ui(
-         core_path_cached, content_path, label,
+         core_path, content_path, label,
          db_name_full[0] ? db_name_full : NULL, crc32,
          &content_info, NULL, NULL))
       return false;
