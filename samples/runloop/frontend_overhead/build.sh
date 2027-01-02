@@ -46,6 +46,13 @@ if [ ! -f "$objdir/video_driver.o" ] && [ ! -f "$objdir/gfx/video_driver.o" ]; t
    exit 1
 fi
 
+# The desktop companions' core: a build without one of them leaves it out
+companion=
+for name in cheats controls core displays dock thumbs; do
+   companion="$companion $objdir/ui/companion/companion_$name.o"
+done
+make $MAKE_ARGS HAVE_COMPANION_CORE=1 $companion
+
 sed "s#-o $objdir/retroarch\.o#-Dmain=rarch_harness_unused_main -o $out/retroarch_nomain.o#" \
    "$cc_line" | sh
 
@@ -54,7 +61,7 @@ sed -e "s#-o $objdir/retroarch\.o#-o $out/harness_main.o#" \
    "$cc_line" | sh
 
 rm -f retroarch retroarch_debug
-make -n $MAKE_ARGS 2>/dev/null | grep -E ' -o retroarch(_debug)? ' | tail -1 > "$ld_line"
+make -n $MAKE_ARGS HAVE_COMPANION_CORE=1 2>/dev/null | grep -E ' -o retroarch(_debug)? ' | tail -1 > "$ld_line"
 if [ ! -s "$ld_line" ]; then
    echo "could not determine the link command" >&2
    exit 1

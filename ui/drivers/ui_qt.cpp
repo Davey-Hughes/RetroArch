@@ -3595,8 +3595,8 @@ void MainWindow::loadContent(const PlaylistEntry &entry)
    contentDbNameArray         = entry.dbName.toUtf8();
    contentCrc32Array          = entry.crc32.toUtf8();
 
-   /* Core-path sanitising, .lpl suffixing, unloading the running core
-    * and pushing the load task all live in the shared companion core. */
+   /* Core-path sanitising, .lpl suffixing and pushing the load task,
+    * which closes the running core, live in the shared companion core. */
    if (!companion_core_request_load_content(qt_companion_core,
             corePathArray.constData(),
             contentPathArray.constData(),

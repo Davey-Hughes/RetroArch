@@ -2325,7 +2325,11 @@ static void test_run_paths(void)
    /* entry 1: has a core path -> loads with it */
    CHECK(!companion_core_entry_needs_core(c, 1, content, sizeof(content)), "entry with a core does not ask");
    stub_calls_load_with_new_core = 0;
+   stub_calls_command            = 0;
    CHECK(companion_core_request_load_entry(c, 1), "load entry 1");
+   /* An unload would be in flight, and the load refused. */
+   CHECK(!stub_calls_command, "the load leaves the running core to its task (%d)",
+         stub_calls_command);
    CHECK(stub_calls_load_with_new_core == 1, "pushed the load task once");
    CHECK(string_is_equal(stub_last_core, "/cores/fceumm_libretro.so"), "with the entry's core (%s)", stub_last_core);
    CHECK(string_is_equal(stub_last_content, "/roms/nes/metroid.nes"), "and its content");

@@ -254,7 +254,7 @@ bool companion_core_request_load(companion_core_t *core,
       const char *core_path, const char *content_path);
 /* Playlist-style load request, as issued by a companion's Run action:
  * @core_path is sanitised against core_info, @db_name gets its .lpl
- * extension, the running core is unloaded and the load is pushed to
+ * extension and the load, which closes the running core, is pushed to
  * the task queue with the menu parked on the quick menu. Any argument
  * but @core_path and @content_path may be NULL. Returns false when
  * the task could not be pushed (the caller reports the failure). */
